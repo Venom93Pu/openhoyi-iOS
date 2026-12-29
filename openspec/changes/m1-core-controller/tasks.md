@@ -1,0 +1,17 @@
+# Tasks: M1 咖啡台核心中控（Universal iPad + iPhone）
+
+## M1-A: 纯 SwiftPM 硬件内核与验证（本机 `swift test` 直接可跑）
+
+- [x] **Task 1 (as-built):** 初始化独立私有仓 `<repo-root>`、配置 `Package.swift` 六大 SwiftPM 目标与 `scripts/sync_upstream_assets.py`，同步 3,519 条双语文案、100 条原厂曲线、14 音频、字体与黄金向量（commits `e3ee418..f6d9bbd`，已评审通过）。
+- [x] **Task 2 (as-built):** 实现 `HoyiProtocol` 咖啡机编解码、`1.1.3..1.1.6` 固件白名单、`0xBFFF` 告警表、`OutboundWritePolicy`、`CurveShareCodec` 与黄金向量 0 字节差异对拍（commits `463f02e..23617df`，9/9 测试通过，已评审通过）。
+- [ ] **Task 3:** 实现 `HoyiProtocol` 全部 12 类实时蓝牙秤 + 3 类离线解码器、`ScaleAdvertisementClassifier` 与 `ScaleReadingPolicy`（`swift test --filter ScaleProtocolTests`）。
+- [ ] **Task 4:** 实现 `HoyiSession` `DeviceIdentity`（UUID + 旧 MAC 只读）、`GattQueue`、`GuardedGattDriver`、`DeviceSession` 与 `F_FULLFSYNC` 两阶段持久化屏障及 `Ownership` 令牌（`swift test --filter DeviceSessionAndBarrierTests`）。
+- [ ] **Task 5:** 实现 `HoyiSession` 萃取、预热、被动/右拨杆、下行自愈、四类写追踪器与 `shots.tsv` 回放安全门禁测试（`swift test --filter ExtractionAndSafetyGateTests`）。
+- [ ] **Task 6:** 实现 `HoyiSession` `ThermalCommandGovernor`（固件 PI + 0.2s RK2 卡尔曼观测器）、`SequenceExecutionController` 与物理隔离 `MockDeviceRuntime` / `MockExtractionScenario`（`swift test --filter ThermalSequenceAndMockTests`）。
+- [ ] **Task 7:** 实现 `HoyiDiagnostics`（JSONL/gzip/6 规则脱敏/诊断 ZIP）与 `HoyiData` M1 基础存储（`live/` 与 `mock-sandbox/` 隔离、100 条原厂曲线、基础历史 TSV、类型化偏好、Keychain）（`swift test` 全量 M1-A 通过）。
+
+## M1-B: CoreBluetooth 与 Universal SwiftUI 应用（iPad + iPhone 18 Pro Max）
+
+- [ ] **Task 8:** 实现 `HoyiBluetooth`（`CoreBluetoothGattDriver`、`CentralManagerCoordinator`）及单 Target Universal 工程配置（`project.yml` `TARGETED_DEVICE_FAMILY: "1,2"`、`Config/Info.plist` 权限与方向、`LocalSigning.xcconfig.example`）（`swift test --filter CentralCoordinatorTests`；`xcodebuild` 待安装 Xcode 后验证）。
+- [ ] **Task 9:** 实现 `HoyiPresentation` 布局/主题/字号/预热策略（含 iPhone 18 Pro Max `440×956pt` / `956×440pt` 断点单测）与 `HoyiApp` 自适应主壳层、安全区避让、应用内双语与 Mock 沙盒切换（`swift test --filter LayoutAndThemePolicyTests`）。
+- [ ] **Task 10:** 实现 `HoyiPresentation` 7 级灵动岛策略与 `HoyiApp` M1 核心冲煮界面（首页锅炉原位回读表盘、原厂曲线选单、实时 60fps 四指标曲线与灵动岛、基础历史、设备连接与机器设置），通过整分支独立复审与 `openspec validate --all --strict --no-interactive`（iPad + iPhone 18 Pro Max 模拟器与真机验收待本机装好 Xcode 后执行）。

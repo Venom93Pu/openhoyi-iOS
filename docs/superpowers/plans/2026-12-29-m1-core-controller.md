@@ -15,7 +15,8 @@
 ## Global Constraints
 
 - **Upstream boundary:** `../openhoyi` is read-only; NEVER commit, branch, or push to `boolean93/openhoyi`.
-- **Platform & language floor:** iPadOS 17.0+, Swift 6 strict concurrency, SwiftUI + `@Observable`.
+- **Platform & language floor:** iOS / iPadOS 17.0+ Universal (`TARGETED_DEVICE_FAMILY: "1,2"`, iPad primary desktop console + iPhone full responsive support including **iPhone 18 Pro Max** `440×956pt` portrait / `956×440pt` landscape safe-area & system Dynamic Island avoidance), Swift 6 strict concurrency, SwiftUI + `@Observable`.
+- **OpenSpec SDD gate:** Repo enforces `openspec/` (see `AGENTS.md` & `openspec/config.yaml`); every feature/config/architecture change updates `openspec/changes/m1-core-controller/` and passes `openspec validate --all --strict --no-interactive` with 0 errors and 0 warnings before commit/archive.
 - **Single-target free self-signing:** 1 App Target only (no App Extensions, no Associated Domains, no Push/CloudKit, no third-party RUM/analytics SDK, no APK self-update, no Classic BT SPP). Personal Team ID & Bundle ID live only in gitignored `Config/LocalSigning.xcconfig`.
 - **Hardware safety invariants:**
   - Allowed coffee firmware: `1.1.3 (0x113)`, `1.1.4 (0x114)`, `1.1.5 (0x115)`, `1.1.6 (0x116)`; all others read-only `UNSUPPORTED`.
@@ -551,7 +552,8 @@ git commit -m "feat(data,diagnostics): add bounded JSONL/crash/ZIP diagnostics a
 - Produces:
   - `public final class CoreBluetoothGattDriver: NSObject, GattTransportDriver` (implements connect via `retrievePeripherals(withIdentifiers:)` / live scan, strict unique Service/Characteristic discovery matching `KnownGatt` + Acaia/DiFluid dynamic binders, `setNotifyValue(true, for:)`, writes using protocol-mandated `.withResponse`/`.withoutResponse`, reads `peripheral.maximumWriteValueLength(for:)`, never calls private bonding APIs, tags all delegate callbacks by `generation`)
   - `public actor CentralManagerCoordinator` (single coffee owner + single scale owner, scan lease arbitration, rejects scans/device switches while `DeviceConnectionGate.isUnsettled`, forcibly tears down live BLE when entering `.mock` mode)
-  - Valid `Info.plist` declaring `NSBluetoothAlwaysUsageDescription`, `NSCameraUsageDescription`, `NSPhotoLibraryAddUsageDescription`, `NSLocalNetworkUsageDescription`, `NSBonjourServices` (`_openhoyi-sync._tcp`, `_openhoyi-mcp._tcp`), `UIBackgroundModes` (`bluetooth-central`), `CFBundleURLTypes` (`openhoyi`), `UIFileSharingEnabled = true`, `LSSupportsOpeningDocumentsInPlace = true`.
+  - Valid `Info.plist` declaring Universal orientations (`UISupportedInterfaceOrientations` portrait/landscape for iPhone + `UISupportedInterfaceOrientations~ipad` all 4 orientations for iPad), `NSBluetoothAlwaysUsageDescription`, `NSCameraUsageDescription`, `NSPhotoLibraryAddUsageDescription`, `NSLocalNetworkUsageDescription`, `NSBonjourServices` (`_openhoyi-sync._tcp`, `_openhoyi-mcp._tcp`), `UIBackgroundModes` (`bluetooth-central`), `CFBundleURLTypes` (`openhoyi`), `UIFileSharingEnabled = true`, `LSSupportsOpeningDocumentsInPlace = true`.
+  - `project.yml` sets `TARGETED_DEVICE_FAMILY: "1,2"` (Universal iPhone + iPad single target, consuming only 1 free self-signed App ID).
 
 - [ ] **Step 1: Write failing coordinator & mock-isolation tests in `Tests/HoyiBluetoothTests/CentralCoordinatorTests.swift`**
 
@@ -618,7 +620,7 @@ git commit -m "feat(bluetooth): implement CoreBluetooth GATT driver, single-slot
 - [ ] **Step 1: Write failing unit tests for layout breakpoints, theme color locks, font scale & preheat state in `Tests/HoyiPresentationTests/LayoutAndThemePolicyTests.swift`**
 
 Write `@Test` cases pinning:
-- **Review Focus #5 (`layoutBreakpointsCoverSplitViewAndLandscapeIpad`)**: `360×800` narrow Split View → `.bottomBar`, single pane, `.focusedScale`; `1024×768` iPad landscape → `.rail`, two-pane, `.allScales`; `768×1024` portrait → `.bottomBar`, single pane.
+- **Review Focus #5 (`layoutBreakpointsCoverSplitViewAndLandscapeIpad`)**: `360×800` narrow Split View → `.bottomBar`, single pane, `.focusedScale`; `390×844` standard iPhone & `440×956` iPhone 18 Pro Max portrait → `.bottomBar`, single pane, `.allScales` (`440pt` has `>=320pt` chart width); `956×440` iPhone 18 Pro Max landscape → `.rail`, two-pane (`>=840×360`), `.allScales`; `1024×768` iPad landscape → `.rail`, two-pane, `.allScales`; `768×1024` iPad portrait → `.bottomBar`, single pane.
 - `semanticColorsImmutableAcrossAllFourPalettes`: pressure/flow/temp/weight/alarm/stop hex values stay identical across `classic`, `sea-salt`, `coffee`, and `graphite`.
 - `fontScaleIndependentAndWeightWhitelist`: `small=0.9`, `medium=1.0`, `large=1.1`; allowed weights contain only `{300, 400, 500, 550, 700}`.
 - `navigationVisibilityNeverHidesCoreFourTabs`: hiding `brew/curves/history/settings` is rejected; `beans`/`scale` toggle cleanly.
@@ -700,7 +702,7 @@ cd <repo-root> && \
 swift test && \
 xcodebuild -project OpenHOYI.xcodeproj -scheme HoyiApp -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
-Verify on iPad Simulator (landscape `1194×834` + Split View narrow `375×834`, light & dark, font `small`/`large`, `zh-Hans`/`en`):
+Verify on iPad & iPhone Simulator (iPad landscape `1194×834`, Split View narrow `375×834`, and iPhone 18 Pro Max portrait `440×956` & landscape `956×440` verifying safe-area/system Dynamic Island clearance and bottom stop button reachability, light & dark, font `small`/`large`, `zh-Hans`/`en`):
 1. Enable Mock sandbox → verify `MOCK` banner and zero real BLE calls.
 2. Select a factory curve → start Studio preheat → verify `0pt` shell amber dot & cancel button → complete preheat.
 3. Confirm & run a simulated shot → observe 4-metric 60fps `Canvas` curve & fixed red Stop button → complete shot → inspect in History list & detail.

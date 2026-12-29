@@ -1,0 +1,26 @@
+schema: spec-driven
+
+context: |
+  Language: zh-CN
+  Project: OpenHOYI iOS / iPadOS (Universal Swift 6 + SwiftUI standalone private app for iPad & iPhone including iPhone 18 Pro Max)
+  All artifacts must be written in zh-CN.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Upstream `../openhoyi` is read-only; never push to `boolean93/openhoyi`.
+  Single-target personal self-signing (`TARGETED_DEVICE_FAMILY=1,2`), zero third-party analytics/RUM, hardware safety invariants strictly preserved.
+
+rules:
+  proposal:
+    - Keep proposals under 500 words and explicitly list Non-Goals / Out-of-Scope items
+  specs:
+    - Keep each Requirement body concise (<= 500 characters) with English SHALL/MUST keywords and at least one Scenario
+    - Explicitly call out hardware safety gates, iPad + iPhone (iPhone 18 Pro Max) responsive bounds, and verification boundaries (unit test vs Mock vs real hardware)
+  tasks:
+    - Reference exact SwiftPM targets and verification commands (`swift test`, `openspec validate --strict`, and `xcodebuild` where Xcode is available)
+
+operations:
+  apply:
+    guidance:
+      - Run `openspec validate --all --strict --no-interactive` and `swift test` before committing
+  archive:
+    guidance:
+      - Confirm all tasks in `tasks.md` are checked and `openspec validate --archived --strict --no-interactive` passes before merging
