@@ -12,6 +12,6 @@
 
 ## M1-B: CoreBluetooth 与 Universal SwiftUI 应用（iPad + iPhone 18 Pro Max）
 
-- [ ] **Task 8:** 实现 `HoyiBluetooth`（`CoreBluetoothGattDriver`、`CentralManagerCoordinator`）及单 Target Universal 工程配置（`project.yml` `TARGETED_DEVICE_FAMILY: "1,2"`、`Config/Info.plist` 权限与方向、`LocalSigning.xcconfig.example`）（`swift test --filter CentralCoordinatorTests`；`xcodebuild` 待安装 Xcode 后验证）。
+- [x] **Task 8:** 实现 `HoyiBluetooth`（`CoreBluetoothGattDriver`、`CentralManagerCoordinator`）及单 Target Universal 工程配置（`project.yml` `TARGETED_DEVICE_FAMILY: "1,2"`、`Config/Info.plist` 权限与方向、`Config/App.xcconfig` + `LocalSigning.xcconfig.example`）（commits `79513ed..7e8fc4a`，77/77 全量测试通过、`plutil -lint` OK，已评审通过；`xcodegen`/`xcodebuild` 待安装 Xcode 后验证）。
 - [ ] **Task 9:** 实现 `HoyiPresentation` 布局/主题/字号/预热策略（含 iPhone 18 Pro Max `440×956pt` / `956×440pt` 断点单测）与 `HoyiApp` 自适应主壳层、安全区避让、应用内双语与 Mock 沙盒切换（`swift test --filter LayoutAndThemePolicyTests`）。
 - [ ] **Task 10:** 实现 `HoyiPresentation` 7 级灵动岛策略与 `HoyiApp` M1 核心冲煮界面（首页锅炉原位回读表盘、原厂曲线选单、实时 60fps 四指标曲线与灵动岛、基础历史、设备连接与机器设置），通过整分支独立复审与 `openspec validate --all --strict --no-interactive`（iPad + iPhone 18 Pro Max 模拟器与真机验收待本机装好 Xcode 后执行）。
