@@ -1339,6 +1339,7 @@ public enum CurveShareCodec {
 
     private static func extractPayloadFromExactUri(_ text: String) -> String? {
         guard text.count <= maxPayloadChars + 128,
+              !text.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }),
               let components = URLComponents(string: text),
               let scheme = components.scheme?.lowercased(),
               let host = components.host?.lowercased() else {
