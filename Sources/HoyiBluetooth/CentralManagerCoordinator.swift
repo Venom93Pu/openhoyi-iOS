@@ -398,6 +398,35 @@ public actor CentralManagerCoordinator {
 
     // MARK: - Single Coffee & Single Scale Owner Connections
 
+    /// Returns `true` when the coordinator is open in `.live` mode and the scale slot can safely be replaced.
+    public func canReplaceScale() -> Bool {
+        !closed
+            && runtimeMode == .live
+            && DeviceConnectionGate.mayChangeScale(state: extractionState)
+            && !scaleSlot.blocked
+    }
+
+    /// Closes and detaches the current coffee driver without permanently closing the coordinator.
+    public func detachCoffeeDriver() throws {
+        guard let owner = coffeeOwner else { return }
+        coffeeOwner = nil
+        stopConnectFallbackScanIfIdle()
+        try owner.driver.close(generation: owner.generation)
+    }
+
+    /// Closes and detaches the current scale driver without permanently closing the coordinator.
+    public func detachScaleDriver() throws {
+        defer { stopConnectFallbackScanIfIdle() }
+        do {
+            try scaleSlot.closeCurrent()
+        } catch let error as BluetoothCoordinatorError {
+            throw error
+        } catch {
+            traceStore?.record(kind: "ble.close_error", fields: ["role": "scale", "detail": "detach_close_failed"])
+            throw BluetoothCoordinatorError.transportCloseFailed(error.localizedDescription)
+        }
+    }
+
     /// Registers a `DeviceSession`-owned coffee driver with the coordinator for backend event routing
     /// and single-owner enforcement, WITHOUT calling `driver.connect` a second time.
     public func attachCoffeeDriver(

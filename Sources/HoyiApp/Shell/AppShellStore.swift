@@ -365,7 +365,6 @@ final class AppShellStore {
                     return
                 }
             }
-            bluetoothCoordinator = nil
             resetTransientFaultState()
             runtimeMode = .mock
             await activateSandbox(for: .mock)
@@ -601,11 +600,12 @@ final class AppShellStore {
 
     func acknowledgeUnknownOutcome() async {
         if runtimeMode == .live, let bridge = liveBridge {
-            if let error = await bridge.acknowledgeUnknownOutcome() {
+            let error = await bridge.acknowledgeUnknownOutcome()
+            guard ownsLiveBridge(bridge) else { return }
+            if let error {
                 statusBannerMessage = error
                 return
             }
-            guard ownsLiveBridge(bridge) else { return }
             statusBannerMessage = nil
             await refreshLiveSnapshot()
             return
@@ -679,12 +679,13 @@ final class AppShellStore {
         }
         if runtimeMode == .live, let bridge = liveBridge {
             let profileId = activeCurveId ?? "studio-preheat"
-            if let err = await bridge.startPreheat(targetC: targetC, profileId: profileId) {
+            let err = await bridge.startPreheat(targetC: targetC, profileId: profileId)
+            guard ownsLiveBridge(bridge) else { return }
+            if let err {
                 statusBannerMessage = err
             } else {
                 preheatCurveName = curveName ?? activeCurve?.name ?? "Studio"
             }
-            guard ownsLiveBridge(bridge) else { return }
             await refreshLiveSnapshot()
             return
         }
@@ -710,10 +711,11 @@ final class AppShellStore {
             return
         }
         if runtimeMode == .live, let bridge = liveBridge {
-            if let err = await bridge.cancelPreheat() {
+            let err = await bridge.cancelPreheat()
+            guard ownsLiveBridge(bridge) else { return }
+            if let err {
                 statusBannerMessage = err
             }
-            guard ownsLiveBridge(bridge) else { return }
             await refreshLiveSnapshot()
             return
         }
@@ -751,10 +753,11 @@ final class AppShellStore {
             return
         }
         if runtimeMode == .live, let bridge = liveBridge {
-            if let err = await bridge.enterSleep(cancelPreheatFirst: plan == .chainCancelPreheatThenSleep) {
+            let err = await bridge.enterSleep(cancelPreheatFirst: plan == .chainCancelPreheatThenSleep)
+            guard ownsLiveBridge(bridge) else { return }
+            if let err {
                 statusBannerMessage = err
             }
-            guard ownsLiveBridge(bridge) else { return }
             await refreshLiveSnapshot()
             return
         }
@@ -810,13 +813,15 @@ final class AppShellStore {
         if runtimeMode == .mock, let mock = mockRuntime {
             let startWallMs = Self.wallNowMs()
             let startMonoMs = Self.monotonicNowMs()
+            let history = shotHistoryStore
             var createdShotId: String?
 
             // Persist history entry first so mock.start() cannot leave an untracked running shot.
-            if let history = shotHistoryStore {
+            if let history {
                 do {
                     createdShotId = try await history.begin(curveId: curve.id, atMs: startWallMs, slot: 7)
                 } catch {
+                    guard ownsMockRuntime(mock) else { return }
                     statusBannerMessage = error.localizedDescription
                     return
                 }
@@ -832,12 +837,12 @@ final class AppShellStore {
                 try await mock.start(now: startMonoMs, slot: 7, parameters: profile.parameters)
                 guard ownsMockRuntime(mock) else {
                     await mock.stop()
-                    if let history = shotHistoryStore, let createdShotId {
+                    if let history, let createdShotId {
                         try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
                     }
                     return
                 }
-                if let history = shotHistoryStore, createdShotId != nil {
+                if let history, createdShotId != nil {
                     _ = try await history.observeRunning()
                     guard ownsMockRuntime(mock) else {
                         await mock.stop()
@@ -861,9 +866,13 @@ final class AppShellStore {
                 await refreshMockSnapshot()
             } catch {
                 await mock.stop()
-                if let history = shotHistoryStore, let createdShotId {
+                if let history, let createdShotId {
                     try? await history.abandon(id: createdShotId, reason: error.localizedDescription, atMs: Self.wallNowMs())
+                }
+                guard ownsMockRuntime(mock) else { return }
+                if history != nil {
                     await refreshHistory()
+                    guard ownsMockRuntime(mock) else { return }
                 }
                 activeShotId = nil
                 activeShotStartWallMs = nil
@@ -877,33 +886,50 @@ final class AppShellStore {
         if runtimeMode == .live, let bridge = liveBridge {
             let startWallMs = Self.wallNowMs()
             let startMonoMs = Self.monotonicNowMs()
+            let history = shotHistoryStore
             var createdShotId: String?
-            if let history = shotHistoryStore {
+            if let history {
                 do {
                     createdShotId = try await history.begin(curveId: curve.id, atMs: startWallMs, slot: 7)
                 } catch {
+                    guard ownsLiveBridge(bridge) else { return }
                     statusBannerMessage = error.localizedDescription
                     return
                 }
+                guard ownsLiveBridge(bridge) else {
+                    if let createdShotId {
+                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                    }
+                    return
+                }
             }
-            if let err = await bridge.startExtraction(profile: profile) {
-                if let history = shotHistoryStore, let createdShotId {
+            let err = await bridge.startExtraction(profile: profile)
+            guard ownsLiveBridge(bridge) else {
+                if let history, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                }
+                return
+            }
+            if let err {
+                if let history, let createdShotId {
                     try? await history.abandon(id: createdShotId, reason: err, atMs: Self.wallNowMs())
+                    guard ownsLiveBridge(bridge) else { return }
                 }
                 statusBannerMessage = err
                 await refreshLiveSnapshot()
                 return
             }
-            guard ownsLiveBridge(bridge) else { return }
             liveShotPoints.removeAll(keepingCapacity: true)
             activeShotId = createdShotId
             activeShotStartWallMs = startWallMs
             activeShotStartMonotonicMs = startMonoMs
             activeShotElapsedMs = 0
             lastStopReasonText = nil
-            if let history = shotHistoryStore, createdShotId != nil {
+            if let history, createdShotId != nil {
                 _ = try? await history.observeRunning()
+                guard ownsLiveBridge(bridge) else { return }
                 await refreshHistory()
+                guard ownsLiveBridge(bridge) else { return }
             }
             await refreshLiveSnapshot()
             return
@@ -953,6 +979,7 @@ final class AppShellStore {
             activeShotStartMonotonicMs = nil
             return
         }
+        let expectedMode = runtimeMode
         let endWallMs = Self.wallNowMs()
         let finalWeight = liveShotPoints.last?.weightHundredthsGram
         let elapsedSeconds = activeShotElapsedMs > 0 ? Int(activeShotElapsedMs / 1_000) : nil
@@ -967,6 +994,7 @@ final class AppShellStore {
         do {
             if !liveShotPoints.isEmpty {
                 try await history.saveSamples(id: shotId, points: liveShotPoints)
+                guard runtimeMode == expectedMode, activeShotId == shotId else { return }
             }
             try await history.transition(
                 status: status,
@@ -980,8 +1008,10 @@ final class AppShellStore {
                 "points": String(liveShotPoints.count),
             ])
         } catch {
+            guard runtimeMode == expectedMode, activeShotId == shotId else { return }
             statusBannerMessage = error.localizedDescription
         }
+        guard runtimeMode == expectedMode, activeShotId == shotId else { return }
         activeShotId = nil
         activeShotStartWallMs = nil
         activeShotStartMonotonicMs = nil
@@ -1143,6 +1173,7 @@ final class AppShellStore {
             await refreshLiveSnapshot()
             return nil
         } catch {
+            guard ownsLiveBridge(bridge) else { return nil }
             let msg = String(describing: error)
             statusBannerMessage = msg
             return msg
@@ -1167,6 +1198,7 @@ final class AppShellStore {
             latestScaleProtocolId = protocolId
             await refreshLiveSnapshot()
         } catch {
+            guard ownsLiveBridge(bridge) else { return }
             statusBannerMessage = String(describing: error)
         }
     }
@@ -1184,6 +1216,7 @@ final class AppShellStore {
             coffeeDeviceAddress = nil
             await refreshLiveSnapshot()
         } catch {
+            guard ownsLiveBridge(bridge) else { return }
             statusBannerMessage = String(describing: error)
         }
     }
@@ -1202,6 +1235,7 @@ final class AppShellStore {
             scaleDeviceAddress = nil
             await refreshLiveSnapshot()
         } catch {
+            guard ownsLiveBridge(bridge) else { return }
             statusBannerMessage = String(describing: error)
         }
     }
@@ -1222,11 +1256,12 @@ final class AppShellStore {
         }
         if runtimeMode == .live, let bridge = liveBridge {
             scaleTareStatusKey = "home_tare_writing"
-            if let err = await bridge.tareScale() {
+            let err = await bridge.tareScale()
+            guard ownsLiveBridge(bridge) else { return }
+            if let err {
                 scaleTareStatusKey = "home_tare_unknown"
                 statusBannerMessage = err
             }
-            guard ownsLiveBridge(bridge) else { return }
             await refreshLiveSnapshot()
             return
         }
@@ -1246,6 +1281,7 @@ final class AppShellStore {
             let err = await mock.changeSetting(change)
             guard ownsMockRuntime(mock) else { return nil }
             await refreshMockSnapshot()
+            guard ownsMockRuntime(mock) else { return nil }
             syncIslandState()
             return err?.rawValue
         }
@@ -1442,10 +1478,12 @@ final class AppShellStore {
             mockSnapshot = nil
             let allowedFrames = factoryCurveCatalog?.wireProof.allowedFrames() ?? []
             do {
+                let existingCoordinator = bluetoothCoordinator
                 let bridge = try await LiveRuntimeBridge(
                     recoveryDirectory: nextSandbox.recoveryDirectory,
                     traceStore: traceStore,
                     allowedStartFrames: allowedFrames,
+                    coordinator: existingCoordinator,
                     clock: { Self.monotonicNowMs() }
                 )
                 guard runtimeMode == .live else {
@@ -1610,11 +1648,11 @@ final class AppShellStore {
         controlUnresponsive = snap.downlinkUnresponsive
         startUnresponsive = snap.startUnresponsive
         reconnectedNotice = snap.reconnectedNotice
-        liveShotRecoveryPending = snap.shotRecoveryPending
+        liveShotRecoveryPending = snap.shotRecoveryUnknown
 
         if snap.preheatRecoveryUnknown {
             unknownWriteKind = .preheat
-        } else if let kind = snap.machineWriteRecoveryKind {
+        } else if let kind = snap.unknownWriteKind {
             switch kind {
             case .brewWait: unknownWriteKind = .preheat
             case .sleepNow, .sleepSchedule: unknownWriteKind = .sleep
@@ -1648,8 +1686,25 @@ final class AppShellStore {
             let reason = snap.lastStopReason?.rawValue ?? strings("history_status_ended")
             lastStopReasonText = reason
             await finalizeActiveShotIfNeeded(status: .ended, reason: reason)
+            guard ownsLiveBridge(bridge) else { return }
         } else if previousShot != .outcomeUnknown && snap.shotState == .outcomeUnknown && activeShotId != nil {
             await finalizeActiveShotIfNeeded(status: .unknown, reason: strings("history_unknown_warning"))
+            guard ownsLiveBridge(bridge) else { return }
+        } else if (previousShot == .starting || previousShot == .running || previousShot == .stopRequested)
+            && snap.shotState == .idle
+            && activeShotId != nil {
+            // Preflight tare/precondition abort returned controller to .idle — abandon history entry cleanly.
+            let reason = snap.lastStopReason?.rawValue ?? "aborted before start"
+            lastStopReasonText = reason
+            if let history = shotHistoryStore, let shotId = activeShotId {
+                try? await history.abandon(id: shotId, reason: reason, atMs: Self.wallNowMs())
+                guard ownsLiveBridge(bridge) else { return }
+                activeShotId = nil
+                activeShotStartWallMs = nil
+                activeShotStartMonotonicMs = nil
+                await refreshHistory()
+                guard ownsLiveBridge(bridge) else { return }
+            }
         }
 
         if let msg = snap.lastMessage, !msg.isEmpty {
@@ -1730,6 +1785,7 @@ final class AppShellStore {
             shotState = currentShotState
             if previousShot == .running && currentShotState == .endedObserved && activeShotId != nil {
                 await finalizeActiveShotIfNeeded(status: .ended, reason: strings("history_status_ended"))
+                guard ownsMockRuntime(mock) else { return }
             }
         }
 

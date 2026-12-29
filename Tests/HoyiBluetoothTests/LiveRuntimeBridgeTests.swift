@@ -1,0 +1,666 @@
+import Foundation
+import HoyiDiagnostics
+import HoyiProtocol
+import HoyiSession
+import Testing
+@testable import HoyiBluetooth
+
+private final class BridgeFakeClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nowValue: Int64 = 10_000
+
+    func now() -> Int64 { lock.withLock { nowValue } }
+    func advance(by delta: Int64) { lock.withLock { nowValue += delta } }
+}
+
+private final class BridgeFakePeripheral: BLEPeripheralBackend, @unchecked Sendable {
+    let identifier: UUID
+    private let lock = NSLock()
+    var writes: [(data: Data, service: String, characteristic: String, writeType: GattWriteType)] = []
+    var notifies: [(enabled: Bool, service: String, characteristic: String)] = []
+
+    init(identifier: UUID) {
+        self.identifier = identifier
+    }
+
+    var canSendWriteWithoutResponse: Bool { true }
+    func maximumWriteValueLength(for writeType: GattWriteType) -> Int { 185 }
+    func discoverServices(_ serviceUUIDs: [String]?) {}
+    func discoverCharacteristics(_ characteristicUUIDs: [String]?, for serviceUUID: String) {}
+    func setNotifyValue(_ enabled: Bool, serviceUUID: String, characteristicUUID: String) {
+        lock.withLock { notifies.append((enabled, serviceUUID, characteristicUUID)) }
+    }
+    func writeValue(_ data: Data, serviceUUID: String, characteristicUUID: String, writeType: GattWriteType) {
+        lock.withLock { writes.append((data, serviceUUID, characteristicUUID, writeType)) }
+    }
+    func snapshotWrites() -> [(data: Data, service: String, characteristic: String, writeType: GattWriteType)] {
+        lock.withLock { writes }
+    }
+}
+
+private final class BridgeFakeCentralBackend: BLECentralBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var _delegate: (any BLECentralBackendDelegate)?
+    private var peripherals: [UUID: BridgeFakePeripheral] = [:]
+    var connectCalls: [UUID] = []
+    var disconnectCalls: [UUID] = []
+
+    var state: BLEAdapterState { .poweredOn }
+    var delegate: (any BLECentralBackendDelegate)? {
+        get { lock.withLock { _delegate } }
+        set { lock.withLock { _delegate = newValue } }
+    }
+
+    func register(_ peripheral: BridgeFakePeripheral) {
+        lock.withLock { peripherals[peripheral.identifier] = peripheral }
+    }
+    func retrievePeripherals(withIdentifiers identifiers: [UUID]) -> [any BLEPeripheralBackend] {
+        lock.withLock { identifiers.compactMap { peripherals[$0] } }
+    }
+    func startScan(serviceUUIDs: [String]?) {}
+    func stopScan() {}
+    func connect(_ peripheral: any BLEPeripheralBackend) {
+        lock.withLock { connectCalls.append(peripheral.identifier) }
+    }
+    func disconnect(peripheralID: UUID) throws {
+        lock.withLock { disconnectCalls.append(peripheralID) }
+    }
+    func cancelPeripheralConnection(_ peripheral: any BLEPeripheralBackend) {
+        lock.withLock { disconnectCalls.append(peripheral.identifier) }
+    }
+    func emitConnect(_ id: UUID) { delegate?.centralBackend(self, didConnect: id) }
+    func emitDisconnect(_ id: UUID, reason: String = "dropped") {
+        delegate?.centralBackend(self, didDisconnect: id, reason: reason)
+    }
+}
+
+/// Scriptable mock `GattTransportDriver` allowing deterministic control of connect/discover/subscribe/write/notifications.
+private final class BridgeScriptedDriver: GattTransportDriver, @unchecked Sendable {
+    struct RecordedOp: Sendable {
+        let generation: UInt64
+        let token: UInt64
+        let kind: String
+        let frame: ByteFrame?
+    }
+
+    private let lock = NSLock()
+    let events: CoreBluetoothGattEvents
+    var ops: [RecordedOp] = []
+    var closedGenerations: [UInt64] = []
+    var autoAckNonWrite = true
+    var autoAckWrite = false
+    var writeResultOverride: GattOperationResult?
+    var failConnect = false
+    var discoverServices: [GattCharacteristicInfo]
+
+    init(
+        role: DeviceRole,
+        events: CoreBluetoothGattEvents
+    ) {
+        self.events = events
+        if role == .coffee {
+            self.discoverServices = [
+                GattCharacteristicInfo(endpoint: KnownGatt.coffeeNotify, write: false, writeWithoutResponse: false, notify: true, indicate: false),
+                GattCharacteristicInfo(endpoint: KnownGatt.coffeeWrite, write: true, writeWithoutResponse: false, notify: false, indicate: false),
+            ]
+        } else {
+            let binding = BookooScaleProtocolAdapter.binding!
+            self.discoverServices = [
+                GattCharacteristicInfo(endpoint: GattEndpoint(serviceUUID: binding.serviceUUID, characteristicUUID: binding.notifyUUID), write: false, writeWithoutResponse: false, notify: true, indicate: false),
+                GattCharacteristicInfo(endpoint: GattEndpoint(serviceUUID: binding.serviceUUID, characteristicUUID: binding.writeUUID!), write: true, writeWithoutResponse: true, notify: false, indicate: false),
+            ]
+        }
+    }
+
+    func connect(generation: UInt64, token: UInt64, address: String) throws -> GattDriverSubmission {
+        lock.withLock { ops.append(RecordedOp(generation: generation, token: token, kind: "connect", frame: nil)) }
+        if failConnect { return .rejected(reason: "scripted connect failure") }
+        if autoAckNonWrite { events.onComplete(generation, token, .succeeded()) }
+        return .accepted
+    }
+
+    func discover(generation: UInt64, token: UInt64) throws -> GattDriverSubmission {
+        lock.withLock { ops.append(RecordedOp(generation: generation, token: token, kind: "discover", frame: nil)) }
+        if autoAckNonWrite { events.onComplete(generation, token, .succeeded(characteristics: discoverServices)) }
+        return .accepted
+    }
+
+    func requestMtu(generation: UInt64, token: UInt64, mtu: Int) throws -> GattDriverSubmission {
+        lock.withLock { ops.append(RecordedOp(generation: generation, token: token, kind: "mtu", frame: nil)) }
+        if autoAckNonWrite { events.onComplete(generation, token, .succeeded()) }
+        return .accepted
+    }
+
+    func subscribe(generation: UInt64, token: UInt64, endpoint: GattEndpoint, indication: Bool) throws -> GattDriverSubmission {
+        lock.withLock { ops.append(RecordedOp(generation: generation, token: token, kind: "subscribe", frame: nil)) }
+        if autoAckNonWrite { events.onComplete(generation, token, .succeeded()) }
+        return .accepted
+    }
+
+    func write(generation: UInt64, token: UInt64, endpoint: GattEndpoint, frame: ByteFrame, withResponse: Bool) throws -> GattDriverSubmission {
+        let override: GattOperationResult?
+        let autoAck: Bool
+        lock.lock()
+        ops.append(RecordedOp(generation: generation, token: token, kind: "write", frame: frame))
+        override = writeResultOverride
+        autoAck = autoAckWrite
+        lock.unlock()
+        if let override {
+            events.onComplete(generation, token, override)
+        } else if autoAck {
+            events.onComplete(generation, token, .succeeded())
+        }
+        return .accepted
+    }
+
+    func disconnect(generation: UInt64) {
+        lock.withLock { ops.append(RecordedOp(generation: generation, token: 0, kind: "disconnect", frame: nil)) }
+    }
+
+    func close(generation: UInt64) throws {
+        lock.withLock { closedGenerations.append(generation) }
+    }
+
+    func completeLastWrite(_ result: GattOperationResult) {
+        let last = lock.withLock { ops.last(where: { $0.kind == "write" }) }
+        guard let last else { return }
+        events.onComplete(last.generation, last.token, result)
+    }
+
+    func notify(bytes: [UInt8], endpoint: GattEndpoint = KnownGatt.coffeeNotify, atMs: Int64) {
+        let gen = lock.withLock { ops.last(where: { $0.kind == "connect" })?.generation ?? 1 }
+        events.onNotification(gen, endpoint, bytes, atMs)
+    }
+
+    func recordedWrites() -> [RecordedOp] {
+        lock.withLock { ops.filter { $0.kind == "write" } }
+    }
+
+    func connectGenerations() -> [UInt64] {
+        lock.withLock { ops.filter { $0.kind == "connect" }.map(\.generation) }
+    }
+
+    func closedCount() -> Int {
+        lock.withLock { closedGenerations.count }
+    }
+}
+
+private final class DriverBox: @unchecked Sendable {
+    private let lock = NSLock()
+    var coffee: BridgeScriptedDriver?
+    var scales: [BridgeScriptedDriver] = []
+    var latestScale: BridgeScriptedDriver? { lock.withLock { scales.last } }
+    func setCoffee(_ d: BridgeScriptedDriver) { lock.withLock { coffee = d } }
+    func appendScale(_ d: BridgeScriptedDriver) { lock.withLock { scales.append(d) } }
+}
+
+private func withXor(_ body: [UInt8]) -> [UInt8] {
+    var out = body
+    out.append(ByteFrame.xorChecksum(body))
+    return out
+}
+
+private func sampleSettingsFrame(
+    flags: UInt8 = 0x3E, // studio=1, brewHeat=1, steamHeat=1, light=1, piped=1
+    brewTempC: UInt8 = 92,
+    cupCount: UInt16 = 25
+) -> [UInt8] {
+    withXor([
+        0x83, 1, 0x13, flags, // fw 1.1.3
+        brewTempC, 0, 124, 60, 25,
+        UInt8((cupCount >> 8) & 0xFF), UInt8(cupCount & 0xFF),
+        0,
+    ])
+}
+
+private func sampleIdleFrame(
+    brewTempHundredths: UInt16 = 9200,
+    sleepStateRaw: UInt8 = 0,
+    alarmBits: UInt16 = 0,
+    cupCount: UInt16 = 25
+) -> [UInt8] {
+    withXor([
+        0x40, 0x00,
+        UInt8((brewTempHundredths >> 8) & 0xFF), UInt8(brewTempHundredths & 0xFF),
+        UInt8((12400 >> 8) & 0xFF), UInt8(12400 & 0xFF),
+        0, 10,
+        sleepStateRaw, 0, 0, 0,
+        UInt8((alarmBits >> 8) & 0xFF), UInt8(alarmBits & 0xFF),
+        UInt8((cupCount >> 8) & 0xFF), UInt8(cupCount & 0xFF),
+        0x03, 0x4B,
+    ])
+}
+
+@Suite("LiveRuntimeBridge Round 2 Regression Tests")
+struct LiveRuntimeBridgeTests {
+    private let coffeeID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+    private let scaleID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hoyi-bridge-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func waitUntil(
+        maxTicks: Int = 40,
+        _ bridge: LiveRuntimeBridge,
+        predicate: @Sendable (LiveRuntimeSnapshot) -> Bool
+    ) async -> LiveRuntimeSnapshot {
+        var snap = await bridge.tick()
+        for _ in 0..<maxTicks where !predicate(snap) {
+            try? await Task.sleep(for: .milliseconds(5))
+            snap = await bridge.tick()
+        }
+        return snap
+    }
+
+    private func makeBridge(
+        dir: URL,
+        clock: BridgeFakeClock,
+        coordinator: CentralManagerCoordinator? = nil,
+        backend: BridgeFakeCentralBackend = BridgeFakeCentralBackend(),
+        driverBox: DriverBox = DriverBox(),
+        allowedStartFrames: Set<String> = []
+    ) async throws -> (LiveRuntimeBridge, CentralManagerCoordinator, DriverBox) {
+        let coord = coordinator ?? CentralManagerCoordinator(backend: backend)
+        let bridge = try await LiveRuntimeBridge(
+            recoveryDirectory: dir,
+            traceStore: nil,
+            allowedStartFrames: allowedStartFrames,
+            backend: backend,
+            coordinator: coord,
+            clock: { clock.now() },
+            coffeeDriverFactory: { events in
+                let d = BridgeScriptedDriver(role: .coffee, events: events)
+                driverBox.setCoffee(d)
+                return d
+            },
+            scaleDriverFactory: { _, events in
+                let d = BridgeScriptedDriver(role: .scale, events: events)
+                driverBox.appendScale(d)
+                return d
+            }
+        )
+        return (bridge, coord, driverBox)
+    }
+
+    private func authenticateCoffeeReady(
+        bridge: LiveRuntimeBridge,
+        driverBox: DriverBox,
+        clock: BridgeFakeClock,
+        brewTempC: UInt8 = 92
+    ) async throws {
+        try await bridge.connectCoffee(address: coffeeID.uuidString, password: "123456")
+        _ = await waitUntil(bridge) { _ in
+            (driverBox.coffee?.recordedWrites().count ?? 0) >= 1
+        }
+        driverBox.coffee?.completeLastWrite(.succeeded())
+        _ = await bridge.tick()
+        driverBox.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: brewTempC), atMs: clock.now())
+        driverBox.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: UInt16(brewTempC) * 100), atMs: clock.now())
+        let snap = await waitUntil(bridge) { $0.coffeeState == .ready && $0.settings != nil }
+        #expect(snap.coffeeState == .ready)
+    }
+
+    // 1. `.live -> .mock -> .live` coordinator lifecycle without `coordinatorClosed`
+    @Test
+    func liveMockLiveCycleReusesCoordinatorWithoutClosedError() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let backend = BridgeFakeCentralBackend()
+        let (bridge1, coordinator, box1) = try await makeBridge(dir: dir, clock: clock, backend: backend)
+
+        try await authenticateCoffeeReady(bridge: bridge1, driverBox: box1, clock: clock)
+        await bridge1.shutdown()
+
+        // Coordinator MUST still accept .mock then .live without throwing coordinatorClosed.
+        try await coordinator.setRuntimeMode(.mock)
+        #expect(await coordinator.runtimeMode == .mock)
+        try await coordinator.setRuntimeMode(.live)
+        #expect(await coordinator.runtimeMode == .live)
+
+        let box2 = DriverBox()
+        let (bridge2, _, _) = try await makeBridge(dir: dir, clock: clock, coordinator: coordinator, backend: backend, driverBox: box2)
+        try await authenticateCoffeeReady(bridge: bridge2, driverBox: box2, clock: clock)
+        await bridge2.shutdown()
+    }
+
+    // 2. Normal write/preheat never triggers UNKNOWN; in-flight dismiss refused; watchdog transitions lost readback to UNKNOWN
+    @Test
+    func normalWriteStaysNonUnknownRefusesPrematureClearAndWatchdogExpiresToUnknown() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        // Start a normal brew temperature write; ACK transport, withhold 0x83 readback.
+        #expect(await bridge.writeSetting(.brewTemperature(celsius: 94)) == nil)
+        box.coffee?.completeLastWrite(.succeeded())
+        let inFlight = await bridge.tick()
+        #expect(inFlight.unknownWriteKind == nil)
+        #expect(inFlight.preheatRecoveryUnknown == false)
+        #expect(inFlight.shotRecoveryUnknown == false)
+
+        // Trying to manually acknowledge an active in-flight write MUST be refused so the tracker isn't wedged.
+        #expect(await bridge.acknowledgeUnknownOutcome() != nil)
+
+        // Advance clock past 6_000ms MachineWriteWatchdog deadline -> MUST transition to .unknown.
+        clock.advance(by: 6_500)
+        let expired = await bridge.tick()
+        #expect(expired.unknownWriteKind == .setting)
+
+        // Explicit manual acknowledgement now succeeds AND unlocks subsequent writes.
+        #expect(await bridge.acknowledgeUnknownOutcome() == nil)
+        let cleared = await bridge.tick()
+        #expect(cleared.unknownWriteKind == nil)
+
+        #expect(await bridge.writeSetting(.brewTemperature(celsius: 95)) == nil)
+        box.coffee?.completeLastWrite(.succeeded())
+        driverBoxNotify(box, bytes: sampleSettingsFrame(brewTempC: 95), atMs: clock.now())
+        let confirmed = await waitUntil(bridge) { $0.settings?.brewTemperatureC == 95 }
+        #expect(confirmed.unknownWriteKind == nil)
+        await bridge.shutdown()
+    }
+
+    private func connectScaleReady(
+        bridge: LiveRuntimeBridge,
+        driverBox: DriverBox,
+        clock: BridgeFakeClock
+    ) async throws -> BridgeScriptedDriver {
+        try await bridge.connectScale(address: scaleID.uuidString, protocolId: BookooScaleProtocolAdapter.id)
+        let driver = try #require(driverBox.latestScale)
+        driver.autoAckWrite = true
+        // Wait for async connect/discover/mtu/subscribe hops without burning stageDeadline.
+        var snap = await waitUntil(maxTicks: 40, bridge) { $0.scaleState == .initializing || $0.scaleState == .synchronizing || $0.scaleState == .ready || $0.scaleState == .failed }
+        // Advance clock cleanly through Bookoo's 3 timed init commands (500ms, 1000ms, 2000ms).
+        for (idx, delay) in [Int64(550), 1_050, 2_050].enumerated() where snap.scaleState == .initializing {
+            let expectedWrites = idx + 1
+            clock.advance(by: delay)
+            snap = await waitUntil(maxTicks: 40, bridge) { state in
+                state.scaleState != .initializing || driver.recordedWrites().count >= expectedWrites
+            }
+            // Let async onComplete settle so initBusy clears before next delay step.
+            try? await Task.sleep(for: .milliseconds(10))
+            snap = await bridge.tick()
+        }
+        // Emit a valid Bookoo weight frame so .synchronizing advances to .ready.
+        let scaleBinding = BookooScaleProtocolAdapter.binding!
+        let notifyEndpoint = GattEndpoint(serviceUUID: scaleBinding.serviceUUID, characteristicUUID: scaleBinding.notifyUUID)
+        if snap.scaleState == .synchronizing {
+            driver.notify(bytes: bookooWeightFrame(grams: 12.0), endpoint: notifyEndpoint, atMs: clock.now())
+            snap = await waitUntil(maxTicks: 40, bridge) { $0.scaleState == .ready || $0.scaleState == .failed }
+        }
+        driver.autoAckWrite = false
+        #expect(snap.scaleState == .ready, "Expected scale .ready, got \(snap.scaleState) with \(driver.recordedWrites().count) init writes")
+        return driver
+    }
+    @Test
+    func preheatReadyClearsRecoveryAndRestoredOrphanReportsUnknown() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        #expect(await bridge.startPreheat(targetC: 94, profileId: "factory-v3-001") == nil)
+        box.coffee?.completeLastWrite(.succeeded())
+        let warming = await waitUntil(bridge) { $0.brewPreparationState == .waitingTemp }
+        #expect(warming.unknownWriteKind == nil)
+        #expect(warming.preheatRecoveryUnknown == false)
+        #expect(warming.brewPreparationState == .waitingTemp)
+
+        // Fresh idle frame reaches 94.00°C -> .ready clears durable machineWriteRecovery.
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9400), atMs: clock.now())
+        let readySnap = await waitUntil(bridge) { $0.brewPreparationState == .ready }
+        #expect(readySnap.preheatRecoveryUnknown == false)
+        #expect(readySnap.unknownWriteKind == nil)
+
+        // Cancel preheat failure clears recovery & surfaces error message.
+        #expect(await bridge.cancelPreheat() == nil)
+        box.coffee?.completeLastWrite(.failed(reason: "cancel failed"))
+        let cancelFailed = await waitUntil(bridge) { $0.brewPreparationState == .idle || $0.lastMessage != nil }
+        #expect(cancelFailed.preheatRecoveryUnknown == false)
+        #expect(cancelFailed.lastMessage != nil)
+        await bridge.shutdown()
+
+        // Persisted orphan recovery restored on cold startup MUST report genuine UNKNOWN.
+        let orphanDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: orphanDir) }
+        let shotJSON = try JSONEncoder().encode(ShotRecoveryState.Record(pending: true, address: coffeeID.uuidString))
+        try shotJSON.write(to: orphanDir.appendingPathComponent("shot_recovery.json"))
+        let writeJSON = try JSONEncoder().encode(MachineWriteRecoveryState.Record(kind: .setting, address: coffeeID.uuidString))
+        try writeJSON.write(to: orphanDir.appendingPathComponent("machine_write_recovery.json"))
+
+        let (orphanBridge, _, orphanBox) = try await makeBridge(dir: orphanDir, clock: clock)
+        let orphanSnap = await orphanBridge.snapshot()
+        #expect(orphanSnap.shotRecoveryUnknown == true)
+        #expect(orphanSnap.unknownWriteKind == .setting)
+
+        try await authenticateCoffeeReady(bridge: orphanBridge, driverBox: orphanBox, clock: clock)
+        #expect(await orphanBridge.acknowledgeUnknownOutcome() == nil)
+        let afterClear = await orphanBridge.snapshot()
+        #expect(afterClear.shotRecoveryUnknown == false)
+        #expect(afterClear.unknownWriteKind == nil)
+        await orphanBridge.shutdown()
+    }
+
+    // 4. downlinkRecovery.tick() executes read-only 0x01 probe when malformed packet arrives while idle
+    @Test
+    func downlinkRecoveryTickExecutesReadOnlyProbe() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock)
+
+        let writesBefore = box.coffee?.recordedWrites().count ?? 0
+        // Feed a malformed truncated coffee frame -> arms sentinel read-only 0x01 probe.
+        box.coffee?.notify(bytes: [0x40, 0x01], atMs: clock.now())
+        _ = await waitUntil(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) > writesBefore
+        }
+        let writesAfter = box.coffee?.recordedWrites() ?? []
+        #expect(writesAfter.count == writesBefore + 1)
+        // First byte of read-only probe is auth opcode 0x01.
+        #expect(writesAfter.last?.frame?.bytes.first == 0x01)
+        await bridge.shutdown()
+    }
+
+    // 5. connectScale rejected by extraction lock preserves existing scale driver; concurrent connectCoffee rejected cleanly
+    @Test
+    func connectScaleRejectionPreservesExistingConnectionAndConcurrentConnectBlocked() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, coordinator, box) = try await makeBridge(dir: dir, clock: clock)
+
+        let initialScaleDriver = try await connectScaleReady(bridge: bridge, driverBox: box, clock: clock)
+        let scalesBeforeReject = box.scales.count
+
+        // Simulate active extraction lock on coordinator.
+        await coordinator.updateExtractionState(.running, coffeeAddress: coffeeID.uuidString)
+        await #expect(throws: (any Error).self) {
+            try await bridge.connectScale(address: UUID().uuidString, protocolId: BookooScaleProtocolAdapter.id)
+        }
+        // Existing scale driver MUST remain open and intact (zero premature teardown!).
+        #expect(initialScaleDriver.closedCount() == 0)
+        #expect(box.scales.count == scalesBeforeReject)
+
+        await coordinator.updateExtractionState(.idle, coffeeAddress: nil)
+
+        // Race two concurrent connectCoffee attempts and ensure driver connect generations never collide.
+        let addr1 = coffeeID.uuidString
+        let addr2 = UUID(uuidString: "99999999-8888-7777-6666-555555555555")!.uuidString
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                (try? await bridge.connectCoffee(address: addr1, password: "123456")) != nil
+            }
+            group.addTask {
+                (try? await bridge.connectCoffee(address: addr2, password: "123456")) != nil
+            }
+            for await _ in group {}
+        }
+        let connectGens = box.coffee?.connectGenerations() ?? []
+        #expect(Set(connectGens).count == connectGens.count)
+
+        await bridge.shutdown()
+    }
+
+    // 6. arm(...) failure rolls back tracker via MachineWriteRegistration.begin so subsequent writes aren't wedged
+    @Test
+    func armFailureRollsBackTrackerAndAllowsSubsequentWrite() async throws {
+        let dir = try makeTempDir()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        // Place a directory where machine_write_recovery.json must be written so atomic write fails deterministically
+        // even under root privileges.
+        let writeRecordURL = dir.appendingPathComponent("machine_write_recovery.json")
+        try? FileManager.default.removeItem(at: writeRecordURL)
+        try FileManager.default.createDirectory(at: writeRecordURL, withIntermediateDirectories: true)
+
+        let armErr = await bridge.writeSetting(.brewTemperature(celsius: 93))
+        #expect(armErr != nil)
+        let afterFail = await bridge.snapshot()
+        #expect(afterFail.unknownWriteKind == nil)
+
+        // Restore path -> tracker MUST NOT be stuck in .writing; next write succeeds cleanly.
+        try FileManager.default.removeItem(at: writeRecordURL)
+        #expect(await bridge.writeSetting(.brewTemperature(celsius: 94)) == nil)
+        box.coffee?.completeLastWrite(.succeeded())
+        box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 94), atMs: clock.now())
+        let confirmed = await waitUntil(bridge) { $0.settings?.brewTemperatureC == 94 }
+        #expect(confirmed.unknownWriteKind == nil)
+        await bridge.shutdown()
+    }
+
+    // 7. Preflight tare timeout returning controller to .idle clears shotRecovery (no phantom UNKNOWN)
+    @Test
+    func preflightAbortClearsShotRecovery() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let params = StartParameters(
+            pressureLogic: true, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 70, firstSegmentFlowMode: false, preinfusionSeconds: 3,
+            target1: 30, target2: 90, target3: 0, target4: 0,
+            firstFlowTenths: 150, firstDurationSeconds: 8, secondFlowTenths: 400, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        let startHex = try CoffeeCommands.start(params).frame.hex
+        let (bridge, _, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            allowedStartFrames: [startHex]
+        )
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+        let scaleDriver = try await connectScaleReady(bridge: bridge, driverBox: box, clock: clock)
+
+        // Deliver fresh coffee idle frame + fresh non-zero Bookoo weight packet right before startExtraction.
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        let scaleBinding = BookooScaleProtocolAdapter.binding!
+        scaleDriver.notify(bytes: bookooWeightFrame(grams: 12.0), endpoint: GattEndpoint(serviceUUID: scaleBinding.serviceUUID, characteristicUUID: scaleBinding.notifyUUID), atMs: clock.now())
+        _ = await waitUntil(bridge) { $0.scaleObservation != nil && $0.coffeeAtMs != nil }
+
+        let profile = CurveProfile(
+            id: "test-weight",
+            name: "Test Weight",
+            endMode: "WEIGHT",
+            targetHundredthsGram: 3600,
+            parameters: params,
+            compensationHundredthsGram: 0,
+            scaleMode: true
+        )
+        let tareWritesBefore = scaleDriver.recordedWrites().count
+        #expect(await bridge.startExtraction(profile: profile) == nil)
+        // Wait for preflight tare write, ACK it, then withhold near-zero confirmation past 5s deadline.
+        _ = await waitUntil(bridge) { _ in scaleDriver.recordedWrites().count > tareWritesBefore }
+        scaleDriver.completeLastWrite(.succeeded())
+        _ = await waitUntil(bridge) { $0.shotState == .starting }
+        clock.advance(by: 5_500)
+        // Keep coffee idle frame fresh so abort reports .idle cleanly.
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        let aborted = await waitUntil(bridge) { $0.shotState == .idle }
+        #expect(aborted.shotState == .idle)
+        #expect(aborted.shotRecoveryUnknown == false)
+        await bridge.shutdown()
+    }
+
+    // 8. Flow-only shot 0x02 handoff forwards onStartCommandSent -> 7s without 0x80 flags startUnresponsive
+    @Test
+    func startCommandSentTriggersStartUnresponsiveAfter7s() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let params = StartParameters(
+            pressureLogic: true, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 70, firstSegmentFlowMode: false, preinfusionSeconds: 3,
+            target1: 30, target2: 90, target3: 0, target4: 0,
+            firstFlowTenths: 150, firstDurationSeconds: 8, secondFlowTenths: 400, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        let startHex = try CoffeeCommands.start(params).frame.hex
+        let (bridge, _, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            allowedStartFrames: [startHex]
+        )
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        let profile = CurveProfile(
+            id: "test-flow",
+            name: "Test Flow",
+            endMode: "VOLUME",
+            targetHundredthsGram: 0,
+            parameters: params,
+            compensationHundredthsGram: 0,
+            scaleMode: false
+        )
+        let writesBefore = box.coffee?.recordedWrites().count ?? 0
+        #expect(await bridge.startExtraction(profile: profile) == nil)
+        _ = await waitUntil(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) > writesBefore
+        }
+        box.coffee?.completeLastWrite(.succeeded())
+        let running = await waitUntil(bridge) { $0.shotState == .running }
+        #expect(running.shotState == .running)
+        #expect(running.startUnresponsive == false)
+
+        // Advance past 7s start telemetry timeout without emitting any 0x80 frame.
+        clock.advance(by: 7_500)
+        let unresponsive = await bridge.tick()
+        #expect(unresponsive.startUnresponsive == true)
+        await bridge.shutdown()
+    }
+
+    private func bookooWeightFrame(grams: Double) -> [UInt8] {
+        let hundredths = max(0, Int((grams * 100.0).rounded()))
+        var bytes: [UInt8] = [
+            0x03, 0x0B, // product/type header
+            0x00, 0x00, 0x00, // timer ms
+            0x01, // unit (g)
+            0x2B, // '+' sign
+            UInt8((hundredths >> 16) & 0xFF),
+            UInt8((hundredths >> 8) & 0xFF),
+            UInt8(hundredths & 0xFF),
+            0x2B, 0x00, 0x00, // flow
+            80, // battery %
+            0x00, 0xC8, 0x03, 0x01, 0x00,
+        ]
+        var xor: UInt8 = 0
+        for b in bytes { xor ^= b }
+        bytes.append(xor)
+        return bytes
+    }
+
+    private func driverBoxNotify(_ box: DriverBox, bytes: [UInt8], atMs: Int64) {
+        box.coffee?.notify(bytes: bytes, atMs: atMs)
+    }
+}
