@@ -569,6 +569,18 @@ final class AppShellStore {
         shotHistoryStore = store
     }
 
+    func setStartingExtractionInternal(_ value: Bool) {
+        isStartingExtraction = value
+    }
+
+    func setEmergencyStopRequestedDuringStartInternal(_ value: Bool) {
+        emergencyStopRequestedDuringStart = value
+    }
+
+    var isEmergencyStopRequestedDuringStartInternal: Bool {
+        emergencyStopRequestedDuringStart
+    }
+
     func reloadPreferencesFromExtension() async {
         await reloadPreferences()
     }
@@ -2114,16 +2126,18 @@ final class AppShellStore {
             }
         }
         if previousShot != .endedObserved && snap.shotState == .endedObserved && activeShotId != nil {
-            let reason = snap.lastStopReason?.rawValue ?? strings("history_status_ended")
+            let reason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue ?? strings("history_status_ended")
             lastStopReasonText = reason
             await finalizeActiveShotIfNeeded(status: .ended, reason: reason)
             guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
         } else if previousShot != .outcomeUnknown && snap.shotState == .outcomeUnknown && activeShotId != nil {
-            await finalizeActiveShotIfNeeded(status: .unknown, reason: strings("history_unknown_warning"))
+            let reason = snap.sequenceTerminalReason ?? strings("history_unknown_warning")
+            lastStopReasonText = reason
+            await finalizeActiveShotIfNeeded(status: .unknown, reason: reason)
             guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
         } else if snap.shotState == .idle && !snap.shotRecoveryUnknown && activeShotId != nil {
             // Preflight tare/precondition abort (including before first poll) returned controller to .idle — abandon cleanly.
-            let reason = snap.lastStopReason?.rawValue ?? "aborted before start"
+            let reason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue ?? "aborted before start"
             lastStopReasonText = reason
             if let history = shotHistoryStore, let shotId = activeShotId {
                 try? await history.abandon(id: shotId, reason: reason, atMs: Self.wallNowMs())

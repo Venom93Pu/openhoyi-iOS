@@ -1852,6 +1852,227 @@ struct LiveRuntimeBridgeTests {
         }
     }
 
+    // 23. Review Fix Important #7(a): inter-pour 0x11 brewWait returning .unknown keeps durable
+    //     machineWriteRecovery armed, aborts sequence as .outcomeUnknown, and emits zero subsequent 0x02 starts.
+    @Test
+    func sequenceExecutionAbortsOnInterPourBrewWaitUnknownAndRetainsRecovery() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let sequence = makeTwoPourSequence(tempC: 92)
+        let allowedParams = Set(sequence.buildRuns().map(\.parameters))
+        let (bridge, coordinator, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            customCurveStartPermit: { allowedParams.contains($0) }
+        )
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        let startWritesBefore = countStartFrames(box.coffee)
+        #expect(await bridge.startSequence(document: sequence) == nil)
+        #expect(await waitUntilCondition(bridge) { _ in
+            countStartFrames(box.coffee) == startWritesBefore + 1
+        })
+        box.coffee?.completeLastWrite(.succeeded())
+        _ = await waitUntil(bridge) { $0.shotState == .running }
+
+        // Complete Pour 0 while emitting cold 80.00°C idle frames so entering .resting issues 0x11 brewWait.
+        box.coffee?.notify(bytes: sampleExtractionFrame(slotOrPhase: 8, elapsedSeconds: 3, waterTenths: 120, tempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        for _ in 0..<8 {
+            clock.advance(by: 500)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 8000), atMs: clock.now())
+            _ = await bridge.tick()
+        }
+        #expect(await waitUntilCondition(bridge) { _ in
+            box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x11
+        })
+        box.coffee?.completeLastWrite(.unknown(reason: "brewWait write status lost"))
+
+        let aborted = await waitUntil(bridge) { $0.shotState == .outcomeUnknown && $0.sequenceStatus == nil }
+        #expect(aborted.shotState == .outcomeUnknown)
+        #expect(aborted.shotRecoveryUnknown == true)
+        #expect(aborted.unknownWriteKind == .brewWait)
+        #expect(aborted.sequenceTerminalReason == SequenceExecutionController.reasonInterPourPreheatUnknown)
+        #expect(await coordinator.extractionState == .outcomeUnknown)
+
+        clock.advance(by: 20_000)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect(countStartFrames(box.coffee) == startWritesBefore + 1)
+        try await bridge.shutdown()
+    }
+
+    // 24. Review Fix Important #7(b): blocking alarm during sequence halts immediately with zero subsequent 0x02 starts.
+    @Test
+    func sequenceExecutionAbortsOnBlockingAlarmWithZeroSubsequentStarts() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let sequence = makeTwoPourSequence(tempC: 92)
+        let allowedParams = Set(sequence.buildRuns().map(\.parameters))
+        let (bridge, _, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            customCurveStartPermit: { allowedParams.contains($0) }
+        )
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        let startWritesBefore = countStartFrames(box.coffee)
+        #expect(await bridge.startSequence(document: sequence) == nil)
+        #expect(await waitUntilCondition(bridge) { _ in
+            countStartFrames(box.coffee) == startWritesBefore + 1
+        })
+        box.coffee?.completeLastWrite(.succeeded())
+        _ = await waitUntil(bridge) { $0.shotState == .running }
+
+        // Complete Pour 0 cleanly into .resting, then raise blocking alarm C1 (bit 0 = 0x0001).
+        box.coffee?.notify(bytes: sampleExtractionFrame(slotOrPhase: 8, elapsedSeconds: 3, waterTenths: 120, tempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        for _ in 0..<8 {
+            clock.advance(by: 500)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+            _ = await bridge.tick()
+        }
+        let resting = await waitUntil(bridge) { $0.sequenceStatus?.phase == .resting }
+        #expect(resting.sequenceStatus?.phase == .resting)
+
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200, alarmBits: 0x0001), atMs: clock.now())
+        let aborted = await waitUntil(bridge) { $0.sequenceStatus == nil }
+        #expect(aborted.sequenceTerminalReason == "alarm")
+        #expect(aborted.shotState == .endedObserved)
+
+        // Advance well past cycle period -> ZERO Run 1 start frames emitted.
+        clock.advance(by: 15_000)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200, alarmBits: 0x0001), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect(countStartFrames(box.coffee) == startWritesBefore + 1)
+        try await bridge.shutdown()
+    }
+
+    // 25. Review Fix Important #7(c): scaleMode sequence subtracts un-tared container baseline,
+    //     stops on net target weight (not raw weight), and aborts safely on scale disconnect.
+    @Test
+    func sequenceExecutionScaleModeUsesNetBaselineAndAbortsOnScaleDisconnect() async throws {
+        // Subcase A: un-tared 150.0g carafe with 30.0g target does NOT stop prematurely,
+        //            and scale disconnect immediately aborts with SCALE_UNAVAILABLE and zero Run 1 starts.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let sequence = makeTwoPourSequence(tempC: 92)
+            let allowedParams = Set(sequence.buildRuns().map(\.parameters))
+            let (bridge, _, box) = try await makeBridge(
+                dir: dir,
+                clock: clock,
+                customCurveStartPermit: { allowedParams.contains($0) }
+            )
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+            let scaleDriver = try await connectScaleReady(bridge: bridge, driverBox: box, clock: clock)
+            let scaleBinding = BookooScaleProtocolAdapter.binding!
+            let scaleNotify = GattEndpoint(serviceUUID: scaleBinding.serviceUUID, characteristicUUID: scaleBinding.notifyUUID)
+
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+            scaleDriver.notify(bytes: bookooWeightFrame(grams: 150.0), endpoint: scaleNotify, atMs: clock.now())
+            _ = await waitUntil(bridge) { $0.scaleObservation?.hundredthsGram == 15_000 }
+
+            let startWritesBefore = countStartFrames(box.coffee)
+            #expect(await bridge.startSequence(
+                document: sequence,
+                totalTargetHundredthsGram: 3_000,
+                scaleMode: true
+            ) == nil)
+            #expect(await waitUntilCondition(bridge) { _ in
+                countStartFrames(box.coffee) == startWritesBefore + 1
+            })
+            box.coffee?.completeLastWrite(.succeeded())
+            _ = await waitUntil(bridge) { $0.shotState == .running }
+
+            // Raw 155.0g (net 5.0g < 30.0g target) MUST keep pouring cleanly.
+            scaleDriver.notify(bytes: bookooWeightFrame(grams: 155.0), endpoint: scaleNotify, atMs: clock.now())
+            let stillPouring = await bridge.tick()
+            #expect(stillPouring.sequenceStatus?.phase == .pouring)
+            #expect(stillPouring.sequenceTerminalReason == nil)
+
+            // Disconnect scale mid-sequence -> immediate stop request with SCALE_UNAVAILABLE, zero Run 1 starts.
+            let activeScaleGen = scaleDriver.connectGenerations().last ?? 1
+            scaleDriver.events.onDisconnected(activeScaleGen, "scale dropped")
+            let stopping = await waitUntil(bridge) { $0.sequenceStatus?.phase == .stopping || $0.sequenceStatus == nil }
+            #expect(stopping.sequenceStatus?.phase == .stopping || stopping.sequenceStatus == nil)
+
+            // Wait for 5-byte 0x02 stop frame, ACK it, then emit >2.8s idle frames to confirm stop.
+            #expect(await waitUntilCondition(bridge) { _ in
+                box.coffee?.recordedWrites().contains(where: { $0.frame?.bytes.first == 0x02 && $0.frame?.bytes.count == 5 }) == true
+            })
+            box.coffee?.completeLastWrite(.succeeded())
+            for _ in 0..<8 {
+                clock.advance(by: 500)
+                box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+                _ = await bridge.tick()
+            }
+            let ended = await waitUntil(bridge) { $0.sequenceStatus == nil }
+            #expect(ended.sequenceStatus == nil)
+            #expect(ended.sequenceTerminalReason == StopReason.scaleUnavailable.rawValue)
+            clock.advance(by: 15_000)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+            _ = await bridge.tick()
+            #expect(countStartFrames(box.coffee) == startWritesBefore + 1)
+            try await bridge.shutdown()
+        }
+
+        // Subcase B: net weight reaching 30.5g above 150.0g baseline (180.5g raw) triggers TARGET_WEIGHT stop.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let sequence = makeTwoPourSequence(tempC: 92)
+            let allowedParams = Set(sequence.buildRuns().map(\.parameters))
+            let (bridge, _, box) = try await makeBridge(
+                dir: dir,
+                clock: clock,
+                customCurveStartPermit: { allowedParams.contains($0) }
+            )
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+            let scaleDriver = try await connectScaleReady(bridge: bridge, driverBox: box, clock: clock)
+            let scaleBinding = BookooScaleProtocolAdapter.binding!
+            let scaleNotify = GattEndpoint(serviceUUID: scaleBinding.serviceUUID, characteristicUUID: scaleBinding.notifyUUID)
+
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+            scaleDriver.notify(bytes: bookooWeightFrame(grams: 150.0), endpoint: scaleNotify, atMs: clock.now())
+            _ = await waitUntil(bridge) { $0.scaleObservation?.hundredthsGram == 15_000 }
+
+            let startWritesBefore = countStartFrames(box.coffee)
+            #expect(await bridge.startSequence(
+                document: sequence,
+                totalTargetHundredthsGram: 3_000,
+                scaleMode: true
+            ) == nil)
+            #expect(await waitUntilCondition(bridge) { _ in
+                countStartFrames(box.coffee) == startWritesBefore + 1
+            })
+            box.coffee?.completeLastWrite(.succeeded())
+            _ = await waitUntil(bridge) { $0.shotState == .running }
+
+            scaleDriver.notify(bytes: bookooWeightFrame(grams: 180.5), endpoint: scaleNotify, atMs: clock.now())
+            let stopping = await waitUntil(bridge) { $0.sequenceStatus?.phase == .stopping || $0.sequenceStatus == nil }
+            #expect(stopping.sequenceStatus?.phase == .stopping || stopping.sequenceStatus == nil)
+            #expect(await waitUntilCondition(bridge) { _ in
+                box.coffee?.recordedWrites().contains(where: { $0.frame?.bytes.first == 0x02 && $0.frame?.bytes.count == 5 }) == true
+            })
+            box.coffee?.completeLastWrite(.succeeded())
+            for _ in 0..<8 {
+                clock.advance(by: 500)
+                box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+                _ = await bridge.tick()
+            }
+            let ended = await waitUntil(bridge) { $0.sequenceStatus == nil }
+            #expect(ended.sequenceStatus == nil)
+            #expect(ended.sequenceTerminalReason == StopReason.targetWeight.rawValue)
+            #expect(countStartFrames(box.coffee) == startWritesBefore + 1)
+            try await bridge.shutdown()
+        }
+    }
+
     private func makeTwoPourSequence(tempC: Int) -> CurveSequenceDocument {
         CurveSequenceDocument(
             id: CurveSequenceDocument.newId(),

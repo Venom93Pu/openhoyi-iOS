@@ -281,6 +281,9 @@ extension AppShellStore {
             throw CustomCurveStoreError.persistenceFailed("CustomCurveStore unavailable")
         }
         try await store.save(document, expected: expected)
+        if runtimeMode == .live, let bridge = liveBridge, !isShotActiveOrUnsettled && activeSequenceStatus == nil {
+            await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+        }
         await refreshCurveLibrarySnapshots()
     }
 
@@ -308,8 +311,15 @@ extension AppShellStore {
             expected: expected,
             permitted: { !isBusy }
         )
+        if runtimeMode == .live, let bridge = liveBridge, !isShotActiveOrUnsettled && activeSequenceStatus == nil {
+            await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+        }
         if activeCurveId == id {
-            setActiveCurveIdInternal(factoryCurveCatalog?.curves.first?.id)
+            let fallbackId = factoryCurveCatalog?.curves.first?.id
+            setActiveCurveIdInternal(fallbackId)
+            if let fallbackId, let library = curveLibrary {
+                try? await library.selectCurve(id: fallbackId)
+            }
         }
         await refreshCurveLibrarySnapshots()
         startPendingDeletionCountdown(
@@ -325,6 +335,9 @@ extension AppShellStore {
             throw CurveSequenceStoreError.persistenceFailed("CurveSequenceStore unavailable")
         }
         try await store.save(document, expected: expected)
+        if runtimeMode == .live, let bridge = liveBridge, !isShotActiveOrUnsettled && activeSequenceStatus == nil {
+            await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+        }
         await refreshCurveLibrarySnapshots()
     }
 
@@ -352,8 +365,15 @@ extension AppShellStore {
             expected: expected,
             permitted: { !isBusy }
         )
+        if runtimeMode == .live, let bridge = liveBridge, !isShotActiveOrUnsettled && activeSequenceStatus == nil {
+            await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+        }
         if activeCurveId == id {
-            setActiveCurveIdInternal(factoryCurveCatalog?.curves.first?.id)
+            let fallbackId = factoryCurveCatalog?.curves.first?.id
+            setActiveCurveIdInternal(fallbackId)
+            if let fallbackId, let library = curveLibrary {
+                try? await library.selectCurve(id: fallbackId)
+            }
         }
         await refreshCurveLibrarySnapshots()
         startPendingDeletionCountdown(
@@ -591,6 +611,16 @@ extension AppShellStore {
         let startWallMs = wallNowMsInternal()
         let startMonoMs = monotonicNowMsInternal()
 
+        setStartingExtractionInternal(true)
+        setEmergencyStopRequestedDuringStartInternal(false)
+        bumpLiveSnapshotEpochInternal()
+        defer {
+            setStartingExtractionInternal(false)
+            setEmergencyStopRequestedDuringStartInternal(false)
+            syncIslandState()
+            syncIdleTimer()
+        }
+
         if runtimeMode == .mock, let mock = mockRuntime {
             await runMockSequencePour(
                 mock: mock,
@@ -621,6 +651,10 @@ extension AppShellStore {
                     curveAllowed.insert(p)
                 }
             }
+            guard ownsLiveBridgeInternal(bridge) else { return }
+            if isEmergencyStopRequestedDuringStartInternal {
+                return
+            }
             guard runs.allSatisfy({ pressureAllowed.contains($0.parameters) || curveAllowed.contains($0.parameters) }) else {
                 statusBannerMessage = ExtractionStartGate.Block.curveUnverified.rawValue
                 return
@@ -631,9 +665,26 @@ extension AppShellStore {
                 do {
                     createdShotId = try await history.begin(curveId: document.id, atMs: startWallMs, slot: 7)
                 } catch {
+                    guard ownsLiveBridgeInternal(bridge) else { return }
                     statusBannerMessage = error.localizedDescription
                     return
                 }
+                guard ownsLiveBridgeInternal(bridge) else {
+                    if let createdShotId {
+                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                    }
+                    return
+                }
+            }
+            if isEmergencyStopRequestedDuringStartInternal {
+                if let history = shotHistoryStore, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
+                    guard ownsLiveBridgeInternal(bridge) else { return }
+                    await refreshHistory()
+                }
+                bumpLiveSnapshotEpochInternal()
+                await refreshLiveSnapshotFromExtension()
+                return
             }
             await bridge.authorizeCustomStart(
                 curveId: document.id,
@@ -674,9 +725,23 @@ extension AppShellStore {
                 observedRunning: false
             )
             setLastStopReasonTextInternal(nil)
-            setShotStateInternal(.running)
-            if let createdShotId {
-                await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: activeCurveItem, slot: 8)
+            if isEmergencyStopRequestedDuringStartInternal {
+                setShotStateInternal(.stopRequested)
+                await bridge.stopSequence(reason: strings("extraction_stop_manual"))
+                guard ownsLiveBridgeInternal(bridge) else { return }
+            } else {
+                setShotStateInternal(.running)
+                if let createdShotId {
+                    let sequenceItem = CurveLibraryItem(
+                        id: document.id,
+                        name: document.name,
+                        category: CurveSequenceStore.categoryKey,
+                        details: "",
+                        controlProfile: nil,
+                        sequenceDocument: document
+                    )
+                    await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: sequenceItem, slot: 8)
+                }
             }
             bumpLiveSnapshotEpochInternal()
             await refreshLiveSnapshotFromExtension()
@@ -707,11 +772,32 @@ extension AppShellStore {
         if let history = shotHistoryStore {
             do {
                 createdShotId = try await history.begin(curveId: document.id, atMs: startWallMs, slot: 7)
+                guard ownsMockRuntimeInternal(mock) else {
+                    if let createdShotId {
+                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                    }
+                    return
+                }
                 _ = try await history.observeRunning()
+                guard ownsMockRuntimeInternal(mock) else {
+                    if let createdShotId {
+                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                    }
+                    return
+                }
             } catch {
+                guard ownsMockRuntimeInternal(mock) else { return }
                 statusBannerMessage = error.localizedDescription
                 return
             }
+        }
+        if isEmergencyStopRequestedDuringStartInternal {
+            if let history = shotHistoryStore, let createdShotId {
+                try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
+                guard ownsMockRuntimeInternal(mock) else { return }
+                await refreshHistory()
+            }
+            return
         }
 
         let shotId = createdShotId ?? UUID().uuidString.lowercased()
@@ -759,7 +845,26 @@ extension AppShellStore {
             )
         }
         await mock.startSequencePour(now: startMonoMs, parameters: runs[0].parameters, firstPour: true)
+        guard ownsMockRuntimeInternal(mock) else {
+            await mock.stop()
+            await mock.endSequenceMode()
+            if let history = shotHistoryStore, let createdShotId {
+                try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+            }
+            return
+        }
+        if isEmergencyStopRequestedDuringStartInternal {
+            await mock.stop()
+            await mock.endSequenceMode()
+            if let history = shotHistoryStore, let createdShotId {
+                try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
+                guard ownsMockRuntimeInternal(mock) else { return }
+                await refreshHistory()
+            }
+            return
+        }
         activeSequenceStatus = await controller.liveStatus(nowMs: startMonoMs)
+        guard ownsMockRuntimeInternal(mock) else { return }
         syncIslandState()
         syncIdleTimer()
 
@@ -776,17 +881,21 @@ extension AppShellStore {
 
                 if self.mockSequenceStopRequested {
                     let needsStop = await controller.requestStop(reason: self.mockSequenceStopReason)
+                    guard self.ownsMockRuntimeInternal(mock) else { break }
                     self.mockSequenceStopRequested = false
                     if needsStop {
                         await mock.stop()
+                        guard self.ownsMockRuntimeInternal(mock) else { break }
                     }
                 }
 
                 // Honor simulated blocking alarm inside Mock sequence immediately.
                 if let bits = snap.alarmBits, !CoffeeAlarmPolicy.permitsNewControl(bits) {
                     let needsStop = await controller.requestStop(reason: "alarm")
+                    guard self.ownsMockRuntimeInternal(mock) else { break }
                     if needsStop {
                         await mock.stop()
+                        guard self.ownsMockRuntimeInternal(mock) else { break }
                     }
                 }
 
@@ -795,6 +904,7 @@ extension AppShellStore {
                     switch frame {
                     case .extraction(let ext):
                         let projected = await controller.projectExtractionFrame(ext, nowMs: now)
+                        guard self.ownsMockRuntimeInternal(mock) else { return }
                         let elapsed = max(0, now - startMonoMs)
                         self.appendShotPointInternal(ShotPoint(
                             elapsedMs: elapsed,
@@ -813,6 +923,7 @@ extension AppShellStore {
                         }
                     case .idle(let idle):
                         if let restFrame = await controller.projectRestFrame(idle, nowMs: now) {
+                            guard self.ownsMockRuntimeInternal(mock) else { return }
                             let elapsed = max(0, now - startMonoMs)
                             self.appendShotPointInternal(ShotPoint(
                                 elapsedMs: elapsed,
@@ -833,7 +944,9 @@ extension AppShellStore {
                 }
 
                 await controller.onUnderlyingState(underlying, nowMs: now)
+                guard self.ownsMockRuntimeInternal(mock) else { return }
                 if await controller.phase == .resting {
+                    guard self.ownsMockRuntimeInternal(mock) else { return }
                     let action = await controller.evaluateRestTick(
                         nowMs: now,
                         coffeeReady: snap.coffeeState == .ready,
@@ -842,6 +955,7 @@ extension AppShellStore {
                         boilerHeatingEnabled: snap.settings?.brewHeating,
                         firmwareInteger: snap.settings?.firmwareInteger
                     )
+                    guard self.ownsMockRuntimeInternal(mock) else { return }
                     switch action {
                     case .keepWaiting:
                         break
@@ -849,27 +963,35 @@ extension AppShellStore {
                         self.activeSequenceTerminalReason = reason
                     case .dispatchNextRun(let run, let effectiveParameters, _):
                         await mock.startSequencePour(now: now, parameters: effectiveParameters, firstPour: false)
+                        guard self.ownsMockRuntimeInternal(mock) else { return }
                         _ = await controller.markNextRunDispatched(runIndex: run.index, nowMs: now)
+                        guard self.ownsMockRuntimeInternal(mock) else { return }
                     }
                 }
 
                 let phase = await controller.phase
+                guard self.ownsMockRuntimeInternal(mock) else { return }
                 switch phase {
                 case .pouring, .resting, .stopping:
                     self.activeSequenceStatus = await controller.liveStatus(nowMs: now)
+                    guard self.ownsMockRuntimeInternal(mock) else { return }
                     self.setShotStateInternal(phase == .stopping ? .stopRequested : .running)
                 case .endedObserved, .abortedIdle, .outcomeUnknown:
                     let terminal = await controller.terminalReason
+                    guard self.ownsMockRuntimeInternal(mock) else { return }
+                    await mock.endSequenceMode()
+                    guard self.ownsMockRuntimeInternal(mock) else { return }
                     self.activeSequenceTerminalReason = terminal
                     self.activeSequenceStatus = nil
                     self.mockSequenceController = nil
                     self.mockSequenceTask = nil
-                    await mock.endSequenceMode()
                     let finalStatus: ShotStatus = (phase == .outcomeUnknown) ? .unknown : (phase == .abortedIdle ? .notStarted : .ended)
                     self.setShotStateInternal(phase == .outcomeUnknown ? .outcomeUnknown : (phase == .abortedIdle ? .idle : .endedObserved))
                     self.setLastStopReasonTextInternal(terminal)
                     await self.finalizeActiveShotFromExtension(status: finalStatus, reason: terminal)
+                    guard self.ownsMockRuntimeInternal(mock) else { return }
                     await self.refreshMockSnapshotFromExtension()
+                    guard self.ownsMockRuntimeInternal(mock) else { return }
                     self.syncIslandState()
                     self.syncIdleTimer()
                     return
@@ -1041,7 +1163,7 @@ extension AppShellStore {
             journal: journal,
             inventory: inventory,
             evidenceProvider: { requestedId in
-                if let shotId, requestedId == shotId { return evidence }
+                guard let shotId, requestedId == shotId else { return nil }
                 return evidence
             }
         )

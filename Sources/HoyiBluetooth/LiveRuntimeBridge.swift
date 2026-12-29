@@ -300,8 +300,13 @@ public final class LiveRuntimeBridge {
     private var sequenceEndedAsUnknown: Bool = false
     private var sequenceStopRequested: Bool = false
     private var sequenceStopReason: String = StopReason.manual.rawValue
+    private var sequenceScaleMode: Bool = false
+    private var sequenceScaleBaselineHundredths: Int?
+    private var sequenceLastValidScaleAtMs: Int64?
     private var sequenceTickInFlight: Bool = false
     private var interPourPreheatInFlight: Bool = false
+    private var interPourCancelInFlight: Bool = false
+    private var pendingInterPourPreheatOutcome: (seq: SequenceExecutionController, runIndex: Int, targetC: Int, succeeded: Bool, unknown: Bool, atMs: Int64)?
     private var projectedSequenceFrame: HoyiMessage?
     private var pendingRawExtractionForSequence: (ExtractionTelemetry, Int64)?
     private var activeSequenceRecoveryOwner: RecoveryOwnership?
@@ -742,6 +747,7 @@ public final class LiveRuntimeBridge {
 
     private func isAnyMachineWriteBusy() -> Bool {
         interPourPreheatInFlight
+            || interPourCancelInFlight
             || MachineRecoveryActivity.isBusy(settingsTracker.state)
             || MachineRecoveryActivity.isBusy(cupResetTracker.state)
             || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
@@ -1130,6 +1136,28 @@ public final class LiveRuntimeBridge {
             return block.rawValue
         }
 
+        // Capture explicit net-weight baseline for scale-mode sequences so an un-tared carafe never
+        // triggers a false instant TARGET_WEIGHT stop, and verify scale observation eligibility.
+        var capturedScaleBaseline: Int?
+        var capturedScaleAtMs: Int64?
+        if scaleMode {
+            guard scaleSession.state == .ready,
+                  let obs = lastScaleObservation,
+                  ScaleObservation.isEligibleForTargetWeight(
+                      evidence: obs.evidence,
+                      capabilities: scaleSession.scaleCapabilities
+                  ),
+                  ScaleReadingPolicy.isFresh(
+                      hundredthsGram: obs.hundredthsGram,
+                      atMs: obs.receivedAtMs,
+                      nowMs: now
+                  ) else {
+                return ExtractionStartGate.Block.scaleNotReady.rawValue
+            }
+            capturedScaleBaseline = obs.hundredthsGram
+            capturedScaleAtMs = obs.receivedAtMs
+        }
+
         let controller: SequenceExecutionController
         do {
             controller = try SequenceExecutionController(
@@ -1156,8 +1184,12 @@ public final class LiveRuntimeBridge {
         activeShotAddress = address
         sequenceStopRequested = false
         sequenceStopReason = StopReason.manual.rawValue
+        sequenceScaleMode = scaleMode
+        sequenceScaleBaselineHundredths = capturedScaleBaseline
+        sequenceLastValidScaleAtMs = capturedScaleAtMs
         sequenceTerminalReason = nil
         sequenceEndedAsUnknown = false
+        pendingInterPourPreheatOutcome = nil
         projectedSequenceFrame = nil
         pendingRawExtractionForSequence = nil
         sequenceStatusCache = await controller.liveStatus(nowMs: now)
@@ -1166,7 +1198,7 @@ public final class LiveRuntimeBridge {
             parameters: firstRun.parameters,
             targetHundredthsGram: 0,
             compensationHundredthsGram: 0,
-            suppressAutomaticTare: !scaleMode,
+            suppressAutomaticTare: true,
             beforeDispatch: { [weak self] in
                 guard let self else { return false }
                 return self.activeSequence === controller
@@ -1182,6 +1214,7 @@ public final class LiveRuntimeBridge {
             activeSequence = nil
             activeSequenceRecoveryOwner = nil
             sequenceStatusCache = nil
+            resetSequenceScaleTracking()
             if let owner {
                 _ = shotRecovery.clear(owner: owner, matching: address)
             }
@@ -1748,9 +1781,12 @@ public final class LiveRuntimeBridge {
         startPermitBox.clearAll()
         activeSequence = nil
         sequenceStatusCache = nil
+        resetSequenceScaleTracking()
         projectedSequenceFrame = nil
         pendingRawExtractionForSequence = nil
         interPourPreheatInFlight = false
+        interPourCancelInFlight = false
+        pendingInterPourPreheatOutcome = nil
         if !machineWriteRecovery.pending {
             brewRecoveryClearFailed = false
         }
@@ -1933,6 +1969,13 @@ public final class LiveRuntimeBridge {
         if newState == .disconnected || newState == .failed {
             scaleControl.disconnected()
             extractionController.scaleDisconnected()
+            if activeSequence != nil && sequenceScaleMode {
+                sequenceStopRequested = true
+                sequenceStopReason = StopReason.scaleUnavailable.rawValue
+                if isShotUnsettled(extractionController.state) || sequenceStatusCache?.phase == .pouring {
+                    extractionController.manualStop()
+                }
+            }
         }
     }
 
@@ -2038,12 +2081,58 @@ public final class LiveRuntimeBridge {
     private func handleScaleObservation(_ obs: ScaleObservation) {
         scaleSampleSerial &+= 1
         lastScaleObservation = obs
+        if activeSequence != nil && sequenceScaleMode &&
+            ScaleObservation.isEligibleForTargetWeight(
+                evidence: obs.evidence,
+                capabilities: scaleSession.scaleCapabilities
+            ) &&
+            ScaleReadingPolicy.isValidWeight(obs.hundredthsGram) {
+            sequenceLastValidScaleAtMs = obs.receivedAtMs
+        }
         scaleControl.sample(
             sampleSerial: scaleSampleSerial,
             hundredthsGram: obs.hundredthsGram,
             capturedAtMs: obs.receivedAtMs
         )
         extractionController.weight(obs)
+    }
+
+    private func resetSequenceScaleTracking() {
+        sequenceScaleMode = false
+        sequenceScaleBaselineHundredths = nil
+        sequenceLastValidScaleAtMs = nil
+    }
+
+    private func hasHealthySequenceScale(nowMs: Int64) -> Bool {
+        guard scaleSession.state == .ready,
+              let obs = lastScaleObservation,
+              ScaleObservation.isEligibleForTargetWeight(
+                  evidence: obs.evidence,
+                  capabilities: scaleSession.scaleCapabilities
+              ),
+              ScaleReadingPolicy.isFresh(
+                  hundredthsGram: obs.hundredthsGram,
+                  atMs: sequenceLastValidScaleAtMs ?? obs.receivedAtMs,
+                  nowMs: nowMs
+              ) else {
+            return false
+        }
+        return true
+    }
+
+    private func applyPendingInterPourPreheatOutcomeIfNeeded(for seq: SequenceExecutionController) async {
+        guard let pending = pendingInterPourPreheatOutcome, pending.seq === seq else {
+            return
+        }
+        pendingInterPourPreheatOutcome = nil
+        await seq.markInterPourPreheatResult(
+            runIndex: pending.runIndex,
+            targetC: pending.targetC,
+            succeeded: pending.succeeded,
+            unknown: pending.unknown,
+            nowMs: pending.atMs
+        )
+        interPourPreheatInFlight = false
     }
 
     private func hasBlockingAlarmNow(nowMs: Int64) -> Bool {
@@ -2067,6 +2156,9 @@ public final class LiveRuntimeBridge {
         guard !sequenceTickInFlight, activeSequence === seq else { return }
         sequenceTickInFlight = true
         defer { sequenceTickInFlight = false }
+
+        // Drain any completed inter-pour 0x11 callback synchronously before evaluating rest/dispatch.
+        await applyPendingInterPourPreheatOutcomeIfNeeded(for: seq)
 
         if let (ext, atMs) = pendingRawExtractionForSequence {
             pendingRawExtractionForSequence = nil
@@ -2102,13 +2194,25 @@ public final class LiveRuntimeBridge {
             }
         }
 
-        // Check cumulative scale target weight across pours if enabled and sample is fresh.
-        if let obs = lastScaleObservation,
-           TelemetryFreshness.isFresh(atMs: obs.receivedAtMs, nowMs: nowMs),
-           await seq.checkTotalWeightReached(currentBeverageOrWeightHundredths: obs.hundredthsGram) {
-            let needsStop = await seq.requestStop(reason: StopReason.targetWeight.rawValue)
-            if needsStop {
-                extractionController.manualStop()
+        // Enforce scale-health stop and net-weight-above-baseline TARGET_WEIGHT stop for scale-mode sequences
+        // only while active (never overwrite an already-requested stop reason while `.stopping`).
+        if sequenceScaleMode {
+            let phaseBeforeScaleCheck = await seq.phase
+            if phaseBeforeScaleCheck == .pouring || phaseBeforeScaleCheck == .resting {
+                if !hasHealthySequenceScale(nowMs: nowMs) {
+                    let needsStop = await seq.requestStop(reason: StopReason.scaleUnavailable.rawValue)
+                    if needsStop {
+                        extractionController.manualStop()
+                    }
+                } else if let obs = lastScaleObservation, let baseline = sequenceScaleBaselineHundredths {
+                    let netWeightHundredths = max(0, obs.hundredthsGram - baseline)
+                    if await seq.checkTotalWeightReached(currentBeverageOrWeightHundredths: netWeightHundredths) {
+                        let needsStop = await seq.requestStop(reason: StopReason.targetWeight.rawValue)
+                        if needsStop {
+                            extractionController.manualStop()
+                        }
+                    }
+                }
             }
         }
 
@@ -2183,9 +2287,14 @@ public final class LiveRuntimeBridge {
                 sequenceTerminalReason = reason
                 setLastMessage(reason)
             case .dispatchNextRun(let run, let effectiveParameters, let allowThermalLeadStart):
+                if sequenceScaleMode && !hasHealthySequenceScale(nowMs: nowMs) {
+                    _ = await seq.requestStop(reason: StopReason.scaleUnavailable.rawValue)
+                    break
+                }
                 guard !isShutDown && !shutdownInFlight,
                       coffeeSession.state == .ready,
                       !machineWriteRecovery.pending,
+                      !interPourPreheatInFlight,
                       !hasBlockingAlarmNow(nowMs: nowMs),
                       coffeeSession.yieldSettingsReadbackForStart() else {
                     break
@@ -2230,16 +2339,20 @@ public final class LiveRuntimeBridge {
         case .abortedIdle, .endedObserved:
             let terminal = await seq.terminalReason
             let shouldCancelPreheat = await seq.consumeInterPourPreheatForCancel()
+            let finishedAddress = coffeeSession.address
             sequenceTerminalReason = terminal
             sequenceStatusCache = nil
+            resetSequenceScaleTracking()
             projectedSequenceFrame = nil
             pendingRawExtractionForSequence = nil
+            pendingInterPourPreheatOutcome = nil
+            interPourPreheatInFlight = false
             activeSequence = nil
             activeSequenceRecoveryOwner = nil
             startPermitBox.clearActiveSequence()
             if !isShotUnsettled(extractionController.state) {
                 if let owner = activeShotRecoveryOwner {
-                    _ = shotRecovery.clear(owner: owner, matching: coffeeSession.address)
+                    _ = shotRecovery.clear(owner: owner, matching: finishedAddress)
                 } else {
                     _ = shotRecovery.clear()
                 }
@@ -2249,18 +2362,19 @@ public final class LiveRuntimeBridge {
                 restoredShotRecoveryOrphan = false
                 lastObservedStartSentAtMs = nil
             }
-            if shouldCancelPreheat && coffeeSession.state == .ready && !machineWriteRecovery.pending && !shotRecovery.pending {
-                coffeeSession.setBrewWait(celsius: 0, beforeDispatch: { [weak self] in
-                    self?.coffeeSession.state == .ready && self?.activeSequence == nil
-                }, callback: { _ in })
+            if shouldCancelPreheat, let finishedAddress {
+                cancelSequenceInterPourPreheatIfNeeded(address: finishedAddress)
             }
         case .outcomeUnknown:
             // Preserve shotRecovery marker strictly until manual confirmation after reconnecting & fresh idle.
             sequenceTerminalReason = await seq.terminalReason
             sequenceEndedAsUnknown = true
             sequenceStatusCache = nil
+            resetSequenceScaleTracking()
             projectedSequenceFrame = nil
             pendingRawExtractionForSequence = nil
+            pendingInterPourPreheatOutcome = nil
+            interPourPreheatInFlight = false
             activeSequence = nil
             activeSequenceRecoveryOwner = nil
             startPermitBox.clearActiveSequence()
@@ -2268,6 +2382,50 @@ public final class LiveRuntimeBridge {
                 setLastMessage(reason)
             }
         }
+    }
+
+    private func cancelSequenceInterPourPreheatIfNeeded(address: String) {
+        guard coffeeSession.state == .ready,
+              !machineWriteRecovery.pending,
+              !shotRecovery.pending,
+              !interPourCancelInFlight else {
+            return
+        }
+        guard machineWriteRecovery.arm(kind: .brewWait, address: address) else {
+            brewRecoveryClearFailed = true
+            setLastMessage("Failed to persist inter-pour preheat cancel marker")
+            return
+        }
+        let owner = machineWriteRecovery.captureOwnership()
+        interPourCancelInFlight = true
+        coffeeSession.setBrewWait(
+            celsius: 0,
+            beforeDispatch: { [weak self] in
+                guard let self else { return false }
+                return self.coffeeSession.state == .ready
+                    && self.activeSequence == nil
+                    && self.machineWriteRecovery.owns(owner)
+            },
+            callback: { [weak self] result in
+                guard let self else { return }
+                self.interPourCancelInFlight = false
+                if result.isSuccess {
+                    if !self.clearMachineWriteRecovery(owner: owner, matching: address) {
+                        self.brewRecoveryClearFailed = true
+                        self.setLastMessage("Failed to clear inter-pour preheat cancel marker")
+                    }
+                } else if Self.didDefinitelyNotExecute(result) {
+                    if !self.clearMachineWriteRecovery(owner: owner, matching: address) {
+                        self.brewRecoveryClearFailed = true
+                        self.setLastMessage("Failed to clear inter-pour preheat cancel marker")
+                    }
+                    self.setLastMessage(Self.failureDescription(result))
+                } else {
+                    // UNKNOWN cancel outcome keeps durable marker armed until manual acknowledgement.
+                    self.setLastMessage(SequenceExecutionController.reasonInterPourPreheatUnknown)
+                }
+            }
+        )
     }
 
     private func dispatchSequenceInterPourPreheat(
@@ -2297,41 +2455,43 @@ public final class LiveRuntimeBridge {
             },
             callback: { [weak self] result in
                 guard let self else { return }
-                self.interPourPreheatInFlight = false
                 if result.isSuccess {
-                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
-                    Task { @HoyiSessionActor in
-                        await seq.markInterPourPreheatResult(
-                            runIndex: runIndex,
-                            targetC: targetC,
-                            succeeded: true,
-                            unknown: false,
-                            nowMs: self.clock()
-                        )
+                    if !self.clearMachineWriteRecovery(owner: owner, matching: address) {
+                        self.brewRecoveryClearFailed = true
+                        self.setLastMessage("Failed to clear inter-pour preheat recovery marker")
                     }
+                    self.pendingInterPourPreheatOutcome = (
+                        seq: seq,
+                        runIndex: runIndex,
+                        targetC: targetC,
+                        succeeded: true,
+                        unknown: false,
+                        atMs: self.clock()
+                    )
                 } else if Self.didDefinitelyNotExecute(result) {
-                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
-                    Task { @HoyiSessionActor in
-                        await seq.markInterPourPreheatResult(
-                            runIndex: runIndex,
-                            targetC: targetC,
-                            succeeded: false,
-                            unknown: false,
-                            nowMs: self.clock()
-                        )
+                    if !self.clearMachineWriteRecovery(owner: owner, matching: address) {
+                        self.brewRecoveryClearFailed = true
+                        self.setLastMessage("Failed to clear inter-pour preheat recovery marker")
                     }
+                    self.pendingInterPourPreheatOutcome = (
+                        seq: seq,
+                        runIndex: runIndex,
+                        targetC: targetC,
+                        succeeded: false,
+                        unknown: false,
+                        atMs: self.clock()
+                    )
                 } else {
                     // UNKNOWN inter-pour 0x11 outcome: keep durable marker armed and halt sequence immediately.
                     self.setLastMessage(SequenceExecutionController.reasonInterPourPreheatUnknown)
-                    Task { @HoyiSessionActor in
-                        await seq.markInterPourPreheatResult(
-                            runIndex: runIndex,
-                            targetC: targetC,
-                            succeeded: false,
-                            unknown: true,
-                            nowMs: self.clock()
-                        )
-                    }
+                    self.pendingInterPourPreheatOutcome = (
+                        seq: seq,
+                        runIndex: runIndex,
+                        targetC: targetC,
+                        succeeded: false,
+                        unknown: true,
+                        atMs: self.clock()
+                    )
                 }
             }
         )
