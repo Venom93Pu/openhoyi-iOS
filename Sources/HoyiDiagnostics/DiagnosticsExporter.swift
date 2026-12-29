@@ -56,25 +56,22 @@ public enum DiagnosticsExporter {
         let exitData = try encoder.encode(sanitizedReasons)
 
         let extraEntries = crashEntries + [TraceExportEntry(name: "exit-reasons.json", content: exitData)]
-        let plan = try await traceStore.prepareExport(extraEntries: extraEntries)
         let targetURL = destinationURL.standardizedFileURL
 
         let writer = try StreamingZipArchiveWriter(destinationURL: targetURL)
         do {
-            try writer.addEntry(name: "metadata.json", data: plan.metadataJSON)
-            let maxBytes = Int(plan.maxSegmentBytes)
-            for segment in plan.segmentURLs {
-                try writer.addStreamedEntry(name: segment.name) { emit in
-                    if segment.url.lastPathComponent.hasSuffix(".gz") {
-                        try GzipCodec.decompressFile(at: segment.url, maxOutputBytes: maxBytes, onChunk: emit)
-                    } else {
-                        try DiagnosticsFS.streamFile(at: segment.url, maxBytes: maxBytes, onChunk: emit)
-                    }
+            try await traceStore.exportStreaming(
+                extraEntries: extraEntries,
+                writeMetadata: { metadataJSON in
+                    try writer.addEntry(name: "metadata.json", data: metadataJSON)
+                },
+                writeSegment: { name, stream in
+                    try writer.addStreamedEntry(name: name, stream: stream)
+                },
+                writeExtra: { entry in
+                    try writer.addEntry(name: entry.name, data: entry.content)
                 }
-            }
-            for entry in plan.extraEntries {
-                try writer.addEntry(name: entry.name, data: entry.content)
-            }
+            )
             try writer.finalizeAndCommit()
             return targetURL
         } catch {
@@ -86,7 +83,8 @@ public enum DiagnosticsExporter {
 
 /// Constant-memory PKZIP 2.0 streaming writer backed by a temporary file with `F_FULLFSYNC`
 /// and atomic `rename` on finalize. Patches local header CRC32/sizes in-place via `pwrite`.
-internal final class StreamingZipArchiveWriter {
+/// Single-owner sequential use only (accessed strictly inside one `TraceStore.exportStreaming` turn).
+internal final class StreamingZipArchiveWriter: @unchecked Sendable {
     private struct CentralDirectoryRecord {
         let nameBytes: Data
         let method: UInt16

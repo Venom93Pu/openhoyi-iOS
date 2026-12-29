@@ -45,19 +45,6 @@ public struct TraceStorageInfo: Equatable, Sendable {
     }
 }
 
-public struct TraceStoreExportPlan: Sendable {
-    public let sessionId: String
-    public let metadataJSON: Data
-    public let segmentURLs: [(name: String, url: URL)]
-    public let extraEntries: [TraceExportEntry]
-    public let maxSegmentBytes: Int64
-    public let lastSequence: Int64
-    public let dropped: Int64
-    public let errors: Int64
-    public let retentionEvictedFiles: Int64
-    public let lastError: String
-}
-
 public struct TraceStoreSnapshot: Sendable {
     public let sessionId: String
     public let metadataJSON: Data
@@ -411,35 +398,24 @@ internal enum GzipCodec {
         var inBuffer = [UInt8](repeating: 0, count: 16_384)
         var outBuffer = [UInt8](repeating: 0, count: 16_384)
         var totalProduced = 0
-        var eof = false
         var finished = false
 
         while !finished {
-            let readCount: Int
-            if eof {
-                readCount = 0
-            } else {
-                var fetched = 0
-                while true {
-                    let count = inBuffer.withUnsafeMutableBytes { rawIn in
-                        read(fd, rawIn.baseAddress, rawIn.count)
-                    }
-                    if count >= 0 {
-                        fetched = count
-                        break
-                    } else if errno == EINTR {
-                        continue
-                    } else {
-                        throw TraceStoreError.ioError("read gzip failed: \(errno)")
-                    }
+            var fetched = 0
+            while true {
+                let count = inBuffer.withUnsafeMutableBytes { rawIn in
+                    read(fd, rawIn.baseAddress, rawIn.count)
                 }
-                if fetched == 0 {
-                    eof = true
+                if count >= 0 {
+                    fetched = count
+                    break
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    throw TraceStoreError.ioError("read gzip failed: \(errno)")
                 }
-                readCount = fetched
             }
-
-            if readCount == 0 && eof {
+            if fetched == 0 {
                 throw TraceStoreError.decompressionFailed("truncated gzip stream")
             }
 
@@ -448,7 +424,7 @@ internal enum GzipCodec {
                     throw TraceStoreError.decompressionFailed("missing gzip buffer")
                 }
                 stream.next_in = UnsafeMutablePointer(mutating: base)
-                stream.avail_in = uInt(readCount)
+                stream.avail_in = uInt(fetched)
 
                 while stream.avail_in > 0 && !finished {
                     var produced = 0
@@ -472,10 +448,16 @@ internal enum GzipCodec {
                             finished = true
                         case Z_OK:
                             break
+                        case Z_BUF_ERROR:
+                            if stream.avail_in == 0 {
+                                // Current input chunk exhausted right on a 16 KiB output boundary; fetch next input chunk.
+                                break
+                            }
+                            throw TraceStoreError.decompressionFailed("inflate failed: \(status)")
                         default:
                             throw TraceStoreError.decompressionFailed("inflate failed: \(status)")
                         }
-                    } while !finished && stream.avail_out == 0
+                    } while !finished && stream.avail_out == 0 && status != Z_BUF_ERROR
                 }
             }
         }
@@ -746,6 +728,10 @@ public actor TraceStore {
     }
 
     public func flush() async {
+        drainPendingSynchronously()
+    }
+
+    private func drainPendingSynchronously() {
         while true {
             let batch = queue.popAllForFlush()
             if batch.isEmpty { break }
@@ -769,14 +755,70 @@ public actor TraceStore {
         return TraceStorageInfo(bytes: bytesUsed(), files: ownedFiles().count)
     }
 
-    /// Drains all accepted records and returns segment file URLs without loading segment contents
-    /// into memory, enabling constant-memory streaming ZIP export.
-    public func prepareExport(extraEntries: [TraceExportEntry] = []) async throws -> TraceStoreExportPlan {
-        await flush()
+    /// Executes the entire export (`drain` -> `prepare`/`trim` -> freeze metadata -> stream all segments
+    /// -> emit extra entries) synchronously in a single actor turn with zero suspension points, so
+    /// concurrent `record()`/`clear()`/`trim()` calls cannot mutate or delete segments mid-export.
+    public func exportStreaming(
+        extraEntries: [TraceExportEntry] = [],
+        writeMetadata: @Sendable (Data) throws -> Void,
+        writeSegment: @Sendable (_ name: String, _ stream: ((Data) throws -> Void) throws -> Void) throws -> Void,
+        writeExtra: @Sendable (TraceExportEntry) throws -> Void
+    ) throws {
+        drainPendingSynchronously()
         try prepare()
         trim()
 
         let safeExtras = collectSafeExtraEntries(extraEntries)
+        let metadataJSON = buildMetadataJSON(safeExtras: safeExtras)
+        try writeMetadata(metadataJSON)
+
+        let maxBytes = Int(maxFileBytes)
+        for url in segments() {
+            let rawName = rawSegmentName(for: url.lastPathComponent)
+            try writeSegment(rawName) { emit in
+                if url.lastPathComponent.hasSuffix(".gz") {
+                    try GzipCodec.decompressFile(at: url, maxOutputBytes: maxBytes, onChunk: emit)
+                } else {
+                    try DiagnosticsFS.streamFile(at: url, maxBytes: maxBytes, onChunk: emit)
+                }
+            }
+        }
+
+        for extra in safeExtras {
+            try writeExtra(extra)
+        }
+    }
+
+    /// Drains all accepted records, decompresses archived `.jsonl.gz` segments to plain JSONL,
+    /// and returns an in-memory snapshot (for tests and small exports).
+    public func exportSnapshot(extraEntries: [TraceExportEntry] = []) async throws -> TraceStoreSnapshot {
+        drainPendingSynchronously()
+        try prepare()
+        trim()
+
+        let safeExtras = collectSafeExtraEntries(extraEntries)
+        let metadataJSON = buildMetadataJSON(safeExtras: safeExtras)
+        var exportedSegments: [(name: String, data: Data)] = []
+        for url in segments() {
+            let rawName = rawSegmentName(for: url.lastPathComponent)
+            let data = try readSegmentBytes(url)
+            exportedSegments.append((name: rawName, data: data))
+        }
+
+        return TraceStoreSnapshot(
+            sessionId: sessionId,
+            metadataJSON: metadataJSON,
+            segments: exportedSegments,
+            extraEntries: safeExtras,
+            lastSequence: sequence,
+            dropped: queue.dropped,
+            errors: errors,
+            retentionEvictedFiles: retentionEvictedFiles,
+            lastError: lastError
+        )
+    }
+
+    private func buildMetadataJSON(safeExtras: [TraceExportEntry]) -> Data {
         let extrasField: String
         if safeExtras.isEmpty {
             extrasField = ""
@@ -793,47 +835,7 @@ public actor TraceStore {
             "\"lastError\":\(TraceJson.quote(lastError))," +
             "\"lastSequence\":\(sequence)," +
             "\"exporterApp\":\(appJSON())\(extrasField)}"
-
-        let segmentURLs = segments().map { url in
-            (name: rawSegmentName(for: url.lastPathComponent), url: url)
-        }
-
-        return TraceStoreExportPlan(
-            sessionId: sessionId,
-            metadataJSON: Data(metadataString.utf8),
-            segmentURLs: segmentURLs,
-            extraEntries: safeExtras,
-            maxSegmentBytes: maxFileBytes,
-            lastSequence: sequence,
-            dropped: queue.dropped,
-            errors: errors,
-            retentionEvictedFiles: retentionEvictedFiles,
-            lastError: lastError
-        )
-    }
-
-    /// Drains all accepted records, decompresses archived `.jsonl.gz` segments to plain JSONL,
-    /// and returns an in-memory snapshot (for tests and small exports).
-    public func exportSnapshot(extraEntries: [TraceExportEntry] = []) async throws -> TraceStoreSnapshot {
-        let plan = try await prepareExport(extraEntries: extraEntries)
-        var exportedSegments: [(name: String, data: Data)] = []
-        exportedSegments.reserveCapacity(plan.segmentURLs.count)
-        for segment in plan.segmentURLs {
-            let data = try readSegmentBytes(segment.url)
-            exportedSegments.append((name: segment.name, data: data))
-        }
-
-        return TraceStoreSnapshot(
-            sessionId: plan.sessionId,
-            metadataJSON: plan.metadataJSON,
-            segments: exportedSegments,
-            extraEntries: plan.extraEntries,
-            lastSequence: plan.lastSequence,
-            dropped: plan.dropped,
-            errors: plan.errors,
-            retentionEvictedFiles: plan.retentionEvictedFiles,
-            lastError: plan.lastError
-        )
+        return Data(metadataString.utf8)
     }
 
     // MARK: - Private Worker
