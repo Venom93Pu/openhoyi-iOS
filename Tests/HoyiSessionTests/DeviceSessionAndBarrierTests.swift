@@ -406,7 +406,8 @@ struct DeviceSessionAndBarrierTests {
         let handoffAt = try #require(await session.coffeeAuthenticationHandoffAt)
         #expect(handoffAt == 10_000)
 
-        // 0x83 arriving BEFORE coffeeAuthenticationHandoffAt is ignored completely.
+        // 0x83 arriving BEFORE coffeeAuthenticationHandoffAt is ignored completely:
+        // even after auth write callback succeeds, session MUST enter .synchronizing (NOT .ready).
         clock.advance(by: 50)
         await session.onNotification(
             generation: gen1,
@@ -415,18 +416,21 @@ struct DeviceSessionAndBarrierTests {
             capturedAtMs: handoffAt - 1
         )
         #expect(await session.state == .initializing)
-
-        // 0x83 arriving AFTER handoff but BEFORE auth write callback MUST NOT transition to .ready.
+        await session.onComplete(generation: gen1, token: authToken, result: .succeeded())
+        #expect(await session.state == .synchronizing)
+        // Fresh 0x83 arriving AFTER auth write callback transitions gen1 to .ready.
+        clock.advance(by: 50)
         await session.onNotification(
             generation: gen1,
             endpoint: KnownGatt.coffeeNotify,
             bytes: makeSettingsFrame(major: 1, minor: 1, patch: 6),
             capturedAtMs: clock.now()
         )
-        #expect(await session.state == .initializing)
+        #expect(await session.state == .ready)
 
-        // Even after auth write callback runs when the pre-handoff frame was ignored:
-        // start a fresh gen2 to prove strictly "0x83 after auth write callback transitions to .ready".
+        // Fresh gen2 proves stale gen1 callbacks are dropped AND verifies post-handoff pre-callback 0x83:
+        // it stays .initializing before auth write callback and replays only once auth write callback succeeds
+        // (matching upstream DeviceSession.kt:599-602).
         try await session.connect(address: uuid, authentication: auth)
         let gen2 = await session.generation
         #expect(gen2 == gen1 + 1)
@@ -444,7 +448,7 @@ struct DeviceSessionAndBarrierTests {
         #expect(await session.state == stateBeforeStale)
         #expect(await session.generation == gen2)
 
-        // Advance gen2 through connect -> discover -> subscribe -> auth write callback with NO early 0x83.
+        // Advance gen2 through connect -> discover -> subscribe -> auth write handoff.
         guard case let .connect(_, c2, _) = try #require(driver.snapshotCalls().last) else { return }
         await session.onComplete(generation: gen2, token: c2, result: .succeeded())
         guard case let .discover(_, d2) = try #require(driver.snapshotCalls().last) else { return }
@@ -452,17 +456,18 @@ struct DeviceSessionAndBarrierTests {
         guard case let .subscribe(_, s2, _, _) = try #require(driver.snapshotCalls().last) else { return }
         await session.onComplete(generation: gen2, token: s2, result: .succeeded())
         guard case let .write(_, a2, _, _, _) = try #require(driver.snapshotCalls().last) else { return }
-        await session.onComplete(generation: gen2, token: a2, result: .succeeded())
-        #expect(await session.state == .synchronizing)
-
-        // 0x83 arriving AFTER auth write callback transitions to .ready.
-        clock.advance(by: 100)
+        let handoff2 = try #require(await session.coffeeAuthenticationHandoffAt)
+        clock.set(handoff2 + 50)
+        // Post-handoff 0x83 before auth write callback MUST keep .initializing.
         await session.onNotification(
             generation: gen2,
             endpoint: KnownGatt.coffeeNotify,
             bytes: makeSettingsFrame(major: 1, minor: 1, patch: 6),
             capturedAtMs: clock.now()
         )
+        #expect(await session.state == .initializing)
+        // Completing auth write publishes .synchronizing and replays the post-handoff frame -> .ready.
+        await session.onComplete(generation: gen2, token: a2, result: .succeeded())
         #expect(await session.state == .ready)
         #expect(await session.observedFirmware == CoffeeFirmware(major: 1, minor: 1, patch: 6))
 
@@ -475,6 +480,28 @@ struct DeviceSessionAndBarrierTests {
             capturedAtMs: clock.now()
         )
         #expect(await session.state == .unsupported)
+
+        // Independent gen3 check: auth write succeeds with zero 0x83 -> .synchronizing -> post-callback 0x83 -> .ready.
+        try await session.connect(address: uuid, authentication: auth)
+        let gen3 = await session.generation
+        #expect(gen3 == gen2 + 1)
+        guard case let .connect(_, c3, _) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen3, token: c3, result: .succeeded())
+        guard case let .discover(_, d3) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen3, token: d3, result: .succeeded(characteristics: coffeeCharacteristics()))
+        guard case let .subscribe(_, s3, _, _) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen3, token: s3, result: .succeeded())
+        guard case let .write(_, a3, _, _, _) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen3, token: a3, result: .succeeded())
+        #expect(await session.state == .synchronizing)
+        clock.advance(by: 100)
+        await session.onNotification(
+            generation: gen3,
+            endpoint: KnownGatt.coffeeNotify,
+            bytes: makeSettingsFrame(major: 1, minor: 1, patch: 6),
+            capturedAtMs: clock.now()
+        )
+        #expect(await session.state == .ready)
 
         // GuardedGattDriver blocks forbidden opcode (0x17) and invalid 0x04 temp without invoking delegate.
         driver.resetCalls()
@@ -825,5 +852,315 @@ struct DeviceSessionAndBarrierTests {
         // After >180s age from first part, schedule is no longer fresh.
         clock.advance(by: 180_000)
         #expect(await session.latestWeeklySleepSchedule() == nil)
+    }
+
+    @Test("Fix Round 1 #1: RecoveryPersistenceBarrier and TarePersistenceBarrier serialize concurrent read/write")
+    func persistenceBarriersSerializeConcurrentAccess() async {
+        final class DepthTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var current = 0
+            private(set) var maxDepth = 0
+            private var rec = ShotRecoveryState.Record(pending: false, address: nil)
+            private var mark: ShotRecoveryState.Record?
+
+            func enter() {
+                lock.withLock {
+                    current += 1
+                    if current > maxDepth { maxDepth = current }
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+
+            func leave() {
+                lock.withLock { current -= 1 }
+            }
+
+            func readRec() -> ShotRecoveryState.Record {
+                enter(); defer { leave() }
+                return lock.withLock { rec }
+            }
+
+            func writeRec(_ value: ShotRecoveryState.Record) -> Bool {
+                enter(); defer { leave() }
+                lock.withLock { rec = value }
+                return true
+            }
+
+            func existsMark() -> Bool {
+                enter(); defer { leave() }
+                return lock.withLock { mark != nil }
+            }
+
+            func readMark() -> ShotRecoveryState.Record? {
+                enter(); defer { leave() }
+                return lock.withLock { mark }
+            }
+
+            func writeMark(_ value: ShotRecoveryState.Record) -> Bool {
+                enter(); defer { leave() }
+                lock.withLock { mark = value }
+                return true
+            }
+
+            func clearMark() -> Bool {
+                enter(); defer { leave() }
+                lock.withLock { mark = nil }
+                return true
+            }
+        }
+
+        final class TareTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var current = 0
+            private(set) var maxDepth = 0
+            private var rec = false
+            private var armed = false
+
+            func enter() {
+                lock.withLock {
+                    current += 1
+                    if current > maxDepth { maxDepth = current }
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+
+            func leave() {
+                lock.withLock { current -= 1 }
+            }
+
+            func readRec() -> Bool {
+                enter(); defer { leave() }
+                return lock.withLock { rec }
+            }
+
+            func writeRec(_ value: Bool) -> Bool {
+                enter(); defer { leave() }
+                lock.withLock { rec = value }
+                return true
+            }
+
+            func existsMark() -> Bool {
+                enter(); defer { leave() }
+                return lock.withLock { armed }
+            }
+
+            func armMark() -> Bool {
+                enter(); defer { leave() }
+                lock.withLock { armed = true }
+                return true
+            }
+
+            func clearMark() -> Bool {
+                enter(); defer { leave() }
+                lock.withLock { armed = false }
+                return true
+            }
+        }
+
+        let uuid = "ABCDEF01-2345-6789-ABCD-EF0123456789"
+        let recTracker = DepthTracker()
+        let recBarrier = RecoveryPersistenceBarrier<ShotRecoveryState.Record>(
+            record: .init(read: { recTracker.readRec() }, write: { recTracker.writeRec($0) }),
+            marker: .init(
+                exists: { recTracker.existsMark() },
+                read: { recTracker.readMark() },
+                write: { recTracker.writeMark($0) },
+                clear: { recTracker.clearMark() }
+            ),
+            isPending: { $0.pending || $0.address != nil }
+        )
+
+        let tareTracker = TareTracker()
+        let tareBarrier = TarePersistenceBarrier(
+            record: .init(read: { tareTracker.readRec() }, write: { tareTracker.writeRec($0) }),
+            marker: .init(exists: { tareTracker.existsMark() }, arm: { tareTracker.armMark() }, clear: { tareTracker.clearMark() })
+        )
+
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<12 {
+                group.addTask {
+                    if i % 3 == 0 {
+                        _ = recBarrier.write(.init(pending: true, address: uuid))
+                        _ = tareBarrier.write(pending: true)
+                    } else if i % 3 == 1 {
+                        _ = recBarrier.write(.init(pending: false, address: nil))
+                        _ = tareBarrier.write(pending: false)
+                    } else {
+                        _ = recBarrier.read()
+                        _ = tareBarrier.read()
+                    }
+                }
+            }
+        }
+
+        #expect(recTracker.maxDepth == 1)
+        #expect(tareTracker.maxDepth == 1)
+    }
+
+    @Test("Fix Round 1 #2: SplitMachineWriteJournal.Store uses optional atomic replaceExpected and clearExpected CAS hooks")
+    func splitJournalUsesAtomicCasHooks() throws {
+        let uuid = "ABCDEF01-2345-6789-ABCD-EF0123456789"
+        let entry = SplitMachineWriteJournal.Entry(kind: .boiler, address: uuid, target: .boiler(.brew, enabled: true))
+
+        let fallbackReplaceCalls = LockedList<[SplitMachineWriteJournal.Entry]>()
+        let fallbackClearCalls = LockedList<Bool>()
+        let casReplaceCalls = LockedList<([SplitMachineWriteJournal.Entry], [SplitMachineWriteJournal.Entry])>()
+        let casClearCalls = LockedList<[SplitMachineWriteJournal.Entry]>()
+        let allowCasReplace = LockedFlag(true)
+        let allowCasClear = LockedFlag(false)
+
+        let journal = SplitMachineWriteJournal(
+            store: .init(
+                read: { .empty },
+                replace: {
+                    fallbackReplaceCalls.append($0)
+                    return true
+                },
+                clear: {
+                    fallbackClearCalls.append(true)
+                    return true
+                },
+                replaceExpected: { expected, replacement in
+                    casReplaceCalls.append((expected, replacement))
+                    return allowCasReplace.get()
+                },
+                clearExpected: { expected in
+                    casClearCalls.append(expected)
+                    return allowCasClear.get()
+                }
+            )
+        )
+
+        let owner = try #require(journal.reserve(entry))
+        #expect(casReplaceCalls.snapshot().count == 1)
+        #expect(casReplaceCalls.snapshot()[0].0 == [])
+        #expect(casReplaceCalls.snapshot()[0].1 == [entry])
+        #expect(fallbackReplaceCalls.snapshot().isEmpty)
+
+        // Rejected CAS clearExpected flips snapshot to .blocked and clears ownership without calling fallback clear.
+        #expect(journal.settle(owner) == false)
+        #expect(casClearCalls.snapshot() == [[entry]])
+        #expect(fallbackClearCalls.snapshot().isEmpty)
+        #expect(journal.pending == .blocked)
+        #expect(journal.owns(owner) == false)
+
+        // Mismatched replaceExpected also rejects without invoking fallback replace.
+        allowCasReplace.set(false)
+        let journal2 = SplitMachineWriteJournal(
+            store: .init(
+                read: { .empty },
+                replace: {
+                    fallbackReplaceCalls.append($0)
+                    return true
+                },
+                clear: { true },
+                replaceExpected: { expected, replacement in
+                    casReplaceCalls.append((expected, replacement))
+                    return allowCasReplace.get()
+                }
+            )
+        )
+        #expect(journal2.reserve(entry) == nil)
+        #expect(journal2.pending == .blocked)
+        #expect(fallbackReplaceCalls.snapshot().isEmpty)
+    }
+
+    @Test("Fix Round 1 #3: Monotonic instanceID and domain reject stale tokens after instance deallocation and across domains")
+    func recoveryOwnershipRejectsDeallocatedInstanceAndCrossDomainTokens() throws {
+        let uuid = "ABCDEF01-2345-6789-ABCD-EF0123456789"
+        final class SharedShotStorage: @unchecked Sendable {
+            private let lock = NSLock()
+            var record = ShotRecoveryState.Record(pending: false, address: nil)
+            func read() -> ShotRecoveryState.Record { lock.withLock { record } }
+            func write(_ value: ShotRecoveryState.Record) -> Bool { lock.withLock { record = value }; return true }
+        }
+
+        let shotStore = SharedShotStorage()
+        var staleShotToken: RecoveryOwnership?
+        do {
+            let first = ShotRecoveryState(storage: .init(read: { shotStore.read() }, write: { shotStore.write($0) }))
+            #expect(first.arm(uuid) == true)
+            staleShotToken = first.captureOwnership()
+        }
+        let oldShotToken = try #require(staleShotToken)
+        #expect(oldShotToken.domain == .shot)
+
+        // New instance created after previous instance deallocated must never match old token even with same revision/storage.
+        let second = ShotRecoveryState(storage: .init(read: { shotStore.read() }, write: { shotStore.write($0) }))
+        let currentShotToken = try #require(second.captureOwnership())
+        #expect(currentShotToken.instanceID != oldShotToken.instanceID)
+        #expect(second.owns(oldShotToken) == false)
+        #expect(second.clear(owner: oldShotToken) == false)
+        #expect(second.pending == true)
+
+        // Cross-domain forged token with identical instanceID & revision must be rejected.
+        let forgedCrossDomain = RecoveryOwnership(
+            domain: .machineWrite,
+            instanceID: currentShotToken.instanceID,
+            revision: currentShotToken.revision
+        )
+        #expect(second.owns(forgedCrossDomain) == false)
+        #expect(second.clear(owner: forgedCrossDomain) == false)
+        #expect(second.clear(owner: currentShotToken) == true)
+
+        // Same check for MachineWriteRecoveryState.
+        final class SharedMWStorage: @unchecked Sendable {
+            private let lock = NSLock()
+            var record = MachineWriteRecoveryState.Record(kind: nil, address: nil)
+            func read() -> MachineWriteRecoveryState.Record { lock.withLock { record } }
+            func write(_ value: MachineWriteRecoveryState.Record) -> Bool { lock.withLock { record = value }; return true }
+        }
+        let mwStore = SharedMWStorage()
+        var staleMWToken: RecoveryOwnership?
+        do {
+            let mw1 = MachineWriteRecoveryState(storage: .init(read: { mwStore.read() }, write: { mwStore.write($0) }))
+            #expect(mw1.arm(kind: .setting, address: uuid) == true)
+            staleMWToken = mw1.captureOwnership()
+        }
+        let oldMWToken = try #require(staleMWToken)
+        #expect(oldMWToken.domain == .machineWrite)
+
+        let mw2 = MachineWriteRecoveryState(storage: .init(read: { mwStore.read() }, write: { mwStore.write($0) }))
+        let curMWToken = try #require(mw2.captureOwnership())
+        #expect(curMWToken.instanceID != oldMWToken.instanceID)
+        #expect(mw2.owns(oldMWToken) == false)
+        #expect(mw2.clear(owner: oldMWToken) == false)
+        let forgedShotDomain = RecoveryOwnership(
+            domain: .shot,
+            instanceID: curMWToken.instanceID,
+            revision: curMWToken.revision
+        )
+        #expect(mw2.owns(forgedShotDomain) == false)
+        #expect(mw2.clear(owner: curMWToken) == true)
+
+        // SplitMachineWriteJournal rejects stale ownership token after deallocation & re-creation.
+        final class StatefulJournalStore: @unchecked Sendable {
+            private let lock = NSLock()
+            var snapshot: SplitMachineWriteJournal.Snapshot = .empty
+            func read() -> SplitMachineWriteJournal.Snapshot { lock.withLock { snapshot } }
+            func replace(_ entries: [SplitMachineWriteJournal.Entry]) -> Bool {
+                lock.withLock { snapshot = .pending(entries) }
+                return true
+            }
+            func clear() -> Bool {
+                lock.withLock { snapshot = .empty }
+                return true
+            }
+        }
+        let entry = SplitMachineWriteJournal.Entry(kind: .boiler, address: uuid, target: .boiler(.brew, enabled: true))
+        var staleJournalOwner: SplitMachineWriteJournal.Ownership?
+        do {
+            let s1 = StatefulJournalStore()
+            let j1 = SplitMachineWriteJournal(store: .init(read: { s1.read() }, replace: { s1.replace($0) }, clear: { s1.clear() }))
+            staleJournalOwner = j1.reserve(entry)
+        }
+        let oldJournalOwner = try #require(staleJournalOwner)
+        let s2 = StatefulJournalStore()
+        let j2 = SplitMachineWriteJournal(store: .init(read: { s2.read() }, replace: { s2.replace($0) }, clear: { s2.clear() }))
+        let curJournalOwner = try #require(j2.reserve(entry))
+        #expect(curJournalOwner.instanceID != oldJournalOwner.instanceID)
+        #expect(j2.owns(oldJournalOwner) == false)
+        #expect(j2.settle(oldJournalOwner) == false)
+        #expect(j2.settle(curJournalOwner) == true)
     }
 }

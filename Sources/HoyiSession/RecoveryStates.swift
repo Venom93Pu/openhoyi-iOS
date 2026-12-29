@@ -46,13 +46,37 @@ public enum DeviceConnectionGate {
     }
 }
 
-/// In-memory ownership token preventing stale callers or prior revisions from clearing a newer recovery record.
+/// Distinct domain tag separating ownership tokens across recovery state types.
+public enum RecoveryOwnerDomain: String, Equatable, Hashable, Sendable {
+    case shot
+    case machineWrite
+    case splitJournal
+}
+
+private final class MonotonicInstanceIDGenerator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var next: UInt64 = 0
+
+    func allocate() -> UInt64 {
+        lock.withLock {
+            next &+= 1
+            return next
+        }
+    }
+}
+
+private let recoveryInstanceIDGenerator = MonotonicInstanceIDGenerator()
+
+/// In-memory ownership token preventing stale callers, prior revisions, cross-domain tokens,
+/// or post-deallocation heap address reuse (ABA) from clearing a newer recovery record.
 public struct RecoveryOwnership: Equatable, Hashable, Sendable {
-    public let ownerID: ObjectIdentifier
+    public let domain: RecoveryOwnerDomain
+    public let instanceID: UInt64
     public let revision: UInt64
 
-    public init(ownerID: ObjectIdentifier, revision: UInt64) {
-        self.ownerID = ownerID
+    public init(domain: RecoveryOwnerDomain, instanceID: UInt64, revision: UInt64) {
+        self.domain = domain
+        self.instanceID = instanceID
         self.revision = revision
     }
 }
@@ -83,6 +107,7 @@ public final class ShotRecoveryState: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let instanceID: UInt64 = recoveryInstanceIDGenerator.allocate()
     private let storage: Storage
     private var record: Record
     private var revision: UInt64 = 0
@@ -110,14 +135,17 @@ public final class ShotRecoveryState: @unchecked Sendable {
     public func captureOwnership() -> RecoveryOwnership? {
         lock.withLock {
             guard record.pending else { return nil }
-            return RecoveryOwnership(ownerID: ObjectIdentifier(self), revision: revision)
+            return RecoveryOwnership(domain: .shot, instanceID: instanceID, revision: revision)
         }
     }
 
     public func owns(_ owner: RecoveryOwnership?) -> Bool {
         lock.withLock {
             guard let owner else { return false }
-            return owner.ownerID == ObjectIdentifier(self) && owner.revision == revision && record.pending
+            return owner.domain == .shot
+                && owner.instanceID == instanceID
+                && owner.revision == revision
+                && record.pending
         }
     }
 
@@ -163,7 +191,8 @@ public final class ShotRecoveryState: @unchecked Sendable {
     public func clear(owner: RecoveryOwnership?) -> Bool {
         lock.withLock {
             guard let owner,
-                  owner.ownerID == ObjectIdentifier(self),
+                  owner.domain == .shot,
+                  owner.instanceID == instanceID,
                   owner.revision == revision,
                   record.pending else {
                 return false
@@ -175,7 +204,8 @@ public final class ShotRecoveryState: @unchecked Sendable {
     public func clear(owner: RecoveryOwnership?, matching candidate: String?) -> Bool {
         lock.withLock {
             guard let owner,
-                  owner.ownerID == ObjectIdentifier(self),
+                  owner.domain == .shot,
+                  owner.instanceID == instanceID,
                   owner.revision == revision,
                   record.pending,
                   matchesDeviceLocked(candidate) else {
@@ -417,6 +447,7 @@ public final class MachineWriteRecoveryState: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let instanceID: UInt64 = recoveryInstanceIDGenerator.allocate()
     private let storage: Storage
     private var record: Record
     private var revision: UInt64 = 0
@@ -440,14 +471,17 @@ public final class MachineWriteRecoveryState: @unchecked Sendable {
     public func captureOwnership() -> RecoveryOwnership? {
         lock.withLock {
             guard record.pending else { return nil }
-            return RecoveryOwnership(ownerID: ObjectIdentifier(self), revision: revision)
+            return RecoveryOwnership(domain: .machineWrite, instanceID: instanceID, revision: revision)
         }
     }
 
     public func owns(_ owner: RecoveryOwnership?) -> Bool {
         lock.withLock {
             guard let owner else { return false }
-            return owner.ownerID == ObjectIdentifier(self) && owner.revision == revision && record.pending
+            return owner.domain == .machineWrite
+                && owner.instanceID == instanceID
+                && owner.revision == revision
+                && record.pending
         }
     }
 
@@ -537,7 +571,8 @@ public final class MachineWriteRecoveryState: @unchecked Sendable {
                 return armLocked(kind: .setting, address: address)
             }
             guard let owner,
-                  owner.ownerID == ObjectIdentifier(self),
+                  owner.domain == .machineWrite,
+                  owner.instanceID == instanceID,
                   owner.revision == revision,
                   record.kind == .setting,
                   let normalized = address.flatMap({ DeviceIdentity(parsing: $0)?.canonical }) else {
@@ -558,7 +593,8 @@ public final class MachineWriteRecoveryState: @unchecked Sendable {
     public func clear(owner: RecoveryOwnership?) -> Bool {
         lock.withLock {
             guard let owner,
-                  owner.ownerID == ObjectIdentifier(self),
+                  owner.domain == .machineWrite,
+                  owner.instanceID == instanceID,
                   owner.revision == revision,
                   record.pending else {
                 return false
@@ -570,7 +606,8 @@ public final class MachineWriteRecoveryState: @unchecked Sendable {
     public func clear(owner: RecoveryOwnership?, matching candidate: String?) -> Bool {
         lock.withLock {
             guard let owner,
-                  owner.ownerID == ObjectIdentifier(self),
+                  owner.domain == .machineWrite,
+                  owner.instanceID == instanceID,
                   owner.revision == revision,
                   record.pending,
                   matchesDeviceLocked(candidate) else {
@@ -658,25 +695,37 @@ public final class SplitMachineWriteJournal: @unchecked Sendable {
         public let replace: @Sendable ([Entry]) -> Bool
         public let clear: @Sendable () -> Bool
         public let settleRecovered: @Sendable ([Entry], Entry) -> Bool
+        private let replaceExpectedImpl: (@Sendable ([Entry], [Entry]) -> Bool)?
+        private let clearExpectedImpl: (@Sendable ([Entry]) -> Bool)?
 
         public init(
             read: @escaping @Sendable () -> Snapshot,
             replace: @escaping @Sendable ([Entry]) -> Bool,
             clear: @escaping @Sendable () -> Bool,
-            settleRecovered: @escaping @Sendable ([Entry], Entry) -> Bool = { _, _ in false }
+            settleRecovered: @escaping @Sendable ([Entry], Entry) -> Bool = { _, _ in false },
+            replaceExpected: (@Sendable ([Entry], [Entry]) -> Bool)? = nil,
+            clearExpected: (@Sendable ([Entry]) -> Bool)? = nil
         ) {
             self.read = read
             self.replace = replace
             self.clear = clear
             self.settleRecovered = settleRecovered
+            self.replaceExpectedImpl = replaceExpected
+            self.clearExpectedImpl = clearExpected
         }
 
         func replaceExpected(_ expected: [Entry], with replacement: [Entry]) -> Bool {
-            currentMatches(expected) && replace(replacement)
+            if let replaceExpectedImpl {
+                return replaceExpectedImpl(expected, replacement)
+            }
+            return currentMatches(expected) && replace(replacement)
         }
 
         func clearExpected(_ expected: [Entry]) -> Bool {
-            currentMatches(expected) && clear()
+            if let clearExpectedImpl {
+                return clearExpectedImpl(expected)
+            }
+            return currentMatches(expected) && clear()
         }
 
         private func currentMatches(_ expected: [Entry]) -> Bool {
@@ -689,17 +738,18 @@ public final class SplitMachineWriteJournal: @unchecked Sendable {
     }
 
     public struct Ownership: Equatable, Hashable, Sendable {
-        let ownerID: ObjectIdentifier
+        public let instanceID: UInt64
         let kind: Kind
         let tokenID: UInt64
     }
 
     public struct JournalRecoveryOwnership: Equatable, Hashable, Sendable {
-        let ownerID: ObjectIdentifier
+        public let instanceID: UInt64
         public let entry: Entry
     }
 
     private let lock = NSLock()
+    private let instanceID: UInt64 = recoveryInstanceIDGenerator.allocate()
     private let store: Store
     private var snapshot: Snapshot
     private var liveOwners: [Kind: Ownership] = [:]
@@ -749,7 +799,7 @@ public final class SplitMachineWriteJournal: @unchecked Sendable {
                 return nil
             }
             nextTokenID &+= 1
-            let owner = Ownership(ownerID: ObjectIdentifier(self), kind: entry.kind, tokenID: nextTokenID)
+            let owner = Ownership(instanceID: instanceID, kind: entry.kind, tokenID: nextTokenID)
             liveOwners[entry.kind] = owner
             return owner
         }
@@ -758,14 +808,14 @@ public final class SplitMachineWriteJournal: @unchecked Sendable {
     public func owns(_ owner: Ownership?) -> Bool {
         lock.withLock {
             guard case .pending = snapshot, let owner else { return false }
-            return owner.ownerID == ObjectIdentifier(self) && liveOwners[owner.kind] == owner
+            return owner.instanceID == instanceID && liveOwners[owner.kind] == owner
         }
     }
 
     public func settle(_ owner: Ownership) -> Bool {
         lock.withLock {
             guard case .pending(let entries) = snapshot,
-                  owner.ownerID == ObjectIdentifier(self),
+                  owner.instanceID == instanceID,
                   liveOwners[owner.kind] == owner else {
                 return false
             }
@@ -786,7 +836,7 @@ public final class SplitMachineWriteJournal: @unchecked Sendable {
             if let existing = recoveryOwners[entry.kind] {
                 return existing
             }
-            let created = JournalRecoveryOwnership(ownerID: ObjectIdentifier(self), entry: entry)
+            let created = JournalRecoveryOwnership(instanceID: instanceID, entry: entry)
             recoveryOwners[entry.kind] = created
             return created
         }
@@ -795,7 +845,7 @@ public final class SplitMachineWriteJournal: @unchecked Sendable {
     public func settleRecovered(_ owner: JournalRecoveryOwnership) -> Bool {
         lock.withLock {
             guard recoveredEpoch,
-                  owner.ownerID == ObjectIdentifier(self),
+                  owner.instanceID == instanceID,
                   case .pending(let entries) = snapshot,
                   recoveryOwners[owner.entry.kind] == owner,
                   entries.contains(owner.entry) else {

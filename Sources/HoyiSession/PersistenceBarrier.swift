@@ -221,7 +221,8 @@ public struct RecoveryMarkerStorage<Record: Codable & Equatable & Sendable>: Sen
 /// Two-phase durable persistence barrier matching Android's `fd.sync()` contract via `F_FULLFSYNC`.
 /// Writes `marker` before `record`, clears `marker` only after a non-pending `record` commit succeeds,
 /// and always reads `marker` first. Any corrupted JSON marker restores the caller-supplied locked fallback.
-public final class RecoveryPersistenceBarrier<Record: Codable & Equatable & Sendable>: Sendable {
+public final class RecoveryPersistenceBarrier<Record: Codable & Equatable & Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
     private let record: RecoveryRecordStorage<Record>
     private let marker: RecoveryMarkerStorage<Record>
     private let isPending: @Sendable (Record) -> Bool
@@ -258,21 +259,25 @@ public final class RecoveryPersistenceBarrier<Record: Codable & Equatable & Send
     }
 
     public func read() -> Record {
-        marker.read() ?? record.read()
+        lock.withLock {
+            marker.read() ?? record.read()
+        }
     }
 
     public func write(_ value: Record) -> Bool {
-        let pendingValue = isPending(value)
-        if pendingValue {
-            guard marker.write(value) else { return false }
-        } else if !marker.exists() {
-            let previous = record.read()
-            if isPending(previous), !marker.write(previous) {
-                return false
+        lock.withLock {
+            let pendingValue = isPending(value)
+            if pendingValue {
+                guard marker.write(value) else { return false }
+            } else if !marker.exists() {
+                let previous = record.read()
+                if isPending(previous), !marker.write(previous) {
+                    return false
+                }
             }
+            guard record.write(value) else { return false }
+            return pendingValue || marker.clear()
         }
-        guard record.write(value) else { return false }
-        return pendingValue || marker.clear()
     }
 }
 
@@ -345,7 +350,8 @@ public struct TareMarkerStorage: Sendable {
 
 /// Durable tare barrier: arms `marker` before writing `record`, and clears `marker` only after
 /// committing `pending == false` succeeds.
-public final class TarePersistenceBarrier: Sendable {
+public final class TarePersistenceBarrier: @unchecked Sendable {
+    private let lock = NSLock()
     private let record: TareRecordStorage
     private let marker: TareMarkerStorage
 
@@ -359,10 +365,14 @@ public final class TarePersistenceBarrier: Sendable {
     }
 
     public func read() -> Bool {
-        marker.exists() || record.read()
+        lock.withLock {
+            marker.exists() || record.read()
+        }
     }
 
     public func write(pending: Bool) -> Bool {
-        marker.arm() && record.write(pending) && (pending || marker.clear())
+        lock.withLock {
+            marker.arm() && record.write(pending) && (pending || marker.clear())
+        }
     }
 }
