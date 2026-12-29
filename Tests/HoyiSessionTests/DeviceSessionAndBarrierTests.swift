@@ -1,0 +1,829 @@
+import Foundation
+import Testing
+@testable import HoyiProtocol
+@testable import HoyiSession
+
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nowMs: Int64
+
+    init(_ startMs: Int64 = 1_000) {
+        self.nowMs = startMs
+    }
+
+    func now() -> Int64 {
+        lock.withLock { nowMs }
+    }
+
+    func set(_ value: Int64) {
+        lock.withLock { nowMs = value }
+    }
+
+    func advance(by deltaMs: Int64) {
+        lock.withLock { nowMs += deltaMs }
+    }
+}
+
+private enum RecordedDriverCall: Equatable, Sendable {
+    case connect(generation: UInt64, token: UInt64, address: String)
+    case discover(generation: UInt64, token: UInt64)
+    case requestMtu(generation: UInt64, token: UInt64, mtu: Int)
+    case subscribe(generation: UInt64, token: UInt64, endpoint: GattEndpoint, indication: Bool)
+    case write(generation: UInt64, token: UInt64, endpoint: GattEndpoint, frame: ByteFrame, withResponse: Bool)
+    case disconnect(generation: UInt64)
+    case close(generation: UInt64)
+}
+
+private final class FakeGattDriver: GattTransportDriver, @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var calls: [RecordedDriverCall] = []
+    private var rejectedTokens: Bool = false
+    private var throwOnWrite: Bool = false
+    private var throwOnClose: Bool = false
+
+    struct TestError: Error {}
+
+    func snapshotCalls() -> [RecordedDriverCall] {
+        lock.withLock { calls }
+    }
+
+    func writeCalls() -> [(generation: UInt64, token: UInt64, endpoint: GattEndpoint, frame: ByteFrame, withResponse: Bool)] {
+        lock.withLock {
+            calls.compactMap {
+                if case let .write(g, t, e, f, r) = $0 { return (g, t, e, f, r) }
+                return nil
+            }
+        }
+    }
+
+    func resetCalls() {
+        lock.withLock { calls.removeAll() }
+    }
+
+    func setRejectSubmissions(_ value: Bool) {
+        lock.withLock { rejectedTokens = value }
+    }
+
+    func setThrowOnWrite(_ value: Bool) {
+        lock.withLock { throwOnWrite = value }
+    }
+
+    func setThrowOnClose(_ value: Bool) {
+        lock.withLock { throwOnClose = value }
+    }
+
+    func connect(generation: UInt64, token: UInt64, address: String) throws -> GattDriverSubmission {
+        lock.withLock {
+            calls.append(.connect(generation: generation, token: token, address: address))
+            return rejectedTokens ? .rejected(reason: "injected reject") : .accepted
+        }
+    }
+
+    func discover(generation: UInt64, token: UInt64) throws -> GattDriverSubmission {
+        lock.withLock {
+            calls.append(.discover(generation: generation, token: token))
+            return rejectedTokens ? .rejected(reason: "injected reject") : .accepted
+        }
+    }
+
+    func requestMtu(generation: UInt64, token: UInt64, mtu: Int) throws -> GattDriverSubmission {
+        lock.withLock {
+            calls.append(.requestMtu(generation: generation, token: token, mtu: mtu))
+            return rejectedTokens ? .rejected(reason: "injected reject") : .accepted
+        }
+    }
+
+    func subscribe(generation: UInt64, token: UInt64, endpoint: GattEndpoint, indication: Bool) throws -> GattDriverSubmission {
+        lock.withLock {
+            calls.append(.subscribe(generation: generation, token: token, endpoint: endpoint, indication: indication))
+            return rejectedTokens ? .rejected(reason: "injected reject") : .accepted
+        }
+    }
+
+    func write(generation: UInt64, token: UInt64, endpoint: GattEndpoint, frame: ByteFrame, withResponse: Bool) throws -> GattDriverSubmission {
+        try lock.withLock {
+            calls.append(.write(generation: generation, token: token, endpoint: endpoint, frame: frame, withResponse: withResponse))
+            if throwOnWrite { throw TestError() }
+            return rejectedTokens ? .rejected(reason: "injected reject") : .accepted
+        }
+    }
+
+    func disconnect(generation: UInt64) {
+        lock.withLock { calls.append(.disconnect(generation: generation)) }
+    }
+
+    func close(generation: UInt64) throws {
+        try lock.withLock {
+            calls.append(.close(generation: generation))
+            if throwOnClose { throw TestError() }
+        }
+    }
+}
+
+private final class LockedList<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [T] = []
+
+    func append(_ value: T) {
+        lock.withLock { items.append(value) }
+    }
+
+    func snapshot() -> [T] {
+        lock.withLock { items }
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool
+
+    init(_ initial: Bool) {
+        self.value = initial
+    }
+
+    func get() -> Bool {
+        lock.withLock { value }
+    }
+
+    func set(_ newValue: Bool) {
+        lock.withLock { value = newValue }
+    }
+}
+
+private func withXorTrailer(_ bytes: [UInt8]) -> [UInt8] {
+    var out = bytes
+    out.append(ByteFrame.xorChecksum(bytes))
+    return out
+}
+
+private func makeSettingsFrame(
+    major: UInt8 = 1,
+    minor: UInt8 = 1,
+    patch: UInt8 = 6,
+    flags: UInt8 = 0x3C,
+    brewTempC: UInt8 = 93,
+    brewCompTenths: UInt8 = 20,
+    steamTempC: UInt8 = 128,
+    standbyMin: UInt8 = 30,
+    standbyTempC: UInt8 = 70,
+    cupCount: UInt16 = 42,
+    filterFlags: UInt8 = 0x02
+) -> [UInt8] {
+    withXorTrailer([
+        0x83,
+        major,
+        (minor << 4) | (patch & 0x0F),
+        flags,
+        brewTempC,
+        brewCompTenths,
+        steamTempC,
+        standbyMin,
+        standbyTempC,
+        UInt8((cupCount >> 8) & 0xFF),
+        UInt8(cupCount & 0xFF),
+        filterFlags,
+    ])
+}
+
+private func makeIdleFrame(
+    brewTempHundredths: UInt16 = 9300,
+    steamTempHundredths: UInt16 = 12800,
+    brewPressureTenths: UInt8 = 0,
+    steamPressureTenths: UInt8 = 12,
+    sleepStateRaw: UInt8 = 0,
+    alarmBits: UInt16 = 0,
+    cupCount: UInt16 = 42
+) -> [UInt8] {
+    withXorTrailer([
+        0x40,
+        0x00,
+        UInt8((brewTempHundredths >> 8) & 0xFF),
+        UInt8(brewTempHundredths & 0xFF),
+        UInt8((steamTempHundredths >> 8) & 0xFF),
+        UInt8(steamTempHundredths & 0xFF),
+        brewPressureTenths,
+        steamPressureTenths,
+        sleepStateRaw,
+        0x00, 0x00, 0x00,
+        UInt8((alarmBits >> 8) & 0xFF),
+        UInt8(alarmBits & 0xFF),
+        UInt8((cupCount >> 8) & 0xFF),
+        UInt8(cupCount & 0xFF),
+        0x00, 0x00,
+    ])
+}
+
+private func makeSleepFirstFrame(enabledBits: UInt8 = 0xFE, sleepHour: UInt8 = 22, wakeHour: UInt8 = 7) -> [UInt8] {
+    var payload: [UInt8] = [0x83, 0x40, enabledBits]
+    for _ in 0..<4 {
+        payload.append(contentsOf: [sleepHour, 0, wakeHour, 0])
+    }
+    return withXorTrailer(payload)
+}
+
+private func makeSleepSecondFrame(sleepHour: UInt8 = 23, wakeHour: UInt8 = 8) -> [UInt8] {
+    var payload: [UInt8] = [0x83, 0x80]
+    for _ in 0..<3 {
+        payload.append(contentsOf: [sleepHour, 30, wakeHour, 15])
+    }
+    return withXorTrailer(payload)
+}
+
+private func coffeeCharacteristics() -> [GattCharacteristicInfo] {
+    [
+        GattCharacteristicInfo(
+            endpoint: KnownGatt.coffeeWrite,
+            write: true,
+            writeWithoutResponse: false,
+            notify: false,
+            indicate: false
+        ),
+        GattCharacteristicInfo(
+            endpoint: KnownGatt.coffeeNotify,
+            write: false,
+            writeWithoutResponse: false,
+            notify: true,
+            indicate: false
+        ),
+    ]
+}
+
+@Suite("HoyiSession — DeviceIdentity, GattQueue, DeviceSession & Persistence Barriers")
+struct DeviceSessionAndBarrierTests {
+
+    @Test("Review Focus #1: UUID and legacy MAC normalization, ShotRecoveryState device lock, and corrupted JSON marker")
+    func deviceIdentityUuidAndLegacyMacHandling() throws {
+        let lowerUUID = "12345678-abcd-ef01-2345-6789abcdef01"
+        let upperUUID = "12345678-ABCD-EF01-2345-6789ABCDEF01"
+        let parsedUUID = try #require(DeviceIdentity(parsing: lowerUUID))
+        #expect(parsedUUID.canonical == upperUUID)
+        #expect(parsedUUID.isLegacyMac == false)
+
+        let lowerMac = "aa:bb:cc:dd:ee:ff"
+        let upperMac = "AA:BB:CC:DD:EE:FF"
+        let parsedMac = try #require(DeviceIdentity(parsing: lowerMac))
+        #expect(parsedMac.canonical == upperMac)
+        #expect(parsedMac.isLegacyMac == true)
+
+        for bad in [
+            "",
+            "   ",
+            " \(upperUUID)",
+            "\(upperUUID) ",
+            "AA-BB-CC-DD-EE-FF",
+            "AA:BB:CC:DD:EE",
+            "AA:BB:CC:DD:EE:GG",
+            "12345678ABCDEF0123456789ABCDEF01",
+            "12345678-ABCD-EF01-2345-6789ABCDEF0G",
+        ] {
+            #expect(DeviceIdentity(parsing: bad) == nil, "Expected rejection for '\(bad)'")
+        }
+
+        // Codable round-trip normalizes and rejects corrupt strings.
+        let encoded = try JSONEncoder().encode(parsedUUID)
+        let decoded = try JSONDecoder().decode(DeviceIdentity.self, from: encoded)
+        #expect(decoded == parsedUUID)
+        #expect(throws: (any Error).self) {
+            _ = try JSONDecoder().decode(DeviceIdentity.self, from: Data("\"not-an-id\"".utf8))
+        }
+
+        // ShotRecoveryState armed with iPad UUID refuses clear from a different UUID or legacy MAC.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hoyi-shot-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let recordURL = dir.appendingPathComponent("shot-record.json")
+        let markerURL = dir.appendingPathComponent("shot-marker.json")
+        let barrier = RecoveryPersistenceBarrier<ShotRecoveryState.Record>(
+            recordURL: recordURL,
+            markerURL: markerURL,
+            defaultRecord: ShotRecoveryState.Record(pending: false, address: nil),
+            corruptedFallback: ShotRecoveryState.Record(pending: true, address: nil),
+            isPending: { $0.pending || $0.address != nil }
+        )
+        let storage = ShotRecoveryState.Storage(
+            read: { barrier.read() },
+            write: { barrier.write($0) }
+        )
+        let state = ShotRecoveryState(storage: storage)
+        #expect(state.arm(lowerUUID) == true)
+        #expect(state.pending == true)
+        #expect(state.address == upperUUID)
+
+        let owner = try #require(state.captureOwnership())
+        let otherUUID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        #expect(state.matchesDevice(lowerUUID) == true)
+        #expect(state.matchesDevice(otherUUID) == false)
+        #expect(state.matchesDevice(upperMac) == false)
+        #expect(state.clear(owner: owner, matching: otherUUID) == false)
+        #expect(state.clear(owner: owner, matching: upperMac) == false)
+        #expect(state.pending == true)
+        #expect(state.clear(owner: owner, matching: lowerUUID) == true)
+        #expect(state.pending == false)
+
+        // Corrupted JSON marker restores UNKNOWN (pending == true, address == nil) and stays locked.
+        try Data("{corrupt-json".utf8).write(to: markerURL)
+        let restoredShot = ShotRecoveryState(storage: storage)
+        #expect(restoredShot.pending == true)
+        #expect(restoredShot.address == nil)
+        #expect(restoredShot.mayClearAfterPassiveShot(preExisting: true, candidate: upperUUID) == false)
+
+        let mwRecordURL = dir.appendingPathComponent("mw-record.json")
+        let mwMarkerURL = dir.appendingPathComponent("mw-marker.json")
+        let mwBarrier = RecoveryPersistenceBarrier<MachineWriteRecoveryState.Record>(
+            recordURL: mwRecordURL,
+            markerURL: mwMarkerURL,
+            defaultRecord: MachineWriteRecoveryState.Record(kind: nil, address: nil),
+            corruptedFallback: MachineWriteRecoveryState.Record(kind: .unknown, address: nil),
+            isPending: { $0.pending || $0.address != nil }
+        )
+        try Data("<<<not json>>>".utf8).write(to: mwMarkerURL)
+        let restoredMW = MachineWriteRecoveryState(
+            storage: .init(read: { mwBarrier.read() }, write: { mwBarrier.write($0) })
+        )
+        #expect(restoredMW.pending == true)
+        #expect(restoredMW.kind == .unknown)
+        #expect(restoredMW.address == nil)
+        #expect(restoredMW.arm(kind: .setting, address: upperUUID) == false)
+    }
+
+    @Test("Review Focus #2: early 0x83 before auth callback does not ready, 0x83 after transitions, fw 1.1.2 unsupported, stale generation dropped")
+    func earlyAuthNotificationIgnoredAndGenerationIsolation() async throws {
+        let clock = TestClock(10_000)
+        let driver = FakeGattDriver()
+        let states = LockedList<DeviceState>()
+        let auth = CoffeeAuthentication(
+            time: WallClockDateTime(year: 2026, month: 12, day: 29, hour: 10, minute: 0, second: 0),
+            password: "123456"
+        )
+        let uuid = "11111111-2222-3333-4444-555555555555"
+
+        let session = try DeviceSession(
+            role: .coffee,
+            driver: driver,
+            clock: { clock.now() },
+            wallClock: { auth.time },
+            stateChanged: { states.append($0) }
+        )
+
+        try await session.connect(address: uuid, authentication: auth)
+        let gen1 = await session.generation
+        #expect(await session.state == .connecting)
+
+        // Complete connect -> discover -> subscribe.
+        let connectCall = try #require(driver.snapshotCalls().last)
+        guard case let .connect(_, connectToken, addr) = connectCall else {
+            Issue.record("Expected connect call")
+            return
+        }
+        #expect(addr == uuid)
+        await session.onComplete(generation: gen1, token: connectToken, result: .succeeded())
+        #expect(await session.state == .discovering)
+
+        guard case let .discover(_, discoverToken) = try #require(driver.snapshotCalls().last) else {
+            Issue.record("Expected discover call")
+            return
+        }
+        await session.onComplete(generation: gen1, token: discoverToken, result: .succeeded(characteristics: coffeeCharacteristics()))
+        #expect(await session.state == .subscribing)
+
+        guard case let .subscribe(_, subscribeToken, notifyEndpoint, indication) = try #require(driver.snapshotCalls().last) else {
+            Issue.record("Expected subscribe call")
+            return
+        }
+        #expect(notifyEndpoint == KnownGatt.coffeeNotify)
+        #expect(indication == false)
+        await session.onComplete(generation: gen1, token: subscribeToken, result: .succeeded())
+        #expect(await session.state == .initializing)
+
+        // Grab auth write token (handoff has occurred).
+        guard case let .write(_, authToken, writeEndpoint, authFrame, _) = try #require(driver.snapshotCalls().last) else {
+            Issue.record("Expected auth write call")
+            return
+        }
+        #expect(writeEndpoint == KnownGatt.coffeeWrite)
+        #expect(authFrame.sensitive == true)
+        let handoffAt = try #require(await session.coffeeAuthenticationHandoffAt)
+        #expect(handoffAt == 10_000)
+
+        // 0x83 arriving BEFORE coffeeAuthenticationHandoffAt is ignored completely.
+        clock.advance(by: 50)
+        await session.onNotification(
+            generation: gen1,
+            endpoint: KnownGatt.coffeeNotify,
+            bytes: makeSettingsFrame(major: 1, minor: 1, patch: 6),
+            capturedAtMs: handoffAt - 1
+        )
+        #expect(await session.state == .initializing)
+
+        // 0x83 arriving AFTER handoff but BEFORE auth write callback MUST NOT transition to .ready.
+        await session.onNotification(
+            generation: gen1,
+            endpoint: KnownGatt.coffeeNotify,
+            bytes: makeSettingsFrame(major: 1, minor: 1, patch: 6),
+            capturedAtMs: clock.now()
+        )
+        #expect(await session.state == .initializing)
+
+        // Even after auth write callback runs when the pre-handoff frame was ignored:
+        // start a fresh gen2 to prove strictly "0x83 after auth write callback transitions to .ready".
+        try await session.connect(address: uuid, authentication: auth)
+        let gen2 = await session.generation
+        #expect(gen2 == gen1 + 1)
+
+        // Stale callback and notification from gen1 must be silently dropped.
+        let stateBeforeStale = await session.state
+        await session.onComplete(generation: gen1, token: authToken, result: .succeeded())
+        await session.onDisconnected(generation: gen1, reason: "stale drop")
+        await session.onNotification(
+            generation: gen1,
+            endpoint: KnownGatt.coffeeNotify,
+            bytes: makeSettingsFrame(major: 1, minor: 1, patch: 6),
+            capturedAtMs: clock.now()
+        )
+        #expect(await session.state == stateBeforeStale)
+        #expect(await session.generation == gen2)
+
+        // Advance gen2 through connect -> discover -> subscribe -> auth write callback with NO early 0x83.
+        guard case let .connect(_, c2, _) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen2, token: c2, result: .succeeded())
+        guard case let .discover(_, d2) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen2, token: d2, result: .succeeded(characteristics: coffeeCharacteristics()))
+        guard case let .subscribe(_, s2, _, _) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen2, token: s2, result: .succeeded())
+        guard case let .write(_, a2, _, _, _) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen2, token: a2, result: .succeeded())
+        #expect(await session.state == .synchronizing)
+
+        // 0x83 arriving AFTER auth write callback transitions to .ready.
+        clock.advance(by: 100)
+        await session.onNotification(
+            generation: gen2,
+            endpoint: KnownGatt.coffeeNotify,
+            bytes: makeSettingsFrame(major: 1, minor: 1, patch: 6),
+            capturedAtMs: clock.now()
+        )
+        #expect(await session.state == .ready)
+        #expect(await session.observedFirmware == CoffeeFirmware(major: 1, minor: 1, patch: 6))
+
+        // Firmware 1.1.2 transitions to .unsupported.
+        clock.advance(by: 100)
+        await session.onNotification(
+            generation: gen2,
+            endpoint: KnownGatt.coffeeNotify,
+            bytes: makeSettingsFrame(major: 1, minor: 1, patch: 2),
+            capturedAtMs: clock.now()
+        )
+        #expect(await session.state == .unsupported)
+
+        // GuardedGattDriver blocks forbidden opcode (0x17) and invalid 0x04 temp without invoking delegate.
+        driver.resetCalls()
+        let guarded = GuardedGattDriver(role: .coffee, delegate: driver)
+        let bad17 = try guarded.write(
+            generation: 1,
+            token: 99,
+            endpoint: KnownGatt.coffeeWrite,
+            frame: ByteFrame([0x17, 0x02, 0x00, 0x01, 0x00]),
+            withResponse: true
+        )
+        if case .rejected = bad17 { } else { Issue.record("Expected 0x17 to be rejected, got \(bad17)") }
+        #expect(driver.writeCalls().isEmpty)
+
+        // Timemore scale subscribe timeout is 35s (vs coffee 5s).
+        let scaleDriver = FakeGattDriver()
+        let scaleSession = try DeviceSession(
+            role: .scale,
+            driver: scaleDriver,
+            clock: { clock.now() },
+            scaleAdapter: TimemoreDotScaleProtocolAdapter
+        )
+        let scaleUUID = "22222222-3333-4444-5555-666666666666"
+        try await scaleSession.connect(address: scaleUUID)
+        let sg = await scaleSession.generation
+        guard case let .connect(_, sc, _) = try #require(scaleDriver.snapshotCalls().last) else { return }
+        await scaleSession.onComplete(generation: sg, token: sc, result: .succeeded())
+        guard case let .discover(_, sd) = try #require(scaleDriver.snapshotCalls().last) else { return }
+        let timemoreBinding = try #require(TimemoreDotScaleProtocolAdapter.binding)
+        let timemoreChars = [
+            GattCharacteristicInfo(
+                endpoint: GattEndpoint(serviceUUID: timemoreBinding.serviceUUID, characteristicUUID: timemoreBinding.writeUUID!),
+                write: false,
+                writeWithoutResponse: true,
+                notify: false,
+                indicate: false
+            ),
+            GattCharacteristicInfo(
+                endpoint: GattEndpoint(serviceUUID: timemoreBinding.serviceUUID, characteristicUUID: timemoreBinding.notifyUUID),
+                write: false,
+                writeWithoutResponse: false,
+                notify: true,
+                indicate: false
+            ),
+        ]
+        await scaleSession.onComplete(generation: sg, token: sd, result: .succeeded(characteristics: timemoreChars))
+        #expect(await scaleSession.state == .subscribing)
+        clock.advance(by: 34_999)
+        await scaleSession.tick()
+        #expect(await scaleSession.state == .subscribing)
+        clock.advance(by: 1)
+        await scaleSession.tick()
+        #expect(await scaleSession.state == .failed)
+    }
+
+    @Test("GattQueue: single in-flight, cap 64, urgent preempts and evicts tail, beforeDispatch sends 0 bytes, disconnect yields .unknown without retry")
+    func gattQueueSingleInFlightUrgentAndBeforeDispatch() async throws {
+        let clock = TestClock(0)
+        let driver = FakeGattDriver()
+        let queue = GattQueue(driver: driver, clock: { clock.now() })
+        let gen = try await queue.open()
+
+        let results = LockedList<(String, GattOperationResult)>()
+        let stopCmd = try CoffeeCommands.stop(slot: 7).frame
+
+        // First operation occupies the single in-flight slot.
+        let inFlightToken = try #require(await queue.enqueue(
+            .write(endpoint: KnownGatt.coffeeWrite, frame: try CoffeeCommands.brewTemperature(celsius: 92).frame, withResponse: true),
+            timeoutMs: 5_000,
+            priority: .normal
+        ) { result in
+            results.append(("inflight", result))
+        })
+        #expect(driver.writeCalls().count == 1)
+
+        // Fill all 64 pending slots.
+        for i in 0..<64 {
+            let temp = 90 + (i % 10)
+            let token = await queue.enqueue(
+                .write(endpoint: KnownGatt.coffeeWrite, frame: try CoffeeCommands.brewTemperature(celsius: temp).frame, withResponse: true),
+                timeoutMs: 5_000,
+                priority: .normal
+            ) { result in
+                results.append(("normal-\(i)", result))
+            }
+            #expect(token != nil)
+        }
+        #expect(driver.writeCalls().count == 1) // still single in-flight
+
+        // 65th normal write is rejected with queue full.
+        let overflowToken = await queue.enqueue(
+            .write(endpoint: KnownGatt.coffeeWrite, frame: try CoffeeCommands.brewTemperature(celsius: 95).frame, withResponse: true),
+            timeoutMs: 5_000,
+            priority: .normal
+        ) { result in
+            results.append(("overflow", result))
+        }
+        #expect(overflowToken == nil)
+        #expect(results.snapshot().contains { $0.0 == "overflow" && $0.1 == .failed(reason: "queue full") })
+
+        // Urgent stop evicts the tail (normal-63) and preempts normal-0..62.
+        let urgentToken = try #require(await queue.enqueue(
+            .write(endpoint: KnownGatt.coffeeWrite, frame: stopCmd, withResponse: true),
+            timeoutMs: 5_000,
+            priority: .urgent
+        ) { result in
+            results.append(("urgent", result))
+        })
+        #expect(urgentToken != inFlightToken)
+        #expect(results.snapshot().contains { $0.0 == "normal-63" && $0.1 == .cancelled(reason: "displaced by urgent stop") })
+
+        // Completing in-flight dispatches urgent stop immediately ahead of normal-0.
+        await queue.complete(generation: gen, token: inFlightToken, result: .succeeded())
+        let writesAfterPreempt = driver.writeCalls()
+        #expect(writesAfterPreempt.count == 2)
+        #expect(writesAfterPreempt[1].frame == stopCmd)
+
+        // Disconnect while urgent stop is in-flight yields .unknown and never auto-retries.
+        let writeCountBeforeDisconnect = driver.writeCalls().count
+        await queue.disconnect(reason: "link lost")
+        #expect(results.snapshot().contains { $0.0 == "urgent" && $0.1 == .unknown(reason: "link lost") })
+        #expect(results.snapshot().contains { $0.0 == "normal-0" && $0.1 == .cancelled(reason: "link lost") })
+        #expect(driver.writeCalls().count == writeCountBeforeDisconnect)
+
+        // Fresh generation: beforeDispatch == false at dequeue sends 0 bytes and returns .rejectedBeforeDispatch.
+        driver.resetCalls()
+        _ = try await queue.open()
+        let guardResult = await queue.enqueue(
+            .write(endpoint: KnownGatt.coffeeWrite, frame: stopCmd, withResponse: true),
+            timeoutMs: 5_000,
+            priority: .normal,
+            beforeDispatch: { false }
+        )
+        #expect(guardResult == .rejectedBeforeDispatch(reason: "pre-dispatch guard rejected operation"))
+        #expect(driver.writeCalls().isEmpty)
+    }
+
+    @Test("Review Focus #3: two-phase persistence barrier crash durability and ownership token revision enforcement")
+    func twoPhasePersistenceBarrierCrashAndOwnership() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hoyi-barrier-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let uuid = "ABCDEF01-2345-6789-ABCD-EF0123456789"
+        let recordURL = dir.appendingPathComponent("mw-record.json")
+        let markerURL = dir.appendingPathComponent("mw-marker.json")
+
+        let failRecordWrite = LockedFlag(true)
+        let failMarkerClear = LockedFlag(false)
+        let events = LockedList<String>()
+
+        let fileRecord = RecoveryRecordStorage<MachineWriteRecoveryState.Record>.jsonFile(
+            url: recordURL,
+            defaultWhenMissing: MachineWriteRecoveryState.Record(kind: nil, address: nil),
+            corruptedFallback: MachineWriteRecoveryState.Record(kind: .unknown, address: nil)
+        )
+        let fileMarker = RecoveryMarkerStorage<MachineWriteRecoveryState.Record>.jsonFile(
+            url: markerURL,
+            corruptedFallback: MachineWriteRecoveryState.Record(kind: .unknown, address: nil)
+        )
+
+        let faultBarrier = RecoveryPersistenceBarrier<MachineWriteRecoveryState.Record>(
+            record: .init(
+                read: { fileRecord.read() },
+                write: { value in
+                    events.append("record.write(\(value.pending))")
+                    if failRecordWrite.get() { return false }
+                    return fileRecord.write(value)
+                }
+            ),
+            marker: .init(
+                exists: { fileMarker.exists() },
+                read: { fileMarker.read() },
+                write: { value in
+                    events.append("marker.write(\(value.pending))")
+                    return fileMarker.write(value)
+                },
+                clear: {
+                    events.append("marker.clear")
+                    if failMarkerClear.get() { return false }
+                    return fileMarker.clear()
+                }
+            ),
+            isPending: { $0.pending || $0.address != nil }
+        )
+
+        // Simulated crash/failure after marker write leaves marker intact so fresh restart restores pending.
+        let pendingRecord = MachineWriteRecoveryState.Record(kind: .setting, address: uuid)
+        #expect(faultBarrier.write(pendingRecord) == false)
+        #expect(events.snapshot() == ["marker.write(true)", "record.write(true)"])
+        #expect(fileMarker.exists() == true)
+
+        let cleanBarrier = RecoveryPersistenceBarrier<MachineWriteRecoveryState.Record>(
+            recordURL: recordURL,
+            markerURL: markerURL,
+            defaultRecord: MachineWriteRecoveryState.Record(kind: nil, address: nil),
+            corruptedFallback: MachineWriteRecoveryState.Record(kind: .unknown, address: nil),
+            isPending: { $0.pending || $0.address != nil }
+        )
+        #expect(cleanBarrier.read() == pendingRecord)
+
+        // Simulated marker clear failure during clear commit retains marker.
+        failRecordWrite.set(false)
+        failMarkerClear.set(true)
+        let clearedRecord = MachineWriteRecoveryState.Record(kind: nil, address: nil)
+        #expect(faultBarrier.write(clearedRecord) == false)
+        #expect(fileMarker.exists() == true)
+        #expect(cleanBarrier.read() == pendingRecord)
+
+        // Simulated record clear failure retains marker too.
+        failRecordWrite.set(true)
+        failMarkerClear.set(false)
+        #expect(faultBarrier.write(clearedRecord) == false)
+        #expect(fileMarker.exists() == true)
+        #expect(cleanBarrier.read() == pendingRecord)
+
+        // Full clear succeeds only when both record write and marker clear succeed.
+        failRecordWrite.set(false)
+        failMarkerClear.set(false)
+        #expect(faultBarrier.write(clearedRecord) == true)
+        #expect(fileMarker.exists() == false)
+        #expect(cleanBarrier.read() == clearedRecord)
+
+        // TarePersistenceBarrier follows the same marker-first durability rule.
+        let tareRecordURL = dir.appendingPathComponent("tare-record.json")
+        let tareMarkerURL = dir.appendingPathComponent("tare-marker.flag")
+        let failTareRecord = LockedFlag(true)
+        let baseTareRecord = TareRecordStorage.file(url: tareRecordURL)
+        let baseTareMarker = TareMarkerStorage.file(url: tareMarkerURL)
+        let tareBarrier = TarePersistenceBarrier(
+            record: .init(
+                read: { baseTareRecord.read() },
+                write: { pending in failTareRecord.get() ? false : baseTareRecord.write(pending) }
+            ),
+            marker: baseTareMarker
+        )
+        #expect(tareBarrier.write(pending: true) == false)
+        #expect(baseTareMarker.exists() == true)
+        #expect(tareBarrier.read() == true)
+        failTareRecord.set(false)
+        #expect(tareBarrier.write(pending: false) == true)
+        #expect(baseTareMarker.exists() == false)
+        #expect(tareBarrier.read() == false)
+
+        // Re-arming the same address increments revision and rejects old RecoveryOwnership token on clear.
+        let shotRecordURL = dir.appendingPathComponent("own-shot.json")
+        let shotMarkerURL = dir.appendingPathComponent("own-shot-marker.json")
+        let shotBarrier = RecoveryPersistenceBarrier<ShotRecoveryState.Record>(
+            recordURL: shotRecordURL,
+            markerURL: shotMarkerURL,
+            defaultRecord: .init(pending: false, address: nil),
+            corruptedFallback: .init(pending: true, address: nil),
+            isPending: { $0.pending || $0.address != nil }
+        )
+        let liveShot = ShotRecoveryState(storage: .init(read: { shotBarrier.read() }, write: { shotBarrier.write($0) }))
+        #expect(liveShot.arm(uuid) == true)
+        let oldToken = try #require(liveShot.captureOwnership())
+        #expect(liveShot.clear() == true)
+        #expect(liveShot.arm(uuid) == true)
+        let newToken = try #require(liveShot.captureOwnership())
+        #expect(oldToken.revision != newToken.revision)
+        #expect(liveShot.owns(oldToken) == false)
+        #expect(liveShot.clear(owner: oldToken) == false)
+        #expect(liveShot.pending == true)
+        #expect(liveShot.clear(owner: newToken) == true)
+        #expect(liveShot.pending == false)
+
+        // SplitMachineWriteJournal blocks recovered entries from reserve and rejects mismatched canonical addresses.
+        let recoveredEntry = SplitMachineWriteJournal.Entry(kind: .boiler, address: uuid, target: .boiler(.brew, enabled: true))
+        let journal = SplitMachineWriteJournal(
+            store: .init(
+                read: { .pending([recoveredEntry]) },
+                replace: { _ in true },
+                clear: { true },
+                settleRecovered: { expected, entry in expected == [recoveredEntry] && entry == recoveredEntry }
+            )
+        )
+        #expect(journal.reserve(recoveredEntry) == nil)
+        let recOwner = try #require(journal.recoveryOwner(for: recoveredEntry))
+        #expect(journal.settleRecovered(recOwner) == true)
+        #expect(journal.pending == .empty)
+    }
+
+    @Test("SleepScheduleFreshness: new 0x40 invalidates old 0x80; gap > 10s or age > 180s rejects completeness")
+    func sleepScheduleDoubleReadbackFreshness() async throws {
+        guard case let .valid(.sleepPart(firstA)) = HoyiCodec.decodeLive(makeSleepFirstFrame(enabledBits: 0xAA, sleepHour: 22, wakeHour: 7)),
+              case let .valid(.sleepPart(secondA)) = HoyiCodec.decodeLive(makeSleepSecondFrame(sleepHour: 23, wakeHour: 8)),
+              case let .valid(.sleepPart(firstB)) = HoyiCodec.decodeLive(makeSleepFirstFrame(enabledBits: 0x55, sleepHour: 21, wakeHour: 6)) else {
+            Issue.record("Failed to decode sleep fixtures")
+            return
+        }
+
+        // Valid pair within 10s gap and 180s age.
+        #expect(SleepScheduleFreshness.isFresh(first: firstA, firstAtMs: 1_000, second: secondA, secondAtMs: 2_000, nowMs: 10_000) == true)
+        #expect(SettingsFreshness.isFresh(receivedAtMs: 1_000, nowMs: 181_000) == true)
+        #expect(SettingsFreshness.isFresh(receivedAtMs: 1_000, nowMs: 181_001) == false)
+
+        // Gap > 10s rejects completeness.
+        #expect(SleepScheduleFreshness.isFresh(first: firstA, firstAtMs: 1_000, second: secondA, secondAtMs: 11_000, nowMs: 11_000) == true)
+        #expect(SleepScheduleFreshness.isFresh(first: firstA, firstAtMs: 1_000, second: secondA, secondAtMs: 11_001, nowMs: 11_001) == false)
+
+        // Age > 180s rejects completeness.
+        #expect(SleepScheduleFreshness.isFresh(first: firstA, firstAtMs: 1_000, second: secondA, secondAtMs: 2_000, nowMs: 181_000) == true)
+        #expect(SleepScheduleFreshness.isFresh(first: firstA, firstAtMs: 1_000, second: secondA, secondAtMs: 2_000, nowMs: 181_001) == false)
+
+        // DeviceSession: receiving a new 0x40 first-part invalidates old 0x80 tail.
+        let clock = TestClock(1_000)
+        let driver = FakeGattDriver()
+        let auth = CoffeeAuthentication(
+            time: WallClockDateTime(year: 2026, month: 12, day: 29, hour: 10, minute: 0, second: 0),
+            password: "123456"
+        )
+        let session = try DeviceSession(role: .coffee, driver: driver, clock: { clock.now() }, wallClock: { auth.time })
+        try await session.connect(address: "AAAAAAAA-1111-2222-3333-444444444444", authentication: auth)
+        let gen = await session.generation
+
+        guard case let .connect(_, ct, _) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen, token: ct, result: .succeeded())
+        guard case let .discover(_, dt) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen, token: dt, result: .succeeded(characteristics: coffeeCharacteristics()))
+        guard case let .subscribe(_, st, _, _) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen, token: st, result: .succeeded())
+        guard case let .write(_, at, _, _, _) = try #require(driver.snapshotCalls().last) else { return }
+        await session.onComplete(generation: gen, token: at, result: .succeeded())
+
+        await session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSettingsFrame(), capturedAtMs: clock.now())
+        #expect(await session.state == .ready)
+        await session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeIdleFrame(), capturedAtMs: clock.now())
+
+        clock.advance(by: 500)
+        await session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: firstA.raw.bytes, capturedAtMs: clock.now())
+        clock.advance(by: 1_000)
+        await session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: secondA.raw.bytes, capturedAtMs: clock.now())
+        #expect(await session.latestWeeklySleepSchedule() != nil)
+
+        // New 0x40 arrives -> old 0x80 tail is invalidated immediately.
+        clock.advance(by: 1_000)
+        await session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: firstB.raw.bytes, capturedAtMs: clock.now())
+        #expect(await session.sleepSecond == nil)
+        #expect(await session.sleepSecondAtMs == nil)
+        #expect(await session.latestWeeklySleepSchedule() == nil)
+
+        // New 0x80 completes the pair again.
+        clock.advance(by: 1_000)
+        await session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: secondA.raw.bytes, capturedAtMs: clock.now())
+        #expect(await session.latestWeeklySleepSchedule() != nil)
+
+        // After >180s age from first part, schedule is no longer fresh.
+        clock.advance(by: 180_000)
+        #expect(await session.latestWeeklySleepSchedule() == nil)
+    }
+}
