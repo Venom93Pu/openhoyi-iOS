@@ -424,8 +424,10 @@ public actor DeviceSession {
     public private(set) var settingsSerial: UInt64 = 0
     public private(set) var sleepFirst: SleepPart?
     public private(set) var sleepFirstAtMs: Int64?
+    public private(set) var sleepFirstSerial: UInt64 = 0
     public private(set) var sleepSecond: SleepPart?
     public private(set) var sleepSecondAtMs: Int64?
+    public private(set) var sleepSecondSerial: UInt64 = 0
 
     private var coffeeAuthentication: CoffeeAuthentication?
     private var initialAuthentication: InitialAuthentication?
@@ -457,6 +459,19 @@ public actor DeviceSession {
     public var observedFirmware: CoffeeFirmware? { lastSettings?.firmware }
     public var downlinkProbeBusy: Bool { downlinkProbe != nil }
     public var staleSettingsRefreshBusy: Bool { staleSettingsRefresh != nil }
+    public var canProbeDownlink: Bool {
+        role == .coffee
+            && !downlinkUnresponsive
+            && stopAdmissionGeneration != generation
+            && downlinkProbe == nil
+            && staleSettingsRefresh == nil
+            && !queue.inFlight
+            && coffeeAuthentication != nil
+            && address != nil
+            && writeEndpoint != nil
+            && canControlFromIdle()
+            && sleepWrite == nil
+    }
 
     public init(
         role: DeviceRole,
@@ -758,8 +773,8 @@ public actor DeviceSession {
                 urgent: false,
                 kind: .scheduleSecond,
                 op: .sleepSecond(write: write),
-                immediateFail: { result in
-                    finishSleepWrite(write, result: result)
+                immediateFail: { _ in
+                    finishSleepWrite(write, result: .unknown(reason: "weekly sleep schedule may be partially applied"))
                 }
             )
         }
@@ -1118,17 +1133,10 @@ public actor DeviceSession {
         beforeDispatch: @escaping @Sendable () -> Bool = { true },
         done: @escaping @Sendable (GattOperationResult) -> Void
     ) {
-        guard role == .coffee,
-              !downlinkUnresponsive,
-              stopAdmissionGeneration != generation,
-              downlinkProbe == nil,
-              staleSettingsRefresh == nil,
-              !queue.inFlight,
+        guard canProbeDownlink,
               let authentication = coffeeAuthentication,
               let target = address,
               let writeEndpoint,
-              canControlFromIdle(),
-              sleepWrite == nil,
               beforeDispatch(),
               let encoded = try? authentication.encode(at: wallClock()) else {
             done(.failed(reason: "downlink probe not eligible"))
@@ -1744,11 +1752,13 @@ public actor DeviceSession {
             if part.firstDaySundayIndex == 0 {
                 sleepFirst = part
                 sleepFirstAtMs = nowMs
+                sleepFirstSerial &+= 1
                 sleepSecond = nil
                 sleepSecondAtMs = nil
             } else if part.firstDaySundayIndex == 4 {
                 sleepSecond = part
                 sleepSecondAtMs = nowMs
+                sleepSecondSerial &+= 1
             }
         case .settings:
             break
