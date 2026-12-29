@@ -4,26 +4,77 @@ import SwiftUI
 @main
 struct HoyiAppMain: App {
     @State private var store = AppShellStore()
+    @State private var audioPlayer = BrewFeedbackAudioPlayer()
+    @State private var backupCoordinatorLive = BackupFolderCoordinator(mode: .live)
+    @State private var backupCoordinatorMock = BackupFolderCoordinator(mode: .mock)
     @Environment(\.scenePhase) private var scenePhase
+
+    private var activeBackupCoordinator: BackupFolderCoordinator {
+        store.runtimeMode == .mock ? backupCoordinatorMock : backupCoordinatorLive
+    }
 
     var body: some Scene {
         WindowGroup {
-            AdaptiveRootShell(store: store)
-                .environment(\.hoyiTheme, store.theme)
-                .environment(\.hoyiStrings, store.strings)
-                .environment(\.hoyiLanguage, store.language)
-                .environment(\.locale, Locale(identifier: store.language.rawValue))
-                .hoyiFontRoot(size: store.fontSize)
-                .preferredColorScheme(store.appearance.dark ? .dark : .light)
-                .task {
-                    await store.bootstrap()
+            AdaptiveRootShell(
+                store: store,
+                audioPlayer: audioPlayer,
+                backupCoordinator: activeBackupCoordinator
+            )
+            .environment(\.hoyiTheme, store.theme)
+            .environment(\.hoyiStrings, store.strings)
+            .environment(\.hoyiLanguage, store.language)
+            .environment(\.locale, Locale(identifier: store.language.rawValue))
+            .hoyiFontRoot(size: store.fontSize)
+            .preferredColorScheme(store.appearance.dark ? .dark : .light)
+            .task {
+                await store.bootstrap()
+                bindAudioHookIfNeeded()
+                await runBackupLifecycleCheck()
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                store.handleForegroundStateChange(isActive: newPhase == .active)
+                if newPhase == .active {
+                    Task { await runBackupLifecycleCheck() }
+                } else if newPhase == .background {
+                    audioPlayer.stop()
                 }
-                .onChange(of: scenePhase) { _, newPhase in
-                    store.handleForegroundStateChange(isActive: newPhase == .active)
-                }
-                .onOpenURL { url in
-                    store.handleIncomingURL(url)
-                }
+            }
+            .onChange(of: store.runtimeMode) { _, _ in
+                audioPlayer.stop()
+                Task { await runBackupLifecycleCheck() }
+            }
+            .onOpenURL { url in
+                store.handleIncomingURL(url)
+            }
         }
+    }
+
+    private func bindAudioHookIfNeeded() {
+        let player = audioPlayer
+        store.onBrewFeedbackReady = { level in
+            player.play(level: level)
+        }
+    }
+
+    private func runBackupLifecycleCheck() async {
+        guard store.isBootstrapped, store.appBackupEngine != nil else { return }
+        let coordinator = activeBackupCoordinator
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+        let accessible = await coordinator.refreshAccessStatus(nowMs: nowMs)
+        guard accessible,
+              store.isBootstrapped,
+              store.runtimeMode == coordinator.mode,
+              !store.isShotActiveOrUnsettled,
+              !store.isNavigationLocked,
+              !store.isUnknownOutcomeActive,
+              let engine = store.appBackupEngine else {
+            return
+        }
+        _ = await coordinator.runAutoBackupIfDue(
+            engine: engine,
+            appInfo: store.makeTraceAppInfoInternal(),
+            isDeviceOperationActive: store.isNavigationLocked || store.isUnknownOutcomeActive || store.isShotActiveOrUnsettled,
+            nowMs: nowMs
+        )
     }
 }

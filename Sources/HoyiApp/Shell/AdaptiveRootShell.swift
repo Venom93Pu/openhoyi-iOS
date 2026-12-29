@@ -6,15 +6,90 @@ import SwiftUI
 import UIKit
 #endif
 
+extension PageBackgroundConfig {
+    var isPhoto: Bool {
+        if case .photo = choice { return true }
+        return false
+    }
+
+    var photoId: String? {
+        if case .photo(let id) = choice { return id }
+        return nil
+    }
+
+    var isBackdropActive: Bool {
+        choice != .solid
+    }
+}
+
+/// Full-window cross-pane wallpaper layer anchored in unified window coordinates
+/// so the navigation rail/bottom bar and main content share a single seamless backdrop.
+private struct WallpaperBackdropLayer: View {
+    let config: PageBackgroundConfig
+    let loadedPhoto: UIImage?
+    let windowSize: CGSize
+    let theme: HoyiTheme
+
+    var body: some View {
+        ZStack {
+            theme.page
+
+            switch config.choice {
+            case .solid:
+                EmptyView()
+            case .mist, .slate:
+                if let pair = PageBackgroundConfig.gradient(for: config.choice, dark: theme.isDark) {
+                    LinearGradient(
+                        colors: [pair.start.color, pair.end.color],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .opacity(config.effectiveOpacity)
+                }
+            case .photo:
+                if let loadedPhoto {
+                    Image(uiImage: loadedPhoto)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: windowSize.width, height: windowSize.height)
+                        .clipped()
+                        .overlay(theme.page.opacity(Double(config.maskLevel) / 100.0))
+                }
+            }
+        }
+        .frame(width: windowSize.width, height: windowSize.height)
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Universal adaptive shell supporting iPad Split View / landscape / portrait and iPhone
 /// (including iPhone 18 Pro Max `440×956pt` portrait and `956×440pt` landscape).
 /// Keeps all 6 root tabs alive in a `ZStack` without tearing down view state on switch.
 struct AdaptiveRootShell: View {
     @Bindable var store: AppShellStore
+    let audioPlayer: BrewFeedbackAudioPlayer
+    let backupCoordinator: BackupFolderCoordinator
+
     @State private var showingExtraction: Bool = false
+    @State private var loadedWallpaperImage: UIImage?
+    @State private var loadedWallpaperCacheKey: String?
+    @State private var wallpaperPhotoUnavailable: Bool = false
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+
+    private var wallpaperLoadKey: String {
+        guard let photoId = store.pageBackgroundConfig.photoId else {
+            return "none"
+        }
+        return "\(store.sandbox.rootDirectory.path)|\(photoId)"
+    }
+
+    private var hasRenderedPhotoBackdrop: Bool {
+        store.pageBackgroundConfig.isPhoto && loadedWallpaperImage != nil
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -37,16 +112,28 @@ struct AdaptiveRootShell: View {
                 horizontalSafeAreaInsets: leadingInset + trailingInset
             )
 
-            ZStack {
-                theme.page.ignoresSafeArea()
-
-                Group {
-                    if decision.navigation == .rail {
-                        railShell(decision: decision)
-                    } else {
-                        bottomBarShell(decision: decision)
-                    }
+            Group {
+                if decision.navigation == .rail {
+                    railShell(decision: decision)
+                } else {
+                    bottomBarShell(decision: decision)
                 }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(alignment: .topLeading) {
+                WallpaperBackdropLayer(
+                    config: store.pageBackgroundConfig,
+                    loadedPhoto: loadedWallpaperImage,
+                    windowSize: CGSize(
+                        width: max(1, CGFloat(fullWindowWidth)),
+                        height: max(1, CGFloat(fullWindowHeight))
+                    ),
+                    theme: theme
+                )
+                .ignoresSafeArea()
+            }
+            .task(id: wallpaperLoadKey) {
+                await reloadWallpaperImageIfNeeded()
             }
             .onChange(of: store.shotState) { _, newState in
                 if newState == .starting || newState == .running || newState == .stopRequested || newState == .outcomeUnknown {
@@ -59,6 +146,45 @@ struct AdaptiveRootShell: View {
             .onChange(of: showingExtraction) { _, _ in
                 dismissKeyboard()
             }
+        }
+    }
+
+    private func reloadWallpaperImageIfNeeded() async {
+        guard let photoId = store.pageBackgroundConfig.photoId else {
+            loadedWallpaperImage = nil
+            loadedWallpaperCacheKey = nil
+            wallpaperPhotoUnavailable = false
+            return
+        }
+        let targetSandbox = store.sandbox
+        let targetKey = "\(targetSandbox.rootDirectory.path)|\(photoId)"
+        if loadedWallpaperCacheKey == targetKey, loadedWallpaperImage != nil {
+            wallpaperPhotoUnavailable = false
+            return
+        }
+
+        let loaded = await Task.detached(priority: .userInitiated) {
+            WallpaperImageNormalizer.loadImage(id: photoId, in: targetSandbox)
+        }.value
+
+        guard !Task.isCancelled, wallpaperLoadKey == targetKey else { return }
+        loadedWallpaperImage = loaded
+        loadedWallpaperCacheKey = loaded == nil ? nil : targetKey
+        wallpaperPhotoUnavailable = (loaded == nil)
+    }
+
+    @ViewBuilder
+    private var navigationChromeBackground: some View {
+        if hasRenderedPhotoBackdrop {
+            ZStack {
+                theme.page.opacity(PageBackgroundConfig.photoScrimAlpha)
+                Rectangle().fill(.ultraThinMaterial)
+                theme.surface.opacity(0.84)
+            }
+        } else if store.pageBackgroundConfig.isBackdropActive {
+            theme.surface.opacity(0.68)
+        } else {
+            theme.surface
         }
     }
 
@@ -78,6 +204,7 @@ struct AdaptiveRootShell: View {
                         .padding(.top, 2)
                 }
 
+                // Opaque fixed-geometry card (strict 0pt invariant across states & wallpapers).
                 PreheatShellStatusCard(
                     snapshot: store.preheatSnapshot,
                     coffeeState: store.coffeeState,
@@ -120,7 +247,8 @@ struct AdaptiveRootShell: View {
             .frame(width: CGFloat(decision.railWidthPt))
             .frame(maxHeight: .infinity)
             .background {
-                theme.surface.ignoresSafeArea(edges: [.leading, .top, .bottom])
+                navigationChromeBackground
+                    .ignoresSafeArea(edges: [.leading, .top, .bottom])
             }
             .overlay(alignment: .trailing) {
                 Rectangle()
@@ -174,7 +302,8 @@ struct AdaptiveRootShell: View {
         .padding(.vertical, 6)
         .frame(minHeight: 48)
         .background {
-            theme.surface.ignoresSafeArea(edges: [.top, .horizontal])
+            navigationChromeBackground
+                .ignoresSafeArea(edges: [.top, .horizontal])
         }
         .overlay(alignment: .bottom) {
             Rectangle()
@@ -193,7 +322,8 @@ struct AdaptiveRootShell: View {
         .padding(.top, 4)
         .padding(.bottom, 4)
         .background {
-            theme.surface.ignoresSafeArea(edges: [.bottom, .horizontal])
+            navigationChromeBackground
+                .ignoresSafeArea(edges: [.bottom, .horizontal])
         }
         .overlay(alignment: .top) {
             Rectangle()
@@ -202,7 +332,7 @@ struct AdaptiveRootShell: View {
         }
     }
 
-    // MARK: - Banners (Never Toast for safety/mode alerts)
+    // MARK: - Banners (Never Toast for safety/mode alerts; always opaque for wallpaper legibility)
 
     @ViewBuilder
     private var bannerStack: some View {
@@ -328,7 +458,14 @@ struct AdaptiveRootShell: View {
         case .scale:
             DeviceConnectionView(store: store, decision: decision)
         case .settings:
-            AppSettingsM1View(store: store, decision: decision)
+            AppSettingsM1View(
+                store: store,
+                decision: decision,
+                audioPlayer: audioPlayer,
+                backupCoordinator: backupCoordinator,
+                loadedWallpaperImage: loadedWallpaperImage,
+                wallpaperPhotoUnavailable: wallpaperPhotoUnavailable
+            )
         }
     }
 
