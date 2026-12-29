@@ -281,14 +281,13 @@ final class CoreBluetoothPeripheralHandle: BLEPeripheralBackend, @unchecked Send
 
 /// Tracks local disconnect/cancel counts across immediate same-UUID reconnects so a delayed
 /// `didDisconnectPeripheral` from an earlier connection cannot evict the retained `CBPeripheral`
-/// or terminate the newer connection generation.
+/// or terminate the newer connection generation. Owned solely by the central backend.
 struct PeripheralDisconnectTracker: Equatable, Sendable {
     struct DisconnectDecision: Equatable, Sendable {
         let shouldRemoveRetained: Bool
         let shouldForward: Bool
     }
 
-    private var activeConnections: Set<UUID> = []
     private var pendingLocalCancels: [UUID: Int] = [:]
     private var suppressedOldDisconnects: [UUID: Int] = [:]
 
@@ -296,23 +295,21 @@ struct PeripheralDisconnectTracker: Equatable, Sendable {
         if let pending = pendingLocalCancels.removeValue(forKey: id), pending > 0 {
             suppressedOldDisconnects[id, default: 0] += pending
         }
-        activeConnections.insert(id)
     }
 
     mutating func recordLocalDisconnect(for id: UUID) {
-        activeConnections.remove(id)
         pendingLocalCancels[id, default: 0] += 1
     }
 
     mutating func recordDidConnect(for id: UUID) {
         pendingLocalCancels.removeValue(forKey: id)
         suppressedOldDisconnects.removeValue(forKey: id)
-        activeConnections.insert(id)
     }
 
     mutating func recordDidFailToConnect(for id: UUID) -> Bool {
-        activeConnections.remove(id)
-        return (pendingLocalCancels[id] ?? 0) == 0 && (suppressedOldDisconnects[id] ?? 0) == 0
+        pendingLocalCancels.removeValue(forKey: id)
+        suppressedOldDisconnects.removeValue(forKey: id)
+        return true
     }
 
     mutating func handleDidDisconnect(for id: UUID) -> DisconnectDecision {
@@ -331,7 +328,6 @@ struct PeripheralDisconnectTracker: Equatable, Sendable {
                 pendingLocalCancels[id] = pending - 1
             }
         }
-        activeConnections.remove(id)
         return DisconnectDecision(shouldRemoveRetained: true, shouldForward: true)
     }
 }
@@ -343,6 +339,7 @@ public final class CoreBluetoothCentralBackend: NSObject, CBCentralManagerDelega
     private weak var _delegate: (any BLECentralBackendDelegate)?
     private let delegateLock = NSLock()
     private var retainedPeripherals: [UUID: CoreBluetoothPeripheralHandle] = [:]
+    private var connectAttemptedPeripherals: Set<UUID> = []
     private var disconnectTracker = PeripheralDisconnectTracker()
     private weak var coffeeDelegate: (any CBPeripheralDelegate)?
     private weak var scaleDelegate: (any CBPeripheralDelegate)?
@@ -442,6 +439,7 @@ public final class CoreBluetoothCentralBackend: NSObject, CBCentralManagerDelega
         runOnQueue {
             guard let handle = peripheral as? CoreBluetoothPeripheralHandle else { return }
             self.retainedPeripherals[handle.identifier] = handle
+            self.connectAttemptedPeripherals.insert(handle.identifier)
             self.disconnectTracker.recordConnectAttempt(for: handle.identifier)
             // Never pass private bonding options.
             self.centralManager.connect(handle.peripheral, options: nil)
@@ -451,10 +449,13 @@ public final class CoreBluetoothCentralBackend: NSObject, CBCentralManagerDelega
     public func disconnect(peripheralID: UUID) throws {
         runOnQueue {
             guard let handle = self.retainedPeripherals[peripheralID] else { return }
-            self.disconnectTracker.recordLocalDisconnect(for: peripheralID)
             handle.peripheral.delegate = nil
             handle.clearCaches()
-            self.centralManager.cancelPeripheralConnection(handle.peripheral)
+            // Only track local cancellation for peripherals that actually started connecting.
+            if self.connectAttemptedPeripherals.remove(peripheralID) != nil {
+                self.disconnectTracker.recordLocalDisconnect(for: peripheralID)
+                self.centralManager.cancelPeripheralConnection(handle.peripheral)
+            }
         }
     }
 
@@ -500,11 +501,13 @@ public final class CoreBluetoothCentralBackend: NSObject, CBCentralManagerDelega
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        connectAttemptedPeripherals.insert(peripheral.identifier)
         disconnectTracker.recordDidConnect(for: peripheral.identifier)
         delegate?.centralBackend(self, didConnect: peripheral.identifier)
     }
 
     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: (any Error)?) {
+        connectAttemptedPeripherals.remove(peripheral.identifier)
         let shouldRemove = disconnectTracker.recordDidFailToConnect(for: peripheral.identifier)
         if shouldRemove {
             retainedPeripherals[peripheral.identifier]?.clearCaches()
@@ -521,6 +524,7 @@ public final class CoreBluetoothCentralBackend: NSObject, CBCentralManagerDelega
     ) {
         let decision = disconnectTracker.handleDidDisconnect(for: peripheral.identifier)
         if decision.shouldRemoveRetained {
+            connectAttemptedPeripherals.remove(peripheral.identifier)
             retainedPeripherals[peripheral.identifier]?.clearCaches()
             retainedPeripherals.removeValue(forKey: peripheral.identifier)
         }

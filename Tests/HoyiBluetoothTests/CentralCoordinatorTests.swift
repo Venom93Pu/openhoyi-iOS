@@ -86,6 +86,8 @@ private final class MockBLECentralBackend: BLECentralBackend, @unchecked Sendabl
     private var _state: BLEAdapterState
     private weak var _delegate: (any BLECentralBackendDelegate)?
     private var _peripherals: [UUID: MockPeripheralBackend] = [:]
+    private var _connectAttempted: Set<UUID> = []
+    private var _disconnectTracker = PeripheralDisconnectTracker()
     private var _startScanCount = 0
     private var _stopScanCount = 0
     private var _connectCalls: [UUID] = []
@@ -130,13 +132,20 @@ private final class MockBLECentralBackend: BLECentralBackend, @unchecked Sendabl
     }
 
     func connect(_ peripheral: any BLEPeripheralBackend) {
-        lock.withLock { _connectCalls.append(peripheral.identifier) }
+        lock.withLock {
+            _connectCalls.append(peripheral.identifier)
+            _connectAttempted.insert(peripheral.identifier)
+            _disconnectTracker.recordConnectAttempt(for: peripheral.identifier)
+        }
         eventLog?.append("backend.connect:\(peripheral.identifier.uuidString)")
     }
 
     func disconnect(peripheralID: UUID) throws {
         let injectedError = lock.withLock { () -> (any Error)? in
             _disconnectCalls.append(peripheralID)
+            if _connectAttempted.remove(peripheralID) != nil {
+                _disconnectTracker.recordLocalDisconnect(for: peripheralID)
+            }
             return _disconnectErrors[peripheralID]
         }
         eventLog?.append("backend.disconnect:\(peripheralID.uuidString)")
@@ -160,10 +169,30 @@ private final class MockBLECentralBackend: BLECentralBackend, @unchecked Sendabl
     }
 
     func emitConnect(_ id: UUID) {
+        lock.withLock {
+            _connectAttempted.insert(id)
+            _disconnectTracker.recordDidConnect(for: id)
+        }
         delegate?.centralBackend(self, didConnect: id)
     }
 
+    func emitFailToConnect(_ id: UUID, reason: String = "connect failed") {
+        lock.withLock {
+            _connectAttempted.remove(id)
+            _ = _disconnectTracker.recordDidFailToConnect(for: id)
+        }
+        delegate?.centralBackend(self, didFailToConnect: id, reason: reason)
+    }
+
     func emitDisconnect(_ id: UUID, reason: String = "remote disconnect") {
+        let decision = lock.withLock { () -> PeripheralDisconnectTracker.DisconnectDecision in
+            let decision = _disconnectTracker.handleDidDisconnect(for: id)
+            if decision.shouldRemoveRetained {
+                _connectAttempted.remove(id)
+            }
+            return decision
+        }
+        guard decision.shouldForward else { return }
         delegate?.centralBackend(self, didDisconnect: id, reason: reason)
     }
 }
@@ -984,5 +1013,85 @@ struct CentralCoordinatorTests {
             try await scaleCoordinator.disconnectScale()
         }
         #expect(await scaleCoordinator.scaleSlotBlocked == true)
+    }
+
+    @Test
+    func remoteDisconnectReconnectNeverSwallowsSubsequentRealDisconnect() async throws {
+        let backend = MockBLECentralBackend()
+        backend.register(MockPeripheralBackend(identifier: coffeeID))
+        let box = CompletionBox()
+        let coordinator = CentralManagerCoordinator(backend: backend, coffeeEvents: box.makeEvents())
+
+        try await coordinator.connectCoffee(address: coffeeID.uuidString, generation: 1, token: 1)
+        backend.emitConnect(coffeeID)
+        await coordinator.drainPendingBackendEvents()
+
+        // Remote drop occurs first (not a local cancel).
+        backend.emitDisconnect(coffeeID, reason: "remote g1 drop")
+        await coordinator.drainPendingBackendEvents()
+        #expect(box.disconnects.count == 1)
+        #expect(box.disconnects[0].generation == 1)
+
+        // Immediate same-UUID reconnect g2: g2's later real drop MUST NOT be swallowed!
+        try await coordinator.connectCoffee(address: coffeeID.uuidString, generation: 2, token: 2)
+        backend.emitDisconnect(coffeeID, reason: "real g2 drop before or after connect")
+        await coordinator.drainPendingBackendEvents()
+        #expect(box.disconnects.count == 2)
+        #expect(box.disconnects[1].generation == 2)
+    }
+
+    @Test
+    func didFailToConnectClearsSuppressionStateForSubsequentGeneration() async throws {
+        // Tracker check: cancel(g1) -> connect(g2) -> didFailToConnect(g2) resets cleanly for g3.
+        var tracker = PeripheralDisconnectTracker()
+        tracker.recordConnectAttempt(for: coffeeID)
+        tracker.recordLocalDisconnect(for: coffeeID)
+        tracker.recordConnectAttempt(for: coffeeID)
+        let shouldRemove = tracker.recordDidFailToConnect(for: coffeeID)
+        #expect(shouldRemove == true)
+
+        tracker.recordConnectAttempt(for: coffeeID)
+        let g3Drop = tracker.handleDidDisconnect(for: coffeeID)
+        #expect(g3Drop.shouldRemoveRetained == true)
+        #expect(g3Drop.shouldForward == true)
+
+        // Coordinator end-to-end check: cancel(g1) -> connect(g2) -> didFailToConnect(g2) -> connect(g3) -> disconnect(g3).
+        let backend = MockBLECentralBackend()
+        backend.register(MockPeripheralBackend(identifier: coffeeID))
+        let box = CompletionBox()
+        let coordinator = CentralManagerCoordinator(backend: backend, coffeeEvents: box.makeEvents())
+
+        try await coordinator.connectCoffee(address: coffeeID.uuidString, generation: 1, token: 1)
+        try await coordinator.connectCoffee(address: coffeeID.uuidString, generation: 2, token: 2)
+        backend.emitFailToConnect(coffeeID, reason: "g2 failed")
+        await coordinator.drainPendingBackendEvents()
+
+        try await coordinator.connectCoffee(address: coffeeID.uuidString, generation: 3, token: 3)
+        backend.emitDisconnect(coffeeID, reason: "genuine g3 drop")
+        await coordinator.drainPendingBackendEvents()
+        #expect(box.disconnects.count == 1)
+        #expect(box.disconnects[0].generation == 3)
+    }
+
+    @Test
+    func printerLeasePreemptsAutomaticAndFallbackScanThenRestartsOnRelease() async throws {
+        let backend = MockBLECentralBackend()
+        let coordinator = CentralManagerCoordinator(backend: backend)
+
+        try await coordinator.startScan(owner: .automatic, durationMs: 5_000, onDevice: { _ in }, onFinished: { _ in })
+        #expect(backend.startScanCount == 1)
+
+        // Uncached coffee waits for connect scan while .automatic scan is active.
+        try await coordinator.connectCoffee(address: coffeeID.uuidString, generation: 1, token: 1)
+
+        // Printer lease MUST stop the scan and clear connectFallbackScanActive.
+        #expect(try await coordinator.acquireExternalScanLease(owner: .printer) == true)
+        #expect(backend.stopScanCount == 1)
+        #expect(await coordinator.isConnectFallbackScanActive == false)
+
+        // Releasing printer lease restarts connect-fallback scan for the waiting coffee driver.
+        await coordinator.releaseExternalScanLease(owner: .printer)
+        #expect(backend.startScanCount == 2)
+        #expect(await coordinator.isConnectFallbackScanActive == true)
     }
 }
