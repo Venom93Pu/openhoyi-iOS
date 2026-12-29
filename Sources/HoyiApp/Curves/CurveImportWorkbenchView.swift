@@ -810,28 +810,72 @@ private struct QRScannerCameraView: UIViewRepresentable {
         private var stopped = false
         private var lastPayload: String?
         private let payloadLock = NSLock()
+        private let observerLock = NSLock()
+        private var startRunningObserver: (any NSObjectProtocol)?
+        @MainActor private weak var previewContainer: ScannerPreviewContainer?
 
         init(onDetected: @escaping @Sendable (String) -> Void) {
             self.onDetected = onDetected
         }
 
+        deinit {
+            removeStartRunningObserver()
+        }
+
         @MainActor
         func start(in container: ScannerPreviewContainer) {
+            previewContainer = container
             container.previewLayer.session = captureSession
             container.previewLayer.videoGravity = .resizeAspectFill
             container.updateVideoOrientation()
+            installStartRunningObserver()
             sessionQueue.async { [weak self] in
                 self?.configureAndStart()
             }
         }
 
+        @MainActor
         func stop() {
+            previewContainer = nil
+            removeStartRunningObserver()
             sessionQueue.async { [weak self] in
                 guard let self else { return }
                 self.stopped = true
                 if self.captureSession.isRunning {
                     self.captureSession.stopRunning()
                 }
+            }
+        }
+
+        private func installStartRunningObserver() {
+            removeStartRunningObserver()
+            let observer = NotificationCenter.default.addObserver(
+                forName: .AVCaptureSessionDidStartRunning,
+                object: captureSession,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.previewContainer?.updateVideoOrientation()
+                }
+            }
+            observerLock.lock()
+            startRunningObserver = observer
+            observerLock.unlock()
+        }
+
+        private func removeStartRunningObserver() {
+            observerLock.lock()
+            let observer = startRunningObserver
+            startRunningObserver = nil
+            observerLock.unlock()
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+
+        private func notifyOrientationRefreshOnMainActor() {
+            Task { @MainActor [weak self] in
+                self?.previewContainer?.updateVideoOrientation()
             }
         }
 
@@ -858,9 +902,11 @@ private struct QRScannerCameraView: UIViewRepresentable {
                 }
                 captureSession.addOutput(output)
                 captureSession.commitConfiguration()
+                notifyOrientationRefreshOnMainActor()
             }
             if !captureSession.isRunning && !stopped {
                 captureSession.startRunning()
+                notifyOrientationRefreshOnMainActor()
             }
         }
 
