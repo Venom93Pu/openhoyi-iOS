@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import HoyiData
+@testable import HoyiData
 import HoyiProtocol
 import HoyiSession
 import XCTest
@@ -1005,6 +1005,312 @@ final class BeanPreparationAndJournalTests: XCTestCase {
         XCTAssertEqual(settleOutcomes.filter { $0 == .none }.count, 1)
         let finalBalance = await inventory.batch(id: "b1")?.balanceMg
         XCTAssertEqual(finalBalance, 80_000)
+    }
+
+    func testWithSerializedEnforcesStrictFIFOOrderUnderBarging() async throws {
+        let sandbox = try makeSandbox(name: "fifo")
+        let prep = try BeanPreparationStore(sandbox: sandbox, clock: { 1_700_000_000_000 })
+        let order = LockedStringArray()
+        let gateA = AsyncGate()
+        let enteredA = AsyncGate()
+
+        // Task A acquires the turnstile and holds it open while B and C queue behind it.
+        let taskA = Task {
+            try await prep.withSerialized {
+                order.append("A")
+                await enteredA.open()
+                await gateA.wait()
+            }
+        }
+        await enteredA.wait()
+
+        let taskB = Task {
+            try await prep.withSerialized {
+                order.append("B")
+                await Task.yield()
+            }
+        }
+        while await prep.serializedWaiterCount < 1 {
+            await Task.yield()
+        }
+
+        let taskC = Task {
+            try await prep.withSerialized {
+                order.append("C")
+                await Task.yield()
+            }
+        }
+        while await prep.serializedWaiterCount < 2 {
+            await Task.yield()
+        }
+
+        // Open A's gate and immediately spawn bargers D and E; direct handoff must keep B and C ahead.
+        await gateA.open()
+        let taskD = Task {
+            try await prep.withSerialized {
+                order.append("D")
+            }
+        }
+        let taskE = Task {
+            try await prep.withSerialized {
+                order.append("E")
+            }
+        }
+
+        try await taskA.value
+        try await taskB.value
+        try await taskC.value
+        try await taskD.value
+        try await taskE.value
+
+        let recorded = order.snapshot()
+        XCTAssertEqual(Array(recorded.prefix(3)), ["A", "B", "C"])
+        XCTAssertEqual(Set(recorded), ["A", "B", "C", "D", "E"])
+    }
+
+    func testRevertSettledShotRetriesPartialJournalAndPrepFailuresWithoutDoubleRefund() async throws {
+        let sandbox = try makeSandbox(name: "revert-partial-failure")
+        let nowMs: Int64 = 1_700_000_000_000
+        let inventory = try BeanInventoryStore(sandbox: sandbox, clock: { nowMs })
+        let journalFailSwitch = LockedFlag()
+        let prepFailSwitch = LockedFlag()
+
+        let journalURL = sandbox.filesDirectory.appendingPathComponent(BrewJournalStore.fileName)
+        let journal = try BrewJournalStore(
+            fileURL: journalURL,
+            clock: { nowMs },
+            writer: { data, url in
+                if journalFailSwitch.value { return false }
+                return DurableFileStore.writeAtomicDurable(data: data, to: url)
+            }
+        )
+        let prepURL = sandbox.filesDirectory.appendingPathComponent(BeanPreparationStore.fileName)
+        let prep = try BeanPreparationStore(
+            fileURL: prepURL,
+            clock: { nowMs },
+            writer: { data, url in
+                if prepFailSwitch.value { return false }
+                return DurableFileStore.writeAtomicDurable(data: data, to: url)
+            }
+        )
+
+        _ = try await inventory.addBatch(
+            eventId: "add-1",
+            batch: BeanBatch(id: "b1", bean: Bean(id: "bean1", name: "Ethiopia"), initialMg: 60_000)
+        )
+        let goodPoints = makeBrewingPoints(durationSeconds: 28, pressure: 90, flow: 20, waterEnd: 520, beverageEnd: 3_600)
+
+        // Scenario A: step (1) inventory.adjust succeeds, step (2) journal.edit fails; retry finishes cleanup with 0 double-refund
+        _ = try await prep.prepare(
+            eventId: "prep-1",
+            batchId: "b1",
+            beanId: "bean1",
+            beanName: "Ethiopia",
+            amountMg: 18_000,
+            inventory: inventory
+        )
+        let shot1 = "shot-fail-journal"
+        try await journal.observe(
+            BrewJournalObservation(
+                id: shot1,
+                curveId: "factory-v3-001",
+                startedAtMs: nowMs + 1_000,
+                endedAtMs: nowMs + 29_000,
+                elapsedMs: 28_000,
+                status: .ended,
+                reason: nil,
+                weightHundredthsGram: 3_600
+            )
+        )
+        _ = try await prep.claim(shotId: shot1)
+        let settle1 = try await prep.settlePending(
+            journal: journal,
+            inventory: inventory,
+            evidenceProvider: { _ in
+                BeanPreparationShotEvidence(status: .ended, curveId: "factory-v3-001", observedRunning: true, points: goodPoints)
+            }
+        )
+        XCTAssertEqual(settle1.outcome, .settledDeducted)
+        let rawLinked1 = await journal.find(id: shot1)
+        let linked1 = try XCTUnwrap(rawLinked1)
+        try await journal.editUserNotes(
+            id: shot1,
+            notes: BrewJournalNotes(
+                beanId: linked1.notes.beanId,
+                beanName: linked1.notes.beanName,
+                doseMg: linked1.notes.doseMg,
+                grind: "1.9",
+                taste: "peach tea",
+                rating: 5
+            ),
+            nowMs: nowMs + 50_000
+        )
+
+        journalFailSwitch.value = true
+        do {
+            _ = try await prep.revertSettledShot(shotId: shot1, inventory: inventory, journal: journal, reason: "partial test")
+            XCTFail("Expected BrewJournalError.persistenceFailed")
+        } catch let error as BrewJournalError {
+            if case .persistenceFailed = error {
+                // expected
+            } else {
+                XCTFail("Unexpected journal error: \(error)")
+            }
+        }
+        let balAfterPartialA = await inventory.batch(id: "b1")?.balanceMg
+        XCTAssertEqual(balAfterPartialA, 60_000)
+        let rawDirty1 = await journal.find(id: shot1)
+        XCTAssertEqual(rawDirty1?.notes.beanId, "bean1")
+        let prepBeforeRetryA = await prep.current()
+        XCTAssertEqual(prepBeforeRetryA?.shotId, shot1)
+        XCTAssertEqual(prepBeforeRetryA?.associated, true)
+
+        journalFailSwitch.value = false
+        let retryA = try await prep.revertSettledShot(shotId: shot1, inventory: inventory, journal: journal, reason: "retry cleanup")
+        XCTAssertEqual(retryA, .alreadyReverted)
+        let balAfterRetryA = await inventory.batch(id: "b1")?.balanceMg
+        XCTAssertEqual(balAfterRetryA, 60_000)
+        let revertEventsA = await inventory.events().filter { $0.eventId == BeanPreparationStore.revertEventId(shotId: shot1) }
+        XCTAssertEqual(revertEventsA.count, 1)
+        let rawClean1 = await journal.find(id: shot1)
+        let clean1 = try XCTUnwrap(rawClean1)
+        XCTAssertNil(clean1.notes.beanId)
+        XCTAssertNil(clean1.notes.beanName)
+        XCTAssertNil(clean1.notes.doseMg)
+        XCTAssertEqual(clean1.notes.grind, "1.9")
+        XCTAssertEqual(clean1.notes.taste, "peach tea")
+        XCTAssertEqual(clean1.notes.rating, 5)
+        XCTAssertEqual(clean1.notes.notesUpdatedAtMs, nowMs + 50_000)
+        let restoredA = await prep.current()
+        XCTAssertNil(restoredA?.shotId)
+        XCTAssertEqual(restoredA?.isReadyForBrew, true)
+
+        // Third call is a pure no-op short-circuit
+        let journalRevBeforeNoOp = await journal.revision
+        let prepRevBeforeNoOp = await prep.revision
+        let noOpA = try await prep.revertSettledShot(shotId: shot1, inventory: inventory, journal: journal, reason: "noop")
+        XCTAssertEqual(noOpA, .alreadyReverted)
+        let journalRevAfterNoOp = await journal.revision
+        let prepRevAfterNoOp = await prep.revision
+        XCTAssertEqual(journalRevAfterNoOp, journalRevBeforeNoOp)
+        XCTAssertEqual(prepRevAfterNoOp, prepRevBeforeNoOp)
+
+        // Manually re-associating a different bean/dose on an already-reverted shot is preserved
+        try await journal.edit(
+            id: shot1,
+            notes: BrewJournalNotes(
+                beanId: "bean-other",
+                beanName: "Other Bean",
+                doseMg: 15_000,
+                grind: "1.9",
+                taste: "peach tea",
+                rating: 5,
+                notesUpdatedAtMs: nowMs + 50_000
+            )
+        )
+        let keepOther = try await prep.revertSettledShot(shotId: shot1, inventory: inventory, journal: journal, reason: "noop")
+        XCTAssertEqual(keepOther, .alreadyReverted)
+        let rawOther1 = await journal.find(id: shot1)
+        XCTAssertEqual(rawOther1?.notes.beanId, "bean-other")
+        XCTAssertEqual(rawOther1?.notes.doseMg, 15_000)
+
+        // Scenario B: steps (1) & (2) succeed, step (3) prep restore commit fails; retry restores prep without double-refund
+        let shot2 = "shot-fail-prep"
+        try await journal.observe(
+            BrewJournalObservation(
+                id: shot2,
+                curveId: "factory-v3-002",
+                startedAtMs: nowMs + 100_000,
+                endedAtMs: nowMs + 128_000,
+                elapsedMs: 28_000,
+                status: .ended,
+                reason: nil,
+                weightHundredthsGram: 3_600
+            )
+        )
+        _ = try await prep.claim(shotId: shot2)
+        let settle2 = try await prep.settlePending(
+            journal: journal,
+            inventory: inventory,
+            evidenceProvider: { _ in
+                BeanPreparationShotEvidence(status: .ended, curveId: "factory-v3-002", observedRunning: true, points: goodPoints)
+            }
+        )
+        XCTAssertEqual(settle2.outcome, .settledDeducted)
+
+        prepFailSwitch.value = true
+        do {
+            _ = try await prep.revertSettledShot(shotId: shot2, inventory: inventory, journal: journal, reason: "fail prep")
+            XCTFail("Expected BeanPreparationError.persistenceFailed")
+        } catch let error as BeanPreparationError {
+            if case .persistenceFailed = error {
+                // expected
+            } else {
+                XCTFail("Unexpected prep error: \(error)")
+            }
+        }
+        let prepBeforeRetryB = await prep.current()
+        XCTAssertEqual(prepBeforeRetryB?.shotId, shot2)
+        XCTAssertEqual(prepBeforeRetryB?.associated, true)
+
+        prepFailSwitch.value = false
+        let retryB = try await prep.revertSettledShot(shotId: shot2, inventory: inventory, journal: journal, reason: "retry prep")
+        XCTAssertEqual(retryB, .alreadyReverted)
+        let balAfterRetryB = await inventory.batch(id: "b1")?.balanceMg
+        XCTAssertEqual(balAfterRetryB, 60_000)
+        let revertEventsB = await inventory.events().filter { $0.eventId == BeanPreparationStore.revertEventId(shotId: shot2) }
+        XCTAssertEqual(revertEventsB.count, 1)
+        let restoredB = await prep.current()
+        XCTAssertNil(restoredB?.shotId)
+        XCTAssertEqual(restoredB?.isReadyForBrew, true)
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = false
+
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _value }
+        set { lock.lock(); defer { lock.unlock() }; _value = newValue }
+    }
+}
+
+private final class LockedStringArray: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+
+    func append(_ value: String) {
+        lock.lock()
+        values.append(value)
+        lock.unlock()
+    }
+
+    func snapshot() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
+    }
+}
+
+private actor AsyncGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func open() {
+        opened = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.resume()
+        }
+    }
+
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
     }
 }
 

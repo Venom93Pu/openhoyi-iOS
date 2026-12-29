@@ -1042,6 +1042,45 @@ public actor BeanPreparationStore {
             let consumeId = Self.consumeEventId(shotId: shotId)
             let events = await inventory.events()
             if events.contains(where: { $0.eventId == revertId }) {
+                let matchingConsume = events.first(where: {
+                    $0.eventId == consumeId && $0.kind == .consume && $0.deltaMg < 0
+                })
+                let current = state.dose
+                let matchesCurrentDose = current?.shotId == shotId && current?.associated == true
+                var journalBeanId: String?
+                var journalBeanName: String?
+
+                if let entry = await journal.find(id: shotId) {
+                    let notes = entry.notes
+                    let hasBeanFields = notes.beanId != nil || notes.beanName != nil || notes.doseMg != nil
+                    if hasBeanFields {
+                        let matchesConsumeEvent: Bool
+                        if let matchingConsume {
+                            let batchBeanId = await inventory.batch(id: matchingConsume.batchId)?.batch.bean.id
+                            matchesConsumeEvent = notes.doseMg == -matchingConsume.deltaMg
+                                && (batchBeanId == nil || notes.beanId == batchBeanId)
+                        } else {
+                            matchesConsumeEvent = false
+                        }
+                        if matchesCurrentDose || matchesConsumeEvent {
+                            (journalBeanId, journalBeanName) = try await clearJournalBeanFields(
+                                journal: journal,
+                                shotId: shotId
+                            )
+                        }
+                    }
+                }
+
+                if matchesCurrentDose, let matchingConsume {
+                    try await restoreDeferredDoseIfEligible(
+                        shotId: shotId,
+                        consumeEvent: matchingConsume,
+                        refundMg: -matchingConsume.deltaMg,
+                        journalBeanId: journalBeanId,
+                        journalBeanName: journalBeanName,
+                        inventory: inventory
+                    )
+                }
                 return .alreadyReverted
             }
 
@@ -1087,53 +1126,72 @@ public actor BeanPreparationStore {
             )
             let (journalBeanId, journalBeanName) = try await clearJournalBeanFields(journal: journal, shotId: shotId)
 
-            let current = state.dose
-            let hasNewerPending = current != nil && current?.shotId == nil
-            let hasOtherInFlight = current != nil
-                && current?.shotId != nil
-                && current?.shotId != shotId
-                && current?.associated == false
-            if !hasNewerPending && !hasOtherInFlight {
-                let restoredBatch = await inventory.batches().first(where: { $0.batch.id == consumeEvent.batchId })
-                let matchingCurrent = current?.shotId == shotId ? current : nil
-                let beanId = matchingCurrent?.beanId ?? restoredBatch?.batch.bean.id ?? journalBeanId
-                let beanName = matchingCurrent?.beanName ?? restoredBatch?.batch.bean.name ?? journalBeanName
-                if let beanId, let beanName, (restoredBatch == nil || restoredBatch!.balanceMg >= refundMg) {
-                    let restoredEventId: String
-                    if let existingId = matchingCurrent?.eventId {
-                        restoredEventId = existingId
-                    } else {
-                        let deterministic = "revert-restore:\(shotId)"
-                        restoredEventId = state.usedIds.contains(deterministic)
-                            ? UUID().uuidString.lowercased()
-                            : deterministic
-                    }
-                    let restored = BeanPreparationDose(
-                        eventId: restoredEventId,
-                        batchId: consumeEvent.batchId,
-                        beanId: beanId,
-                        beanName: beanName,
-                        amountMg: refundMg,
-                        attempted: false,
-                        confirmed: false,
-                        shotId: nil,
-                        associated: false,
-                        deductOnBrew: true,
-                        stockDeducted: false
-                    )
-                    try commit(
-                        State(
-                            dose: restored,
-                            usedIds: state.usedIds.union([restoredEventId]),
-                            confirmedAtMs: nil,
-                            preparedAtMs: clock(),
-                            passiveClaimed: false
-                        )
-                    )
-                }
-            }
+            try await restoreDeferredDoseIfEligible(
+                shotId: shotId,
+                consumeEvent: consumeEvent,
+                refundMg: refundMg,
+                journalBeanId: journalBeanId,
+                journalBeanName: journalBeanName,
+                inventory: inventory
+            )
             return .reverted
         }
+    }
+
+    private func restoreDeferredDoseIfEligible(
+        shotId: String,
+        consumeEvent: InventoryEvent,
+        refundMg: Int64,
+        journalBeanId: String?,
+        journalBeanName: String?,
+        inventory: BeanInventoryStore
+    ) async throws {
+        let current = state.dose
+        let hasNewerPending = current != nil && current?.shotId == nil
+        let hasOtherInFlight = current != nil
+            && current?.shotId != nil
+            && current?.shotId != shotId
+            && current?.associated == false
+        guard !hasNewerPending && !hasOtherInFlight else { return }
+
+        let restoredBatch = await inventory.batches().first(where: { $0.batch.id == consumeEvent.batchId })
+        let matchingCurrent = current?.shotId == shotId ? current : nil
+        let beanId = matchingCurrent?.beanId ?? restoredBatch?.batch.bean.id ?? journalBeanId
+        let beanName = matchingCurrent?.beanName ?? restoredBatch?.batch.bean.name ?? journalBeanName
+        guard let beanId, let beanName, (restoredBatch == nil || restoredBatch!.balanceMg >= refundMg) else {
+            return
+        }
+        let restoredEventId: String
+        if let existingId = matchingCurrent?.eventId {
+            restoredEventId = existingId
+        } else {
+            let deterministic = "revert-restore:\(shotId)"
+            restoredEventId = state.usedIds.contains(deterministic)
+                ? UUID().uuidString.lowercased()
+                : deterministic
+        }
+        let restored = BeanPreparationDose(
+            eventId: restoredEventId,
+            batchId: consumeEvent.batchId,
+            beanId: beanId,
+            beanName: beanName,
+            amountMg: refundMg,
+            attempted: false,
+            confirmed: false,
+            shotId: nil,
+            associated: false,
+            deductOnBrew: true,
+            stockDeducted: false
+        )
+        try commit(
+            State(
+                dose: restored,
+                usedIds: state.usedIds.union([restoredEventId]),
+                confirmedAtMs: nil,
+                preparedAtMs: clock(),
+                passiveClaimed: false
+            )
+        )
     }
 
     public func verifyConfirmed(inventory: BeanInventoryStore) async throws -> BeanPreparationDose {
@@ -1146,18 +1204,26 @@ public actor BeanPreparationStore {
 
     // MARK: - Internal Helpers
 
-    private func withSerialized<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
-        while operationBusy {
+    var serializedWaiterCount: Int {
+        operationWaiters.count
+    }
+
+    func withSerialized<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
+        if operationBusy {
             await withCheckedContinuation { continuation in
                 operationWaiters.append(continuation)
             }
+        } else {
+            operationBusy = true
         }
-        operationBusy = true
         defer {
-            operationBusy = false
             if !operationWaiters.isEmpty {
+                // Transfer ownership directly while keeping `operationBusy == true` so new
+                // callers cannot barge ahead of the awakened FIFO waiter.
                 let next = operationWaiters.removeFirst()
                 next.resume()
+            } else {
+                operationBusy = false
             }
         }
         return try await operation()
