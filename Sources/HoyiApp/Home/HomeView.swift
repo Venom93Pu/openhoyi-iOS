@@ -80,9 +80,9 @@ struct HomeView: View {
                     }
 
                     if decision.twoPaneAllowed {
-                        landscapeBentoLayout(readings: readings, contentWidth: contentWidth)
+                        landscapeBentoLayout(readings: readings, contentWidth: contentWidth).hoyiTypeBoundary()
                     } else {
-                        portraitStackLayout(readings: readings, contentWidth: contentWidth)
+                        portraitStackLayout(readings: readings, contentWidth: contentWidth).hoyiTypeBoundary()
                     }
                 }
                 .padding(outerPadding)
@@ -90,6 +90,7 @@ struct HomeView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .hoyiTypeBoundary()
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.homePage)
         .hoyiHaptic(.softImpact, trigger: softHapticTrigger)
         .hoyiHaptic(.mediumImpact, trigger: mediumHapticTrigger)
@@ -118,7 +119,7 @@ struct HomeView: View {
             HStack(alignment: .top, spacing: paneGap) {
                 VStack(alignment: .leading, spacing: decision.compactHome ? 8 : 12) {
                     landscapeBrandHeader
-                    activeCurveHeroCard(compact: decision.compactHome)
+                    activeCurveHeroCard(compact: decision.compactHome).hoyiTypeBoundary()
                 }
                 .frame(width: leftWidth, alignment: .topLeading)
 
@@ -126,13 +127,13 @@ struct HomeView: View {
                     if !readings.isFresh {
                         staleTelemetryNoticeBar
                     }
-                    dualBoilerSection(readings: readings, availableWidth: rightWidth)
-                    utilityActionBar(compact: decision.compactHome)
+                    dualBoilerSection(readings: readings, availableWidth: rightWidth).hoyiTypeBoundary()
+                    utilityActionBar(compact: decision.compactHome).hoyiTypeBoundary()
                 }
                 .frame(width: rightWidth, alignment: .topLeading)
             }
 
-            presetStripSection(columns: 4)
+            presetStripSection(columns: 4).hoyiTypeBoundary()
         }
     }
 
@@ -168,17 +169,17 @@ struct HomeView: View {
     private func portraitStackLayout(readings: MachineHomeReadings, contentWidth: CGFloat) -> some View {
         let effectiveWidth = min(contentWidth, CGFloat(HoyiDesignMetrics.readableColumnMaxWidthPt))
         return VStack(alignment: .leading, spacing: 14) {
-            activeCurveHeroCard(compact: true)
+            activeCurveHeroCard(compact: true).hoyiTypeBoundary()
 
             if !readings.isFresh {
                 staleTelemetryNoticeBar
             }
 
-            dualBoilerSection(readings: readings, availableWidth: effectiveWidth)
+            dualBoilerSection(readings: readings, availableWidth: effectiveWidth).hoyiTypeBoundary()
 
-            presetStripSection(columns: 2)
+            presetStripSection(columns: 2).hoyiTypeBoundary()
 
-            utilityActionBar(compact: true)
+            utilityActionBar(compact: true).hoyiTypeBoundary()
         }
     }
 

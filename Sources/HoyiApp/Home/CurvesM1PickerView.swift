@@ -210,8 +210,10 @@ struct CurvesM1PickerView: View {
                     : CGFloat(HoyiDesignMetrics.masterPaneWidthPt)
                 HStack(alignment: .top, spacing: decision.compactHome ? 12 : 16) {
                     listPane
+                        .hoyiTypeBoundary()
                         .frame(width: masterWidth)
                     detailPane
+                        .hoyiTypeBoundary()
                         .frame(maxWidth: .infinity)
                 }
                 .padding(CGFloat(decision.compactHome ? 12 : HoyiDesignMetrics.cardPaddingPt))
@@ -233,7 +235,7 @@ struct CurvesM1PickerView: View {
                         }
                         .buttonStyle(.hoyiTinted(shape: .capsule))
 
-                        detailPane
+                        detailPane.hoyiTypeBoundary()
                     }
                     .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                     .hoyiReadableContentWidth(enabled: true)
@@ -246,6 +248,7 @@ struct CurvesM1PickerView: View {
                                 .frame(height: 0)
                                 .id("curves_list_top")
                             listPane
+                                .hoyiTypeBoundary()
                                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                                 .hoyiReadableContentWidth(enabled: true)
                         }
@@ -265,6 +268,7 @@ struct CurvesM1PickerView: View {
                 }
             }
         }
+        .hoyiTypeBoundary()
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .hoyiHaptic(.selection, trigger: filterHapticTrigger)
         .hoyiHaptic(.softImpact, trigger: slotHapticTrigger)
@@ -689,11 +693,11 @@ struct CurvesM1PickerView: View {
 
         return VStack(alignment: .leading, spacing: 16) {
             if let factory = item.factoryCurve {
-                factoryDetailSection(factory, item: item, isActive: isActive, stats: stats)
+                factoryDetailSection(factory, item: item, isActive: isActive, stats: stats).hoyiTypeBoundary()
             } else if let custom = item.customDocument {
-                customDetailSection(custom, item: item, isActive: isActive, stats: stats)
+                customDetailSection(custom, item: item, isActive: isActive, stats: stats).hoyiTypeBoundary()
             } else if let sequence = item.sequenceDocument {
-                sequenceDetailSection(sequence, item: item, isActive: isActive, stats: stats)
+                sequenceDetailSection(sequence, item: item, isActive: isActive, stats: stats).hoyiTypeBoundary()
             }
 
             HoyiHairlineDivider()
@@ -743,6 +747,7 @@ struct CurvesM1PickerView: View {
         }
         .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
         .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
+        .hoyiTypeBoundary()
     }
 
     private func factoryDetailSection(

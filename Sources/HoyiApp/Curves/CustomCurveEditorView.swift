@@ -423,7 +423,7 @@ struct CustomCurveEditorView: View {
                         readOnlyNoticeCard
                     }
 
-                    previewCard
+                    previewCard.hoyiTypeBoundary()
 
                     if !isReadOnlyFlowRaw {
                         if !validationIssues.isEmpty {
@@ -432,16 +432,17 @@ struct CustomCurveEditorView: View {
                         if let errorMessage {
                             inlineErrorBanner(errorMessage)
                         }
-                        basicsCard
-                        modeCard
-                        stagesCard
-                        advancedCard
-                        actionBar
+                        basicsCard.hoyiTypeBoundary()
+                        modeCard.hoyiTypeBoundary()
+                        stagesCard.hoyiTypeBoundary()
+                        advancedCard.hoyiTypeBoundary()
+                        actionBar.hoyiTypeBoundary()
                     }
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .hoyiReadableContentWidth(enabled: true)
             }
+            .hoyiTypeBoundary()
             .background(theme.page)
             .hoyiHaptic(.selection, trigger: stepperHapticTrigger)
             .navigationTitle(

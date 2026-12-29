@@ -195,6 +195,7 @@ struct AppSettingsM1View: View {
             .hoyiReadableContentWidth(enabled: !decision.twoPaneAllowed)
             .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
         }
+        .hoyiTypeBoundary()
         // Keep transparent when a non-solid backdrop is active so the unified window wallpaper shines behind cards.
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .hoyiHaptic(.selection, trigger: selectionHapticTick)
@@ -509,7 +510,7 @@ struct AppSettingsM1View: View {
             }
 
             // Live miniature backdrop & readability mask preview
-            wallpaperPreviewSwatch
+            wallpaperPreviewSwatch.hoyiTypeBoundary()
 
             HoyiHairlineDivider()
 
@@ -916,6 +917,7 @@ struct AppSettingsM1View: View {
                 .hoyiSurface(.semanticAlarm)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings_backup_permission_lost_banner")
+                .hoyiTypeBoundary()
             }
 
             if store.runtimeMode == .mock {
@@ -1059,6 +1061,7 @@ struct AppSettingsM1View: View {
                         .accessibilityIdentifier("settings_backup_clear_folder_button")
                     }
                 }
+                .hoyiTypeBoundary()
 
                 HoyiHairlineDivider(insetLeading: 36)
 

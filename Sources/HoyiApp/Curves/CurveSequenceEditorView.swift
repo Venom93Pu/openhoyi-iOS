@@ -406,7 +406,7 @@ struct CurveSequenceEditorView: View {
                         highPressureWarningBanner(maxPressureTenths: maxPressureTenths)
                     }
 
-                    timelineCard(doc: doc, runs: runs)
+                    timelineCard(doc: doc, runs: runs).hoyiTypeBoundary()
 
                     if !isReadOnlyPreset {
                         if !validationIssues.isEmpty {
@@ -415,13 +415,13 @@ struct CurveSequenceEditorView: View {
                         if let errorMessage {
                             inlineErrorBanner(errorMessage)
                         }
-                        basicsCard
+                        basicsCard.hoyiTypeBoundary()
                         if mode == .autoPour {
-                            autoPourCard
+                            autoPourCard.hoyiTypeBoundary()
                         } else {
-                            customGroupCard
+                            customGroupCard.hoyiTypeBoundary()
                         }
-                        noteCard
+                        noteCard.hoyiTypeBoundary()
                     } else if let note = CurveSequenceCatalog.preparationNote(for: doc) ?? doc.brewNote {
                         HoyiGroupedSection(
                             title: strings.bi("冲煮说明", "Brewing Notes"),
@@ -434,12 +434,13 @@ struct CurveSequenceEditorView: View {
                         }
                     }
 
-                    runBreakdownCard(runs: runs)
-                    actionBar(doc: doc)
+                    runBreakdownCard(runs: runs).hoyiTypeBoundary()
+                    actionBar(doc: doc).hoyiTypeBoundary()
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .hoyiReadableContentWidth(enabled: true)
             }
+            .hoyiTypeBoundary()
             .background(theme.page)
             .hoyiHaptic(.selection, trigger: stepperHapticTrigger)
             .navigationTitle(

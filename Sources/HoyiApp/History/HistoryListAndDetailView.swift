@@ -71,8 +71,10 @@ struct HistoryListAndDetailView: View {
                     : CGFloat(HoyiDesignMetrics.masterPaneWidthPt)
                 HStack(alignment: .top, spacing: decision.compactHome ? 12 : 16) {
                     listPane
+                        .hoyiTypeBoundary()
                         .frame(width: masterWidth)
                     detailPane
+                        .hoyiTypeBoundary()
                         .frame(maxWidth: .infinity)
                 }
                 .padding(CGFloat(decision.compactHome ? 12 : HoyiDesignMetrics.cardPaddingPt))
@@ -93,7 +95,7 @@ struct HistoryListAndDetailView: View {
                         }
                         .buttonStyle(.hoyiTinted(shape: .capsule))
 
-                        detailPane
+                        detailPane.hoyiTypeBoundary()
                     }
                     .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                     .hoyiReadableContentWidth(enabled: true)
@@ -101,11 +103,13 @@ struct HistoryListAndDetailView: View {
             } else {
                 ScrollView {
                     listPane
+                        .hoyiTypeBoundary()
                         .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                         .hoyiReadableContentWidth(enabled: true)
                 }
             }
         }
+        .hoyiTypeBoundary()
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .hoyiHaptic(.selection, trigger: selectionHapticTrigger)
         .hoyiHaptic(.success, trigger: saveHapticTrigger)
@@ -469,7 +473,7 @@ struct HistoryListAndDetailView: View {
 
                     HoyiHairlineDivider()
 
-                    inlineBrewJournalCard(for: entry)
+                    inlineBrewJournalCard(for: entry).hoyiTypeBoundary()
 
                     Button(role: .destructive) {
                         pendingDeleteEntry = entry

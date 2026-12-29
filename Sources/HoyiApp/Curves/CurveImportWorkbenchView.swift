@@ -85,11 +85,11 @@ struct CurveImportWorkbenchView: View {
 
                     switch activeTab {
                     case .paste:
-                        pasteInputCard
+                        pasteInputCard.hoyiTypeBoundary()
                     case .cameraQR:
-                        cameraScannerCard
+                        cameraScannerCard.hoyiTypeBoundary()
                     case .photoQR:
-                        photoPickerCard
+                        photoPickerCard.hoyiTypeBoundary()
                     }
 
                     if let errorMessage {
@@ -101,12 +101,13 @@ struct CurveImportWorkbenchView: View {
                     }
 
                     if let decodedShare {
-                        previewCard(decodedShare)
+                        previewCard(decodedShare).hoyiTypeBoundary()
                     }
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .hoyiReadableContentWidth(enabled: true)
             }
+            .hoyiTypeBoundary()
             .background(theme.page)
             .navigationTitle(strings.bi("导入曲线 / 序列", "Import Curve / Sequence"))
             .navigationBarTitleDisplayMode(.inline)

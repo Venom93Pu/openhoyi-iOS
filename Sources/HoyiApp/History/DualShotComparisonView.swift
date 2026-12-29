@@ -97,14 +97,15 @@ struct DualShotComparisonView: View {
                         summaryA: summaryA,
                         summaryB: summaryB
                     )
+                    .hoyiTypeBoundary()
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            shotSelectorsCard
-                            originNotice(pairA: pair.a, pairB: pair.b, invalid: pair.invalid)
+                            shotSelectorsCard.hoyiTypeBoundary()
+                            originNotice(pairA: pair.a, pairB: pair.b, invalid: pair.invalid).hoyiTypeBoundary()
 
                             if let entryA, let entryB {
-                                differencesCard(entryA: entryA, entryB: entryB, summaryA: summaryA, summaryB: summaryB)
+                                differencesCard(entryA: entryA, entryB: entryB, summaryA: summaryA, summaryB: summaryB).hoyiTypeBoundary()
                             } else if entryB == nil {
                                 infoBanner(strings("history_cup_second_pending"))
                             }
@@ -114,6 +115,7 @@ struct DualShotComparisonView: View {
                                 alignedA: pair.a.points,
                                 alignedB: pair.b.points
                             )
+                            .hoyiTypeBoundary()
 
                             // Strictly 5 comparison Canvas charts (NEVER FLOW / 流速 / ml/s).
                             // Adaptive 2-column grid on wide iPad landscape, single column on narrow screens.
@@ -134,6 +136,7 @@ struct DualShotComparisonView: View {
                             }
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("comparison_5_metrics_container")
+                            .hoyiTypeBoundary()
                         }
                         .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
                         .padding(.top, 14)
@@ -141,6 +144,7 @@ struct DualShotComparisonView: View {
                     }
                 }
             }
+            .hoyiTypeBoundary()
             .background(isPhotoWallpaper ? theme.page.opacity(0.92) : theme.page)
             .hoyiHaptic(.selection, trigger: swapHapticTrigger)
             .navigationTitle(strings("journal_compare_title"))

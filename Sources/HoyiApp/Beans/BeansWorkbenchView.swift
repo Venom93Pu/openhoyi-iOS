@@ -112,20 +112,21 @@ struct BeansWorkbenchView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
+            headerBar.hoyiTypeBoundary()
 
             if layout.compactHome {
-                compactStripBar
+                compactStripBar.hoyiTypeBoundary()
             } else {
-                feedbackBanners
-                preparedDoseBanner
+                feedbackBanners.hoyiTypeBoundary()
+                preparedDoseBanner.hoyiTypeBoundary()
                 if todayMenuMode {
-                    todayMenuCurationBar
+                    todayMenuCurationBar.hoyiTypeBoundary()
                 }
             }
 
-            contentArea
+            contentArea.hoyiTypeBoundary()
         }
+        .hoyiTypeBoundary()
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .hoyiHaptic(.softImpact, trigger: actionHapticTrigger)
         .task(id: selectedBalance?.batch.id) {
@@ -135,9 +136,9 @@ struct BeansWorkbenchView: View {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        feedbackBanners
-                        preparedDoseBanner
-                        todayMenuCurationBar
+                        feedbackBanners.hoyiTypeBoundary()
+                        preparedDoseBanner.hoyiTypeBoundary()
+                        todayMenuCurationBar.hoyiTypeBoundary()
                     }
                     .padding(12)
                 }
@@ -626,8 +627,10 @@ struct BeansWorkbenchView: View {
                 : CGFloat(HoyiDesignMetrics.masterPaneWidthPt)
             HStack(alignment: .top, spacing: layout.compactHome ? 12 : 16) {
                 listPane
+                    .hoyiTypeBoundary()
                     .frame(width: masterWidth)
                 detailPane
+                    .hoyiTypeBoundary()
                     .frame(maxWidth: .infinity)
             }
             .padding(CGFloat(layout.compactHome ? 12 : HoyiDesignMetrics.cardPaddingPt))
@@ -649,7 +652,7 @@ struct BeansWorkbenchView: View {
                     }
                     .buttonStyle(.hoyiTinted(shape: .capsule))
 
-                    detailPane
+                    detailPane.hoyiTypeBoundary()
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .hoyiReadableContentWidth(enabled: true)
@@ -657,6 +660,7 @@ struct BeansWorkbenchView: View {
         } else {
             ScrollView {
                 listPane
+                    .hoyiTypeBoundary()
                     .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                     .hoyiReadableContentWidth(enabled: true)
             }
@@ -1250,6 +1254,7 @@ struct BeansWorkbenchView: View {
                     }
                     .padding(12)
                     .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+                    .hoyiTypeBoundary()
 
                     // Action Buttons Grid
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
@@ -1284,6 +1289,7 @@ struct BeansWorkbenchView: View {
                             }
                         }
                     }
+                    .hoyiTypeBoundary()
 
                     if !beanMeta.brewNotes.isEmpty || !batchMeta.remark.isEmpty {
                         HoyiHairlineDivider()

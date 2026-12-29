@@ -62,14 +62,16 @@ struct DeviceConnectionView: View {
                         if decision.twoPaneAllowed {
                             HStack(alignment: .top, spacing: CGFloat(HoyiDesignMetrics.cardPaddingPt)) {
                                 connectedDevicesPane
+                                    .hoyiTypeBoundary()
                                     .frame(maxWidth: .infinity)
                                 scannerPane
+                                    .hoyiTypeBoundary()
                                     .frame(maxWidth: .infinity)
                             }
                         } else {
                             VStack(spacing: 20) {
-                                connectedDevicesPane
-                                scannerPane
+                                connectedDevicesPane.hoyiTypeBoundary()
+                                scannerPane.hoyiTypeBoundary()
                             }
                         }
                     }
@@ -80,6 +82,7 @@ struct DeviceConnectionView: View {
                 MachineSettingsView(store: store, decision: decision)
             }
         }
+        .hoyiTypeBoundary()
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .hoyiHaptic(.selection, trigger: selectionHapticTick)
         .hoyiHaptic(.softImpact, trigger: softImpactHapticTick)

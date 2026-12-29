@@ -161,6 +161,7 @@ struct MachineSettingsView: View {
             .hoyiReadableContentWidth(enabled: !decision.twoPaneAllowed)
             .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
         }
+        .hoyiTypeBoundary()
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .hoyiHaptic(.selection, trigger: selectionHapticTick)
         .hoyiHaptic(.softImpact, trigger: softImpactHapticTick)

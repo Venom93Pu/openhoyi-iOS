@@ -435,17 +435,19 @@ extension ButtonStyle where Self == HoyiButtonStyle {
 
 /// iOS inset-grouped section container with an external muted header, continuous `18pt`
 /// Level 1 surface, and optional external footer note.
-struct HoyiGroupedSection<Content: View>: View {
+/// Stores type-erased static section content to prevent nested SwiftUI generic type explosion
+/// from overflowing the 1 MB main-thread stack on real iOS/iPadOS hardware.
+struct HoyiGroupedSection: View {
     let title: String?
     let footer: String?
     let photoWallpaper: Bool
     let contentPadding: CGFloat
     let spacing: CGFloat
-    private let content: Content
+    private let content: AnyView
 
     @Environment(\.hoyiTheme) private var theme
 
-    init(
+    init<Content: View>(
         title: String? = nil,
         footer: String? = nil,
         photoWallpaper: Bool = false,
@@ -458,7 +460,7 @@ struct HoyiGroupedSection<Content: View>: View {
         self.photoWallpaper = photoWallpaper
         self.contentPadding = contentPadding
         self.spacing = spacing
-        self.content = content()
+        self.content = AnyView(content())
     }
 
     var body: some View {
@@ -487,16 +489,16 @@ struct HoyiGroupedSection<Content: View>: View {
 
 /// Native iOS grouped settings/form row with optional SF Symbol badge, title/subtitle stack,
 /// and trailing accessory slot while enforcing the `>= 48pt` minimum hit height.
-struct HoyiGroupedRow<Trailing: View>: View {
+struct HoyiGroupedRow: View {
     let title: String
     let subtitle: String?
     let systemImage: String?
     let iconTint: Color?
-    private let trailing: Trailing
+    private let trailing: AnyView
 
     @Environment(\.hoyiTheme) private var theme
 
-    init(
+    init<Trailing: View>(
         title: String,
         subtitle: String? = nil,
         systemImage: String? = nil,
@@ -507,7 +509,7 @@ struct HoyiGroupedRow<Trailing: View>: View {
         self.subtitle = subtitle
         self.systemImage = systemImage
         self.iconTint = iconTint
-        self.trailing = trailing()
+        self.trailing = AnyView(trailing())
     }
 
     var body: some View {
@@ -616,5 +618,13 @@ extension View {
 
     func hoyiHaptic<T: Equatable>(_ kind: HoyiHapticKind, trigger: T) -> some View {
         modifier(HoyiHapticModifier(kind: kind, trigger: trigger))
+    }
+
+    /// Breaks deep SwiftUI `ModifiedContent`/`TupleView` generic type trees at static structural
+    /// boundaries (panes, sections, sheets) so `swift_getTypeByMangledName` stays safely within
+    /// real-device iOS 1 MB main-thread stack budgets. Apply only to static, non-iterated containers.
+    @MainActor
+    func hoyiTypeBoundary() -> AnyView {
+        AnyView(self)
     }
 }

@@ -120,11 +120,12 @@ struct AdaptiveRootShell: View {
 
             Group {
                 if decision.navigation == .rail {
-                    railShell(decision: decision)
+                    railShell(decision: decision).hoyiTypeBoundary()
                 } else {
-                    bottomBarShell(decision: decision, isNarrow: isNarrow)
+                    bottomBarShell(decision: decision, isNarrow: isNarrow).hoyiTypeBoundary()
                 }
             }
+            .hoyiTypeBoundary()
             .environment(\.hoyiIsPortrait, isPortrait)
             .environment(\.hoyiIsNarrow, isNarrow)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -140,6 +141,7 @@ struct AdaptiveRootShell: View {
                 )
                 .ignoresSafeArea()
             }
+            .hoyiTypeBoundary()
             .task(id: wallpaperLoadKey) {
                 await reloadWallpaperImageIfNeeded()
             }
@@ -294,8 +296,8 @@ struct AdaptiveRootShell: View {
             }
 
             VStack(spacing: 0) {
-                bannerStack
-                tabBodyHost(decision: decision)
+                bannerStack.hoyiTypeBoundary()
+                tabBodyHost(decision: decision).hoyiTypeBoundary()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -357,10 +359,10 @@ struct AdaptiveRootShell: View {
 
     private func bottomBarShell(decision: TaskLayoutDecision, isNarrow: Bool) -> some View {
         VStack(spacing: 0) {
-            topChromeBar
-            bannerStack
-            tabBodyHost(decision: decision)
-            bottomTabBar(isNarrow: isNarrow)
+            topChromeBar.hoyiTypeBoundary()
+            bannerStack.hoyiTypeBoundary()
+            tabBodyHost(decision: decision).hoyiTypeBoundary()
+            bottomTabBar(isNarrow: isNarrow).hoyiTypeBoundary()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

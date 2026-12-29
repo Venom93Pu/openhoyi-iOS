@@ -85,7 +85,7 @@ struct ExtractionView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: decision.compactLandscapeExtraction ? 8 : 12) {
-                    headerBar
+                    headerBar.hoyiTypeBoundary()
 
                     // Persistent read-only software-tare hint (never Toast!)
                     if store.isReadOnlySoftwareTareScale {
@@ -93,10 +93,10 @@ struct ExtractionView: View {
                     }
 
                     // Active Curve summary
-                    activeCurveStrip
+                    activeCurveStrip.hoyiTypeBoundary()
 
                     // 4-metric live telemetry strip ("—" when stale)
-                    liveMetricsGrid
+                    liveMetricsGrid.hoyiTypeBoundary()
 
                     // 60fps Canvas 4-metric chart (ExtractionView spans full content width, never split two-pane).
                     LiveExtractionCanvasChart(
@@ -114,7 +114,7 @@ struct ExtractionView: View {
 
                     // Mock-only fault & scenario injector for smoke checklist verification
                     if store.runtimeMode == .mock {
-                        mockFaultControls
+                        mockFaultControls.hoyiTypeBoundary()
                     }
                 }
                 .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
@@ -123,8 +123,9 @@ struct ExtractionView: View {
             }
 
             // Fixed bottom action dock (strictly inside safe areas for iPhone 18 Pro Max & iPad)
-            bottomActionDock
+            bottomActionDock.hoyiTypeBoundary()
         }
+        .hoyiTypeBoundary()
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .hoyiHaptic(.softImpact, trigger: softHapticTrigger)
         .hoyiHaptic(.mediumImpact, trigger: mediumHapticTrigger)
