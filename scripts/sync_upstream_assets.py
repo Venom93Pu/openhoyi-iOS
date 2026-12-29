@@ -61,6 +61,9 @@ def _has_unescaped_trailing_quote(raw: str) -> bool:
 def unescape_android_string(raw: str) -> str:
     """Strip Android outer delimiter quotes and unescape Android XML string escapes."""
     text = raw[1:-1] if _has_unescaped_trailing_quote(raw) else raw
+    # Mirror upstream localization/android_resources.py: leading \@ and \? prevent resource refs.
+    if text.startswith((r"\@", r"\?")):
+        text = text[1:]
 
     def _replace(match: re.Match[str]) -> str:
         token = match.group(1)
@@ -119,12 +122,13 @@ def _assert_no_stray_percent(text: str, key: str, locale: str) -> None:
         raise ValueError(f"Unrecognized percent sequence in {locale} key '{key}': {text!r}")
 
 
-def _load_android_strings(values_dir: Path, locale: str) -> Tuple[Dict[str, str], set[str]]:
+def _load_android_strings(values_dir: Path, locale: str) -> Tuple[Dict[str, str], set[str], set[str]]:
     if not values_dir.is_dir():
         raise FileNotFoundError(f"Missing Android values directory: {values_dir}")
 
     entries: Dict[str, str] = {}
     non_translatable: set[str] = set()
+    unformatted: set[str] = set()
 
     for xml_path in sorted(values_dir.glob("*.xml")):
         root = ET.parse(xml_path).getroot()
@@ -141,28 +145,33 @@ def _load_android_strings(values_dir: Path, locale: str) -> Tuple[Dict[str, str]
 
             raw = elem.text or ""
             unescaped = unescape_android_string(raw)
-            converted = convert_android_format(unescaped)
-            if contains_forbidden_chars(converted):
+            is_formatted = elem.attrib.get("formatted") != "false"
+            processed = convert_android_format(unescaped) if is_formatted else unescaped
+            if contains_forbidden_chars(processed):
                 raise ValueError(f"Forbidden BiDi/control character in {locale} key '{name}' ({xml_path.name})")
-            if elem.attrib.get("formatted") != "false":
-                _assert_no_stray_percent(converted, name, locale)
+            if is_formatted:
+                _assert_no_stray_percent(processed, name, locale)
 
-            entries[name] = converted
+            entries[name] = processed
             if elem.attrib.get("translatable") == "false":
                 non_translatable.add(name)
+            if not is_formatted:
+                unformatted.add(name)
 
-    return entries, non_translatable
+    return entries, non_translatable, unformatted
 
 
 def _build_xcstrings(
     zh_strings: Dict[str, str],
     en_strings: Dict[str, str],
     non_translatable: set[str],
+    unformatted: set[str] | None = None,
 ) -> Dict[str, object]:
     extra_en = sorted(set(en_strings) - set(zh_strings))
     if extra_en:
         raise ValueError(f"English keys missing in zh-Hans: {extra_en[:10]}")
 
+    unformatted_keys = unformatted or set()
     catalog_strings: Dict[str, object] = {}
     for key in sorted(zh_strings):
         zh_val = zh_strings[key]
@@ -176,7 +185,7 @@ def _build_xcstrings(
 
         if key in en_strings:
             en_val = en_strings[key]
-            if not validate_placeholder_parity(zh_val, en_val):
+            if key not in unformatted_keys and not validate_placeholder_parity(zh_val, en_val):
                 raise ValueError(
                     f"Placeholder or newline mismatch for key '{key}': zh={zh_val!r} en={en_val!r}"
                 )
@@ -303,15 +312,20 @@ def sync_all(upstream: Path, out: Path) -> Dict[str, int]:
     font_count = 2
 
     # 4. Localization XML -> Sources/HoyiApp/Resources/Localizable.xcstrings
-    zh_strings, non_translatable = _load_android_strings(
+    zh_strings, non_translatable, zh_unformatted = _load_android_strings(
         upstream_root / "mobile/src/main/res/values",
         "zh-Hans",
     )
-    en_strings, _ = _load_android_strings(
+    en_strings, _, en_unformatted = _load_android_strings(
         upstream_root / "mobile/src/main/res/values-en",
         "en",
     )
-    catalog = _build_xcstrings(zh_strings, en_strings, non_translatable)
+    catalog = _build_xcstrings(
+        zh_strings,
+        en_strings,
+        non_translatable,
+        unformatted=zh_unformatted | en_unformatted,
+    )
     xcstrings_out = app_res_out / "Localizable.xcstrings"
     xcstrings_out.parent.mkdir(parents=True, exist_ok=True)
     xcstrings_bytes = (json.dumps(catalog, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")

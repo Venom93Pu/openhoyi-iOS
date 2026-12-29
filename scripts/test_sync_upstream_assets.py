@@ -40,6 +40,11 @@ class SyncUpstreamAssetsTests(unittest.TestCase):
         self.assertEqual(unescape_android_string(r'" · 使用 %1$d 次"'), " · 使用 %1$d 次")
         self.assertEqual(unescape_android_string(r"it\'s \"quoted\"\nline2"), 'it\'s "quoted"\nline2')
         self.assertEqual(unescape_android_string(r"unicode \u00B0C \\n"), "unicode °C \\n")
+        self.assertEqual(unescape_android_string(r'"\@mentions"'), "@mentions")
+        self.assertEqual(unescape_android_string(r'"\?help"'), "?help")
+        self.assertEqual(unescape_android_string(r"\@leading"), "@leading")
+        self.assertEqual(unescape_android_string(r"\?leading"), "?leading")
+        self.assertEqual(unescape_android_string(r'"\\@literal"'), r"\@literal")
 
     def test_sync_from_upstream_produces_expected_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -118,8 +123,33 @@ class SyncUpstreamAssetsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sync_all(fake_upstream, out_dir)
 
+    def test_formatted_false_skips_conversion_and_parity_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_upstream = Path(tmp) / "upstream"
+            out_dir = Path(tmp) / "out"
+            _build_minimal_upstream(
+                fake_upstream,
+                zh_value="字面 %1$s 和 50% 进度",
+                en_value="Literal %s only",
+                formatted=False,
+            )
+            summary = sync_all(fake_upstream, out_dir)
+            self.assertEqual(summary["zh_keys"], 1)
+            self.assertEqual(summary["en_keys"], 1)
+            catalog = json.loads(
+                (out_dir / "Sources/HoyiApp/Resources/Localizable.xcstrings").read_text(encoding="utf-8")
+            )
+            locs = catalog["strings"]["k"]["localizations"]
+            self.assertEqual(locs["zh-Hans"]["stringUnit"]["value"], "字面 %1$s 和 50% 进度")
+            self.assertEqual(locs["en"]["stringUnit"]["value"], "Literal %s only")
 
-def _build_minimal_upstream(root: Path, zh_value: str, en_value: str) -> None:
+
+def _build_minimal_upstream(
+    root: Path,
+    zh_value: str,
+    en_value: str,
+    formatted: bool = True,
+) -> None:
     proto = root / "protocol-core/src/test/resources"
     proto.mkdir(parents=True)
     (proto / "golden.tsv").write_text("a\tb\n", encoding="utf-8")
@@ -146,12 +176,13 @@ def _build_minimal_upstream(root: Path, zh_value: str, en_value: str) -> None:
     en_dir = root / "mobile/src/main/res/values-en"
     zh_dir.mkdir(parents=True)
     en_dir.mkdir(parents=True)
+    formatted_attr = "" if formatted else ' formatted="false"'
     (zh_dir / "strings.xml").write_text(
-        f'<?xml version="1.0" encoding="utf-8"?><resources><string name="k">{zh_value}</string></resources>',
+        f'<?xml version="1.0" encoding="utf-8"?><resources><string name="k"{formatted_attr}>{zh_value}</string></resources>',
         encoding="utf-8",
     )
     (en_dir / "strings.xml").write_text(
-        f'<?xml version="1.0" encoding="utf-8"?><resources><string name="k">{en_value}</string></resources>',
+        f'<?xml version="1.0" encoding="utf-8"?><resources><string name="k"{formatted_attr}>{en_value}</string></resources>',
         encoding="utf-8",
     )
 
