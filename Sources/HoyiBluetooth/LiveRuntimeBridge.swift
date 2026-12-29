@@ -188,6 +188,25 @@ public final class LiveRuntimeBridge {
     private var lastShotState: ExtractionState = .idle
     private var lastMessage: String?
 
+    // Test-only inspection & deterministic suspension seams (no-op in production).
+    var testAfterValidateCanReplaceScale: (@HoyiSessionActor () async -> Void)?
+    var testAfterAttachCoffeeDriver: (@HoyiSessionActor () async -> Void)?
+    private(set) var lastDownlinkProbeResultForTesting: GattOperationResult?
+    private(set) var lastDownlinkProbeOutcomeForTesting: CoffeeDownlinkProbeOutcome?
+
+    var downlinkSnapshotForTesting: CoffeeDownlinkSnapshot { downlinkRecovery.snapshot }
+    var coffeeDownlinkProbeBusyForTesting: Bool { coffeeSession.downlinkProbeBusy }
+    var settingsTrackerStateForTesting: SettingsWriteTracker.State { settingsTracker.state }
+    var hasPendingWatchdogDeadlineForTesting: Bool { !watchdogDeadlines.isEmpty }
+
+    func setTestAfterValidateCanReplaceScale(_ hook: (@HoyiSessionActor () async -> Void)?) {
+        testAfterValidateCanReplaceScale = hook
+    }
+
+    func setTestAfterAttachCoffeeDriver(_ hook: (@HoyiSessionActor () async -> Void)?) {
+        testAfterAttachCoffeeDriver = hook
+    }
+
     public init(
         recoveryDirectory: URL,
         traceStore: TraceStore?,
@@ -448,7 +467,10 @@ public final class LiveRuntimeBridge {
         if currentShotState != lastShotState {
             let wasUnsettled = isShotUnsettled(lastShotState)
             lastShotState = currentShotState
-            await coordinator.updateExtractionState(lastShotState, coffeeAddress: coffeeSession.address)
+            let extractionAddr = DeviceConnectionGate.unsettled(lastShotState)
+                ? currentExtractionCoffeeAddress()
+                : coffeeSession.address
+            await coordinator.updateExtractionState(lastShotState, coffeeAddress: extractionAddr)
             if wasUnsettled && !shotUnsettled {
                 let settledActions = downlinkRecovery.onShotSettled(
                     generation: coffeeSession.generation,
@@ -569,10 +591,36 @@ public final class LiveRuntimeBridge {
         if brewPreparation.state == .unknown { return .brewWait }
         // Cover .reconciled mismatched readbacks, disk-restored orphans, and failed durable clear() calls
         // on .confirmed or brew .ready without surfacing normal in-flight writes as UNKNOWN.
-        if machineWriteRecovery.pending && (!isAnyMachineWriteBusy() || brewRecoveryClearFailed) {
+        if machineWriteRecovery.pending
+            && (!isAnyMachineWriteBusy() || (brewRecoveryClearFailed && machineWriteRecovery.kind == .brewWait)) {
             return machineWriteRecovery.kind ?? .unknown
         }
         return nil
+    }
+
+    @discardableResult
+    private func clearMachineWriteRecovery(
+        owner: RecoveryOwnership? = nil,
+        matching address: String? = nil
+    ) -> Bool {
+        let cleared: Bool
+        if let owner {
+            if let address {
+                cleared = machineWriteRecovery.clear(owner: owner, matching: address)
+            } else {
+                cleared = machineWriteRecovery.clear(owner: owner)
+            }
+        } else {
+            cleared = machineWriteRecovery.clear()
+        }
+        if cleared {
+            brewRecoveryClearFailed = false
+        }
+        return cleared
+    }
+
+    private func currentExtractionCoffeeAddress() -> String? {
+        coffeeSession.address ?? shotRecovery.address ?? lastCoffeeAddress
     }
 
     // MARK: - Connection Management (Serialized per role, strict monotonic generations)
@@ -586,7 +634,7 @@ public final class LiveRuntimeBridge {
         }
         guard DeviceConnectionGate.mayConnectCoffee(
             state: extractionController.state,
-            originalAddress: coffeeSession.address,
+            originalAddress: currentExtractionCoffeeAddress(),
             requestedAddress: identity.canonical
         ) else {
             throw BluetoothCoordinatorError.extractionInProgress(extractionController.state)
@@ -598,10 +646,8 @@ public final class LiveRuntimeBridge {
         coffeeConnectInFlight = true
         defer { coffeeConnectInFlight = false }
 
-        downlinkRecovery.onTargetDevice(identity.canonical)
-        lastCoffeeAuth = auth
-        lastCoffeeAddress = identity.canonical
-
+        let previousCoffeeAddress = coffeeSession.address
+        let previousDriverGen = coffeeDriverBridge.activeTransportGeneration
         let expectedDriverGen = coffeeDriverBridge.highestIssuedGeneration &+ 1
         guard let activeDriver = coffeeDriverBridge.activeTransportDriver else {
             throw BluetoothCoordinatorError.connectionRejected("Coffee transport driver missing")
@@ -611,6 +657,33 @@ public final class LiveRuntimeBridge {
             address: identity.canonical,
             generation: expectedDriverGen
         )
+        if let hook = testAfterAttachCoffeeDriver {
+            await hook()
+        }
+        // Re-check local extraction state after suspension in case startExtraction interleaved.
+        guard DeviceConnectionGate.mayConnectCoffee(
+            state: extractionController.state,
+            originalAddress: currentExtractionCoffeeAddress(),
+            requestedAddress: identity.canonical
+        ) else {
+            if coffeeSession.state != .disconnected && coffeeSession.state != .failed,
+               let previousCoffeeAddress,
+               let previousDriverGen {
+                await coordinator.restoreCoffeeDriver(
+                    activeDriver,
+                    address: previousCoffeeAddress,
+                    generation: previousDriverGen
+                )
+            } else {
+                try? await coordinator.detachCoffeeDriver()
+            }
+            throw BluetoothCoordinatorError.extractionInProgress(extractionController.state)
+        }
+
+        downlinkRecovery.onTargetDevice(identity.canonical)
+        lastCoffeeAuth = auth
+        lastCoffeeAddress = identity.canonical
+
         do {
             try coffeeSession.connect(address: identity.canonical, authentication: auth)
         } catch {
@@ -647,6 +720,14 @@ public final class LiveRuntimeBridge {
         }
         // Check coordinator gate BEFORE rebuilding/closing the existing scale pipeline.
         try await coordinator.validateCanReplaceScale()
+        if let hook = testAfterValidateCanReplaceScale {
+            await hook()
+        }
+        // Re-check local extraction state after suspension in case startExtraction interleaved
+        // before coordinator.updateExtractionState completed.
+        guard DeviceConnectionGate.mayChangeScale(state: extractionController.state) else {
+            throw BluetoothCoordinatorError.extractionInProgress(extractionController.state)
+        }
 
         try rebuildScalePipeline(adapter: adapter, protocolId: protocolId)
 
@@ -661,6 +742,9 @@ public final class LiveRuntimeBridge {
             generation: expectedDriverGen
         )
         do {
+            guard DeviceConnectionGate.mayChangeScale(state: extractionController.state) else {
+                throw BluetoothCoordinatorError.extractionInProgress(extractionController.state)
+            }
             try scaleSession.connect(address: identity.canonical)
         } catch {
             try? await coordinator.detachScaleDriver()
@@ -774,7 +858,7 @@ public final class LiveRuntimeBridge {
                     request: .brewWait(tracker: self.brewPreparation, sampleSerial: baselineSerial)
                 )
                 if outcome == .failed {
-                    _ = self.machineWriteRecovery.clear(owner: owner, matching: address)
+                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                     self.brewPreparation.consumed()
                     self.lastMessage = Self.failureDescription(result)
                 }
@@ -823,13 +907,13 @@ public final class LiveRuntimeBridge {
                 _ = self.brewPreparation.cancelled(token: token, result: result)
                 if result.isSuccess {
                     if let owner {
-                        _ = self.machineWriteRecovery.clear(owner: owner, matching: address)
+                        _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                     }
                     self.brewPreparation.consumed()
                     self.restoredMachineWriteOrphan = false
                 } else if Self.didDefinitelyNotExecute(result) {
                     if let owner {
-                        _ = self.machineWriteRecovery.clear(owner: owner, matching: address)
+                        _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                     }
                     self.brewPreparation.consumed()
                     self.lastMessage = Self.failureDescription(result)
@@ -876,7 +960,7 @@ public final class LiveRuntimeBridge {
                             return
                         }
                         if let owner {
-                            _ = self.machineWriteRecovery.clear(owner: owner, matching: address)
+                            _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                         }
                         self.brewPreparation.consumed()
                         self.restoredMachineWriteOrphan = false
@@ -885,7 +969,7 @@ public final class LiveRuntimeBridge {
                         }
                     } else if Self.didDefinitelyNotExecute(result) {
                         if let owner {
-                            _ = self.machineWriteRecovery.clear(owner: owner, matching: address)
+                            _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                         }
                         self.brewPreparation.consumed()
                         self.lastMessage = Self.failureDescription(result)
@@ -932,7 +1016,7 @@ public final class LiveRuntimeBridge {
                         self?.lastMessage = "Sleep status readback timed out"
                     }
                 } else if outcome == .failed {
-                    _ = self.machineWriteRecovery.clear(owner: owner, matching: address)
+                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                     self.lastMessage = Self.failureDescription(result)
                 }
             }
@@ -1000,7 +1084,7 @@ public final class LiveRuntimeBridge {
                         self?.lastMessage = "Setting readback timed out"
                     }
                 } else if outcome == .failed {
-                    _ = self.machineWriteRecovery.clear(owner: owner, matching: address)
+                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                     self.lastMessage = Self.failureDescription(result)
                 }
             }
@@ -1060,9 +1144,9 @@ public final class LiveRuntimeBridge {
                         self?.lastMessage = "Sleep schedule readback timed out"
                     }
                 } else if outcome == .confirmed {
-                    _ = self.machineWriteRecovery.clear(owner: owner, matching: address)
+                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                 } else if outcome == .failed {
-                    _ = self.machineWriteRecovery.clear(owner: owner, matching: address)
+                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                     self.lastMessage = Self.failureDescription(result)
                 }
             }
@@ -1117,7 +1201,7 @@ public final class LiveRuntimeBridge {
                         self?.lastMessage = "Cup reset readback timed out"
                     }
                 } else if outcome == .failed {
-                    _ = self.machineWriteRecovery.clear(owner: owner, matching: address)
+                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                     self.lastMessage = Self.failureDescription(result)
                 }
             }
@@ -1171,11 +1255,12 @@ public final class LiveRuntimeBridge {
 
         // Clear durable machineWriteRecovery FIRST so a disk error leaves in-memory trackers & warning intact.
         if machineWriteRecovery.pending {
-            guard machineWriteRecovery.clear() else {
+            guard clearMachineWriteRecovery() else {
                 return "Failed to clear machine write recovery marker"
             }
+        } else {
+            brewRecoveryClearFailed = false
         }
-        brewRecoveryClearFailed = false
 
         if let token = settingsTracker.unknownAcknowledgementToken() {
             _ = settingsTracker.acknowledgeUnknown(token: token)
@@ -1205,6 +1290,9 @@ public final class LiveRuntimeBridge {
     /// propagating transport-close errors instead of silently swallowing them.
     public func shutdown() async throws {
         watchdogDeadlines.removeAll()
+        if !machineWriteRecovery.pending {
+            brewRecoveryClearFailed = false
+        }
         coffeeSession.disconnect()
         scaleSession.disconnect()
         var firstError: Error?
@@ -1253,6 +1341,8 @@ public final class LiveRuntimeBridge {
                         case .failed, .rejectedBeforeDispatch:
                             outcome = .cancelledOrOther
                         }
+                        self.lastDownlinkProbeResultForTesting = result
+                        self.lastDownlinkProbeOutcomeForTesting = outcome
                         let followUp = self.downlinkRecovery.onProbeResult(generation: probeGen, outcome: outcome)
                         if !followUp.isEmpty {
                             Task { @HoyiSessionActor [weak self] in
@@ -1285,6 +1375,8 @@ public final class LiveRuntimeBridge {
             coffeeConnectInFlight = false
             expectedReconnectInFlight = false
         }
+        let previousCoffeeAddress = coffeeSession.address
+        let previousDriverGen = coffeeDriverBridge.activeTransportGeneration
         let expectedDriverGen = coffeeDriverBridge.highestIssuedGeneration &+ 1
         guard let activeDriver = coffeeDriverBridge.activeTransportDriver else {
             downlinkRecovery.onAutoReconnectStartRejected()
@@ -1292,6 +1384,26 @@ public final class LiveRuntimeBridge {
         }
         do {
             try await coordinator.attachCoffeeDriver(activeDriver, address: address, generation: expectedDriverGen)
+            guard !isShotUnsettled(extractionController.state),
+                  DeviceConnectionGate.mayConnectCoffee(
+                      state: extractionController.state,
+                      originalAddress: currentExtractionCoffeeAddress(),
+                      requestedAddress: address
+                  ) else {
+                if coffeeSession.state != .disconnected && coffeeSession.state != .failed,
+                   let previousCoffeeAddress,
+                   let previousDriverGen {
+                    await coordinator.restoreCoffeeDriver(
+                        activeDriver,
+                        address: previousCoffeeAddress,
+                        generation: previousDriverGen
+                    )
+                } else {
+                    try? await coordinator.detachCoffeeDriver()
+                }
+                downlinkRecovery.onAutoReconnectStartRejected()
+                return
+            }
             do {
                 try coffeeSession.connect(address: address, authentication: auth, preserveUplinkOnSyncTimeout: true)
             } catch {
@@ -1355,13 +1467,15 @@ public final class LiveRuntimeBridge {
             _ = CupResetReadback.observe(
                 tracker: cupResetTracker,
                 recovery: machineWriteRecovery,
-                sample: .idle(serial: coffeeSession.idleSerial, count: idle.cupCount)
+                sample: .idle(serial: coffeeSession.idleSerial, count: idle.cupCount),
+                clearRecord: { self.clearMachineWriteRecovery() }
             )
             _ = OrdinaryWriteReadback.sleep(
                 tracker: sleepNowTracker,
                 recovery: machineWriteRecovery,
                 serial: coffeeSession.idleSerial,
                 sleepState: idle.sleepStateRaw,
+                clearRecord: { self.clearMachineWriteRecovery() },
                 publish: { _ in }
             )
             if brewPreparation.state == .waitingTemp {
@@ -1372,9 +1486,7 @@ public final class LiveRuntimeBridge {
                 )
                 if brewPreparation.observe(sampleSerial: coffeeSession.idleSerial, correctedHundredthsC: corrected) {
                     if machineWriteRecovery.kind == .brewWait {
-                        if machineWriteRecovery.clear() {
-                            brewRecoveryClearFailed = false
-                        } else {
+                        if !clearMachineWriteRecovery() {
                             brewRecoveryClearFailed = true
                             lastMessage = "Failed to clear preheat recovery marker"
                         }
@@ -1409,12 +1521,14 @@ public final class LiveRuntimeBridge {
                 recovery: machineWriteRecovery,
                 serial: coffeeSession.settingsSerial,
                 frame: settings,
+                clearRecord: { self.clearMachineWriteRecovery() },
                 publish: { _ in }
             )
             _ = CupResetReadback.observe(
                 tracker: cupResetTracker,
                 recovery: machineWriteRecovery,
-                sample: .settings(serial: coffeeSession.settingsSerial, count: settings.cupCount)
+                sample: .settings(serial: coffeeSession.settingsSerial, count: settings.cupCount),
+                clearRecord: { self.clearMachineWriteRecovery() }
             )
         case .sleepPart:
             let fresh = SleepScheduleFreshness.isFresh(
@@ -1432,6 +1546,7 @@ public final class LiveRuntimeBridge {
                 secondSerial: coffeeSession.sleepSecondSerial,
                 first: coffeeSession.sleepFirst,
                 second: coffeeSession.sleepSecond,
+                clearRecord: { self.clearMachineWriteRecovery() },
                 publish: { _ in }
             )
         }

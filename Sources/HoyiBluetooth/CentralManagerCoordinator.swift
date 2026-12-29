@@ -477,6 +477,19 @@ public actor CentralManagerCoordinator {
         }
     }
 
+    /// Restores prior live coffee driver ownership when a post-`await` gate rejects replacement.
+    func restoreCoffeeDriver(
+        _ driver: any GattTransportDriver,
+        address: String,
+        generation: UInt64
+    ) {
+        guard runtimeMode == .live, !closed else { return }
+        guard let existing = coffeeOwner, (existing.driver as AnyObject) === (driver as AnyObject) else {
+            return
+        }
+        coffeeOwner = CoffeeOwner(address: address, generation: generation, driver: driver)
+    }
+
     /// Registers a `DeviceSession`-owned scale driver with the coordinator for backend event routing
     /// and single-slot enforcement, WITHOUT calling `driver.connect` a second time.
     public func attachScaleDriver(

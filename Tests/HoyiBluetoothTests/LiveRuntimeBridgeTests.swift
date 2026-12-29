@@ -238,6 +238,28 @@ private func sampleIdleFrame(
     ])
 }
 
+private actor AsyncSignal {
+    private var signalled = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func signal() {
+        guard !signalled else { return }
+        signalled = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.resume()
+        }
+    }
+
+    func wait() async {
+        if signalled { return }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+}
+
 @Suite("LiveRuntimeBridge Round 2 Regression Tests")
 struct LiveRuntimeBridgeTests {
     private let coffeeID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
@@ -261,6 +283,21 @@ struct LiveRuntimeBridgeTests {
             snap = await bridge.tick()
         }
         return snap
+    }
+
+    private func waitUntilCondition(
+        maxTicks: Int = 60,
+        _ bridge: LiveRuntimeBridge,
+        predicate: @escaping @HoyiSessionActor (LiveRuntimeBridge) -> Bool
+    ) async -> Bool {
+        _ = await bridge.tick()
+        if await predicate(bridge) { return true }
+        for _ in 0..<maxTicks {
+            try? await Task.sleep(for: .milliseconds(5))
+            _ = await bridge.tick()
+            if await predicate(bridge) { return true }
+        }
+        return false
     }
 
     private func makeBridge(
@@ -659,9 +696,11 @@ struct LiveRuntimeBridgeTests {
 
         #expect(await bridge.writeSetting(.brewTemperature(celsius: 95)) == nil)
         box.coffee?.completeLastWrite(.succeeded())
-        // Wait for async transport ACK to settle (watchdog deadline is scheduled on .waiting).
-        try? await Task.sleep(for: .milliseconds(15))
-        _ = await bridge.tick()
+        // Wait deterministically for async transport ACK to transition tracker to .waitingReadback & arm watchdog.
+        #expect(await waitUntilCondition(bridge) { b in
+            b.settingsTrackerStateForTesting == .waitingReadback
+                && b.hasPendingWatchdogDeadlineForTesting
+        })
 
         // Expire watchdog -> .unknown.
         clock.advance(by: 6_500)
@@ -671,7 +710,9 @@ struct LiveRuntimeBridgeTests {
         // Emit mismatched 0x83 readback (92°C instead of 95°C) -> tracker moves to .reconciled,
         // while durable machineWriteRecovery.pending remains true.
         box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 92), atMs: clock.now())
-        try? await Task.sleep(for: .milliseconds(15))
+        #expect(await waitUntilCondition(bridge) { b in
+            b.settingsTrackerStateForTesting == .reconciled
+        })
         let reconciled = await bridge.tick()
         #expect(reconciled.unknownWriteKind == .setting)
 
@@ -680,10 +721,21 @@ struct LiveRuntimeBridgeTests {
         let cleared = await bridge.tick()
         #expect(cleared.unknownWriteKind == nil)
 
+        // Refresh fresh idle telemetry at the advanced clock before sending the next setting write.
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        #expect(await waitUntilCondition(bridge) { b in
+            b.snapshot().coffeeAtMs == clock.now()
+        })
+
         #expect(await bridge.writeSetting(.brewTemperature(celsius: 96)) == nil)
         box.coffee?.completeLastWrite(.succeeded())
         box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 96), atMs: clock.now())
-        let confirmed = await waitUntil(bridge) { $0.settings?.brewTemperatureC == 96 }
+        #expect(await waitUntilCondition(bridge) { b in
+            b.snapshot().settings?.brewTemperatureC == 96
+                && b.settingsTrackerStateForTesting == .confirmed
+        })
+        let confirmed = await bridge.snapshot()
+        #expect(confirmed.settings?.brewTemperatureC == 96)
         #expect(confirmed.unknownWriteKind == nil)
         try await bridge.shutdown()
     }
@@ -723,9 +775,10 @@ struct LiveRuntimeBridgeTests {
         try await bridge.shutdown()
     }
 
-    // 11. Round 3 Important #2(a)/(b): 0x80 cancels in-flight probe; non-timeout probe failure skips auto-reconnect.
+    // 11a. Round 4 Important #3(a): live 0x80 extraction frame cancels in-flight probe with "machine active"
+    //      and clears probing state without triggering auto-reconnect.
     @Test
-    func extractionTelemetryCancelsInFlightProbeAndNonTimeoutFailureSkipsAutoReconnect() async throws {
+    func extractionTelemetryCancelsInFlightProbe() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let clock = BridgeFakeClock()
@@ -734,40 +787,96 @@ struct LiveRuntimeBridgeTests {
 
         let writesBefore = box.coffee?.recordedWrites().count ?? 0
         box.coffee?.notify(bytes: [0x40, 0x01], atMs: clock.now())
-        _ = await waitUntil(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) > writesBefore }
+        #expect(await waitUntilCondition(bridge) { b in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 1
+                && b.coffeeDownlinkProbeBusyForTesting
+                && b.downlinkSnapshotForTesting.phase == .probing
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x01)
 
-        // Emitting a live 0x80 extraction frame while probe is in-flight MUST cancel the probe immediately
-        // (and not trigger auto-reconnect or controlUnresponsive).
-        let extFrame = withXor([
-            0x80, 0x01, 0x00, 0x01, // active valveOpen + elapsed 1s
-            0x23, 0xF0, // brew temp 92.00C
-            0x30, 0x70, // steam temp
-            0x5A, 0x00, // pressure 9.0 bar
-            0x00, 0x20, // flow
-            0x00, 0x50, // water
-            0x00, 0x00, // reserved
-        ])
+        // Emitting a valid 13-byte 0x80 extraction frame (no XOR trailer) while probe is in-flight
+        // MUST cancel the probe immediately with "machine active" (zero auto-reconnect).
+        let extFrame: [UInt8] = [
+            0x80, 0x00, 0x01, // opcode, reserved, slotOrPhase
+            0x00, 0x01, // elapsedSeconds = 1s
+            90, // pressureTenthsBar = 9.0 bar
+            0x00, 0x32, // totalWaterTenthsMl = 5.0 ml
+            0x23, 0xF0, // brewTemperatureHundredthsC = 92.00C
+            20, // flowTenthsMlPerSecond = 2.0 ml/s
+            0x01, // statusBits
+            0x00, // manualStageRaw
+        ]
+        if case .valid(.extraction) = HoyiCodec.decodeLive(extFrame) {
+            // valid live 0x80 extraction frame
+        } else {
+            Issue.record("Sample 0x80 extraction frame failed HoyiCodec.decodeLive")
+        }
         box.coffee?.notify(bytes: extFrame, atMs: clock.now())
-        try? await Task.sleep(for: .milliseconds(15))
+        #expect(await waitUntilCondition(bridge) { b in
+            b.lastDownlinkProbeResultForTesting != nil
+                && !b.coffeeDownlinkProbeBusyForTesting
+        })
+
+        #expect(await bridge.lastDownlinkProbeResultForTesting == .cancelled(reason: "machine active"))
+        #expect(await bridge.lastDownlinkProbeOutcomeForTesting == .abortedActive)
+        let dl = await bridge.downlinkSnapshotForTesting
+        #expect(dl.phase == .healthy)
+        #expect(dl.autoProbesUsedInCycle == 1)
+        #expect(dl.autoReconnectsUsedInCycle == 0)
         let afterExt = await bridge.tick()
         #expect(afterExt.downlinkUnresponsive == false)
-        #expect((box.coffee?.connectGenerations().count ?? 0) == 1)
-
-        // Separate malformed packet -> probe completes with non-timeout .failed; MUST NOT trigger auto-reconnect.
-        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
-        let writesBefore2 = box.coffee?.recordedWrites().count ?? 0
-        box.coffee?.notify(bytes: [0x40, 0x01], atMs: clock.now())
-        _ = await waitUntil(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) > writesBefore2 }
-        box.coffee?.completeLastWrite(.failed(reason: "downlink probe owner changed"))
-        try? await Task.sleep(for: .milliseconds(15))
-        let snap = await bridge.tick()
-        #expect(snap.downlinkUnresponsive == false)
         #expect((box.coffee?.connectGenerations().count ?? 0) == 1)
         try await bridge.shutdown()
     }
 
-    // 12. Round 3 Important #3: concurrent connectCoffee and connectScale reject the second call;
-    //     scaleSlotBlocked propagates exact error.
+    // 11b. Round 4 Important #3(b): non-timeout probe failure (.failed / .rejectedBeforeDispatch) on a live
+    //      in-flight probe settles cleanly and skips auto-reconnect.
+    @Test
+    func nonTimeoutProbeFailureSkipsAutoReconnect() async throws {
+        let nonTimeoutFailures: [GattOperationResult] = [
+            .failed(reason: "downlink probe owner changed"),
+            .rejectedBeforeDispatch(reason: "queue busy"),
+        ]
+        for failure in nonTimeoutFailures {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock)
+
+            let writesBefore = box.coffee?.recordedWrites().count ?? 0
+            box.coffee?.notify(bytes: [0x40, 0x01], atMs: clock.now())
+            #expect(await waitUntilCondition(bridge) { b in
+                (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 1
+                    && b.coffeeDownlinkProbeBusyForTesting
+                    && b.downlinkSnapshotForTesting.phase == .probing
+            })
+            #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x01)
+
+            // Complete the live in-flight probe with a non-timeout error.
+            box.coffee?.completeLastWrite(failure)
+            #expect(await waitUntilCondition(bridge) { b in
+                b.lastDownlinkProbeResultForTesting != nil
+                    && !b.coffeeDownlinkProbeBusyForTesting
+            })
+
+            #expect(await bridge.lastDownlinkProbeResultForTesting == failure)
+            #expect(await bridge.lastDownlinkProbeOutcomeForTesting == .cancelledOrOther)
+            let dl = await bridge.downlinkSnapshotForTesting
+            #expect(dl.phase == .healthy)
+            #expect(dl.isAutoReconnecting == false)
+            #expect(dl.isProbing == false)
+            #expect(dl.autoProbesUsedInCycle == 1)
+            #expect(dl.autoReconnectsUsedInCycle == 0)
+            let snap = await bridge.tick()
+            #expect(snap.downlinkUnresponsive == false)
+            #expect((box.coffee?.connectGenerations().count ?? 0) == 1)
+            try await bridge.shutdown()
+        }
+    }
+
+    // 12. Round 3/4 Important: concurrent connectCoffee and connectScale each accept one and reject one
+    //     with exact .connectionRejected error; scaleSlotBlocked propagates exact error.
     @Test
     func concurrentConnectsAcceptOneRejectOneAndSurfaceExactErrors() async throws {
         let dir = try makeTempDir()
@@ -775,20 +884,103 @@ struct LiveRuntimeBridgeTests {
         let clock = BridgeFakeClock()
         let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
 
+        // Concurrent connectCoffee: deterministic overlap across attachCoffeeDriver suspension.
+        let c1 = UUID(uuidString: "11111111-2222-3333-4444-111111111111")!.uuidString
+        let c2 = UUID(uuidString: "11111111-2222-3333-4444-222222222222")!.uuidString
+        let coffeeEntered = AsyncSignal()
+        let releaseCoffee = AsyncSignal()
+        await bridge.setTestAfterAttachCoffeeDriver {
+            await coffeeEntered.signal()
+            await releaseCoffee.wait()
+        }
+        var coffeeOutcomes: [Result<Void, Error>] = []
+        await withTaskGroup(of: Result<Void, Error>.self) { group in
+            group.addTask {
+                do {
+                    try await bridge.connectCoffee(address: c1, password: "123456")
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }
+            group.addTask {
+                await coffeeEntered.wait()
+                defer { Task { await releaseCoffee.signal() } }
+                do {
+                    try await bridge.connectCoffee(address: c2, password: "123456")
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }
+            for await outcome in group { coffeeOutcomes.append(outcome) }
+        }
+        await bridge.setTestAfterAttachCoffeeDriver(nil)
+        let coffeeSuccesses = coffeeOutcomes.filter { if case .success = $0 { return true }; return false }
+        let coffeeFailures = coffeeOutcomes.compactMap { outcome -> Error? in
+            if case .failure(let err) = outcome { return err }
+            return nil
+        }
+        #expect(coffeeSuccesses.count == 1)
+        #expect(coffeeFailures.count == 1)
+        if let err = coffeeFailures.first as? BluetoothCoordinatorError {
+            if case .connectionRejected = err {
+                // expected
+            } else {
+                Issue.record("Expected .connectionRejected for concurrent connectCoffee, got \(err)")
+            }
+        } else {
+            Issue.record("Expected BluetoothCoordinatorError.connectionRejected, got \(String(describing: coffeeFailures.first))")
+        }
+
+        // Concurrent connectScale: deterministic overlap across validateCanReplaceScale suspension.
         let s1 = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-111111111111")!.uuidString
         let s2 = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-222222222222")!.uuidString
-        var scaleResults: [Bool] = []
-        await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                (try? await bridge.connectScale(address: s1, protocolId: BookooScaleProtocolAdapter.id)) != nil
-            }
-            group.addTask {
-                (try? await bridge.connectScale(address: s2, protocolId: BookooScaleProtocolAdapter.id)) != nil
-            }
-            for await ok in group { scaleResults.append(ok) }
+        let scaleEntered = AsyncSignal()
+        let releaseScale = AsyncSignal()
+        await bridge.setTestAfterValidateCanReplaceScale {
+            await scaleEntered.signal()
+            await releaseScale.wait()
         }
-        #expect(scaleResults.filter { $0 }.count == 1)
-        #expect(scaleResults.filter { !$0 }.count == 1)
+        var scaleOutcomes: [Result<Void, Error>] = []
+        await withTaskGroup(of: Result<Void, Error>.self) { group in
+            group.addTask {
+                do {
+                    try await bridge.connectScale(address: s1, protocolId: BookooScaleProtocolAdapter.id)
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }
+            group.addTask {
+                await scaleEntered.wait()
+                defer { Task { await releaseScale.signal() } }
+                do {
+                    try await bridge.connectScale(address: s2, protocolId: BookooScaleProtocolAdapter.id)
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }
+            for await outcome in group { scaleOutcomes.append(outcome) }
+        }
+        await bridge.setTestAfterValidateCanReplaceScale(nil)
+        let scaleSuccesses = scaleOutcomes.filter { if case .success = $0 { return true }; return false }
+        let scaleFailures = scaleOutcomes.compactMap { outcome -> Error? in
+            if case .failure(let err) = outcome { return err }
+            return nil
+        }
+        #expect(scaleSuccesses.count == 1)
+        #expect(scaleFailures.count == 1)
+        if let err = scaleFailures.first as? BluetoothCoordinatorError {
+            if case .connectionRejected = err {
+                // expected
+            } else {
+                Issue.record("Expected .connectionRejected for concurrent connectScale, got \(err)")
+            }
+        } else {
+            Issue.record("Expected BluetoothCoordinatorError.connectionRejected, got \(String(describing: scaleFailures.first))")
+        }
 
         // Force close failure on active scale driver so scaleSlot.blocked becomes true.
         box.latestScale?.failClose = true
@@ -812,26 +1004,308 @@ struct LiveRuntimeBridgeTests {
         }
     }
 
-    // 13. Round 3 Important #4: shutdown() propagates transportCloseFailed instead of swallowing with try?.
+    // 13. Round 3/4 Important: shutdown() propagates transportCloseFailed for BOTH scale and coffee close
+    //     failures, and a coffee close failure still executes detachScaleDriver().
     @Test
     func shutdownPropagatesTransportCloseFailure() async throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let clock = BridgeFakeClock()
-        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
-        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock)
-        let scaleDriver = try await connectScaleReady(bridge: bridge, driverBox: box, clock: clock)
-        scaleDriver.failClose = true
-
-        var caughtCloseError = false
+        // Case A: scale driver close fails.
         do {
-            try await bridge.shutdown()
-        } catch let error as BluetoothCoordinatorError {
-            if case .transportCloseFailed = error {
-                caughtCloseError = true
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock)
+            let scaleDriver = try await connectScaleReady(bridge: bridge, driverBox: box, clock: clock)
+            scaleDriver.failClose = true
+
+            var caughtCloseError = false
+            do {
+                try await bridge.shutdown()
+            } catch let error as BluetoothCoordinatorError {
+                if case .transportCloseFailed = error {
+                    caughtCloseError = true
+                }
             }
+            #expect(caughtCloseError == true)
+            #expect((box.coffee?.closedCount() ?? 0) >= 1)
+            #expect(scaleDriver.closedCount() >= 1)
         }
-        #expect(caughtCloseError == true)
+
+        // Case B: coffee driver close fails -> MUST still run detachScaleDriver() and propagate error.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, coordinator, box) = try await makeBridge(dir: dir, clock: clock)
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock)
+            let scaleDriver = try await connectScaleReady(bridge: bridge, driverBox: box, clock: clock)
+            let coffeeDriver = try #require(box.coffee)
+            coffeeDriver.failClose = true
+            let scaleClosesBefore = scaleDriver.closedCount()
+
+            var caughtCloseError = false
+            do {
+                try await bridge.shutdown()
+            } catch let error as BluetoothCoordinatorError {
+                if case .transportCloseFailed = error {
+                    caughtCloseError = true
+                }
+            }
+            #expect(caughtCloseError == true)
+            #expect(coffeeDriver.closedCount() >= 1)
+            // scaleSession.disconnect() closes scaleDriver once, and coordinator.detachScaleDriver()
+            // closes the coordinator slot a second time even after detachCoffeeDriver() threw.
+            #expect(scaleDriver.closedCount() == scaleClosesBefore + 2)
+            #expect(await coordinator.canReplaceScale() == true)
+        }
+    }
+
+    // 14. Round 4 Important #1: post-await DeviceConnectionGate re-check in connectScale & connectCoffee
+    //     prevents tearing down an active extraction pipeline when startExtraction interleaves during await.
+    @Test
+    func connectScaleAndConnectCoffeeRecheckExtractionGateAfterAwait() async throws {
+        let params = StartParameters(
+            pressureLogic: true, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 70, firstSegmentFlowMode: false, preinfusionSeconds: 3,
+            target1: 30, target2: 90, target3: 0, target4: 0,
+            firstFlowTenths: 150, firstDurationSeconds: 8, secondFlowTenths: 400, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        let startHex = try CoffeeCommands.start(params).frame.hex
+
+        // Part A: connectScale interleaved with startExtraction right after validateCanReplaceScale().
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, _, box) = try await makeBridge(
+                dir: dir,
+                clock: clock,
+                allowedStartFrames: [startHex]
+            )
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+            let initialScaleDriver = try await connectScaleReady(bridge: bridge, driverBox: box, clock: clock)
+            let scalesBefore = box.scales.count
+
+            // Deliver fresh idle + fresh weight so startExtraction(weightProfile) succeeds immediately.
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+            let scaleBinding = BookooScaleProtocolAdapter.binding!
+            initialScaleDriver.notify(
+                bytes: bookooWeightFrame(grams: 12.0),
+                endpoint: GattEndpoint(serviceUUID: scaleBinding.serviceUUID, characteristicUUID: scaleBinding.notifyUUID),
+                atMs: clock.now()
+            )
+            #expect(await waitUntilCondition(bridge) { b in
+                let snap = b.snapshot()
+                return snap.scaleObservation != nil && snap.coffeeAtMs != nil
+            })
+
+            let weightProfile = CurveProfile(
+                id: "test-weight-race",
+                name: "Test Weight Race",
+                endMode: "WEIGHT",
+                targetHundredthsGram: 3600,
+                parameters: params,
+                compensationHundredthsGram: 0,
+                scaleMode: true
+            )
+            await bridge.setTestAfterValidateCanReplaceScale {
+                bridge.setTestAfterValidateCanReplaceScale(nil)
+                let startErr = await bridge.startExtraction(profile: weightProfile)
+                #expect(startErr == nil)
+            }
+
+            do {
+                try await bridge.connectScale(
+                    address: UUID().uuidString,
+                    protocolId: BookooScaleProtocolAdapter.id
+                )
+                Issue.record("Expected connectScale to throw extractionInProgress after interleaved startExtraction")
+            } catch let error as BluetoothCoordinatorError {
+                #expect(error == .extractionInProgress(.starting))
+            }
+
+            // Existing scale pipeline & active extraction MUST remain completely intact!
+            #expect(initialScaleDriver.closedCount() == 0)
+            #expect(box.scales.count == scalesBefore)
+            let afterSnap = await bridge.snapshot()
+            #expect(afterSnap.shotState == .starting)
+            #expect(afterSnap.scaleState == .ready)
+            try await bridge.shutdown()
+        }
+
+        // Part B: connectCoffee interleaved with startExtraction right after attachCoffeeDriver().
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, _, box) = try await makeBridge(
+                dir: dir,
+                clock: clock,
+                allowedStartFrames: [startHex]
+            )
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+            #expect(await waitUntilCondition(bridge) { b in
+                b.snapshot().coffeeAtMs != nil
+            })
+
+            let flowProfile = CurveProfile(
+                id: "test-flow-race",
+                name: "Test Flow Race",
+                endMode: "VOLUME",
+                targetHundredthsGram: 0,
+                parameters: params,
+                compensationHundredthsGram: 0,
+                scaleMode: false
+            )
+            await bridge.setTestAfterAttachCoffeeDriver {
+                bridge.setTestAfterAttachCoffeeDriver(nil)
+                let startErr = await bridge.startExtraction(profile: flowProfile)
+                #expect(startErr == nil)
+            }
+
+            let otherCoffeeID = UUID(uuidString: "99999999-8888-7777-6666-555555555555")!.uuidString
+            do {
+                try await bridge.connectCoffee(address: otherCoffeeID, password: "123456")
+                Issue.record("Expected connectCoffee to throw extractionInProgress after interleaved startExtraction")
+            } catch let error as BluetoothCoordinatorError {
+                #expect(error == .extractionInProgress(.starting))
+            }
+
+            // Active coffee connection & extraction MUST remain intact (zero close, zero second connect).
+            #expect(box.coffee?.closedCount() == 0)
+            #expect(box.coffee?.connectGenerations().count == 1)
+            let afterSnap = await bridge.snapshot()
+            #expect(afterSnap.coffeeState == .ready)
+            #expect(afterSnap.coffeeAddress == coffeeID.uuidString)
+            #expect(afterSnap.shotState == .starting)
+            try await bridge.shutdown()
+        }
+    }
+
+    // 15. Round 4 Important #2: clearing machineWriteRecovery via cancelPreheat() or
+    //     enterSleep(cancelPreheatFirst: true) after a .ready disk clear failure MUST reset
+    //     brewRecoveryClearFailed so subsequent normal writes do not falsely report UNKNOWN.
+    @Test
+    func cancelPreheatAndEnterSleepResetBrewRecoveryClearFailed() async throws {
+        // Part A: .ready clear fails -> disk recovers -> cancelPreheat() succeeds -> subsequent
+        //         writeSetting and startPreheat must NOT report unknownWriteKind or preheatRecoveryUnknown.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+            #expect(await bridge.startPreheat(targetC: 94, profileId: "factory-v3-001") == nil)
+            box.coffee?.completeLastWrite(.succeeded())
+            #expect(await waitUntilCondition(bridge) { b in
+                b.snapshot().brewPreparationState == .waitingTemp
+            })
+
+            // Block durable clear so .ready sets brewRecoveryClearFailed = true.
+            let writeRecordURL = dir.appendingPathComponent("machine_write_recovery.json")
+            try? FileManager.default.removeItem(at: writeRecordURL)
+            try FileManager.default.createDirectory(at: writeRecordURL, withIntermediateDirectories: true)
+
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9400), atMs: clock.now())
+            #expect(await waitUntilCondition(bridge) { b in
+                b.snapshot().brewPreparationState == .ready
+            })
+            let failedClearSnap = await bridge.snapshot()
+            #expect(failedClearSnap.unknownWriteKind == .brewWait)
+            #expect(failedClearSnap.preheatRecoveryUnknown == true)
+
+            // Disk recovers -> cancelPreheat() clears machineWriteRecovery and MUST reset brewRecoveryClearFailed.
+            try FileManager.default.removeItem(at: writeRecordURL)
+            let writesBeforeCancel = box.coffee?.recordedWrites().count ?? 0
+            #expect(await bridge.cancelPreheat() == nil)
+            #expect(await waitUntilCondition(bridge) { _ in
+                (box.coffee?.recordedWrites().count ?? 0) > writesBeforeCancel
+            })
+            box.coffee?.completeLastWrite(.succeeded())
+            #expect(await waitUntilCondition(bridge) { b in
+                b.snapshot().brewPreparationState == .idle
+            })
+            let afterCancel = await bridge.snapshot()
+            #expect(afterCancel.unknownWriteKind == nil)
+            #expect(afterCancel.preheatRecoveryUnknown == false)
+
+            // Subsequent normal writeSetting (in-flight, awaiting readback) MUST NOT report UNKNOWN.
+            #expect(await bridge.writeSetting(.brewTemperature(celsius: 95)) == nil)
+            box.coffee?.completeLastWrite(.succeeded())
+            #expect(await waitUntilCondition(bridge) { b in
+                b.settingsTrackerStateForTesting == .waitingReadback
+            })
+            let settingInFlight = await bridge.snapshot()
+            #expect(settingInFlight.unknownWriteKind == nil)
+            #expect(settingInFlight.preheatRecoveryUnknown == false)
+
+            // Confirm writeSetting so we can also test subsequent normal startPreheat.
+            box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 95), atMs: clock.now())
+            #expect(await waitUntilCondition(bridge) { b in
+                b.settingsTrackerStateForTesting == .confirmed
+            })
+
+            #expect(await bridge.startPreheat(targetC: 93, profileId: "factory-v3-001") == nil)
+            box.coffee?.completeLastWrite(.succeeded())
+            #expect(await waitUntilCondition(bridge) { b in
+                b.snapshot().brewPreparationState == .waitingTemp
+            })
+            let preheatInFlight = await bridge.snapshot()
+            #expect(preheatInFlight.unknownWriteKind == nil)
+            #expect(preheatInFlight.preheatRecoveryUnknown == false)
+            try await bridge.shutdown()
+        }
+
+        // Part B: .ready clear fails -> disk recovers -> enterSleep(cancelPreheatFirst: true) succeeds
+        //         -> chained dispatchSleepNow in-flight write MUST NOT report UNKNOWN.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+            #expect(await bridge.startPreheat(targetC: 94, profileId: "factory-v3-001") == nil)
+            box.coffee?.completeLastWrite(.succeeded())
+            #expect(await waitUntilCondition(bridge) { b in
+                b.snapshot().brewPreparationState == .waitingTemp
+            })
+
+            let writeRecordURL = dir.appendingPathComponent("machine_write_recovery.json")
+            try? FileManager.default.removeItem(at: writeRecordURL)
+            try FileManager.default.createDirectory(at: writeRecordURL, withIntermediateDirectories: true)
+
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9400), atMs: clock.now())
+            #expect(await waitUntilCondition(bridge) { b in
+                b.snapshot().brewPreparationState == .ready
+            })
+            #expect(await bridge.snapshot().unknownWriteKind == .brewWait)
+
+            // Restore disk -> enterSleep(cancelPreheatFirst: true) cancels preheat then dispatches sleep.
+            try FileManager.default.removeItem(at: writeRecordURL)
+            let writesBeforeSleep = box.coffee?.recordedWrites().count ?? 0
+            #expect(await bridge.enterSleep(cancelPreheatFirst: true) == nil)
+            #expect(await waitUntilCondition(bridge) { _ in
+                (box.coffee?.recordedWrites().count ?? 0) == writesBeforeSleep + 1
+            })
+            // ACK cancel preheat write -> triggers chained dispatchSleepNow (writesBeforeSleep + 2).
+            box.coffee?.completeLastWrite(.succeeded())
+            #expect(await waitUntilCondition(bridge) { b in
+                (box.coffee?.recordedWrites().count ?? 0) == writesBeforeSleep + 2
+                    && b.snapshot().brewPreparationState == .idle
+            })
+            // ACK sleep write and verify in-flight sleep write does NOT falsely report UNKNOWN.
+            box.coffee?.completeLastWrite(.succeeded())
+            #expect(await waitUntilCondition(bridge) { b in
+                b.hasPendingWatchdogDeadlineForTesting
+            })
+            let sleepInFlight = await bridge.snapshot()
+            #expect(sleepInFlight.unknownWriteKind == nil)
+            #expect(sleepInFlight.preheatRecoveryUnknown == false)
+            try await bridge.shutdown()
+        }
     }
 
     private func bookooWeightFrame(grams: Double) -> [UInt8] {
