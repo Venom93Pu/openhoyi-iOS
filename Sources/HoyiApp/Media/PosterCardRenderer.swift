@@ -192,6 +192,10 @@ enum PosterCardRenderer {
     private static let validTempRangeC: ClosedRange<Double> = 40.0...120.0
     private static let posix = Locale(identifier: "en_US_POSIX")
     private static let qrContext = CIContext(options: [.useSoftwareRenderer: false])
+    private static let qrFooterHeight: CGFloat = 256
+    private static let qrBoxSide: CGFloat = 216
+    private static let qrBoxPadding: CGFloat = 10
+    private static let qrInnerSide: Int = Int(qrBoxSide - qrBoxPadding * 2) // 196px
 
     private struct PlotPoint {
         let sec: Double
@@ -229,7 +233,7 @@ enum PosterCardRenderer {
         let chartData = buildShotChartData(samples: input.samples)
 
         let qrPayload = options.includeRecipeQr ? nonBlank(input.qrPayload) : nil
-        let qrImage = qrPayload.flatMap { generateQRCode(payload: $0, pixelSize: 224) }
+        let qrImage = qrPayload.flatMap { generateQRCode(payload: $0, pixelSize: qrInnerSide) }
 
         let beanName = nonBlank(input.beanName)
         let primaryTitle = beanName ?? (nonBlank(input.curveName) ?? "OpenHOYI")
@@ -307,7 +311,7 @@ enum PosterCardRenderer {
             ? 28 + (metaChips.isEmpty ? 0 : 38)
                 + (tastingBody != nil ? (metaChips.isEmpty ? 0 : 14) + noteBodyHeight : 0) + 30
             : 0
-        let footerHeight: CGFloat = qrImage != nil ? 256 : 152
+        let footerHeight: CGFloat = qrImage != nil ? qrFooterHeight : 152
 
         var cursor = topPad + headerHeight + cardGap + kpiHeight + cardGap + chartCardHeight + cardGap
         if noteCardHeight > 0 { cursor += noteCardHeight + cardGap }
@@ -467,7 +471,7 @@ enum PosterCardRenderer {
         let isZh = input.language == .chinese
 
         let qrPayload = options.includeQr ? nonBlank(input.qrPayload) : nil
-        let qrImage = qrPayload.flatMap { generateQRCode(payload: $0, pixelSize: 224) }
+        let qrImage = qrPayload.flatMap { generateQRCode(payload: $0, pixelSize: qrInnerSide) }
 
         let pillText = nonBlank(input.kindLabel) ?? (isZh ? "配方" : "PROFILE")
         let pillFont = posterFont(size: 27, weight: 700, language: input.language)
@@ -502,7 +506,7 @@ enum PosterCardRenderer {
             ? 0
             : (44 + CGFloat(input.summaryLines.count) * rowHeight + 20)
         let noteCardHeight: CGFloat = noteText != nil ? (66 + noteBodyHeight + 34) : 0
-        let footerHeight: CGFloat = qrImage != nil ? 256 : 156
+        let footerHeight: CGFloat = qrImage != nil ? qrFooterHeight : 156
 
         var cursor = topPad + headerHeight + cardGap
         if kpiHeight > 0 { cursor += kpiHeight + cardGap }
@@ -674,17 +678,18 @@ enum PosterCardRenderer {
             colorSpace: graySpace
         )
 
-        // Ensure crisp integer pixels per module with a quiet zone whenever pixelSize permits.
+        // Ensure every module occupies an identical integer pixel square with a 4-module quiet zone
+        // inside a canvas <= pixelSize so callers can draw it 1:1 with zero fractional scaling.
         let minQuietModules = 4
         let idealTotalModules = moduleCount + minQuietModules * 2
         let modulePx: Int
         let canvasSide: Int
         if pixelSize >= idealTotalModules {
-            modulePx = max(1, pixelSize / idealTotalModules)
-            canvasSide = pixelSize
+            modulePx = pixelSize / idealTotalModules
+            canvasSide = idealTotalModules * modulePx
         } else if pixelSize >= moduleCount {
-            modulePx = max(1, pixelSize / moduleCount)
-            canvasSide = pixelSize
+            modulePx = 1
+            canvasSide = moduleCount
         } else {
             modulePx = 1
             canvasSide = moduleCount
@@ -1087,8 +1092,12 @@ enum PosterCardRenderer {
         let plotW = max(1, plotRight - plotLeft)
         let plotH = max(1, plotBottom - plotTop)
 
-        let peak = points.map { max(0, $0.value) }.max() ?? 0
+        let finitePoints = points.filter { $0.value.isFinite && $0.volumeRatio.isFinite }
+        guard !finitePoints.isEmpty else { return }
+
+        let peak = finitePoints.map { max(0, $0.value) }.max() ?? 0
         let maxVal = max(6.0, ceil(peak / 3.0) * 3.0)
+        guard maxVal.isFinite, maxVal > 0 else { return }
 
         let axisFont = posterFont(size: 21, weight: 400, language: .english, monospacedDigits: true)
         for i in 0...3 {
@@ -1108,16 +1117,16 @@ enum PosterCardRenderer {
             drawSingleLineText(label, at: CGPoint(x: plotLeft - 12 - w, y: gy - 12), maxWidth: 44, font: axisFont, color: uiColor(palette.axisInk))
         }
 
-        let weights = points.map { max(0.15, $0.volumeRatio) }
+        let weights = finitePoints.map { max(0.15, $0.volumeRatio) }
         let totalWeight = max(0.01, weights.reduce(0, +))
         let bandGap: CGFloat = 10
-        let usableW = max(1, plotW - bandGap * CGFloat(max(0, points.count - 1)))
+        let usableW = max(1, plotW - bandGap * CGFloat(max(0, finitePoints.count - 1)))
 
         let valFont = posterFont(size: 22, weight: 700, language: language, monospacedDigits: true)
         let labelFont = posterFont(size: 20, weight: 400, language: language)
         var bx = plotLeft
 
-        for (idx, pt) in points.enumerated() {
+        for (idx, pt) in finitePoints.enumerated() {
             let bw = usableW * CGFloat(weights[idx] / totalWeight)
             let clamped = min(maxVal, max(0, pt.value))
             let bh = CGFloat(clamped / maxVal) * plotH
@@ -1341,7 +1350,7 @@ enum PosterCardRenderer {
 
         var rightLimit = rect.maxX - padX
         if let qrImage {
-            let boxSide = min(216, rect.height - 32)
+            let boxSide = min(qrBoxSide, rect.height - 32)
             let qrRect = CGRect(
                 x: rect.maxX - padX - boxSide,
                 y: rect.midY - boxSide / 2,
@@ -1356,12 +1365,14 @@ enum PosterCardRenderer {
                 stroke: uiColor(palette.qrBorder),
                 lineWidth: 2
             )
-            let innerSide = boxSide - 20
+            // Draw 1:1 when the generated integer-module QR fits inside the white box so modules never skew.
+            let maxInner = boxSide - qrBoxPadding * 2
+            let drawSide = min(maxInner, CGFloat(max(qrImage.width, qrImage.height)))
             let targetRect = CGRect(
-                x: qrRect.midX - innerSide / 2,
-                y: qrRect.midY - innerSide / 2,
-                width: innerSide,
-                height: innerSide
+                x: qrRect.midX - drawSide / 2,
+                y: qrRect.midY - drawSide / 2,
+                width: drawSide,
+                height: drawSide
             )
             ctx.saveGState()
             ctx.interpolationQuality = .none

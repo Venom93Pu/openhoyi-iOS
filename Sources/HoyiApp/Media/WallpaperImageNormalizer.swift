@@ -181,6 +181,7 @@ enum WallpaperImageNormalizer {
         try rejectSymlinkIfPresent(at: finalURL)
 
         var draftCreated = false
+        var finalCreated = false
         do {
             try writeNewDurableFileNoFollow(data: normalizedJPEG, to: draftURL)
             draftCreated = true
@@ -192,12 +193,16 @@ enum WallpaperImageNormalizer {
                 throw WallpaperNormalizationError.ioFailed("atomic move failed: \(errno)")
             }
             draftCreated = false
+            finalCreated = true
             guard DurableFileStore.syncDirectory(at: dir) else {
                 throw WallpaperNormalizationError.ioFailed("directory sync failed after move")
             }
         } catch {
             if draftCreated {
                 _ = DurableFileStore.removeDurable(at: draftURL)
+            }
+            if finalCreated && !isSymlink(at: finalURL) {
+                _ = DurableFileStore.removeDurable(at: finalURL)
             }
             throw error
         }
