@@ -29,14 +29,16 @@ private struct BackupZipExportDocument: FileDocument {
 private struct WallpaperPhotoPickerLabel: View {
     let title: String
     let selected: Bool
+    let photoWallpaper: Bool
     let theme: HoyiTheme
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
         HStack(spacing: 6) {
             Image(systemName: "photo")
                 .font(.system(size: 14, weight: .medium))
             Text(title)
-                .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500)
+                .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500, singleLine: true)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
@@ -45,13 +47,9 @@ private struct WallpaperPhotoPickerLabel: View {
         .frame(maxWidth: .infinity)
         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
         .background(
-            RoundedRectangle(cornerRadius: theme.controlRadius)
-                .fill(selected ? theme.primary : theme.page)
+            shape.fill(selected ? theme.primary : (photoWallpaper ? theme.page.opacity(0.92) : theme.innerCellFill))
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.controlRadius)
-                .stroke(selected ? theme.primary : theme.border, lineWidth: 1)
-        )
+        .contentShape(shape)
     }
 }
 
@@ -61,9 +59,9 @@ private struct StagedRestorePayload: Identifiable {
     let manifest: AppBackupManifest
 }
 
-/// M1 + M2 App Settings:
+/// M1 + M2 App Settings (M3 Native iOS/iPadOS `.insetGrouped` upgrade):
 /// - Appearance (dark/light, Studio/Classic, 4 palettes).
-/// - Wallpaper mode (Solid / Mist / Slate / Photo), `68..90%` readability mask slider & preview.
+/// - Wallpaper mode (Solid / Mist / Slate / Photo), live miniature preview & `68..90%` mask slider.
 /// - Independent 3-tier font size with explicit **Preview / Apply** (never persisted on preview).
 /// - Instant bilingual switching (`zh-Hans` / `en`).
 /// - Local 14-clip brew completion audio feedback toggle & Bravo preview.
@@ -111,8 +109,18 @@ struct AppSettingsM1View: View {
     @State private var folderPickerError: String?
     @State private var modeGeneration: UInt64 = 0
 
+    // Explicit user-action haptic triggers (never bound to telemetry or scroll)
+    @State private var selectionHapticTick: Int = 0
+    @State private var softImpactHapticTick: Int = 0
+    @State private var mediumImpactHapticTick: Int = 0
+    @State private var heavyImpactHapticTick: Int = 0
+
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+
+    private var isPhotoWallpaper: Bool {
+        store.pageBackgroundConfig.isPhoto
+    }
 
     private var activePreviewFontSize: AppFontSize {
         previewFontSize ?? store.fontSize
@@ -140,14 +148,18 @@ struct AppSettingsM1View: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: CGFloat(HoyiDesignMetrics.sectionGapPt)) {
                 Text(strings("settings_appearance_language"))
                     .hoyiTypography(.settingsChapter)
                     .foregroundStyle(theme.ink)
+                    .padding(.horizontal, 4)
 
+                // Preserve exact left/right column control ownership for landscape two-pane UITest compatibility:
+                // Left column: sandbox, appearance, wallpaper, fontSize
+                // Right column: language, brewFeedback, backup, navigationVisibility, idleTimer, diagnostics
                 if decision.twoPaneAllowed {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(spacing: 16) {
+                    HStack(alignment: .top, spacing: CGFloat(HoyiDesignMetrics.cardPaddingPt)) {
+                        VStack(spacing: 20) {
                             sandboxCard
                             appearanceCard
                             wallpaperCard
@@ -155,7 +167,7 @@ struct AppSettingsM1View: View {
                         }
                         .frame(maxWidth: .infinity)
 
-                        VStack(spacing: 16) {
+                        VStack(spacing: 20) {
                             languageCard
                             brewFeedbackCard
                             backupCard
@@ -166,22 +178,29 @@ struct AppSettingsM1View: View {
                         .frame(maxWidth: .infinity)
                     }
                 } else {
-                    sandboxCard
-                    appearanceCard
-                    wallpaperCard
-                    fontSizeCard
-                    languageCard
-                    brewFeedbackCard
-                    backupCard
-                    navigationVisibilityCard
-                    idleTimerCard
-                    diagnosticsCard
+                    VStack(spacing: 20) {
+                        sandboxCard
+                        appearanceCard
+                        wallpaperCard
+                        fontSizeCard
+                        languageCard
+                        brewFeedbackCard
+                        backupCard
+                        navigationVisibilityCard
+                        idleTimerCard
+                        diagnosticsCard
+                    }
                 }
             }
+            .hoyiReadableContentWidth(enabled: !decision.twoPaneAllowed)
             .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
         }
         // Keep transparent when a non-solid backdrop is active so the unified window wallpaper shines behind cards.
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
+        .hoyiHaptic(.selection, trigger: selectionHapticTick)
+        .hoyiHaptic(.softImpact, trigger: softImpactHapticTick)
+        .hoyiHaptic(.mediumImpact, trigger: mediumImpactHapticTick)
+        .hoyiHaptic(.heavyImpact, trigger: heavyImpactHapticTick)
         .task {
             await store.refreshDiagnosticsStorage()
         }
@@ -317,6 +336,7 @@ struct AppSettingsM1View: View {
                         let label = try backupCoordinator.selectFolder(url: url)
                         folderPickerError = nil
                         backupNotice = strings.format("backup_auto_folder_selected", label)
+                        softImpactHapticTick &+= 1
                     } catch {
                         folderPickerError = strings("backup_auto_folder_denied")
                     }
@@ -330,13 +350,19 @@ struct AppSettingsM1View: View {
         }
     }
 
-    // MARK: - Existing M1 Cards
+    // MARK: - Left Column Sections (Sandbox, Appearance, Wallpaper, Font Size)
 
     private var sandboxCard: some View {
-        sectionCard(title: strings.bi("运行沙盒模式", "Runtime Sandbox")) {
+        HoyiGroupedSection(
+            title: strings.bi("运行沙盒模式", "Runtime Sandbox"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
             Picker("", selection: Binding(
                 get: { store.runtimeMode },
-                set: { mode in Task { await store.switchRuntimeMode(to: mode) } }
+                set: { mode in
+                    selectionHapticTick &+= 1
+                    Task { await store.switchRuntimeMode(to: mode) }
+                }
             )) {
                 Text(strings.bi("真实蓝牙", "Live BLE")).tag(AppRuntimeMode.live)
                 Text(strings.bi("Mock 沙盒", "Mock Sandbox")).tag(AppRuntimeMode.mock)
@@ -345,64 +371,96 @@ struct AppSettingsM1View: View {
             .disabled(store.isSwitchingMode || store.isNavigationLocked)
 
             if store.runtimeMode == .mock {
-                Text(strings("mock_runtime_sample_notice"))
-                    .hoyiTypography(.navBottomLabel)
-                    .foregroundStyle(theme.preheatAmber)
+                HoyiInlineFooterNote(
+                    text: strings("mock_runtime_sample_notice"),
+                    warning: true
+                )
             }
         }
     }
 
     private var appearanceCard: some View {
-        sectionCard(title: strings("theme_palette_title")) {
-            Toggle(strings("theme_dark_mode"), isOn: Binding(
-                get: { store.appearance.dark },
-                set: { dark in
-                    var next = store.appearance
-                    next.dark = dark
-                    Task { await store.updateAppearance(next) }
-                }
-            ))
-            .hoyiTouchTarget()
-
-            Picker(strings("settings_interface_style_title"), selection: Binding(
-                get: { store.appearance.interfaceStyle },
-                set: { style in
-                    var next = store.appearance
-                    next.interfaceStyle = style
-                    Task { await store.updateAppearance(next) }
-                }
-            )) {
-                Text(strings("settings_interface_style_studio")).tag(AppInterfaceStyle.studio)
-                Text(strings("settings_interface_style_classic")).tag(AppInterfaceStyle.classic)
+        HoyiGroupedSection(
+            title: strings("theme_palette_title"),
+            photoWallpaper: isPhotoWallpaper,
+            spacing: 0
+        ) {
+            HoyiGroupedRow(
+                title: strings("theme_dark_mode"),
+                systemImage: store.appearance.dark ? "moon.fill" : "sun.max.fill"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { store.appearance.dark },
+                    set: { dark in
+                        softImpactHapticTick &+= 1
+                        var next = store.appearance
+                        next.dark = dark
+                        Task { await store.updateAppearance(next) }
+                    }
+                ))
+                .labelsHidden()
+                .tint(theme.switchOn)
+                .accessibilityLabel(strings("theme_dark_mode"))
             }
-            .pickerStyle(.segmented)
 
-            Picker(strings("theme_palette_title"), selection: Binding(
-                get: { store.appearance.palette },
-                set: { palette in
-                    var next = store.appearance
-                    next.palette = palette
-                    Task { await store.updateAppearance(next) }
+            HoyiHairlineDivider(insetLeading: 36)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(strings("settings_interface_style_title"))
+                    .hoyiTypography(.caption, weightOverride: 500)
+                    .foregroundStyle(theme.muted)
+
+                Picker(strings("settings_interface_style_title"), selection: Binding(
+                    get: { store.appearance.interfaceStyle },
+                    set: { style in
+                        selectionHapticTick &+= 1
+                        var next = store.appearance
+                        next.interfaceStyle = style
+                        Task { await store.updateAppearance(next) }
+                    }
+                )) {
+                    Text(strings("settings_interface_style_studio")).tag(AppInterfaceStyle.studio)
+                    Text(strings("settings_interface_style_classic")).tag(AppInterfaceStyle.classic)
                 }
-            )) {
-                Text(strings("theme_palette_classic")).tag(AppThemePalette.classic)
-                Text(strings("theme_palette_sea_salt")).tag(AppThemePalette.seaSalt)
-                Text(strings("theme_palette_coffee")).tag(AppThemePalette.coffee)
-                Text(strings("theme_palette_graphite")).tag(AppThemePalette.graphite)
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.menu)
+            .padding(.vertical, 10)
+
+            HoyiHairlineDivider(insetLeading: 36)
+
+            HoyiGroupedRow(
+                title: strings("theme_palette_title"),
+                systemImage: "paintpalette.fill"
+            ) {
+                Picker(strings("theme_palette_title"), selection: Binding(
+                    get: { store.appearance.palette },
+                    set: { palette in
+                        selectionHapticTick &+= 1
+                        var next = store.appearance
+                        next.palette = palette
+                        Task { await store.updateAppearance(next) }
+                    }
+                )) {
+                    Text(strings("theme_palette_classic")).tag(AppThemePalette.classic)
+                    Text(strings("theme_palette_sea_salt")).tag(AppThemePalette.seaSalt)
+                    Text(strings("theme_palette_coffee")).tag(AppThemePalette.coffee)
+                    Text(strings("theme_palette_graphite")).tag(AppThemePalette.graphite)
+                }
+                .pickerStyle(.menu)
+                .tint(theme.accent)
+            }
         }
     }
 
-    // MARK: - M2 Wallpaper Card
+    // MARK: - M2 Wallpaper Section
 
     private var wallpaperCard: some View {
         let currentChoice = store.pageBackgroundConfig.choice
-        return sectionCard(title: strings("background_title")) {
-            Text(strings("background_hint"))
-                .hoyiTypography(.navBottomLabel)
-                .foregroundStyle(theme.muted)
-
+        return HoyiGroupedSection(
+            title: strings("background_title"),
+            footer: strings("background_hint"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
             LazyVGrid(
                 columns: [
                     GridItem(.flexible(), spacing: 8),
@@ -436,11 +494,13 @@ struct AppSettingsM1View: View {
 
                 let photoTitle = isImportingWallpaper ? strings("background_preparing") : strings("background_choose_photo")
                 let photoSelected = currentChoice.isPhotoChoice
+                let photoBackdrop = isPhotoWallpaper
                 let activeTheme = theme
                 PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                     WallpaperPhotoPickerLabel(
                         title: photoTitle,
                         selected: photoSelected,
+                        photoWallpaper: photoBackdrop,
                         theme: activeTheme
                     )
                 }
@@ -448,8 +508,10 @@ struct AppSettingsM1View: View {
                 .accessibilityIdentifier("settings_wallpaper_mode_photo")
             }
 
-            // Readability mask preview swatch
+            // Live miniature backdrop & readability mask preview
             wallpaperPreviewSwatch
+
+            HoyiHairlineDivider()
 
             // Mask slider (`68%...90%`, backed by `strength` `10...32%`)
             VStack(alignment: .leading, spacing: 6) {
@@ -459,11 +521,11 @@ struct AppSettingsM1View: View {
                         .foregroundStyle(theme.ink)
                     Spacer()
                     Text("\(effectiveMaskLevel)%")
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
+                        .hoyiNumericReadout(.caption, weightOverride: 550)
                         .foregroundStyle(theme.ink)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(Capsule().fill(theme.selected))
+                        .background(Capsule(style: .continuous).fill(theme.selected))
                 }
 
                 Slider(
@@ -483,13 +545,15 @@ struct AppSettingsM1View: View {
                         }
                     }
                 )
+                .tint(theme.accent)
                 .disabled(!store.pageBackgroundConfig.isBackdropActive)
-                .frame(minHeight: 48)
+                .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
                 .accessibilityIdentifier("settings_wallpaper_mask_slider")
             }
 
             if store.pageBackgroundConfig.isPhoto || store.pageBackgroundConfig.isBackdropActive {
                 Button {
+                    softImpactHapticTick &+= 1
                     maskCommitTask?.cancel()
                     maskCommitTask = nil
                     maskDraftLevel = nil
@@ -501,14 +565,11 @@ struct AppSettingsM1View: View {
                     }
                 } label: {
                     Text(strings("background_restore"))
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
+                        .hoyiTypography(.action, weightOverride: 500, singleLine: true)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                 .accessibilityIdentifier("settings_wallpaper_clear_photo")
             }
 
@@ -525,58 +586,126 @@ struct AppSettingsM1View: View {
         }
     }
 
+    private var wallpaperPreviewModeTitle: String {
+        switch store.pageBackgroundConfig.choice {
+        case .solid: return strings("background_solid")
+        case .mist: return strings("background_mist")
+        case .slate: return strings("background_slate")
+        case .photo: return strings("background_choose_photo")
+        }
+    }
+
     private var wallpaperPreviewSwatch: some View {
         let previewConfig = PageBackgroundConfig(
             choice: store.pageBackgroundConfig.choice,
             strength: effectiveStrength
         )
-        return ZStack {
-            theme.page
-            switch previewConfig.choice {
-            case .solid:
-                EmptyView()
-            case .mist, .slate:
-                if let pair = PageBackgroundConfig.gradient(for: previewConfig.choice, dark: theme.isDark) {
+        let shape = RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+        return ZStack(alignment: .bottomLeading) {
+            // Live backdrop layer matching AdaptiveRootShell + live maskLevel opacity overlay.
+            ZStack {
+                theme.page
+                switch previewConfig.choice {
+                case .solid:
                     LinearGradient(
-                        colors: [pair.start.color, pair.end.color],
+                        colors: [theme.page, theme.innerCellFill],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    .opacity(previewConfig.effectiveOpacity)
-                }
-            case .photo:
-                if let loadedWallpaperImage {
-                    Color.clear
-                        .overlay {
-                            Image(uiImage: loadedWallpaperImage)
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        }
-                        .clipped()
+                case .mist, .slate:
+                    if let pair = PageBackgroundConfig.gradient(for: previewConfig.choice, dark: theme.isDark) {
+                        LinearGradient(
+                            colors: [pair.start.color, pair.end.color],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
                         .overlay(theme.page.opacity(Double(previewConfig.maskLevel) / 100.0))
+                    }
+                case .photo:
+                    if let loadedWallpaperImage {
+                        Color.clear
+                            .overlay {
+                                Image(uiImage: loadedWallpaperImage)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                            }
+                            .clipped()
+                            .overlay(theme.page.opacity(Double(previewConfig.maskLevel) / 100.0))
+                    } else {
+                        ZStack {
+                            theme.innerCellFill
+                            Image(systemName: "photo")
+                                .font(.system(size: 24, weight: .regular))
+                                .foregroundStyle(theme.muted.opacity(0.55))
+                        }
+                    }
                 }
             }
 
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(strings("background_preview"))
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
-                    Text(strings("background_preview_detail"))
-                        .hoyiTypography(.navBottomLabel)
-                        .foregroundStyle(theme.muted)
+            // Miniature live app preview overlay (leaves backdrop & live mask clearly visible).
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(
+                        previewConfig.isBackdropActive
+                            ? "\(wallpaperPreviewModeTitle) · \(effectiveMaskLevel)%"
+                            : wallpaperPreviewModeTitle
+                    )
+                    .hoyiNumericReadout(.caption, weightOverride: 550)
+                    .foregroundStyle(theme.ink)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(theme.surface.opacity(0.90))
+                    )
+
+                    Spacer(minLength: 4)
+
+                    if let pair = PageBackgroundConfig.gradient(for: previewConfig.choice, dark: theme.isDark) {
+                        Capsule(style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [pair.start.color, pair.end.color],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: 34, height: 12)
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(theme.cardBorderStroke, lineWidth: 0.5)
+                            )
+                    }
                 }
-                Spacer(minLength: 0)
+
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(theme.homeAccent)
+                        .frame(width: 4, height: 30)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(strings("background_preview"))
+                            .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                            .foregroundStyle(theme.ink)
+                        Text(strings("background_preview_detail"))
+                            .hoyiTypography(.caption)
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Text("93.0°")
+                        .hoyiNumericReadout(.caption, weightOverride: 700)
+                        .foregroundStyle(theme.temperature)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .hoyiSurface(.card, cornerRadius: 10, photoWallpaper: previewConfig.isPhoto)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
             .padding(10)
         }
-        .frame(height: 76)
-        .clipShape(RoundedRectangle(cornerRadius: theme.controlRadius))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+        .frame(height: 116)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(theme.cardBorderStroke, lineWidth: 0.5))
     }
 
     private func wallpaperModeButton(
@@ -587,28 +716,24 @@ struct AppSettingsM1View: View {
     ) -> some View {
         Button(action: action) {
             Text(title)
-                .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500)
-                .foregroundStyle(selected ? theme.onPrimary : theme.ink)
+                .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500, singleLine: true)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity)
                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                .background(
-                    RoundedRectangle(cornerRadius: theme.controlRadius)
-                        .fill(selected ? theme.primary : theme.page)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: theme.controlRadius)
-                        .stroke(selected ? theme.primary : theme.border, lineWidth: 1)
-                )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+            selected
+                ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+        )
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(identifier)
     }
 
     private func applyWallpaperChoice(_ choice: PageBackgroundChoice) {
+        selectionHapticTick &+= 1
         maskCommitTask?.cancel()
         maskCommitTask = nil
         wallpaperNotice = nil
@@ -666,6 +791,7 @@ struct AppSettingsM1View: View {
                 into: targetSandbox,
                 commitPreference: commitPreference
             )
+            softImpactHapticTick &+= 1
         } catch {
             wallpaperNotice = strings("background_import_failed")
         }
@@ -688,81 +814,86 @@ struct AppSettingsM1View: View {
         }
     }
 
-    // MARK: - M2 Brew Feedback Audio Card
+    // MARK: - Right Column Sections (Language, Brew Feedback, Backup, Navigation, Idle Timer, Diagnostics)
 
     private var brewFeedbackCard: some View {
-        sectionCard(title: strings("feedback_enabled")) {
-            Toggle(isOn: Binding(
-                get: { store.brewFeedbackEnabled },
-                set: { enabled in
-                    Task { await store.setBrewFeedbackEnabled(enabled) }
-                }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(strings("feedback_enabled"))
-                        .hoyiTypography(.auxiliary, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
-                    Text(strings("feedback_enabled_description"))
-                        .hoyiTypography(.navBottomLabel)
-                        .foregroundStyle(theme.muted)
-                }
+        HoyiGroupedSection(
+            title: strings("feedback_enabled"),
+            footer: "\(strings("feedback_preview_description")) \(strings("feedback_note"))",
+            photoWallpaper: isPhotoWallpaper,
+            spacing: 0
+        ) {
+            HoyiGroupedRow(
+                title: strings("feedback_enabled"),
+                subtitle: strings("feedback_enabled_description"),
+                systemImage: "speaker.wave.2.fill"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { store.brewFeedbackEnabled },
+                    set: { enabled in
+                        softImpactHapticTick &+= 1
+                        Task { await store.setBrewFeedbackEnabled(enabled) }
+                    }
+                ))
+                .labelsHidden()
+                .tint(theme.switchOn)
+                .accessibilityLabel(strings("feedback_enabled"))
+                .accessibilityIdentifier("settings_brew_feedback_toggle")
             }
-            .hoyiTouchTarget()
-            .accessibilityIdentifier("settings_brew_feedback_toggle")
+
+            HoyiHairlineDivider(insetLeading: 36)
 
             HStack(spacing: 8) {
                 Button {
+                    softImpactHapticTick &+= 1
                     audioPlayer.previewBravo()
                 } label: {
-                    Label(strings("feedback_preview"), systemImage: "speaker.wave.2")
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(theme.onPrimary)
+                    Label(strings("feedback_preview"), systemImage: "play.fill")
+                        .hoyiTypography(.action, weightOverride: 550, singleLine: true)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
                 .accessibilityIdentifier("settings_brew_feedback_preview_button")
 
                 Button {
+                    softImpactHapticTick &+= 1
                     audioPlayer.stop()
                 } label: {
                     Text(strings("feedback_stop_preview"))
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
+                        .hoyiTypography(.action, weightOverride: 500, singleLine: true)
                         .padding(.horizontal, 14)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                 .accessibilityIdentifier("settings_brew_feedback_stop_button")
             }
-
-            Text("\(strings("feedback_preview_description")) \(strings("feedback_note"))")
-                .hoyiTypography(.navBottomLabel)
-                .foregroundStyle(theme.muted)
+            .padding(.top, 12)
         }
     }
 
-    // MARK: - M2 Manual & External 5-Copy Auto-Backup Card
+    // MARK: - M2 Manual & External 5-Copy Auto-Backup Section
 
     private var backupCard: some View {
-        sectionCard(title: strings("backup_card_title")) {
+        HoyiGroupedSection(
+            title: strings("backup_card_title"),
+            footer: strings("backup_card_scope"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
             // Persistent PERMISSION_LOST banner (never a transient Toast!).
             if backupCoordinator.isPermissionLost {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(theme.alarm)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 16, weight: .bold))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(strings("backup_auto_folder_permission_lost"))
                                 .hoyiTypography(.auxiliary, weightOverride: 700)
                                 .foregroundStyle(theme.ink)
                             if let err = backupCoordinator.scheduleState.lastAutoError, !err.isEmpty {
                                 Text(err)
-                                    .hoyiTypography(.navBottomLabel)
+                                    .hoyiTypography(.caption)
                                     .foregroundStyle(theme.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -771,100 +902,100 @@ struct AppSettingsM1View: View {
                     }
 
                     Button {
+                        softImpactHapticTick &+= 1
                         openFolderPicker()
                     } label: {
                         Text(strings("backup_auto_folder_change"))
-                            .hoyiTypography(.action, weightOverride: 700)
-                            .foregroundStyle(theme.onPrimary)
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                             .frame(maxWidth: .infinity)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.alarm))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiDestructive(prominent: true, shape: .rounded(theme.innerCellRadius)))
                 }
                 .padding(12)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.alarm, lineWidth: 1.5))
+                .hoyiSurface(.semanticAlarm)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings_backup_permission_lost_banner")
             }
 
-            Text(strings("backup_card_scope"))
-                .hoyiTypography(.navBottomLabel)
-                .foregroundStyle(theme.muted)
-
             if store.runtimeMode == .mock {
-                Text(strings.bi(
-                    "当前处于 Mock 沙盒：备份与目录授权仅作用于 mock-sandbox/，与真实数据隔离。",
-                    "Mock sandbox active: backups and folder bookmarks stay isolated to mock-sandbox/."
-                ))
-                .hoyiTypography(.navBottomLabel)
-                .foregroundStyle(theme.preheatAmber)
-            }
-
-            if let backupSummary {
-                Text(
-                    backupSummary.hasCustomWallpaper
-                        ? strings.format(
-                            "backup_current_data_summary_wallpaper",
-                            backupSummary.customCurves + backupSummary.curveSequences,
-                            backupSummary.beans,
-                            backupSummary.shots
-                        )
-                        : strings.format(
-                            "backup_current_data_summary",
-                            backupSummary.customCurves + backupSummary.curveSequences,
-                            backupSummary.beans,
-                            backupSummary.shots
-                        )
+                HoyiInlineFooterNote(
+                    text: strings.bi(
+                        "当前处于 Mock 沙盒：备份与目录授权仅作用于 mock-sandbox/，与真实数据隔离。",
+                        "Mock sandbox active: backups and folder bookmarks stay isolated to mock-sandbox/."
+                    ),
+                    warning: true
                 )
-                .hoyiTypography(.auxiliary)
-                .foregroundStyle(theme.ink)
             }
 
-            if let lastManualAt = backupCoordinator.scheduleState.lastManualBackupAtMs {
-                Text(strings.format("backup_last_time", formatBackupTimestamp(lastManualAt)))
-                    .hoyiTypography(.navBottomLabel)
-                    .foregroundStyle(theme.muted)
-            } else {
-                Text(strings("backup_last_time_never"))
-                    .hoyiTypography(.navBottomLabel)
-                    .foregroundStyle(theme.muted)
+            // Borderless tonal backup summary & last timestamp cell
+            VStack(alignment: .leading, spacing: 4) {
+                if let backupSummary {
+                    Text(
+                        backupSummary.hasCustomWallpaper
+                            ? strings.format(
+                                "backup_current_data_summary_wallpaper",
+                                backupSummary.customCurves + backupSummary.curveSequences,
+                                backupSummary.beans,
+                                backupSummary.shots
+                            )
+                            : strings.format(
+                                "backup_current_data_summary",
+                                backupSummary.customCurves + backupSummary.curveSequences,
+                                backupSummary.beans,
+                                backupSummary.shots
+                            )
+                    )
+                    .hoyiTypography(.auxiliary, weightOverride: 500)
+                    .foregroundStyle(theme.ink)
+                    .monospacedDigit()
+                }
+
+                if let lastManualAt = backupCoordinator.scheduleState.lastManualBackupAtMs {
+                    Text(strings.format("backup_last_time", formatBackupTimestamp(lastManualAt)))
+                        .hoyiTypography(.caption)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
+                } else {
+                    Text(strings("backup_last_time_never"))
+                        .hoyiTypography(.caption)
+                        .foregroundStyle(theme.muted)
+                }
             }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
 
             let exportDisabled = isPreparingExport || isBackupBusy || store.appBackupEngine == nil
             let restoreDisabled = isDeviceBusyForRestore || isInspectingRestore || isBackupBusy || store.appBackupEngine == nil
             HStack(spacing: 8) {
                 Button {
+                    mediumImpactHapticTick &+= 1
                     Task { await prepareManualBackupExport() }
                 } label: {
                     Text(isPreparingExport || store.isBackupOperationInFlight ? strings("backup_exporting") : strings("backup_export_action"))
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(exportDisabled ? theme.onDisabled : theme.onPrimary)
+                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(exportDisabled ? theme.disabled : theme.primary))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
                 .disabled(exportDisabled)
                 .accessibilityIdentifier("settings_backup_export_button")
 
                 Button {
+                    softImpactHapticTick &+= 1
                     openRestoreImporter()
                 } label: {
                     Text(isInspectingRestore ? strings("backup_inspecting") : strings("backup_restore_action"))
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(restoreDisabled ? theme.onDisabled : theme.ink)
+                        .hoyiTypography(.action, weightOverride: 500, singleLine: true)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(restoreDisabled ? theme.disabled : theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
                 .disabled(restoreDisabled)
                 .accessibilityIdentifier("settings_backup_restore_button")
             }
@@ -876,112 +1007,113 @@ struct AppSettingsM1View: View {
             if let lastExportedBackupURL {
                 ShareLink(item: lastExportedBackupURL) {
                     Label(lastExportedBackupURL.lastPathComponent, systemImage: "square.and.arrow.up")
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
+                        .hoyiTypography(.navRailCompactLabel, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.ink)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.selected))
+                        .background(
+                            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                .fill(theme.selected)
+                        )
                 }
                 .accessibilityIdentifier("settings_backup_share_link")
             }
 
-            Divider()
-                .background(theme.border)
-                .padding(.vertical, 2)
+            HoyiHairlineDivider()
 
-            // External 5-copy Auto-Backup section
-            Text(strings("backup_auto_title"))
-                .hoyiTypography(.auxiliary, weightOverride: 700)
-                .foregroundStyle(theme.ink)
-
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(strings("backup_auto_folder_label"))
-                        .hoyiTypography(.navBottomLabel)
-                        .foregroundStyle(theme.muted)
-                    Text(backupCoordinator.folderDisplayName ?? strings("backup_auto_folder_unset"))
-                        .hoyiTypography(.auxiliary, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
-                        .lineLimit(1)
+            // External 5-copy Auto-Backup sub-group
+            VStack(alignment: .leading, spacing: 10) {
+                HoyiGroupedRow(
+                    title: strings("backup_auto_folder_label"),
+                    subtitle: backupCoordinator.folderDisplayName ?? strings("backup_auto_folder_unset"),
+                    systemImage: "folder.fill"
+                ) {
+                    EmptyView()
                 }
-                Spacer(minLength: 8)
-            }
 
-            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        softImpactHapticTick &+= 1
+                        openFolderPicker()
+                    } label: {
+                        Text(backupCoordinator.folderDisplayName == nil ? strings("backup_auto_folder_choose") : strings("backup_auto_folder_change"))
+                            .hoyiTypography(.action, weightOverride: 500, singleLine: true)
+                            .frame(maxWidth: .infinity)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityIdentifier("settings_backup_select_folder_button")
+
+                    if backupCoordinator.folderDisplayName != nil || backupCoordinator.isPermissionLost {
+                        Button {
+                            softImpactHapticTick &+= 1
+                            backupCoordinator.clearFolder()
+                            folderPickerError = nil
+                        } label: {
+                            Text(strings.bi("清除目录", "Clear"))
+                                .hoyiTypography(.action, weightOverride: 500, singleLine: true)
+                                .padding(.horizontal, 14)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                        .accessibilityIdentifier("settings_backup_clear_folder_button")
+                    }
+                }
+
+                HoyiHairlineDivider(insetLeading: 36)
+
+                HoyiGroupedRow(
+                    title: strings("backup_auto_title"),
+                    systemImage: "arrow.triangle.2.circlepath"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { backupCoordinator.scheduleState.autoEnabled },
+                        set: { enabled in
+                            softImpactHapticTick &+= 1
+                            backupCoordinator.updateAutoEnabled(enabled)
+                        }
+                    ))
+                    .labelsHidden()
+                    .tint(theme.switchOn)
+                    .disabled(!backupCoordinator.hasAuthorizedFolder)
+                    .accessibilityLabel(strings("backup_auto_title"))
+                    .accessibilityIdentifier("settings_backup_auto_toggle")
+                }
+
+                Picker(strings("backup_auto_interval_label"), selection: Binding(
+                    get: { backupCoordinator.scheduleState.interval },
+                    set: { interval in
+                        selectionHapticTick &+= 1
+                        backupCoordinator.updateInterval(interval)
+                    }
+                )) {
+                    Text(strings("backup_auto_interval_daily")).tag(AppBackupInterval.daily)
+                    Text(strings("backup_auto_interval_every_3_days")).tag(AppBackupInterval.every3Days)
+                    Text(strings("backup_auto_interval_weekly")).tag(AppBackupInterval.weekly)
+                }
+                .pickerStyle(.segmented)
+                .disabled(!backupCoordinator.hasAuthorizedFolder)
+
+                HoyiInlineFooterNote(
+                    text: strings.format("backup_auto_retention_hint", AppBackupSpec.autoBackupRetention)
+                )
+
+                let runAutoDisabled = !backupCoordinator.hasAuthorizedFolder || isDeviceBusyForRestore || isBackupBusy || store.appBackupEngine == nil
                 Button {
-                    openFolderPicker()
+                    softImpactHapticTick &+= 1
+                    Task { await runAutoBackupNow() }
                 } label: {
-                    Text(backupCoordinator.folderDisplayName == nil ? strings("backup_auto_folder_choose") : strings("backup_auto_folder_change"))
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
+                    Text(backupCoordinator.isRunningBackup ? strings("backup_auto_running") : strings("backup_auto_run_now"))
+                        .hoyiTypography(.action, weightOverride: 500, singleLine: true)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("settings_backup_select_folder_button")
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                .disabled(runAutoDisabled)
+                .accessibilityIdentifier("settings_backup_run_auto_now_button")
 
-                if backupCoordinator.folderDisplayName != nil || backupCoordinator.isPermissionLost {
-                    Button {
-                        backupCoordinator.clearFolder()
-                        folderPickerError = nil
-                    } label: {
-                        Text(strings.bi("清除目录", "Clear"))
-                            .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
-                            .padding(.horizontal, 14)
-                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("settings_backup_clear_folder_button")
-                }
+                autoBackupStatusText
             }
-
-            Toggle(strings("backup_auto_title"), isOn: Binding(
-                get: { backupCoordinator.scheduleState.autoEnabled },
-                set: { enabled in backupCoordinator.updateAutoEnabled(enabled) }
-            ))
-            .disabled(!backupCoordinator.hasAuthorizedFolder)
-            .hoyiTouchTarget()
-            .accessibilityIdentifier("settings_backup_auto_toggle")
-
-            Picker(strings("backup_auto_interval_label"), selection: Binding(
-                get: { backupCoordinator.scheduleState.interval },
-                set: { interval in backupCoordinator.updateInterval(interval) }
-            )) {
-                Text(strings("backup_auto_interval_daily")).tag(AppBackupInterval.daily)
-                Text(strings("backup_auto_interval_every_3_days")).tag(AppBackupInterval.every3Days)
-                Text(strings("backup_auto_interval_weekly")).tag(AppBackupInterval.weekly)
-            }
-            .pickerStyle(.segmented)
-            .disabled(!backupCoordinator.hasAuthorizedFolder)
-
-            Text(strings.format("backup_auto_retention_hint", AppBackupSpec.autoBackupRetention))
-                .hoyiTypography(.navBottomLabel)
-                .foregroundStyle(theme.muted)
-
-            let runAutoDisabled = !backupCoordinator.hasAuthorizedFolder || isDeviceBusyForRestore || isBackupBusy || store.appBackupEngine == nil
-            Button {
-                Task { await runAutoBackupNow() }
-            } label: {
-                Text(backupCoordinator.isRunningBackup ? strings("backup_auto_running") : strings("backup_auto_run_now"))
-                    .hoyiTypography(.action, weightOverride: 500)
-                    .foregroundStyle(runAutoDisabled ? theme.onDisabled : theme.ink)
-                    .frame(maxWidth: .infinity)
-                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    .background(
-                        RoundedRectangle(cornerRadius: theme.controlRadius)
-                            .fill(runAutoDisabled ? theme.disabled : theme.selected)
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(runAutoDisabled)
-            .accessibilityIdentifier("settings_backup_run_auto_now_button")
-
-            autoBackupStatusText
 
             if let pruneWarning = backupCoordinator.lastPruneWarning, !pruneWarning.isEmpty {
                 inlineNoticeBanner(
@@ -999,9 +1131,7 @@ struct AppSettingsM1View: View {
             }
 
             if let backupNotice {
-                Text(backupNotice)
-                    .hoyiTypography(.navBottomLabel)
-                    .foregroundStyle(theme.muted)
+                HoyiInlineFooterNote(text: backupNotice)
             }
         }
     }
@@ -1011,15 +1141,16 @@ struct AppSettingsM1View: View {
         let state = backupCoordinator.scheduleState
         if state.lastAutoOutcome == .success, let ts = state.lastAutoBackupAtMs {
             Text(strings.format("backup_auto_status_success", formatBackupTimestamp(ts)))
-                .hoyiTypography(.navBottomLabel)
+                .hoyiTypography(.caption)
                 .foregroundStyle(theme.success)
+                .monospacedDigit()
         } else if state.lastAutoOutcome == .failed, let err = state.lastAutoError {
             Text(strings.format("backup_auto_status_failed", err))
-                .hoyiTypography(.navBottomLabel)
+                .hoyiTypography(.caption)
                 .foregroundStyle(theme.preheatAmber)
         } else if state.lastAutoOutcome != .permissionLost {
             Text(strings("backup_auto_status_pending"))
-                .hoyiTypography(.navBottomLabel)
+                .hoyiTypography(.caption)
                 .foregroundStyle(theme.muted)
         }
     }
@@ -1029,20 +1160,22 @@ struct AppSettingsM1View: View {
         let wallpaperText = strings(manifest.summary.hasCustomWallpaper ? "backup_restore_confirm_wallpaper_yes" : "backup_restore_confirm_wallpaper_no")
         return NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     Text(strings("backup_restore_confirm_title"))
                         .hoyiTypography(.title)
                         .foregroundStyle(theme.ink)
 
-                    Text(
-                        strings.bi(
-                            "备份时间：\(formatBackupTimestamp(manifest.createdAtMs))\n来源版本：\(manifest.appInfo.versionName) (\(manifest.appInfo.buildType))\n\n备份内容：\n• 自建曲线：\(manifest.summary.customCurves) 条（序列 \(manifest.summary.curveSequences) 条）\n• 咖啡豆批次：\(manifest.summary.beans) 条\n• 冲煮记录：\(manifest.summary.shots) 条（采样曲线 \(manifest.summary.shotSamples) 条）\n• 自定义壁纸：\(wallpaperText)\n• 应用设置：\(manifest.summary.preferenceGroups) 组\n\n恢复将覆盖当前沙盒的上述数据并立即重新加载；蓝牙配对、AI 密钥与设备安全记录保持不变。",
-                            "Backup time: \(formatBackupTimestamp(manifest.createdAtMs))\nSource version: \(manifest.appInfo.versionName) (\(manifest.appInfo.buildType))\n\nContents:\n• Custom curves: \(manifest.summary.customCurves) (\(manifest.summary.curveSequences) sequences)\n• Bean batches: \(manifest.summary.beans)\n• Brew records: \(manifest.summary.shots) (\(manifest.summary.shotSamples) curve samples)\n• Custom wallpaper: \(wallpaperText)\n• App settings: \(manifest.summary.preferenceGroups) groups\n\nRestoring replaces these items in the current sandbox and reloads them immediately. Bluetooth pairings, AI keys, and device safety records remain unchanged."
+                    HoyiGroupedSection(photoWallpaper: false) {
+                        Text(
+                            strings.bi(
+                                "备份时间：\(formatBackupTimestamp(manifest.createdAtMs))\n来源版本：\(manifest.appInfo.versionName) (\(manifest.appInfo.buildType))\n\n备份内容：\n• 自建曲线：\(manifest.summary.customCurves) 条（序列 \(manifest.summary.curveSequences) 条）\n• 咖啡豆批次：\(manifest.summary.beans) 条\n• 冲煮记录：\(manifest.summary.shots) 条（采样曲线 \(manifest.summary.shotSamples) 条）\n• 自定义壁纸：\(wallpaperText)\n• 应用设置：\(manifest.summary.preferenceGroups) 组\n\n恢复将覆盖当前沙盒的上述数据并立即重新加载；蓝牙配对、AI 密钥与设备安全记录保持不变。",
+                                "Backup time: \(formatBackupTimestamp(manifest.createdAtMs))\nSource version: \(manifest.appInfo.versionName) (\(manifest.appInfo.buildType))\n\nContents:\n• Custom curves: \(manifest.summary.customCurves) (\(manifest.summary.curveSequences) sequences)\n• Bean batches: \(manifest.summary.beans)\n• Brew records: \(manifest.summary.shots) (\(manifest.summary.shotSamples) curve samples)\n• Custom wallpaper: \(wallpaperText)\n• App settings: \(manifest.summary.preferenceGroups) groups\n\nRestoring replaces these items in the current sandbox and reloads them immediately. Bluetooth pairings, AI keys, and device safety records remain unchanged."
+                            )
                         )
-                    )
-                    .hoyiTypography(.body)
-                    .foregroundStyle(theme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
+                        .hoyiTypography(.body)
+                        .foregroundStyle(theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
 
                     if isDeviceBusyForRestore {
                         inlineNoticeBanner(text: strings("backup_restore_blocked_busy"), warning: true)
@@ -1056,30 +1189,27 @@ struct AppSettingsM1View: View {
                             pendingRestorePayload = nil
                         } label: {
                             Text(strings("background_cancel"))
-                                .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
+                                .hoyiTypography(.action, weightOverride: 500, singleLine: true)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
 
                         Button {
+                            heavyImpactHapticTick &+= 1
                             Task { await performConfirmedRestore(payload: payload) }
                         } label: {
                             Text(store.isBackupOperationInFlight ? strings("backup_restoring") : strings("backup_restore_confirm_action"))
-                                .hoyiTypography(.action, weightOverride: 700)
-                                .foregroundStyle(confirmDisabled ? theme.onDisabled : theme.onPrimary)
+                                .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(confirmDisabled ? theme.disabled : theme.alarm))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiDestructive(prominent: true, shape: .rounded(theme.innerCellRadius)))
                         .disabled(confirmDisabled)
                         .accessibilityIdentifier("settings_backup_restore_confirm_button")
                     }
                 }
+                .hoyiReadableContentWidth(enabled: true)
                 .padding(20)
             }
             .background(theme.page)
@@ -1304,13 +1434,19 @@ struct AppSettingsM1View: View {
         return formatter.string(from: Date(timeIntervalSince1970: Double(epochMs) / 1_000.0))
     }
 
-    // MARK: - Remaining M1 Cards
+    // MARK: - Remaining Sections (Font Size, Language, Navigation Visibility, Idle Timer, Diagnostics)
 
     private var fontSizeCard: some View {
-        sectionCard(title: strings("font_size_title")) {
+        HoyiGroupedSection(
+            title: strings("font_size_title"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
             Picker(strings("font_size_title"), selection: Binding(
                 get: { activePreviewFontSize },
-                set: { size in previewFontSize = size }
+                set: { size in
+                    selectionHapticTick &+= 1
+                    previewFontSize = size
+                }
             )) {
                 Text(strings("font_size_small")).tag(AppFontSize.small)
                 Text(strings("font_size_medium")).tag(AppFontSize.medium)
@@ -1319,7 +1455,7 @@ struct AppSettingsM1View: View {
             .pickerStyle(.segmented)
             .accessibilityIdentifier("settings_font_picker")
 
-            // Live non-persisted preview sample
+            // Live non-persisted preview sample (borderless Level 2 tonal cell)
             VStack(alignment: .leading, spacing: 4) {
                 Text(strings("font_size_preview"))
                     .hoyiTypography(.section, weightOverride: 500)
@@ -1328,41 +1464,37 @@ struct AppSettingsM1View: View {
                     .hoyiTypography(.body)
                     .foregroundStyle(theme.muted)
             }
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+            .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
             .environment(\.hoyiFontSize, activePreviewFontSize)
             .environment(\.hoyiFontScale, HoyiFontPolicy.scale(for: activePreviewFontSize))
 
             if let pending = previewFontSize, pending != store.fontSize {
                 HStack(spacing: 8) {
                     Button {
+                        softImpactHapticTick &+= 1
                         previewFontSize = nil
                     } label: {
                         Text(strings("font_size_cancel"))
-                            .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
+                            .hoyiTypography(.action, weightOverride: 500, singleLine: true)
                             .frame(maxWidth: .infinity)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
 
                     Button {
+                        mediumImpactHapticTick &+= 1
                         let chosen = pending
                         previewFontSize = nil
                         Task { await store.updateFontSize(chosen) }
                     } label: {
                         Text(strings("font_size_apply"))
-                            .hoyiTypography(.action, weightOverride: 700)
-                            .foregroundStyle(theme.onPrimary)
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                             .frame(maxWidth: .infinity)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
                     .accessibilityIdentifier("settings_font_apply")
                 }
             }
@@ -1370,10 +1502,16 @@ struct AppSettingsM1View: View {
     }
 
     private var languageCard: some View {
-        sectionCard(title: strings("language_title")) {
+        HoyiGroupedSection(
+            title: strings("language_title"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
             Picker(strings("language_title"), selection: Binding(
                 get: { store.language },
-                set: { lang in Task { await store.updateLanguage(lang) } }
+                set: { lang in
+                    selectionHapticTick &+= 1
+                    Task { await store.updateLanguage(lang) }
+                }
             )) {
                 Text("简体中文").tag(AppLanguage.chinese)
                 Text("English").tag(AppLanguage.english)
@@ -1384,44 +1522,90 @@ struct AppSettingsM1View: View {
     }
 
     private var navigationVisibilityCard: some View {
-        sectionCard(title: strings("settings_nav_visibility_title")) {
-            Toggle(strings("settings_nav_show_beans"), isOn: Binding(
-                get: { store.navigationVisibility.showBeans },
-                set: { show in Task { _ = await store.setDestinationVisible(show, for: .beans) } }
-            ))
-            .hoyiTouchTarget()
+        HoyiGroupedSection(
+            title: strings("settings_nav_visibility_title"),
+            photoWallpaper: isPhotoWallpaper,
+            spacing: 0
+        ) {
+            HoyiGroupedRow(
+                title: strings("settings_nav_show_beans"),
+                systemImage: "leaf.fill"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { store.navigationVisibility.showBeans },
+                    set: { show in
+                        softImpactHapticTick &+= 1
+                        Task { _ = await store.setDestinationVisible(show, for: .beans) }
+                    }
+                ))
+                .labelsHidden()
+                .tint(theme.switchOn)
+                .accessibilityLabel(strings("settings_nav_show_beans"))
+            }
 
-            Toggle(strings("settings_nav_show_scale"), isOn: Binding(
-                get: { store.navigationVisibility.showScale },
-                set: { show in Task { _ = await store.setDestinationVisible(show, for: .scale) } }
-            ))
-            .hoyiTouchTarget()
+            HoyiHairlineDivider(insetLeading: 36)
+
+            HoyiGroupedRow(
+                title: strings("settings_nav_show_scale"),
+                systemImage: "scalemass.fill"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { store.navigationVisibility.showScale },
+                    set: { show in
+                        softImpactHapticTick &+= 1
+                        Task { _ = await store.setDestinationVisible(show, for: .scale) }
+                    }
+                ))
+                .labelsHidden()
+                .tint(theme.switchOn)
+                .accessibilityLabel(strings("settings_nav_show_scale"))
+            }
         }
     }
 
     private var idleTimerCard: some View {
-        sectionCard(title: strings.bi("屏幕常亮", "Keep Screen Awake")) {
-            Toggle(strings.bi("连接、预热或萃取时保持常亮", "Disable auto-lock while connected, preheating, or brewing"), isOn: Binding(
-                get: { store.keepScreenAwakeEnabled },
-                set: { enabled in Task { await store.updateKeepScreenAwake(enabled) } }
-            ))
-            .hoyiTouchTarget()
+        HoyiGroupedSection(
+            title: strings.bi("屏幕常亮", "Keep Screen Awake"),
+            photoWallpaper: isPhotoWallpaper,
+            spacing: 0
+        ) {
+            HoyiGroupedRow(
+                title: strings.bi("连接、预热或萃取时保持常亮", "Disable auto-lock while connected, preheating, or brewing"),
+                systemImage: "sun.max.fill"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { store.keepScreenAwakeEnabled },
+                    set: { enabled in
+                        softImpactHapticTick &+= 1
+                        Task { await store.updateKeepScreenAwake(enabled) }
+                    }
+                ))
+                .labelsHidden()
+                .tint(theme.switchOn)
+                .accessibilityLabel(strings.bi("连接、预热或萃取时保持常亮", "Disable auto-lock while connected, preheating, or brewing"))
+            }
         }
     }
 
     private var diagnosticsCard: some View {
         let sizeText = ByteCountFormatter.string(fromByteCount: store.diagnosticsStorageBytes, countStyle: .file)
-        return sectionCard(title: strings("settings_diagnostics_devices")) {
-            Text(strings.format("diagnostic_storage_size", sizeText))
-                .hoyiTypography(.auxiliary)
-                .foregroundStyle(theme.muted)
+        return HoyiGroupedSection(
+            title: strings("settings_diagnostics_devices"),
+            footer: strings("app_settings_export_hint"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            HoyiGroupedRow(
+                title: strings.format("diagnostic_storage_size", sizeText),
+                systemImage: "internaldrive.fill"
+            ) {
+                EmptyView()
+            }
 
-            Text(strings("app_settings_export_hint"))
-                .hoyiTypography(.navBottomLabel)
-                .foregroundStyle(theme.muted)
+            HoyiHairlineDivider(insetLeading: 36)
 
             HStack(spacing: 8) {
                 Button {
+                    mediumImpactHapticTick &+= 1
                     Task {
                         if let url = await store.exportDiagnosticsZip() {
                             diagnosticsNotice = strings.bi("已导出诊断包：\(url.lastPathComponent)", "Exported archive: \(url.lastPathComponent)")
@@ -1429,49 +1613,46 @@ struct AppSettingsM1View: View {
                     }
                 } label: {
                     Text(store.isExportingDiagnostics ? strings.bi("正在导出…", "Exporting…") : strings("app_settings_export"))
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(theme.onPrimary)
+                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
                 .disabled(store.isExportingDiagnostics)
                 .accessibilityIdentifier("settings_export_diagnostics")
 
                 Button {
+                    softImpactHapticTick &+= 1
                     Task {
                         await store.clearDiagnosticsLogs()
                         diagnosticsNotice = strings("diagnostic_storage_cleared")
                     }
                 } label: {
                     Text(strings("diagnostic_storage_clear"))
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
+                        .hoyiTypography(.action, weightOverride: 500, singleLine: true)
                         .padding(.horizontal, 14)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
             }
 
             if let zipURL = store.lastExportedZipURL {
                 ShareLink(item: zipURL) {
                     Label(zipURL.lastPathComponent, systemImage: "square.and.arrow.up")
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
+                        .hoyiTypography(.navRailCompactLabel, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.ink)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.selected))
+                        .background(
+                            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                .fill(theme.selected)
+                        )
                 }
                 .accessibilityIdentifier("settings_diagnostics_share_link")
             }
 
             if let diagnosticsNotice {
-                Text(diagnosticsNotice)
-                    .hoyiTypography(.navBottomLabel)
-                    .foregroundStyle(theme.muted)
+                HoyiInlineFooterNote(text: diagnosticsNotice)
             }
         }
     }
@@ -1479,27 +1660,21 @@ struct AppSettingsM1View: View {
     // MARK: - Helpers
 
     private func inlineNoticeBanner(text: String, warning: Bool) -> some View {
-        Text(text)
-            .hoyiTypography(.navBottomLabel)
-            .foregroundStyle(theme.ink)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(warning ? theme.warningSurface : theme.page))
-            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(warning ? theme.warningBorder : theme.border, lineWidth: 1))
-    }
-
-    private func sectionCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .hoyiTypography(.action, weightOverride: 700)
+        HStack(alignment: .top, spacing: 8) {
+            if warning {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(theme.preheatAmber)
+                    .padding(.top, 2)
+            }
+            Text(text)
+                .hoyiTypography(.caption)
                 .foregroundStyle(theme.ink)
-            content()
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(warning ? .semanticWarning : .innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
     }
 }
 

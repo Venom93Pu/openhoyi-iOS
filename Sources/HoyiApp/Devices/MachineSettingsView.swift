@@ -3,9 +3,10 @@ import HoyiProtocol
 import HoyiSession
 import SwiftUI
 
-/// M1 Machine Settings readback & guarded writes:
+/// M1 Machine Settings readback & guarded writes (M3 Native iOS/iPadOS `.insetGrouped` upgrade):
 /// brew/steam temp, compensation, modes (studio/piped/lever), standby delay/temp,
-/// weekly sleep schedule, cup reset (explicit 2-step confirmation), and manual recovery confirmation.
+/// weekly sleep schedule (with live sync trigger), cup reset (native `.alert` 2-step confirmation),
+/// disabled-reason explanation, and manual resync/recovery confirmation.
 struct MachineSettingsView: View {
     @Bindable var store: AppShellStore
     let decision: TaskLayoutDecision
@@ -28,8 +29,19 @@ struct MachineSettingsView: View {
     @State private var dayEnabledDraft: Bool = true
     @State private var applyAllDays: Bool = false
 
+    // Explicit user-action haptic triggers
+    @State private var selectionHapticTick: Int = 0
+    @State private var softImpactHapticTick: Int = 0
+    @State private var mediumImpactHapticTick: Int = 0
+    @State private var heavyImpactHapticTick: Int = 0
+    @State private var errorHapticTick: Int = 0
+
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+
+    private var isPhotoWallpaper: Bool {
+        store.pageBackgroundConfig.isPhoto
+    }
 
     private var canWrite: Bool {
         store.coffeeState == .ready
@@ -69,24 +81,33 @@ struct MachineSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 20) {
                 if store.runtimeMode == .mock {
-                    Text(strings("machine_settings_mock_disclaimer"))
-                        .hoyiTypography(.auxiliary)
-                        .foregroundStyle(theme.ink)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(theme.preheatAmber)
+                            .padding(.top, 2)
+                        Text(strings("machine_settings_mock_disclaimer"))
+                            .hoyiTypography(.auxiliary)
+                            .foregroundStyle(theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius)
                 }
 
-                // Manual recovery confirmation banner when any write/shot is UNKNOWN
+                // Manual recovery confirmation banner when any write/shot is UNKNOWN,
+                // or actionable disabled-reason banner when controls are gated.
                 if store.isUnknownOutcomeActive {
                     manualRecoveryCard
                 } else if !canWrite, let reason = writeDisabledReason {
-                    HStack(spacing: 8) {
-                        Image(systemName: "info.circle.fill")
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: store.hasBlockingAlarm ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                            .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(store.hasBlockingAlarm ? theme.alarm : theme.preheatAmber)
+                            .padding(.top, 2)
                         Text(reason)
                             .hoyiTypography(.auxiliary, weightOverride: 500)
                             .foregroundStyle(theme.ink)
@@ -94,8 +115,10 @@ struct MachineSettingsView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                    .hoyiSurface(
+                        store.hasBlockingAlarm ? .semanticAlarm : .semanticWarning,
+                        cornerRadius: theme.innerCellRadius
+                    )
                 }
 
                 if let feedbackMessage {
@@ -104,18 +127,21 @@ struct MachineSettingsView: View {
                         .foregroundStyle(theme.ink)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.selected))
+                        .background(
+                            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                .fill(theme.selected)
+                        )
                 }
 
                 if decision.twoPaneAllowed {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(spacing: 16) {
+                    HStack(alignment: .top, spacing: CGFloat(HoyiDesignMetrics.cardPaddingPt)) {
+                        VStack(spacing: 20) {
                             temperaturesCard
                             modesAndTogglesCard
                         }
                         .frame(maxWidth: .infinity)
 
-                        VStack(spacing: 16) {
+                        VStack(spacing: 20) {
                             standbyCard
                             weeklySleepCard
                             cupResetCard
@@ -123,16 +149,24 @@ struct MachineSettingsView: View {
                         .frame(maxWidth: .infinity)
                     }
                 } else {
-                    temperaturesCard
-                    modesAndTogglesCard
-                    standbyCard
-                    weeklySleepCard
-                    cupResetCard
+                    VStack(spacing: 20) {
+                        temperaturesCard
+                        modesAndTogglesCard
+                        standbyCard
+                        weeklySleepCard
+                        cupResetCard
+                    }
                 }
             }
+            .hoyiReadableContentWidth(enabled: !decision.twoPaneAllowed)
             .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
         }
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
+        .hoyiHaptic(.selection, trigger: selectionHapticTick)
+        .hoyiHaptic(.softImpact, trigger: softImpactHapticTick)
+        .hoyiHaptic(.mediumImpact, trigger: mediumImpactHapticTick)
+        .hoyiHaptic(.heavyImpact, trigger: heavyImpactHapticTick)
+        .hoyiHaptic(.error, trigger: errorHapticTick)
         .onAppear { syncDraftsFromMachineIfEmpty() }
         .alert(
             strings("machine_settings_cup_confirm_title"),
@@ -140,9 +174,11 @@ struct MachineSettingsView: View {
         ) {
             Button(strings("machine_settings_cup_send"), role: .destructive) {
                 guard let expected = Int(cupResetDraft.trimmingCharacters(in: .whitespaces)) else {
+                    errorHapticTick &+= 1
                     feedbackMessage = strings("machine_settings_cup_input_error")
                     return
                 }
+                heavyImpactHapticTick &+= 1
                 Task {
                     feedbackMessage = await store.resetCupCount(expected: expected)
                 }
@@ -156,168 +192,245 @@ struct MachineSettingsView: View {
     private var manualRecoveryCard: some View {
         let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
         return VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(strings("island_unknown_pop_title"))
-                    .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.ink)
-                Text(store.unknownWriteDetail ?? strings("history_unknown_warning"))
-                    .hoyiTypography(.auxiliary)
-                    .foregroundStyle(theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(theme.preheatAmber)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(strings("island_unknown_pop_title"))
+                        .hoyiTypography(.action, weightOverride: 700)
+                        .foregroundStyle(theme.ink)
+                    Text(store.unknownWriteDetail ?? strings("history_unknown_warning"))
+                        .hoyiTypography(.auxiliary)
+                        .foregroundStyle(theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             HStack(spacing: 8) {
                 if store.canResyncUnknownWrite {
                     Button {
+                        softImpactHapticTick &+= 1
                         Task { await store.resyncUnknownMachineWrite() }
                     } label: {
                         Text(strings.bi("重新同步确认", "Resync"))
-                            .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
+                            .hoyiTypography(.action, weightOverride: 550, singleLine: true)
                             .padding(.horizontal, 14)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                     .accessibilityIdentifier("machine_settings_resync_unknown_button")
                 }
                 Button {
+                    mediumImpactHapticTick &+= 1
                     Task { await store.acknowledgeUnknownOutcome() }
                 } label: {
                     Text(strings("island_unknown_pop_action"))
-                        .hoyiTypography(.action, weightOverride: 700)
+                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                         .foregroundStyle(amberButtonInk)
                         .padding(.horizontal, 14)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                        .background(
+                            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                .fill(theme.preheatAmber)
+                        )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiChrome)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.warningSurface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.warningBorder, lineWidth: 1.5))
+        .hoyiSurface(.semanticWarning)
     }
 
     private var temperaturesCard: some View {
         let settings = store.latestSettings
-        return cardContainer(title: strings.bi("锅炉温度与温差补偿", "Temperatures & Compensation")) {
-            VStack(alignment: .leading, spacing: 12) {
-                guardedNumberRow(
-                    label: "\(strings("machine_settings_brew_label")) (\(settings.map { "\($0.brewTemperatureC) °C" } ?? "—"))",
-                    placeholder: "75–105",
-                    text: $brewTempDraft,
-                    buttonTitle: strings("machine_settings_brew_set")
-                ) {
-                    guard let value = Int(brewTempDraft.trimmingCharacters(in: .whitespaces)), (75...105).contains(value) else {
-                        feedbackMessage = strings("machine_settings_brew_error")
-                        return
-                    }
-                    Task {
-                        let err = await store.changeMachineSetting(.brewTemperature(celsius: value))
-                        feedbackMessage = err ?? strings.bi("已提交冲泡温度 \(value)°C", "Submitted brew temp \(value)°C")
-                    }
+        return HoyiGroupedSection(
+            title: strings.bi("锅炉温度与温差补偿", "Temperatures & Compensation"),
+            footer: strings("machine_settings_compensation_warning"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            guardedNumberRow(
+                label: "\(strings("machine_settings_brew_label")) (\(settings.map { "\($0.brewTemperatureC) °C" } ?? "—"))",
+                placeholder: "75–105",
+                text: $brewTempDraft,
+                buttonTitle: strings("machine_settings_brew_set")
+            ) {
+                guard let value = Int(brewTempDraft.trimmingCharacters(in: .whitespaces)), (75...105).contains(value) else {
+                    errorHapticTick &+= 1
+                    feedbackMessage = strings("machine_settings_brew_error")
+                    return
                 }
-
-                guardedNumberRow(
-                    label: "\(strings("machine_settings_steam_label")) (\(settings.map { "\($0.steamTemperatureC) °C" } ?? "—"))",
-                    placeholder: "110–145",
-                    text: $steamTempDraft,
-                    buttonTitle: strings("machine_settings_steam_set")
-                ) {
-                    guard let value = Int(steamTempDraft.trimmingCharacters(in: .whitespaces)), (110...145).contains(value) else {
-                        feedbackMessage = strings("machine_settings_steam_error")
-                        return
-                    }
-                    Task {
-                        let err = await store.changeMachineSetting(.steamTemperature(celsius: value))
-                        feedbackMessage = err ?? strings.bi("已提交蒸汽温度 \(value)°C", "Submitted steam temp \(value)°C")
-                    }
+                softImpactHapticTick &+= 1
+                Task {
+                    let err = await store.changeMachineSetting(.brewTemperature(celsius: value))
+                    feedbackMessage = err ?? strings.bi("已提交冲泡温度 \(value)°C", "Submitted brew temp \(value)°C")
                 }
+            }
 
-                guardedNumberRow(
-                    label: "\(strings("machine_settings_compensation_input")) (\(settings.map { "\($0.brewCompensationTenthsC / 10) °C" } ?? "—"))",
-                    placeholder: "0–5",
-                    text: $compensationDraft,
-                    buttonTitle: strings("machine_settings_compensation_set")
-                ) {
-                    guard let value = Int(compensationDraft.trimmingCharacters(in: .whitespaces)), (0...5).contains(value) else {
-                        feedbackMessage = strings("machine_settings_compensation_error")
-                        return
-                    }
-                    Task {
-                        let err = await store.changeMachineSetting(.brewCompensation(celsius: value))
-                        feedbackMessage = err ?? strings.bi("已提交温差补偿 \(value)°C", "Submitted compensation \(value)°C")
-                    }
+            HoyiHairlineDivider()
+
+            guardedNumberRow(
+                label: "\(strings("machine_settings_steam_label")) (\(settings.map { "\($0.steamTemperatureC) °C" } ?? "—"))",
+                placeholder: "110–145",
+                text: $steamTempDraft,
+                buttonTitle: strings("machine_settings_steam_set")
+            ) {
+                guard let value = Int(steamTempDraft.trimmingCharacters(in: .whitespaces)), (110...145).contains(value) else {
+                    errorHapticTick &+= 1
+                    feedbackMessage = strings("machine_settings_steam_error")
+                    return
                 }
+                softImpactHapticTick &+= 1
+                Task {
+                    let err = await store.changeMachineSetting(.steamTemperature(celsius: value))
+                    feedbackMessage = err ?? strings.bi("已提交蒸汽温度 \(value)°C", "Submitted steam temp \(value)°C")
+                }
+            }
 
-                Text(strings("machine_settings_compensation_warning"))
-                    .hoyiTypography(.navBottomLabel)
-                    .foregroundStyle(theme.muted)
+            HoyiHairlineDivider()
+
+            guardedNumberRow(
+                label: "\(strings("machine_settings_compensation_input")) (\(settings.map { "\($0.brewCompensationTenthsC / 10) °C" } ?? "—"))",
+                placeholder: "0–5",
+                text: $compensationDraft,
+                buttonTitle: strings("machine_settings_compensation_set")
+            ) {
+                guard let value = Int(compensationDraft.trimmingCharacters(in: .whitespaces)), (0...5).contains(value) else {
+                    errorHapticTick &+= 1
+                    feedbackMessage = strings("machine_settings_compensation_error")
+                    return
+                }
+                softImpactHapticTick &+= 1
+                Task {
+                    let err = await store.changeMachineSetting(.brewCompensation(celsius: value))
+                    feedbackMessage = err ?? strings.bi("已提交温差补偿 \(value)°C", "Submitted compensation \(value)°C")
+                }
             }
         }
     }
 
     private var modesAndTogglesCard: some View {
         let settings = store.latestSettings
-        return cardContainer(title: strings.bi("运行模式与开关", "Modes & Switches")) {
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle(strings.bi("Studio 模式", "Studio mode"), isOn: Binding(
+        return HoyiGroupedSection(
+            title: strings.bi("运行模式与开关", "Modes & Switches"),
+            photoWallpaper: isPhotoWallpaper,
+            spacing: 0
+        ) {
+            machineToggleRow(
+                title: strings.bi("Studio 模式", "Studio mode"),
+                systemImage: "slider.horizontal.3",
+                isOn: Binding(
                     get: { settings?.studioMode ?? false },
-                    set: { enabled in Task { feedbackMessage = await store.changeMachineSetting(.runMode(studio: enabled)) } }
-                ))
-                .disabled(!canWrite)
-                .hoyiTouchTarget()
+                    set: { enabled in
+                        softImpactHapticTick &+= 1
+                        Task { feedbackMessage = await store.changeMachineSetting(.runMode(studio: enabled)) }
+                    }
+                )
+            )
 
-                Toggle(strings.bi("外接水源（勾选为直连进水）", "Piped water supply"), isOn: Binding(
+            HoyiHairlineDivider(insetLeading: 36)
+
+            machineToggleRow(
+                title: strings.bi("外接水源（勾选为直连进水）", "Piped water supply"),
+                systemImage: "drop.fill",
+                isOn: Binding(
                     get: { settings?.pipedWaterSupply ?? false },
-                    set: { piped in Task { feedbackMessage = await store.changeMachineSetting(.waterSupply(piped: piped)) } }
-                ))
-                .disabled(!canWrite)
-                .hoyiTouchTarget()
+                    set: { piped in
+                        softImpactHapticTick &+= 1
+                        Task { feedbackMessage = await store.changeMachineSetting(.waterSupply(piped: piped)) }
+                    }
+                )
+            )
 
-                Toggle(strings("machine_settings_brew_heating_toggle"), isOn: Binding(
+            HoyiHairlineDivider(insetLeading: 36)
+
+            machineToggleRow(
+                title: strings("machine_settings_brew_heating_toggle"),
+                systemImage: "flame.fill",
+                isOn: Binding(
                     get: { settings?.brewHeating ?? false },
-                    set: { on in Task { feedbackMessage = await store.changeMachineSetting(.brewHeating(on)) } }
-                ))
-                .disabled(!canWrite)
-                .hoyiTouchTarget()
+                    set: { on in
+                        softImpactHapticTick &+= 1
+                        Task { feedbackMessage = await store.changeMachineSetting(.brewHeating(on)) }
+                    }
+                )
+            )
 
-                Toggle(strings("machine_settings_steam_heating_toggle"), isOn: Binding(
+            HoyiHairlineDivider(insetLeading: 36)
+
+            machineToggleRow(
+                title: strings("machine_settings_steam_heating_toggle"),
+                systemImage: "cloud.fill",
+                isOn: Binding(
                     get: { settings?.steamHeating ?? false },
-                    set: { on in Task { feedbackMessage = await store.changeMachineSetting(.steamHeating(on)) } }
-                ))
-                .disabled(!canWrite)
-                .hoyiTouchTarget()
+                    set: { on in
+                        softImpactHapticTick &+= 1
+                        Task { feedbackMessage = await store.changeMachineSetting(.steamHeating(on)) }
+                    }
+                )
+            )
 
-                Toggle(strings("machine_settings_light_toggle"), isOn: Binding(
+            HoyiHairlineDivider(insetLeading: 36)
+
+            machineToggleRow(
+                title: strings("machine_settings_light_toggle"),
+                systemImage: "lightbulb.fill",
+                isOn: Binding(
                     get: { settings?.lightEnabled ?? false },
-                    set: { on in Task { feedbackMessage = await store.changeMachineSetting(.light(on)) } }
-                ))
-                .disabled(!canWrite)
-                .hoyiTouchTarget()
+                    set: { on in
+                        softImpactHapticTick &+= 1
+                        Task { feedbackMessage = await store.changeMachineSetting(.light(on)) }
+                    }
+                )
+            )
 
-                Toggle(strings.bi("拨杆压力跟随", "Lever pressure follow"), isOn: Binding(
+            HoyiHairlineDivider(insetLeading: 36)
+
+            machineToggleRow(
+                title: strings.bi("拨杆压力跟随", "Lever pressure follow"),
+                systemImage: "gauge.with.needle.fill",
+                isOn: Binding(
                     get: { settings?.leverPressureFollow ?? false },
                     set: { follow in
+                        softImpactHapticTick &+= 1
                         let flow = settings?.leverVariableFlow ?? false
                         Task { feedbackMessage = await store.changeMachineSetting(.leverMode(pressure: follow, flow: flow)) }
                     }
-                ))
-                .disabled(!canWrite)
-                .hoyiTouchTarget()
+                )
+            )
 
-                Toggle(strings.bi("拨杆变流模式", "Lever variable flow"), isOn: Binding(
+            HoyiHairlineDivider(insetLeading: 36)
+
+            machineToggleRow(
+                title: strings.bi("拨杆变流模式", "Lever variable flow"),
+                systemImage: "waveform.path.ecg",
+                isOn: Binding(
                     get: { settings?.leverVariableFlow ?? false },
                     set: { flow in
+                        softImpactHapticTick &+= 1
                         let follow = settings?.leverPressureFollow ?? false
                         Task { feedbackMessage = await store.changeMachineSetting(.leverMode(pressure: follow, flow: flow)) }
                     }
-                ))
+                )
+            )
+        }
+    }
+
+    private func machineToggleRow(
+        title: String,
+        systemImage: String,
+        isOn: Binding<Bool>
+    ) -> some View {
+        HoyiGroupedRow(
+            title: title,
+            systemImage: systemImage
+        ) {
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .tint(theme.switchOn)
                 .disabled(!canWrite)
-                .hoyiTouchTarget()
-            }
+                .accessibilityLabel(title)
         }
     }
 
@@ -325,46 +438,49 @@ struct MachineSettingsView: View {
         let settings = store.latestSettings
         let delayMinutes = settings?.standbyMinutes ?? 30
         let standbyTemp = settings?.standbyTemperatureC ?? 80
-        return cardContainer(title: strings("machine_settings_standby_title")) {
-            VStack(alignment: .leading, spacing: 12) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(MachineSettingChange.standbyDelays, id: \.self) { minutes in
-                            let selected = delayMinutes == minutes
-                            Button {
-                                Task {
-                                    let err = await store.changeMachineSetting(.standbyDelay(minutes: minutes, temperatureC: standbyTemp))
-                                    feedbackMessage = err ?? strings.bi("已提交自动待机 \(minutes) 分钟", "Submitted standby delay \(minutes) min")
-                                }
-                            } label: {
-                                Text(delayLabel(minutes))
-                                    .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500)
-                                    .foregroundStyle(selected ? theme.onPrimary : theme.ink)
-                                    .padding(.horizontal, 12)
-                                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                    .background(Capsule().fill(selected ? theme.primary : theme.page))
-                                    .overlay(Capsule().stroke(selected ? theme.primary : theme.border, lineWidth: 1))
+        return HoyiGroupedSection(
+            title: strings("machine_settings_standby_title"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(MachineSettingChange.standbyDelays, id: \.self) { minutes in
+                        let selected = delayMinutes == minutes
+                        Button {
+                            selectionHapticTick &+= 1
+                            Task {
+                                let err = await store.changeMachineSetting(.standbyDelay(minutes: minutes, temperatureC: standbyTemp))
+                                feedbackMessage = err ?? strings.bi("已提交自动待机 \(minutes) 分钟", "Submitted standby delay \(minutes) min")
                             }
-                            .buttonStyle(.plain)
-                            .disabled(!canWrite)
+                        } label: {
+                            Text(delayLabel(minutes))
+                                .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500, singleLine: true)
+                                .padding(.horizontal, 14)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                         }
+                        .buttonStyle(selected ? .hoyiPrimary(shape: .capsule) : .hoyiSubtle(shape: .capsule))
+                        .disabled(!canWrite)
                     }
                 }
+            }
 
-                guardedNumberRow(
-                    label: "\(strings("machine_settings_standby_input")) (\(settings.map { "\($0.standbyTemperatureC) °C" } ?? "—"))",
-                    placeholder: "0–100",
-                    text: $standbyTempDraft,
-                    buttonTitle: strings("machine_settings_standby_set")
-                ) {
-                    guard let value = Int(standbyTempDraft.trimmingCharacters(in: .whitespaces)), (0...100).contains(value) else {
-                        feedbackMessage = strings("machine_settings_standby_error")
-                        return
-                    }
-                    Task {
-                        let err = await store.changeMachineSetting(.standbyTemperature(celsius: value, minutes: delayMinutes))
-                        feedbackMessage = err ?? strings.bi("已提交待机温度 \(value)°C", "Submitted standby temp \(value)°C")
-                    }
+            HoyiHairlineDivider()
+
+            guardedNumberRow(
+                label: "\(strings("machine_settings_standby_input")) (\(settings.map { "\($0.standbyTemperatureC) °C" } ?? "—"))",
+                placeholder: "0–100",
+                text: $standbyTempDraft,
+                buttonTitle: strings("machine_settings_standby_set")
+            ) {
+                guard let value = Int(standbyTempDraft.trimmingCharacters(in: .whitespaces)), (0...100).contains(value) else {
+                    errorHapticTick &+= 1
+                    feedbackMessage = strings("machine_settings_standby_error")
+                    return
+                }
+                softImpactHapticTick &+= 1
+                Task {
+                    let err = await store.changeMachineSetting(.standbyTemperature(celsius: value, minutes: delayMinutes))
+                    feedbackMessage = err ?? strings.bi("已提交待机温度 \(value)°C", "Submitted standby temp \(value)°C")
                 }
             }
         }
@@ -375,144 +491,174 @@ struct MachineSettingsView: View {
         let settings = store.latestSettings
         let names = store.language == .chinese ? dayNamesZh : dayNamesEn
 
-        return cardContainer(title: strings.bi("每周睡眠计划", "Weekly Sleep Schedule")) {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle(strings.bi("启用定时睡眠计划", "Enable sleep schedule"), isOn: Binding(
+        return HoyiGroupedSection(
+            title: strings.bi("每周睡眠计划", "Weekly Sleep Schedule"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            HoyiGroupedRow(
+                title: strings.bi("启用定时睡眠计划", "Enable sleep schedule"),
+                systemImage: "moon.zzz.fill"
+            ) {
+                Toggle("", isOn: Binding(
                     get: { settings?.sleepScheduleEnabled ?? false },
-                    set: { enabled in Task { feedbackMessage = await store.changeMachineSetting(.sleepScheduleEnabled(enabled)) } }
+                    set: { enabled in
+                        softImpactHapticTick &+= 1
+                        Task { feedbackMessage = await store.changeMachineSetting(.sleepScheduleEnabled(enabled)) }
+                    }
                 ))
+                .labelsHidden()
+                .tint(theme.switchOn)
                 .disabled(!canWrite)
-                .hoyiTouchTarget()
+                .accessibilityLabel(strings.bi("启用定时睡眠计划", "Enable sleep schedule"))
+            }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(0..<7, id: \.self) { index in
-                            let selected = editingDayIndex == index
-                            Button {
-                                editingDayIndex = index
-                                if let day = schedule?.days[index] {
-                                    dayEnabledDraft = day.enabled
-                                    sleepHourDraft = String(format: "%02d", day.time.sleepHour)
-                                    sleepMinuteDraft = String(format: "%02d", day.time.sleepMinute)
-                                    wakeHourDraft = String(format: "%02d", day.time.wakeHour)
-                                    wakeMinuteDraft = String(format: "%02d", day.time.wakeMinute)
-                                }
-                            } label: {
-                                Text(names[index])
-                                    .hoyiTypography(.navBottomLabel, weightOverride: selected ? 700 : 500)
-                                    .foregroundStyle(selected ? theme.onPrimary : theme.ink)
-                                    .padding(.horizontal, 10)
-                                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                    .background(Capsule().fill(selected ? theme.primary : theme.page))
-                                    .overlay(Capsule().stroke(selected ? theme.primary : theme.border, lineWidth: 1))
+            HoyiHairlineDivider(insetLeading: 36)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(0..<7, id: \.self) { index in
+                        let selected = editingDayIndex == index
+                        Button {
+                            selectionHapticTick &+= 1
+                            editingDayIndex = index
+                            if let day = schedule?.days[index] {
+                                dayEnabledDraft = day.enabled
+                                sleepHourDraft = String(format: "%02d", day.time.sleepHour)
+                                sleepMinuteDraft = String(format: "%02d", day.time.sleepMinute)
+                                wakeHourDraft = String(format: "%02d", day.time.wakeHour)
+                                wakeMinuteDraft = String(format: "%02d", day.time.wakeMinute)
                             }
-                            .buttonStyle(.plain)
+                        } label: {
+                            Text(names[index])
+                                .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
+                                .padding(.horizontal, 12)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                         }
+                        .buttonStyle(selected ? .hoyiPrimary(shape: .capsule) : .hoyiSubtle(shape: .capsule))
                     }
                 }
+            }
 
-                Toggle(strings.bi("当天启用", "Enabled on selected day"), isOn: $dayEnabledDraft)
-                    .hoyiTouchTarget()
+            HoyiGroupedRow(
+                title: strings.bi("当天启用", "Enabled on selected day")
+            ) {
+                Toggle("", isOn: $dayEnabledDraft)
+                    .labelsHidden()
+                    .tint(theme.switchOn)
+                    .accessibilityLabel(strings.bi("当天启用", "Enabled on selected day"))
+            }
 
-                HStack(spacing: 8) {
-                    smallField(label: strings("machine_settings_sleep_hour"), text: $sleepHourDraft)
-                    smallField(label: strings("machine_settings_sleep_minute"), text: $sleepMinuteDraft)
-                }
-                HStack(spacing: 8) {
-                    smallField(label: strings.bi("唤醒时 (0–23)", "Wake hour (0–23)"), text: $wakeHourDraft)
-                    smallField(label: strings.bi("唤醒分 (0–59)", "Wake min (0–59)"), text: $wakeMinuteDraft)
-                }
+            HStack(spacing: 8) {
+                smallField(label: strings("machine_settings_sleep_hour"), text: $sleepHourDraft)
+                smallField(label: strings("machine_settings_sleep_minute"), text: $sleepMinuteDraft)
+            }
+            HStack(spacing: 8) {
+                smallField(label: strings.bi("唤醒时 (0–23)", "Wake hour (0–23)"), text: $wakeHourDraft)
+                smallField(label: strings.bi("唤醒分 (0–59)", "Wake min (0–59)"), text: $wakeMinuteDraft)
+            }
 
-                Toggle(strings.bi("应用到全部 7 天", "Apply to all 7 days"), isOn: $applyAllDays)
-                    .hoyiTouchTarget()
+            HoyiGroupedRow(
+                title: strings.bi("应用到全部 7 天", "Apply to all 7 days")
+            ) {
+                Toggle("", isOn: $applyAllDays)
+                    .labelsHidden()
+                    .tint(theme.switchOn)
+                    .accessibilityLabel(strings.bi("应用到全部 7 天", "Apply to all 7 days"))
+            }
 
-                if store.runtimeMode == .live && store.coffeeState == .ready && schedule == nil {
-                    Button {
-                        Task {
-                            let err = await store.refreshMachineSettings(includeSleepSchedule: true)
-                            feedbackMessage = err ?? strings.bi("已同步睡眠计划", "Synced weekly sleep schedule.")
-                            syncDraftsFromMachineIfEmpty()
-                        }
-                    } label: {
-                        Text(strings.bi("同步睡眠计划", "Sync Schedule"))
-                            .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(canWrite ? theme.ink : theme.onDisabled)
-                            .frame(maxWidth: .infinity)
-                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(canWrite ? theme.selected : theme.disabled))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canWrite)
-                    .accessibilityIdentifier("machine_settings_sync_schedule_button")
-                }
-
+            if store.runtimeMode == .live && store.coffeeState == .ready && schedule == nil {
                 Button {
-                    guard let current = schedule,
-                          let sh = Int(sleepHourDraft), let sm = Int(sleepMinuteDraft),
-                          let wh = Int(wakeHourDraft), let wm = Int(wakeMinuteDraft) else {
-                        feedbackMessage = strings.bi("请输入合法的时间（时 0–23，分 0–59）", "Enter valid times (hour 0–23, min 0–59).")
-                        return
-                    }
-                    let newTime = SleepDay(sleepHour: sh, sleepMinute: sm, wakeHour: wh, wakeMinute: wm)
-                    guard newTime.isValidTime else {
-                        feedbackMessage = strings.bi("时间超出有效范围", "Time out of valid range.")
-                        return
-                    }
-                    let nextDay = WeeklySleepDay(enabled: dayEnabledDraft, time: newTime)
-                    var days = current.days
-                    if applyAllDays {
-                        days = Array(repeating: nextDay, count: 7)
-                    } else {
-                        days[editingDayIndex] = nextDay
-                    }
-                    guard let targetSchedule = try? WeeklySleepSchedule(days: days) else { return }
+                    softImpactHapticTick &+= 1
                     Task {
-                        let err = await store.updateWeeklySleepSchedule(expected: current, target: targetSchedule, allDays: applyAllDays)
-                        feedbackMessage = err ?? strings.bi("已更新睡眠计划", "Weekly sleep schedule updated.")
+                        let err = await store.refreshMachineSettings(includeSleepSchedule: true)
+                        feedbackMessage = err ?? strings.bi("已同步睡眠计划", "Synced weekly sleep schedule.")
+                        syncDraftsFromMachineIfEmpty()
                     }
                 } label: {
-                    Text(strings.bi("写入睡眠计划", "Save Sleep Schedule"))
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(canWrite && schedule != nil ? theme.onPrimary : theme.onDisabled)
+                    Text(strings.bi("同步睡眠计划", "Sync Schedule"))
+                        .hoyiTypography(.action, weightOverride: 550, singleLine: true)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(canWrite && schedule != nil ? theme.primary : theme.disabled))
                 }
-                .buttonStyle(.plain)
-                .disabled(!canWrite || schedule == nil)
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                .disabled(!canWrite)
+                .accessibilityIdentifier("machine_settings_sync_schedule_button")
             }
+
+            Button {
+                guard let current = schedule,
+                      let sh = Int(sleepHourDraft), let sm = Int(sleepMinuteDraft),
+                      let wh = Int(wakeHourDraft), let wm = Int(wakeMinuteDraft) else {
+                    errorHapticTick &+= 1
+                    feedbackMessage = strings.bi("请输入合法的时间（时 0–23，分 0–59）", "Enter valid times (hour 0–23, min 0–59).")
+                    return
+                }
+                let newTime = SleepDay(sleepHour: sh, sleepMinute: sm, wakeHour: wh, wakeMinute: wm)
+                guard newTime.isValidTime else {
+                    errorHapticTick &+= 1
+                    feedbackMessage = strings.bi("时间超出有效范围", "Time out of valid range.")
+                    return
+                }
+                mediumImpactHapticTick &+= 1
+                let nextDay = WeeklySleepDay(enabled: dayEnabledDraft, time: newTime)
+                var days = current.days
+                if applyAllDays {
+                    days = Array(repeating: nextDay, count: 7)
+                } else {
+                    days[editingDayIndex] = nextDay
+                }
+                guard let targetSchedule = try? WeeklySleepSchedule(days: days) else { return }
+                Task {
+                    let err = await store.updateWeeklySleepSchedule(expected: current, target: targetSchedule, allDays: applyAllDays)
+                    feedbackMessage = err ?? strings.bi("已更新睡眠计划", "Weekly sleep schedule updated.")
+                }
+            } label: {
+                Text(strings.bi("写入睡眠计划", "Save Sleep Schedule"))
+                    .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
+            .disabled(!canWrite || schedule == nil)
         }
     }
 
     private var cupResetCard: some View {
         let currentCups = store.latestSettings?.cupCount
-        return cardContainer(title: strings("machine_settings_cup_confirm_title")) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("\(strings.bi("当前累计杯数", "Current total cups")): \(currentCups.map(String.init) ?? "—")")
-                    .hoyiTypography(.auxiliary)
-                    .foregroundStyle(theme.muted)
-
-                TextField(strings("machine_settings_cup_input_hint"), text: $cupResetDraft)
-                    .keyboardType(.numberPad)
-                    .hoyiTypography(.body)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-
-                Button {
-                    showCupResetConfirm = true
-                } label: {
-                    Text(strings("machine_settings_cup_send"))
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(theme.alarm)
-                        .frame(maxWidth: .infinity)
-                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.alarm.opacity(0.5), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .disabled(!canWrite)
+        return HoyiGroupedSection(
+            title: strings("machine_settings_cup_confirm_title"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            HoyiGroupedRow(
+                title: strings.bi("当前累计杯数", "Current total cups"),
+                systemImage: "number.circle.fill"
+            ) {
+                Text(currentCups.map(String.init) ?? "—")
+                    .hoyiNumericReadout(.action, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
             }
+
+            HoyiHairlineDivider(insetLeading: 36)
+
+            TextField(strings("machine_settings_cup_input_hint"), text: $cupResetDraft)
+                .keyboardType(.numberPad)
+                .hoyiTypography(.body)
+                .monospacedDigit()
+                .padding(.horizontal, 12)
+                .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
+                .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
+
+            Button {
+                softImpactHapticTick &+= 1
+                showCupResetConfirm = true
+            } label: {
+                Text(strings("machine_settings_cup_send"))
+                    .hoyiTypography(.action, weightOverride: 550, singleLine: true)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
+            .disabled(!canWrite)
         }
     }
 
@@ -523,45 +669,44 @@ struct MachineSettingsView: View {
         buttonTitle: String,
         onCommit: @escaping () -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(label)
                 .hoyiTypography(.auxiliary, weightOverride: 500)
                 .foregroundStyle(theme.ink)
+                .monospacedDigit()
             HStack(spacing: 8) {
                 TextField(placeholder, text: text)
                     .keyboardType(.numberPad)
                     .hoyiTypography(.body)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                    .monospacedDigit()
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
+                    .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
 
                 Button(action: onCommit) {
                     Text(buttonTitle)
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
-                        .foregroundStyle(canWrite ? theme.onPrimary : theme.onDisabled)
-                        .padding(.horizontal, 12)
+                        .hoyiTypography(.navRailCompactLabel, weightOverride: 700, singleLine: true)
+                        .padding(.horizontal, 14)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(canWrite ? theme.primary : theme.disabled))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
                 .disabled(!canWrite)
             }
         }
     }
 
     private func smallField(label: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(label)
-                .hoyiTypography(.navBottomLabel)
+                .hoyiTypography(.caption)
                 .foregroundStyle(theme.muted)
             TextField("00", text: text)
                 .keyboardType(.numberPad)
                 .hoyiTypography(.body)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 48)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                .monospacedDigit()
+                .padding(.horizontal, 12)
+                .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
+                .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
         }
     }
 
@@ -589,18 +734,5 @@ struct MachineSettingsView: View {
             wakeHourDraft = String(format: "%02d", day.time.wakeHour)
             wakeMinuteDraft = String(format: "%02d", day.time.wakeMinute)
         }
-    }
-
-    private func cardContainer<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .hoyiTypography(.action, weightOverride: 700)
-                .foregroundStyle(theme.ink)
-            content()
-        }
-        .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 }
