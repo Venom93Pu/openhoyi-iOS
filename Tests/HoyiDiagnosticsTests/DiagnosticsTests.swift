@@ -378,4 +378,144 @@ struct DiagnosticsTests {
         #expect(snapshot.segments.count == 1)
         #expect(snapshot.segments[0].data == rawContent)
     }
+
+    @Test("traceStorePreparePreservesValidGzWhenRawReadFails")
+    func traceStorePreparePreservesValidGzWhenRawReadFails() async throws {
+        let dir = try makeTempDir(prefix: "hoyi-trace-raw-fail")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let nowMs: Int64 = 1_760_000_000_000
+        let rawName = "trace-00000000000000000001.jsonl"
+        let rawURL = dir.appendingPathComponent(rawName)
+        let gzURL = dir.appendingPathComponent(rawName + ".gz")
+
+        // Create a valid gzip archive using a small maxFileBytes store first.
+        let validPayload = Data("{\"seq\":1,\"kind\":\"ok\"}\n".utf8)
+        let compressed = try GzipCodec.compress(validPayload, maxOutputBytes: 4_096)
+        try compressed.write(to: gzURL)
+
+        // Write an oversized raw .jsonl exceeding maxFileBytes so readBounded(at: raw) fails.
+        let oversizedRaw = Data(repeating: 0x41, count: 2_048)
+        try oversizedRaw.write(to: rawURL)
+
+        let store = TraceStore(
+            directory: dir,
+            maxFileBytes: 1_024,
+            maxTotalBytes: 64 * 1_024,
+            nowMs: { nowMs }
+        )
+        _ = try await store.storageInfo()
+
+        // Valid .jsonl.gz must survive a raw read failure.
+        #expect(FileManager.default.fileExists(atPath: gzURL.path))
+        #expect(FileManager.default.fileExists(atPath: rawURL.path))
+        #expect(await store.errorsCount() >= 1)
+    }
+
+    @Test("crashReportStoreCleansDotUuidTempFiles")
+    func crashReportStoreCleansDotUuidTempFiles() async throws {
+        let dir = try makeTempDir(prefix: "hoyi-crash-tmp")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dotUuidTmp = dir.appendingPathComponent(
+            ".crash-00000017600000000000-0001.json.\(UUID().uuidString).tmp"
+        )
+        let legacyTmp = dir.appendingPathComponent("crash-00000017600000000000-0002.json.tmp")
+        let payload = Data("partial".utf8)
+        try payload.write(to: dotUuidTmp)
+        try payload.write(to: legacyTmp)
+
+        let store = CrashReportStore(directory: dir, nowMs: { 1_760_000_000_000 })
+        #expect(await store.storageBytes() == Int64(payload.count * 2))
+
+        // Recording a crash invokes prune(), removing both dot-UUID and legacy temp files.
+        let saved = await store.recordCrash(
+            CrashReportInput(threadName: "main", threadId: 1, isMainThread: true, errorType: "Err", stackTrace: "s")
+        )
+        #expect(saved != nil)
+        #expect(!FileManager.default.fileExists(atPath: dotUuidTmp.path))
+        #expect(!FileManager.default.fileExists(atPath: legacyTmp.path))
+
+        // clear() must also clean up a newly written dot-UUID temp file.
+        try payload.write(to: dotUuidTmp)
+        #expect(await store.storageBytes() > Int64(payload.count))
+        #expect(await store.clear())
+        #expect(!FileManager.default.fileExists(atPath: dotUuidTmp.path))
+        #expect(await store.storageBytes() == 0)
+    }
+
+    @Test("traceStoreAndCrashStoreRejectTrailingNewlineFilenames")
+    func traceStoreAndCrashStoreRejectTrailingNewlineFilenames() async throws {
+        let root = try makeTempDir(prefix: "hoyi-newline-diag")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let traceDir = root.appendingPathComponent("traces", isDirectory: true)
+        let crashDir = root.appendingPathComponent("crashes", isDirectory: true)
+        try FileManager.default.createDirectory(at: traceDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: crashDir, withIntermediateDirectories: true)
+
+        let badTraceURL = traceDir.appendingPathComponent("trace-00000000000000000001.jsonl\n")
+        let badCrashURL = crashDir.appendingPathComponent("crash-00000000000000000001-0001.json\n")
+        try Data("{\"seq\":1}\n".utf8).write(to: badTraceURL)
+        try Data("{\"schema\":1}\n".utf8).write(to: badCrashURL)
+
+        let traceStore = TraceStore(directory: traceDir, nowMs: { 1_760_000_000_000 })
+        let snapshot = try await traceStore.exportSnapshot()
+        #expect(snapshot.segments.isEmpty)
+
+        let crashStore = CrashReportStore(directory: crashDir, nowMs: { 1_760_000_000_000 })
+        #expect(await crashStore.listCrashFiles().isEmpty)
+        #expect(await crashStore.storageBytes() == 0)
+    }
+
+    @Test("diagnosticsExporterStreamsMultipleSegmentsViaPlan")
+    func diagnosticsExporterStreamsMultipleSegmentsViaPlan() async throws {
+        let root = try makeTempDir(prefix: "hoyi-stream-zip")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let traceDir = root.appendingPathComponent("traces", isDirectory: true)
+        let crashDir = root.appendingPathComponent("crashes", isDirectory: true)
+        let zipURL = root.appendingPathComponent("streamed.zip")
+
+        let traceStore = TraceStore(
+            directory: traceDir,
+            queueCapacity: 512,
+            maxFileBytes: 16 * 1024,
+            maxTotalBytes: 2 * 1024 * 1024,
+            nowMs: { 1_760_000_000_000 }
+        )
+        let crashStore = CrashReportStore(directory: crashDir, nowMs: { 1_760_000_000_000 })
+
+        let chunk = String(repeating: "z", count: 3_000)
+        for index in 0..<24 {
+            traceStore.record(kind: "stream", fields: ["idx": "\(index)", "p": chunk])
+        }
+        await traceStore.flush()
+
+        let plan = try await traceStore.prepareExport()
+        #expect(plan.segmentURLs.count >= 4)
+        #expect(plan.segmentURLs.contains(where: { $0.url.lastPathComponent.hasSuffix(".jsonl.gz") }))
+
+        let exported = try await DiagnosticsExporter.exportZip(
+            traceStore: traceStore,
+            crashStore: crashStore,
+            exitReasons: [ExitReasonRecord(timestampMs: 1_760_000_000_000, reason: "normal")],
+            to: zipURL
+        )
+        #expect(exported == zipURL)
+
+        let entries = try readZipEntries(at: zipURL)
+        let traceNames = entries.keys.filter { $0.hasPrefix("trace-") && $0.hasSuffix(".jsonl") }.sorted()
+        #expect(traceNames.count == plan.segmentURLs.count)
+
+        var lines: [String] = []
+        for name in traceNames {
+            let data = try #require(entries[name])
+            lines.append(contentsOf: String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init))
+        }
+        #expect(lines.count == 24)
+        for (idx, line) in lines.enumerated() {
+            let obj = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            let fields = obj?["fields"] as? [String: String]
+            #expect(fields?["idx"] == "\(idx)")
+        }
+    }
 }

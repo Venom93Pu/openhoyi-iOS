@@ -296,7 +296,7 @@ public enum PreferenceGroup: String, CaseIterable, Equatable, Sendable {
 
 /// Atomic typed-JSON preference store aligned with Android `AppBackupPreferencesCodec`.
 public actor PreferencesStore {
-    private static let groupNameRegex = try! NSRegularExpression(pattern: #"^[a-z0-9_]+$"#)
+    private static let groupNameRegex = try! NSRegularExpression(pattern: #"\A[a-z0-9_]+\z"#)
 
     public let preferencesDirectory: URL
 

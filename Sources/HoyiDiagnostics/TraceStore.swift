@@ -45,6 +45,19 @@ public struct TraceStorageInfo: Equatable, Sendable {
     }
 }
 
+public struct TraceStoreExportPlan: Sendable {
+    public let sessionId: String
+    public let metadataJSON: Data
+    public let segmentURLs: [(name: String, url: URL)]
+    public let extraEntries: [TraceExportEntry]
+    public let maxSegmentBytes: Int64
+    public let lastSequence: Int64
+    public let dropped: Int64
+    public let errors: Int64
+    public let retentionEvictedFiles: Int64
+    public let lastError: String
+}
+
 public struct TraceStoreSnapshot: Sendable {
     public let sessionId: String
     public let metadataJSON: Data
@@ -239,6 +252,38 @@ internal enum DiagnosticsFS {
         }
     }
 
+    static func streamFile(at url: URL, maxBytes: Int, onChunk: (Data) throws -> Void) throws {
+        guard isRegularFile(at: url) else {
+            throw TraceStoreError.ioError("not a regular file")
+        }
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else {
+            throw TraceStoreError.ioError("open read failed: \(errno)")
+        }
+        defer { _ = close(fd) }
+
+        var totalRead = 0
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { rawBuffer in
+                read(fd, rawBuffer.baseAddress, rawBuffer.count)
+            }
+            if count > 0 {
+                totalRead += count
+                if totalRead > maxBytes {
+                    throw TraceStoreError.capacityExceeded
+                }
+                try onChunk(Data(buffer[0..<count]))
+            } else if count == 0 {
+                return
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw TraceStoreError.ioError("read failed: \(errno)")
+            }
+        }
+    }
+
     static func readBounded(at url: URL, maxBytes: Int) throws -> Data {
         guard isRegularFile(at: url) else {
             throw TraceStoreError.ioError("not a regular file")
@@ -337,6 +382,123 @@ internal enum GzipCodec {
         return output
         #else
         throw TraceStoreError.compressionFailed("zlib unavailable")
+        #endif
+    }
+
+    static func decompressFile(at url: URL, maxOutputBytes: Int, onChunk: (Data) throws -> Void) throws {
+        #if canImport(zlib)
+        guard DiagnosticsFS.isRegularFile(at: url) else {
+            throw TraceStoreError.ioError("not a regular file")
+        }
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else {
+            throw TraceStoreError.ioError("open gzip failed: \(errno)")
+        }
+        defer { _ = DiagnosticsFS.closeDescriptor(fd) }
+
+        var stream = z_stream()
+        let initStatus = inflateInit2_(
+            &stream,
+            MAX_WBITS + 16,
+            ZLIB_VERSION,
+            Int32(MemoryLayout<z_stream>.size)
+        )
+        guard initStatus == Z_OK else {
+            throw TraceStoreError.decompressionFailed("inflateInit2 failed: \(initStatus)")
+        }
+        defer { _ = inflateEnd(&stream) }
+
+        var inBuffer = [UInt8](repeating: 0, count: 16_384)
+        var outBuffer = [UInt8](repeating: 0, count: 16_384)
+        var totalProduced = 0
+        var eof = false
+        var finished = false
+
+        while !finished {
+            let readCount: Int
+            if eof {
+                readCount = 0
+            } else {
+                var fetched = 0
+                while true {
+                    let count = inBuffer.withUnsafeMutableBytes { rawIn in
+                        read(fd, rawIn.baseAddress, rawIn.count)
+                    }
+                    if count >= 0 {
+                        fetched = count
+                        break
+                    } else if errno == EINTR {
+                        continue
+                    } else {
+                        throw TraceStoreError.ioError("read gzip failed: \(errno)")
+                    }
+                }
+                if fetched == 0 {
+                    eof = true
+                }
+                readCount = fetched
+            }
+
+            if readCount == 0 && eof {
+                throw TraceStoreError.decompressionFailed("truncated gzip stream")
+            }
+
+            try inBuffer.withUnsafeBytes { rawIn in
+                guard let base = rawIn.baseAddress?.assumingMemoryBound(to: Bytef.self) else {
+                    throw TraceStoreError.decompressionFailed("missing gzip buffer")
+                }
+                stream.next_in = UnsafeMutablePointer(mutating: base)
+                stream.avail_in = uInt(readCount)
+
+                while stream.avail_in > 0 && !finished {
+                    var produced = 0
+                    var status: Int32 = Z_OK
+                    repeat {
+                        (status, produced) = outBuffer.withUnsafeMutableBytes { rawOut -> (Int32, Int) in
+                            stream.next_out = rawOut.baseAddress?.assumingMemoryBound(to: Bytef.self)
+                            stream.avail_out = uInt(rawOut.count)
+                            let code = inflate(&stream, Z_NO_FLUSH)
+                            return (code, rawOut.count - Int(stream.avail_out))
+                        }
+                        if produced > 0 {
+                            totalProduced += produced
+                            if totalProduced > maxOutputBytes {
+                                throw TraceStoreError.decompressionFailed("decompressed size exceeded limit")
+                            }
+                            try onChunk(Data(outBuffer[0..<produced]))
+                        }
+                        switch status {
+                        case Z_STREAM_END:
+                            finished = true
+                        case Z_OK:
+                            break
+                        default:
+                            throw TraceStoreError.decompressionFailed("inflate failed: \(status)")
+                        }
+                    } while !finished && stream.avail_out == 0
+                }
+            }
+        }
+
+        // Ensure no trailing garbage follows the gzip stream.
+        guard stream.avail_in == 0 else {
+            throw TraceStoreError.decompressionFailed("trailing bytes after gzip stream")
+        }
+        var extraByte: UInt8 = 0
+        while true {
+            let count = read(fd, &extraByte, 1)
+            if count == 0 {
+                break
+            } else if count > 0 {
+                throw TraceStoreError.decompressionFailed("trailing bytes after gzip stream")
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw TraceStoreError.ioError("trailing check read failed: \(errno)")
+            }
+        }
+        #else
+        throw TraceStoreError.decompressionFailed("zlib unavailable")
         #endif
     }
 
@@ -490,7 +652,7 @@ public actor TraceStore {
     }
 
     private static let segmentNameRegex = try! NSRegularExpression(
-        pattern: #"^trace-[0-9]{20}\.jsonl(?:\.gz(?:\.tmp)?)?$"#
+        pattern: #"\Atrace-[0-9]{20}\.jsonl(?:\.gz(?:\.tmp)?)?\z"#
     )
 
     public let directory: URL
@@ -607,9 +769,9 @@ public actor TraceStore {
         return TraceStorageInfo(bytes: bytesUsed(), files: ownedFiles().count)
     }
 
-    /// Drains all accepted records, decompresses archived `.jsonl.gz` segments to plain JSONL,
-    /// and returns a consistent snapshot suitable for `DiagnosticsExporter`.
-    public func exportSnapshot(extraEntries: [TraceExportEntry] = []) async throws -> TraceStoreSnapshot {
+    /// Drains all accepted records and returns segment file URLs without loading segment contents
+    /// into memory, enabling constant-memory streaming ZIP export.
+    public func prepareExport(extraEntries: [TraceExportEntry] = []) async throws -> TraceStoreExportPlan {
         await flush()
         try prepare()
         trim()
@@ -632,23 +794,45 @@ public actor TraceStore {
             "\"lastSequence\":\(sequence)," +
             "\"exporterApp\":\(appJSON())\(extrasField)}"
 
-        var exportedSegments: [(name: String, data: Data)] = []
-        for url in segments() {
-            let rawName = rawSegmentName(for: url.lastPathComponent)
-            let data = try readSegmentBytes(url)
-            exportedSegments.append((name: rawName, data: data))
+        let segmentURLs = segments().map { url in
+            (name: rawSegmentName(for: url.lastPathComponent), url: url)
         }
 
-        return TraceStoreSnapshot(
+        return TraceStoreExportPlan(
             sessionId: sessionId,
             metadataJSON: Data(metadataString.utf8),
-            segments: exportedSegments,
+            segmentURLs: segmentURLs,
             extraEntries: safeExtras,
+            maxSegmentBytes: maxFileBytes,
             lastSequence: sequence,
             dropped: queue.dropped,
             errors: errors,
             retentionEvictedFiles: retentionEvictedFiles,
             lastError: lastError
+        )
+    }
+
+    /// Drains all accepted records, decompresses archived `.jsonl.gz` segments to plain JSONL,
+    /// and returns an in-memory snapshot (for tests and small exports).
+    public func exportSnapshot(extraEntries: [TraceExportEntry] = []) async throws -> TraceStoreSnapshot {
+        let plan = try await prepareExport(extraEntries: extraEntries)
+        var exportedSegments: [(name: String, data: Data)] = []
+        exportedSegments.reserveCapacity(plan.segmentURLs.count)
+        for segment in plan.segmentURLs {
+            let data = try readSegmentBytes(segment.url)
+            exportedSegments.append((name: segment.name, data: data))
+        }
+
+        return TraceStoreSnapshot(
+            sessionId: plan.sessionId,
+            metadataJSON: plan.metadataJSON,
+            segments: exportedSegments,
+            extraEntries: plan.extraEntries,
+            lastSequence: plan.lastSequence,
+            dropped: plan.dropped,
+            errors: plan.errors,
+            retentionEvictedFiles: plan.retentionEvictedFiles,
+            lastError: plan.lastError
         )
     }
 
@@ -925,20 +1109,36 @@ public actor TraceStore {
             guard matchesSegmentName(gz.lastPathComponent), DiagnosticsFS.isRegularFile(at: gz) else {
                 continue
             }
+            let rawData: Data
             do {
-                let rawData = try DiagnosticsFS.readBounded(at: raw, maxBytes: Int(maxFileBytes))
-                let gzData = try DiagnosticsFS.readBounded(at: gz, maxBytes: Int(maxTotalBytes))
-                let decompressed = try GzipCodec.decompress(gzData, maxOutputBytes: Int(maxFileBytes))
-                if decompressed == rawData {
-                    _ = DiagnosticsFS.syncDirectory(at: directory)
-                    removeFile(raw, countAsRetention: false)
-                } else {
-                    removeFile(gz, countAsRetention: false)
-                }
+                rawData = try DiagnosticsFS.readBounded(at: raw, maxBytes: Int(maxFileBytes))
             } catch {
-                // Corrupt or unreadable duplicate gz: keep authoritative raw copy.
+                // Failed to read raw: preserve both copies so a valid .gz is never lost.
+                recordError(error)
+                continue
+            }
+            let gzData: Data
+            do {
+                gzData = try DiagnosticsFS.readBounded(at: gz, maxBytes: Int(maxTotalBytes))
+            } catch {
+                // Failed to read gz (I/O or limit): preserve both copies rather than guessing corruption.
+                recordError(error)
+                continue
+            }
+            let decompressed: Data
+            do {
+                decompressed = try GzipCodec.decompress(gzData, maxOutputBytes: Int(maxFileBytes))
+            } catch {
+                // Confirmed corrupt gz while authoritative raw is readable: remove bad gz.
                 removeFile(gz, countAsRetention: false)
                 recordError(error)
+                continue
+            }
+            if decompressed == rawData {
+                _ = DiagnosticsFS.syncDirectory(at: directory)
+                removeFile(raw, countAsRetention: false)
+            } else {
+                removeFile(gz, countAsRetention: false)
             }
         }
 

@@ -180,11 +180,21 @@ public actor ShotHistoryStore {
     private static let minCompensationTenthsC = -500
     private static let maxCompensationTenthsC = 500
 
-    private static let shotIdRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9-]{1,64}$"#)
-    private static let factoryIdRegex = try! NSRegularExpression(pattern: #"^factory-v3-(00[1-9]|0[1-9][0-9]|100)$"#)
-    private static let rawSampleFileRegex = try! NSRegularExpression(pattern: #"^samples-[A-Za-z0-9-]{1,64}\.tsv$"#)
-    private static let beverageFileRegex = try! NSRegularExpression(pattern: #"^beverage-samples-[A-Za-z0-9-]{1,64}\.tsv$"#)
-    private static let compensationFileRegex = try! NSRegularExpression(pattern: #"^compensation-samples-[A-Za-z0-9-]{1,64}\.tsv$"#)
+    internal struct SamplePersistenceHooks: Sendable {
+        let writeAtomicDurable: @Sendable (Data, URL) -> Bool
+        let removeDurable: @Sendable (URL) -> Bool
+
+        static let live = SamplePersistenceHooks(
+            writeAtomicDurable: { data, url in DurableFileStore.writeAtomicDurable(data: data, to: url) },
+            removeDurable: { url in DurableFileStore.removeDurable(at: url) }
+        )
+    }
+
+    private static let shotIdRegex = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9-]{1,64}\z"#)
+    private static let factoryIdRegex = try! NSRegularExpression(pattern: #"\Afactory-v3-(00[1-9]|0[1-9][0-9]|100)\z"#)
+    private static let rawSampleFileRegex = try! NSRegularExpression(pattern: #"\Asamples-[A-Za-z0-9-]{1,64}\.tsv\z"#)
+    private static let beverageFileRegex = try! NSRegularExpression(pattern: #"\Abeverage-samples-[A-Za-z0-9-]{1,64}\.tsv\z"#)
+    private static let compensationFileRegex = try! NSRegularExpression(pattern: #"\Acompensation-samples-[A-Za-z0-9-]{1,64}\.tsv\z"#)
 
     private struct TimingIdentity: Hashable, Sendable {
         let id: String
@@ -202,6 +212,7 @@ public actor ShotHistoryStore {
 
     private let nowMs: @Sendable () -> Int64
     private let idGenerator: @Sendable () -> String
+    private let sampleHooks: SamplePersistenceHooks
     private var records: [ShotHistoryEntry]
     private var timingRows: [TimingIdentity: TimingRow]
     private var timingReadable: Bool
@@ -230,10 +241,27 @@ public actor ShotHistoryStore {
         nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
         idGenerator: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }
     ) throws {
+        try self.init(
+            historyDirectory: historyDirectory,
+            samplesDirectory: samplesDirectory,
+            nowMs: nowMs,
+            idGenerator: idGenerator,
+            sampleHooks: .live
+        )
+    }
+
+    internal init(
+        historyDirectory: URL,
+        samplesDirectory: URL,
+        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
+        idGenerator: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() },
+        sampleHooks: SamplePersistenceHooks
+    ) throws {
         self.historyDirectory = historyDirectory.standardizedFileURL
         self.samplesDirectory = samplesDirectory.standardizedFileURL
         self.nowMs = nowMs
         self.idGenerator = idGenerator
+        self.sampleHooks = sampleHooks
 
         let histURL = self.historyDirectory.appendingPathComponent(Self.historyFileName)
         let sidecarURL = self.historyDirectory.appendingPathComponent(Self.timingSidecarFileName)
@@ -541,15 +569,19 @@ public actor ShotHistoryStore {
         let bevURL = try beverageURL(for: id)
         let canWriteBev = !FileManager.default.fileExists(atPath: bevURL.path) || isOwnedBeverageFile(bevURL)
         if FileManager.default.fileExists(atPath: bevURL.path) && canWriteBev {
-            _ = DurableFileStore.removeDurable(at: bevURL)
+            guard sampleHooks.removeDurable(bevURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to remove \(bevURL.lastPathComponent)")
+            }
         }
         let compURL = try compensationURL(for: id)
         let canWriteComp = !FileManager.default.fileExists(atPath: compURL.path) || isOwnedCompensationFile(compURL)
         if FileManager.default.fileExists(atPath: compURL.path) && canWriteComp {
-            _ = DurableFileStore.removeDurable(at: compURL)
+            guard sampleHooks.removeDurable(compURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to remove \(compURL.lastPathComponent)")
+            }
         }
 
-        guard DurableFileStore.writeAtomicDurable(data: rawData, to: targetURL) else {
+        guard sampleHooks.writeAtomicDurable(rawData, targetURL) else {
             throw ShotHistoryError.persistenceFailed("failed to persist \(targetURL.lastPathComponent)")
         }
 
@@ -564,7 +596,9 @@ public actor ShotHistoryStore {
                 ].joined(separator: "\t"))
             }
             let bevData = Data((bevLines.joined(separator: "\n") + "\n").utf8)
-            _ = DurableFileStore.writeAtomicDurable(data: bevData, to: bevURL)
+            guard sampleHooks.writeAtomicDurable(bevData, bevURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to persist \(bevURL.lastPathComponent)")
+            }
         }
 
         if canWriteComp, let compensation {
@@ -574,7 +608,9 @@ public actor ShotHistoryStore {
                 "# raw-sha256=\(digest)",
                 "\(Self.compensationPrefix)\(compensation)",
             ].joined(separator: "\n") + "\n"
-            _ = DurableFileStore.writeAtomicDurable(data: Data(compText.utf8), to: compURL)
+            guard sampleHooks.writeAtomicDurable(Data(compText.utf8), compURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to persist \(compURL.lastPathComponent)")
+            }
         }
     }
 

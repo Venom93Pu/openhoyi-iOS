@@ -97,8 +97,12 @@ public actor CrashReportStore {
     private static let maxShortFieldChars = 128
     private static let maxTypeChars = 256
 
-    private static let ownedReportRegex = try! NSRegularExpression(pattern: #"^crash-[0-9]{20}-[0-9]{4}\.json$"#)
-    private static let ownedTempRegex = try! NSRegularExpression(pattern: #"^crash-[0-9]{20}-[0-9]{4}\.json\.tmp$"#)
+    private static let ownedReportRegex = try! NSRegularExpression(
+        pattern: #"\Acrash-[0-9]{20}-[0-9]{4}\.json\z"#
+    )
+    private static let ownedTempRegex = try! NSRegularExpression(
+        pattern: #"\A(?:\.crash-[0-9]{20}-[0-9]{4}\.json\.[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\.tmp|crash-[0-9]{20}-[0-9]{4}\.json\.tmp)\z"#
+    )
 
     public let directory: URL
     private let maxFiles: Int

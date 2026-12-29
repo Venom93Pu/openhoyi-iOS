@@ -365,4 +365,119 @@ struct HoyiDataM1Tests {
         #expect(addQuery[kSecAttrService as String] as? String == "io.openhoyi.ipad.test")
         #expect(addQuery[kSecAttrAccount as String] as? String == "api_key")
     }
+
+    @Test("trailingNewlineRejectedInPreferencesAndShotHistory")
+    func trailingNewlineRejectedInPreferencesAndShotHistory() async throws {
+        let base = try makeTempDir(prefix: "hoyi-newline-data")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+
+        let prefs = PreferencesStore(sandbox: sandbox)
+        await #expect(throws: PreferencesCodecError.invalidGroupName("appearance\n")) {
+            try await prefs.writeEntries(["dark": .bool(true)], group: "appearance\n")
+        }
+
+        let history = try ShotHistoryStore(sandbox: sandbox, nowMs: { 1_760_000_000_000 })
+        await #expect(throws: ShotHistoryError.invalidCurveId("factory-v3-001\n")) {
+            _ = try await history.begin(curveId: "factory-v3-001\n", atMs: 1_760_000_000_000, slot: 7)
+        }
+        await #expect(throws: ShotHistoryError.invalidShotId("shot-1\n")) {
+            try await history.saveSamples(id: "shot-1\n", points: [])
+        }
+        await #expect(throws: ShotHistoryError.invalidShotId("shot-1\n")) {
+            _ = try await history.loadSamples(id: "shot-1\n")
+        }
+
+        // Old file with trailing newline in filename must not match rawSampleFileRegex and must remain untouched.
+        let badSampleURL = sandbox.samplesDirectory.appendingPathComponent("samples-abc.tsv\n")
+        try Data("# openhoyi-shot-points-v1\n".utf8).write(to: badSampleURL)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1)],
+            ofItemAtPath: badSampleURL.path
+        )
+        await history.pruneSamples()
+        #expect(FileManager.default.fileExists(atPath: badSampleURL.path))
+    }
+
+    @Test("shotHistorySaveSamplesThrowsOnSidecarRemoveAndWriteFailure")
+    func shotHistorySaveSamplesThrowsOnSidecarRemoveAndWriteFailure() async throws {
+        let base = try makeTempDir(prefix: "hoyi-sidecar-fail")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+
+        let points = [
+            ShotPoint(
+                elapsedMs: 100,
+                pressureTenthsBar: 90,
+                machineFlowTenthsMlPerSecond: 20,
+                waterTenthsMl: 5,
+                temperatureHundredthsC: 9250,
+                weightHundredthsGram: 120,
+                scaleFlowHundredths: 180,
+                brewing: true,
+                statusBits: 0x51,
+                beverageHundredthsGram: 100,
+                beverageSource: .confirmed,
+                beverageSegmentId: 0,
+                brewCompensationTenthsC: -10
+            ),
+        ]
+
+        // Seed valid raw + beverage + compensation sidecars first.
+        let seedStore = try ShotHistoryStore(sandbox: sandbox, nowMs: { 1_760_000_000_000 })
+        try await seedStore.saveSamples(id: "shot-sidecar", points: points)
+
+        // 1. Removing owned beverage sidecar fails -> must throw persistenceFailed.
+        let failRemoveStore = try ShotHistoryStore(
+            historyDirectory: sandbox.historyDirectory,
+            samplesDirectory: sandbox.samplesDirectory,
+            nowMs: { 1_760_000_000_000 },
+            sampleHooks: ShotHistoryStore.SamplePersistenceHooks(
+                writeAtomicDurable: { data, url in DurableFileStore.writeAtomicDurable(data: data, to: url) },
+                removeDurable: { url in
+                    if url.lastPathComponent.hasPrefix("beverage-samples-") { return false }
+                    return DurableFileStore.removeDurable(at: url)
+                }
+            )
+        )
+        await #expect(throws: ShotHistoryError.persistenceFailed("failed to remove beverage-samples-shot-sidecar.tsv")) {
+            try await failRemoveStore.saveSamples(id: "shot-sidecar", points: points)
+        }
+
+        // 2. Writing beverage sidecar fails -> must throw persistenceFailed.
+        let failBevWriteStore = try ShotHistoryStore(
+            historyDirectory: sandbox.historyDirectory,
+            samplesDirectory: sandbox.samplesDirectory,
+            nowMs: { 1_760_000_000_000 },
+            sampleHooks: ShotHistoryStore.SamplePersistenceHooks(
+                writeAtomicDurable: { data, url in
+                    if url.lastPathComponent.hasPrefix("beverage-samples-") { return false }
+                    return DurableFileStore.writeAtomicDurable(data: data, to: url)
+                },
+                removeDurable: { url in DurableFileStore.removeDurable(at: url) }
+            )
+        )
+        await #expect(throws: ShotHistoryError.persistenceFailed("failed to persist beverage-samples-shot-sidecar.tsv")) {
+            try await failBevWriteStore.saveSamples(id: "shot-sidecar", points: points)
+        }
+
+        // 3. Writing compensation sidecar fails -> must throw persistenceFailed.
+        let failCompWriteStore = try ShotHistoryStore(
+            historyDirectory: sandbox.historyDirectory,
+            samplesDirectory: sandbox.samplesDirectory,
+            nowMs: { 1_760_000_000_000 },
+            sampleHooks: ShotHistoryStore.SamplePersistenceHooks(
+                writeAtomicDurable: { data, url in
+                    if url.lastPathComponent.hasPrefix("compensation-samples-") { return false }
+                    return DurableFileStore.writeAtomicDurable(data: data, to: url)
+                },
+                removeDurable: { url in DurableFileStore.removeDurable(at: url) }
+            )
+        )
+        await #expect(throws: ShotHistoryError.persistenceFailed("failed to persist compensation-samples-shot-sidecar.tsv")) {
+            try await failCompWriteStore.saveSamples(id: "shot-sidecar", points: points)
+        }
+    }
 }
