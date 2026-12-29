@@ -21,8 +21,8 @@ struct HoyiAppMain: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     store.handleForegroundStateChange(isActive: newPhase == .active)
                 }
-                .onOpenURL { _ in
-                    // Deep-link routing hook wired in subsequent milestones.
+                .onOpenURL { url in
+                    store.handleIncomingURL(url)
                 }
         }
     }

@@ -306,7 +306,9 @@ struct LiveRuntimeBridgeTests {
         coordinator: CentralManagerCoordinator? = nil,
         backend: BridgeFakeCentralBackend = BridgeFakeCentralBackend(),
         driverBox: DriverBox = DriverBox(),
-        allowedStartFrames: Set<String> = []
+        allowedStartFrames: Set<String> = [],
+        customPressureStartPermit: @escaping @Sendable (StartParameters) -> Bool = { _ in false },
+        customCurveStartPermit: @escaping @Sendable (StartParameters) -> Bool = { _ in false }
     ) async throws -> (LiveRuntimeBridge, CentralManagerCoordinator, DriverBox) {
         let coord = coordinator ?? CentralManagerCoordinator(backend: backend)
         let bridge = try await LiveRuntimeBridge(
@@ -325,7 +327,9 @@ struct LiveRuntimeBridgeTests {
                 let d = BridgeScriptedDriver(role: .scale, events: events)
                 driverBox.appendScale(d)
                 return d
-            }
+            },
+            customPressureStartPermit: customPressureStartPermit,
+            customCurveStartPermit: customCurveStartPermit
         )
         return (bridge, coord, driverBox)
     }
@@ -1547,6 +1551,352 @@ struct LiveRuntimeBridgeTests {
                 try await bridge.connectScale(address: scaleID.uuidString, protocolId: BookooScaleProtocolAdapter.id)
             }
         }
+    }
+
+    // 19. Task 8 TDD: custom pressure & custom flow slot-7 permit gating + invalid/unpermitted rejection.
+    @Test
+    func customStartPermitsAllowValidatedSlot7AndRejectInvalidOrUnpermittedFrames() async throws {
+        let customPressureParams = StartParameters(
+            pressureLogic: false, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 50, firstSegmentFlowMode: false, preinfusionSeconds: 0,
+            target1: 30, target2: 90, target3: 0, target4: 0,
+            firstFlowTenths: 200, firstDurationSeconds: 0, secondFlowTenths: 300, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        let customFlowParams = StartParameters(
+            pressureLogic: false, variableFlowLogic: true, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 40, firstSegmentFlowMode: true, preinfusionSeconds: 0,
+            target1: 40, target2: 40, target3: 0, target4: 0,
+            firstFlowTenths: 200, firstDurationSeconds: 0, secondFlowTenths: 200, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        let wrongSlotFlowParams = StartParameters(
+            pressureLogic: false, variableFlowLogic: true, segmentCount: 2, slot: 1,
+            temperatureC: 92, maximumWaterMl: 40, firstSegmentFlowMode: true, preinfusionSeconds: 0,
+            target1: 40, target2: 40, target3: 0, target4: 0,
+            firstFlowTenths: 200, firstDurationSeconds: 0, secondFlowTenths: 200, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        let unpermittedPressureParams = StartParameters(
+            pressureLogic: false, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 50, firstSegmentFlowMode: false, preinfusionSeconds: 0,
+            target1: 40, target2: 80, target3: 0, target4: 0,
+            firstFlowTenths: 200, firstDurationSeconds: 0, secondFlowTenths: 300, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+
+        // Subcase A: unpermitted pressure & wrong-slot flow MUST be rejected with zero 0x02 writes.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, _, box) = try await makeBridge(
+                dir: dir,
+                clock: clock,
+                customPressureStartPermit: { $0 == customPressureParams },
+                customCurveStartPermit: { $0 == customFlowParams || $0 == wrongSlotFlowParams }
+            )
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+            let writesBefore = box.coffee?.recordedWrites().count ?? 0
+
+            let unpermittedProfile = CurveProfile(
+                id: "draft-unpermitted", name: "Unpermitted", endMode: "VOLUME",
+                targetHundredthsGram: 0, parameters: unpermittedPressureParams,
+                compensationHundredthsGram: 0, scaleMode: false
+            )
+            #expect(await bridge.startExtraction(profile: unpermittedProfile) != nil)
+
+            let wrongSlotProfile = CurveProfile(
+                id: "draft-wrong-slot", name: "Wrong Slot", endMode: "VOLUME",
+                targetHundredthsGram: 0, parameters: wrongSlotFlowParams,
+                compensationHundredthsGram: 0, scaleMode: false
+            )
+            #expect(await bridge.startExtraction(profile: wrongSlotProfile) != nil)
+
+            _ = await bridge.tick()
+            #expect((box.coffee?.recordedWrites().count ?? 0) == writesBefore)
+
+            // Permitted slot-7 custom pressure profile MUST emit 0x02 start frame.
+            let pressureProfile = CurveProfile(
+                id: "draft-pressure-ok", name: "Pressure OK", endMode: "VOLUME",
+                targetHundredthsGram: 0, parameters: customPressureParams,
+                compensationHundredthsGram: 0, scaleMode: false
+            )
+            #expect(await bridge.startExtraction(profile: pressureProfile) == nil)
+            #expect(await waitUntilCondition(bridge) { _ in
+                (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 1
+            })
+            #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x02)
+            #expect(box.coffee?.recordedWrites().last?.frame?.bytes.count == 20)
+            try await bridge.shutdown()
+        }
+
+        // Subcase B: permitted slot-7 custom flow profile MUST emit 0x02 start frame.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, _, box) = try await makeBridge(
+                dir: dir,
+                clock: clock,
+                customCurveStartPermit: { $0 == customFlowParams }
+            )
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+            let writesBefore = box.coffee?.recordedWrites().count ?? 0
+
+            let flowProfile = CurveProfile(
+                id: "draft-flow-ok", name: "Flow OK", endMode: "VOLUME",
+                targetHundredthsGram: 0, parameters: customFlowParams,
+                compensationHundredthsGram: 0, scaleMode: false
+            )
+            #expect(await bridge.startExtraction(profile: flowProfile) == nil)
+            #expect(await waitUntilCondition(bridge) { _ in
+                (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 1
+            })
+            #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x02)
+            #expect(box.coffee?.recordedWrites().last?.frame?.bytes.count == 20)
+            try await bridge.shutdown()
+        }
+    }
+
+    // 20. Task 8 TDD: 2-pour sequence runs pour 0 -> rest (keeps recovery armed) -> pour 1 -> completed.
+    @Test
+    func sequenceExecutionRunsMultiplePoursAndKeepsCoordinatorLockedDuringRest() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let sequence = makeTwoPourSequence(tempC: 92)
+        let allowedParams = Set(sequence.buildRuns().map(\.parameters))
+        let (bridge, coordinator, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            customCurveStartPermit: { allowedParams.contains($0) }
+        )
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        let startWritesBefore = countStartFrames(box.coffee)
+        #expect(await bridge.startSequence(document: sequence) == nil)
+        #expect(await waitUntilCondition(bridge) { _ in
+            countStartFrames(box.coffee) == startWritesBefore + 1
+        })
+        box.coffee?.completeLastWrite(.succeeded())
+        let pour0Active = await waitUntil(bridge) { $0.shotState == .running && $0.sequenceStatus?.currentRunIndex == 0 }
+        #expect(pour0Active.sequenceStatus?.phase == .pouring)
+
+        // Emit active 0x80 frame, then consecutive 0x40 idle frames (>2.8s) to finish Pour 0 cleanly.
+        box.coffee?.notify(bytes: sampleExtractionFrame(slotOrPhase: 8, elapsedSeconds: 3, waterTenths: 120, tempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        for _ in 0..<8 {
+            clock.advance(by: 500)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+            _ = await bridge.tick()
+        }
+        let resting = await waitUntil(bridge) { $0.sequenceStatus?.phase == .resting }
+        #expect(resting.sequenceStatus?.phase == .resting)
+        #expect(resting.shotState == .running)
+        #expect(resting.shotRecoveryUnknown == false)
+        #expect(await coordinator.extractionState == .running)
+        #expect(countStartFrames(box.coffee) == startWritesBefore + 1)
+
+        // Advance past cycle period (12s) with fresh target-temp idle -> Pour 1 dispatches automatically!
+        clock.advance(by: 13_000)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        #expect(await waitUntilCondition(bridge) { _ in
+            countStartFrames(box.coffee) == startWritesBefore + 2
+        })
+        box.coffee?.completeLastWrite(.succeeded())
+        let pour1Active = await waitUntil(bridge) { $0.sequenceStatus?.currentRunIndex == 1 && $0.sequenceStatus?.phase == .pouring }
+        #expect(pour1Active.sequenceStatus?.phase == .pouring)
+
+        // Finish Pour 1 -> sequence completes, recovery clears, coordinator unlocks.
+        box.coffee?.notify(bytes: sampleExtractionFrame(slotOrPhase: 8, elapsedSeconds: 3, waterTenths: 120, tempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        for _ in 0..<8 {
+            clock.advance(by: 500)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+            _ = await bridge.tick()
+        }
+        let done = await waitUntil(bridge) { $0.sequenceStatus == nil && $0.shotState == .endedObserved }
+        #expect(done.shotState == .endedObserved)
+        #expect(done.shotRecoveryUnknown == false)
+        #expect(done.sequenceTerminalReason == SequenceExecutionController.reasonCompleted)
+        #expect(await coordinator.extractionState == .endedObserved)
+        try await bridge.shutdown()
+    }
+
+    // 21. Task 8 TDD: mid-sequence OUTCOME_UNKNOWN aborts remaining pours with zero subsequent starts.
+    @Test
+    func sequenceExecutionAbortsOnOutcomeUnknownWithZeroSubsequentStarts() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let sequence = makeTwoPourSequence(tempC: 92)
+        let allowedParams = Set(sequence.buildRuns().map(\.parameters))
+        let (bridge, coordinator, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            customCurveStartPermit: { allowedParams.contains($0) }
+        )
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        let startWritesBefore = countStartFrames(box.coffee)
+        #expect(await bridge.startSequence(document: sequence) == nil)
+        #expect(await waitUntilCondition(bridge) { _ in
+            countStartFrames(box.coffee) == startWritesBefore + 1
+        })
+        box.coffee?.completeLastWrite(.unknown(reason: "ble status lost"))
+        let unknownSnap = await waitUntil(bridge) { $0.shotState == .outcomeUnknown }
+        #expect(unknownSnap.shotState == .outcomeUnknown)
+        #expect(unknownSnap.shotRecoveryUnknown == true)
+        #expect(await coordinator.extractionState == .outcomeUnknown)
+
+        // Advance well past rest timeout and feed fresh idle frames -> ZERO Run 1 start frames emitted.
+        for _ in 0..<4 {
+            clock.advance(by: 5_000)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+            _ = await bridge.tick()
+        }
+        #expect(countStartFrames(box.coffee) == startWritesBefore + 1)
+        try await bridge.shutdown()
+    }
+
+    // 22. Task 8 TDD: mid-sequence disconnect & 90s rest timeout abort immediately with zero subsequent starts.
+    @Test
+    func sequenceExecutionAbortsOnDisconnectAndRestTimeoutWithZeroSubsequentStarts() async throws {
+        // Case A: disconnect during inter-pour rest.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let sequence = makeTwoPourSequence(tempC: 92)
+            let allowedParams = Set(sequence.buildRuns().map(\.parameters))
+            let (bridge, coordinator, box) = try await makeBridge(
+                dir: dir,
+                clock: clock,
+                customCurveStartPermit: { allowedParams.contains($0) }
+            )
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+            let startWritesBefore = countStartFrames(box.coffee)
+            #expect(await bridge.startSequence(document: sequence) == nil)
+            #expect(await waitUntilCondition(bridge) { _ in
+                countStartFrames(box.coffee) == startWritesBefore + 1
+            })
+            box.coffee?.completeLastWrite(.succeeded())
+            _ = await waitUntil(bridge) { $0.shotState == .running }
+            box.coffee?.notify(bytes: sampleExtractionFrame(slotOrPhase: 8, elapsedSeconds: 3, waterTenths: 120, tempHundredths: 9200), atMs: clock.now())
+            _ = await bridge.tick()
+            for _ in 0..<8 {
+                clock.advance(by: 500)
+                box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+                _ = await bridge.tick()
+            }
+            let resting = await waitUntil(bridge) { $0.sequenceStatus?.phase == .resting }
+            #expect(resting.sequenceStatus?.phase == .resting)
+
+            let activeGen = box.coffee?.connectGenerations().last ?? 1
+            box.coffee?.events.onDisconnected(activeGen, "link dropped during rest")
+            let aborted = await waitUntil(bridge) { $0.shotState == .outcomeUnknown }
+            #expect(aborted.shotState == .outcomeUnknown)
+            #expect(aborted.shotRecoveryUnknown == true)
+            #expect(aborted.sequenceTerminalReason == SequenceExecutionController.reasonInterPourDisconnected)
+            #expect(await coordinator.extractionState == .outcomeUnknown)
+
+            clock.advance(by: 95_000)
+            _ = await bridge.tick()
+            #expect(countStartFrames(box.coffee) == startWritesBefore + 1)
+            try await bridge.shutdown()
+        }
+
+        // Case B: 90s rest temperature timeout while Studio Mode boiler stays cold.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let sequence = makeTwoPourSequence(tempC: 92)
+            let allowedParams = Set(sequence.buildRuns().map(\.parameters))
+            let (bridge, coordinator, box) = try await makeBridge(
+                dir: dir,
+                clock: clock,
+                customCurveStartPermit: { allowedParams.contains($0) }
+            )
+            try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+            let startWritesBefore = countStartFrames(box.coffee)
+            #expect(await bridge.startSequence(document: sequence) == nil)
+            #expect(await waitUntilCondition(bridge) { _ in
+                countStartFrames(box.coffee) == startWritesBefore + 1
+            })
+            box.coffee?.completeLastWrite(.succeeded())
+            box.coffee?.autoAckWrite = true
+            _ = await waitUntil(bridge) { $0.shotState == .running }
+            box.coffee?.notify(bytes: sampleExtractionFrame(slotOrPhase: 8, elapsedSeconds: 3, waterTenths: 120, tempHundredths: 9200), atMs: clock.now())
+            _ = await bridge.tick()
+            for _ in 0..<8 {
+                clock.advance(by: 500)
+                box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 8000), atMs: clock.now())
+                _ = await bridge.tick()
+            }
+            let resting = await waitUntil(bridge) { $0.sequenceStatus?.phase == .resting }
+            #expect(resting.sequenceStatus?.phase == .resting)
+
+            // Keep acknowledging optional 0x11 brewWait writes while boiler remains cold at 80.00C past 90s deadline.
+            clock.advance(by: 13_000)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 8000), atMs: clock.now())
+            _ = await bridge.tick()
+            clock.advance(by: 91_000)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 8000), atMs: clock.now())
+            let timedOut = await waitUntil(bridge) { $0.sequenceStatus == nil }
+            #expect(timedOut.sequenceTerminalReason == SequenceExecutionController.reasonInterPourTempTimeout)
+            #expect(timedOut.shotState == .endedObserved)
+            #expect(await coordinator.extractionState == .endedObserved)
+            #expect(countStartFrames(box.coffee) == startWritesBefore + 1)
+            box.coffee?.autoAckWrite = false
+            try await bridge.shutdown()
+        }
+    }
+
+    private func makeTwoPourSequence(tempC: Int) -> CurveSequenceDocument {
+        CurveSequenceDocument(
+            id: CurveSequenceDocument.newId(),
+            name: "Two Pour Test",
+            targetHundredthsGram: 0,
+            mode: .autoPour,
+            autoPour: CurveSequenceDocument.AutoPourConfig(
+                pours: 2,
+                waterPerPourMl: 30,
+                firstPourMl: nil,
+                flowTenthsMlPerSecond: 40,
+                cycleEverySeconds: 12,
+                firstCycleSeconds: nil,
+                startTemperatureC: tempC,
+                laterTemperatureC: nil,
+                changeAtPour: 2,
+                doseTenthsGram: 150
+            )
+        )
+    }
+
+    private func countStartFrames(_ driver: BridgeScriptedDriver?) -> Int {
+        guard let driver else { return 0 }
+        return driver.recordedWrites().filter { op in
+            guard let bytes = op.frame?.bytes else { return false }
+            return bytes.first == 0x02 && bytes.count == 20
+        }.count
+    }
+
+    private func sampleExtractionFrame(
+        slotOrPhase: UInt8,
+        elapsedSeconds: UInt16,
+        waterTenths: UInt16,
+        tempHundredths: UInt16
+    ) -> [UInt8] {
+        [
+            0x80, 0x00, slotOrPhase,
+            UInt8((elapsedSeconds >> 8) & 0xFF), UInt8(elapsedSeconds & 0xFF),
+            10,
+            UInt8((waterTenths >> 8) & 0xFF), UInt8(waterTenths & 0xFF),
+            UInt8((tempHundredths >> 8) & 0xFF), UInt8(tempHundredths & 0xFF),
+            40,
+            0x40, // valveOpen
+            0x00,
+        ]
     }
 
     private func bookooWeightFrame(grams: Double) -> [UInt8] {

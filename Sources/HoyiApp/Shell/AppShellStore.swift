@@ -46,6 +46,65 @@ final class AppShellStore {
     private(set) var activeCurveId: String?
     private(set) var quickSlotCurveIds: [Int: String] = [:]
 
+    // M2 Curves & Sequences state (Task 9)
+    let pendingCurveDeletionState = PendingCurveDeletionState()
+    let xBloomImporter = XBloomCurveImporter()
+    var customCurveStore: CustomCurveStore?
+    var curveSequenceStore: CurveSequenceStore?
+    var curveUsageLedger: CurveUsageLedger?
+    var curveLibrary: CurveLibrary?
+    var customCurves: [CustomCurveDocument] = []
+    var userSequences: [CurveSequenceDocument] = []
+    var presetSequences: [CurveSequenceDocument] = CurveSequenceCatalog.allPresets
+    var allCurveLibraryItems: [CurveLibraryItem] = []
+    var quickSlotBindings: [Int: String] = [:]
+    var pendingDeletionBanner: PendingCurveDeletionBanner?
+    var pendingIncomingCurveImport: String?
+    var curveUsageStatsById: [String: CurveUsageStats] = [:]
+    var activeSequenceStatus: SequenceExecutionController.LiveStatus?
+    var activeSequenceTerminalReason: String?
+    var pendingDeletionCountdownTask: Task<Void, Never>?
+    var mockSequenceTask: Task<Void, Never>?
+    var mockSequenceController: SequenceExecutionController?
+    var mockSequenceStopRequested: Bool = false
+    var mockSequenceStopReason: String = StopReason.manual.rawValue
+    var activeShotCurveId: String?
+    var activeShotSlot: Int = 7
+    var activeShotSequenceDoc: CurveSequenceDocument?
+
+    // M2 Beans & Brew Journal state (Task 10)
+    var beanInventoryStore: BeanInventoryStore?
+    var beanMetadataStore: BeanMetadataStore?
+    var todayBeanMenuStore: TodayBeanMenuStore?
+    var beanPreparationStore: BeanPreparationStore?
+    var brewJournalStore: BrewJournalStore?
+    var beanBalances: [BatchBalance] = []
+    var beanMetadataSnapshot = BeanMetadataSnapshot()
+    var todayMenuSnapshot = TodayBeanMenuSnapshot(
+        barSignature: TodayBeanMenuStore.defaultBarSignature,
+        customBarSignature: nil,
+        sharedShopSignature: nil,
+        hiddenBatchIds: [],
+        shownHoldBatchIds: []
+    )
+    var beanPreparationState: BeanPreparationDose?
+    var unconfirmedDoseBanner: BeanPreparationDose?
+    var brewJournalEntries: [String: BrewJournalEntry] = [:]
+    var lastBeanSettlementReport: BeanSettlementReport?
+
+    // M2 Media, Preferences, Audio Hook & Backup state (Task 11)
+    // Concrete media/audio/backup-folder coordinators bind to these hooks without Task 8 referencing sibling files.
+    var appBackupEngine: AppBackupEngine?
+    var pageBackgroundConfig = PageBackgroundConfig()
+    var brewFeedbackEnabled: Bool = false
+    var onBrewFeedbackReady: ((BrewFeedbackLevel) -> Void)?
+    var brewFeedbackTracker = BrewFeedbackTracker()
+    var activeFeedbackShotId: String?
+    var shotShareOptions = ShotShareOptions()
+    var curveShareOptions = CurveShareOptions()
+    var lastBackupManifest: AppBackupManifest?
+    var isBackupOperationInFlight: Bool = false
+
     // Live / mock hardware telemetry projections driving shell status, Home, Extraction & locks
     private(set) var shotState: ExtractionState = .idle
     private(set) var manualShotActive: Bool = false
@@ -154,7 +213,7 @@ final class AppShellStore {
     }
 
     var isShotActiveOrUnsettled: Bool {
-        shotState == .starting || shotState == .running || shotState == .stopRequested
+        shotState == .starting || shotState == .running || shotState == .stopRequested || mockSequenceTask != nil
     }
 
     var isUnknownOutcomeActive: Bool {
@@ -247,7 +306,7 @@ final class AppShellStore {
         let blocking = primaryBlockingAlarm
         let alarmShort = blocking.map { language == .chinese ? $0.localizedMessage : $0.message }
         let studio = latestSettings?.studioMode ?? false
-        let targetTemp = preheatTargetC ?? activeCurve?.temperatureC ?? latestSettings?.brewTemperatureC
+        let targetTemp = preheatTargetC ?? activeCurveTemperatureC ?? latestSettings?.brewTemperatureC
         let preheatUnknown = unknownWriteKind == .preheat
         let genericUnknown = (unknownWriteKind != nil && unknownWriteKind != .preheat) || liveShotRecoveryPending
 
@@ -262,8 +321,8 @@ final class AppShellStore {
             genericWriteUnknown: genericUnknown || shotState == .outcomeUnknown,
             unknownDetail: unknownWriteDetail,
             unknownKind: unknownWriteKind ?? (isUnknownOutcomeActive ? .generic : nil),
-            unconfirmedDoseBeanName: nil,
-            unconfirmedDoseAmountMg: nil,
+            unconfirmedDoseBeanName: unconfirmedDoseBanner?.beanName,
+            unconfirmedDoseAmountMg: unconfirmedDoseBanner?.amountMg,
             studio: studio,
             targetTempC: targetTemp,
             correctedTempHundredthsC: machineHomeReadings.isFresh ? correctedTempHundredthsC : nil,
@@ -456,26 +515,110 @@ final class AppShellStore {
     }
 
     func selectActiveCurve(_ curveId: String) async {
-        guard factoryCurveCatalog?.curve(id: curveId) != nil else { return }
-        activeCurveId = curveId
-        await persistPresetSelections()
-        syncIslandState()
+        await selectCurve(id: curveId)
     }
 
     func assignCurve(_ curveId: String, toSlot slot: Int) async {
-        guard (1...5).contains(slot), factoryCurveCatalog?.curve(id: curveId) != nil else { return }
-        quickSlotCurveIds[slot] = curveId
-        await persistPresetSelections()
+        await bindQuickSlot(slot, toCurveId: curveId)
     }
 
-    private func persistPresetSelections() async {
+    func setActiveCurveIdInternal(_ curveId: String?) {
+        activeCurveId = curveId
+    }
+
+    func setQuickSlotCurveIdsInternal(_ map: [Int: String]) {
+        quickSlotCurveIds = map
+    }
+
+    func setShotStateInternal(_ next: ExtractionState) {
+        shotState = next
+    }
+
+    func setLiveShotPointsInternal(_ points: [ShotPoint]) {
+        liveShotPoints = points
+    }
+
+    func appendShotPointInternal(_ point: ShotPoint) {
+        guard liveShotPoints.count < Self.maxLivePoints else { return }
+        liveShotPoints.append(point)
+    }
+
+    func setActiveShotMetadataInternal(
+        shotId: String?,
+        startWallMs: Int64?,
+        startMonoMs: Int64?,
+        elapsedMs: Int64,
+        observedRunning: Bool
+    ) {
+        activeShotId = shotId
+        activeShotStartWallMs = startWallMs
+        activeShotStartMonotonicMs = startMonoMs
+        activeShotElapsedMs = elapsedMs
+        activeShotObservedRunning = observedRunning
+    }
+
+    func setLastStopReasonTextInternal(_ text: String?) {
+        lastStopReasonText = text
+    }
+
+    func setReconnectedNoticeInternal(_ value: Bool) {
+        reconnectedNotice = value
+    }
+
+    func setShotHistoryStoreInternal(_ store: ShotHistoryStore?) {
+        shotHistoryStore = store
+    }
+
+    func reloadPreferencesFromExtension() async {
+        await reloadPreferences()
+    }
+
+    func ownsMockRuntimeInternal(_ mock: MockDeviceRuntime) -> Bool {
+        ownsMockRuntime(mock)
+    }
+
+    func ownsLiveBridgeInternal(_ bridge: LiveRuntimeBridge) -> Bool {
+        ownsLiveBridge(bridge)
+    }
+
+    func finalizeActiveShotFromExtension(status: ShotStatus, reason: String?) async {
+        await finalizeActiveShotIfNeeded(status: status, reason: reason)
+    }
+
+    func refreshMockSnapshotFromExtension() async {
+        await refreshMockSnapshot()
+    }
+
+    func refreshLiveSnapshotFromExtension() async {
+        await refreshLiveSnapshot()
+    }
+
+    func bumpLiveSnapshotEpochInternal() {
+        liveSnapshotEpoch &+= 1
+    }
+
+    func monotonicNowMsInternal() -> Int64 {
+        Self.monotonicNowMs()
+    }
+
+    func wallNowMsInternal() -> Int64 {
+        Self.wallNowMs()
+    }
+
+    func makeTraceAppInfoInternal() -> AppBackupAppInfo {
+        let info = Self.makeTraceAppInfo(mode: runtimeMode)
+        return AppBackupAppInfo(
+            versionName: info.versionName,
+            versionCode: info.versionCode,
+            buildType: info.buildType
+        )
+    }
+
+    func persistPresetSelections() async {
         var entries: [String: PreferenceValue] = [:]
-        if let activeCurveId {
-            entries["active_curve_id"] = .string(activeCurveId)
-        }
-        for slot in 1...5 {
-            if let curveId = quickSlotCurveIds[slot] {
-                entries["slot_\(slot)"] = .string(curveId)
+        for slot in PresetSlots.persistedSlots {
+            if let binding = quickSlotBindings[slot], !binding.isEmpty {
+                entries["slot_\(slot)"] = .string(binding)
             }
         }
         do {
@@ -806,7 +949,7 @@ final class AppShellStore {
             let desc = language == .chinese ? alarm.localizedMessage : alarm.message
             return strings.format("alarm_start_block", alarm.code, desc)
         }
-        if activeCurve == nil {
+        if activeCurve == nil && activeCurveItem == nil {
             return strings("home_curve_missing")
         }
         if coffeeState != .ready {
@@ -830,10 +973,21 @@ final class AppShellStore {
             statusBannerMessage = block
             return
         }
-        guard let curve = activeCurve, let profile = activeCurveProfile(slot: 7) else {
+        guard let item = activeCurveItem ?? activeCurve.map({
+            CurveLibraryItem(id: $0.id, name: $0.name, category: $0.category, details: "", controlProfile: nil, factoryCurve: $0)
+        }) else {
             statusBannerMessage = strings("home_curve_missing")
             return
         }
+        if let sequence = item.sequenceDocument {
+            await startSequencePour(sequence)
+            return
+        }
+        guard let profile = await resolveActiveCurveProfile(slot: 7) else {
+            statusBannerMessage = strings("home_curve_missing")
+            return
+        }
+        let curve = item
 
         isStartingExtraction = true
         emergencyStopRequestedDuringStart = false
@@ -919,6 +1073,9 @@ final class AppShellStore {
                 }
                 liveShotPoints.removeAll(keepingCapacity: true)
                 activeShotId = createdShotId
+                activeShotCurveId = curve.id
+                activeShotSlot = 7
+                activeShotSequenceDoc = nil
                 activeShotStartWallMs = startWallMs
                 activeShotStartMonotonicMs = startMonoMs
                 activeShotElapsedMs = 0
@@ -926,6 +1083,9 @@ final class AppShellStore {
                 lastStopReasonText = nil
                 reconnectedNotice = false
                 shotState = .running
+                if let createdShotId {
+                    await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: item, slot: 8)
+                }
                 await refreshHistory()
                 guard ownsMockRuntime(mock) else { return }
                 traceStore?.record(kind: "mock.extraction.start", fields: ["curveId": curve.id])
@@ -980,6 +1140,7 @@ final class AppShellStore {
                 await refreshLiveSnapshot()
                 return
             }
+            await authorizeBridgeForCurveIfNeeded(bridge: bridge, item: item, profile: profile)
             let err = await bridge.startExtraction(profile: profile)
             guard ownsLiveBridge(bridge) else {
                 if let history, let createdShotId {
@@ -999,11 +1160,17 @@ final class AppShellStore {
             }
             liveShotPoints.removeAll(keepingCapacity: true)
             activeShotId = createdShotId
+            activeShotCurveId = curve.id
+            activeShotSlot = 7
+            activeShotSequenceDoc = nil
             activeShotStartWallMs = startWallMs
             activeShotStartMonotonicMs = startMonoMs
             activeShotElapsedMs = 0
             activeShotObservedRunning = false
             lastStopReasonText = nil
+            if let createdShotId {
+                await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: item, slot: 8)
+            }
             liveSnapshotEpoch &+= 1
             if emergencyStopRequestedDuringStart {
                 shotState = .stopRequested
@@ -1038,11 +1205,18 @@ final class AppShellStore {
         }
 
         if runtimeMode == .mock, let mock = mockRuntime {
+            let stopReason = reason ?? strings("extraction_stop_manual")
+            lastStopReasonText = stopReason
+            if mockSequenceController != nil || mockSequenceTask != nil {
+                mockSequenceStopRequested = true
+                mockSequenceStopReason = stopReason
+                shotState = .stopRequested
+                await mock.stop()
+                return
+            }
             shotState = .stopRequested
             await mock.stop()
             guard ownsMockRuntime(mock) else { return }
-            let stopReason = reason ?? strings("extraction_stop_manual")
-            lastStopReasonText = stopReason
             await finalizeActiveShotIfNeeded(status: .ended, reason: stopReason)
             guard ownsMockRuntime(mock) else { return }
             await refreshMockSnapshot()
@@ -1071,6 +1245,13 @@ final class AppShellStore {
             return
         }
         let expectedMode = runtimeMode
+        let capturedCurveId = activeShotCurveId ?? activeCurveId ?? "unknown"
+        let capturedStartWallMs = activeShotStartWallMs ?? Self.wallNowMs()
+        let capturedElapsedMs = activeShotElapsedMs
+        let capturedPoints = liveShotPoints
+        let capturedSlot = activeShotSlot
+        let capturedObservedRunning = activeShotObservedRunning
+        let capturedSequenceDoc = activeShotSequenceDoc
         let endWallMs = Self.wallNowMs()
         let finalWeight = liveShotPoints.last?.weightHundredthsGram
         let elapsedSeconds = activeShotElapsedMs > 0 ? Int(activeShotElapsedMs / 1_000) : nil
@@ -1104,7 +1285,24 @@ final class AppShellStore {
             statusBannerMessage = error.localizedDescription
         }
         guard runtimeMode == expectedMode, activeShotId == shotId else { return }
+        await recordPostShotM2SideEffects(
+            shotId: shotId,
+            curveId: capturedCurveId,
+            slot: capturedSlot,
+            status: status,
+            reason: reason,
+            startedAtMs: capturedStartWallMs,
+            endedAtMs: endWallMs,
+            elapsedMs: capturedElapsedMs,
+            observedRunning: capturedObservedRunning,
+            points: capturedPoints,
+            finalWeightHundredths: finalWeight,
+            sequenceDocument: capturedSequenceDoc
+        )
+        guard runtimeMode == expectedMode, activeShotId == shotId else { return }
         activeShotId = nil
+        activeShotCurveId = nil
+        activeShotSequenceDoc = nil
         activeShotStartWallMs = nil
         activeShotStartMonotonicMs = nil
         activeShotObservedRunning = false
@@ -1546,9 +1744,13 @@ final class AppShellStore {
     private func activateSandbox(for mode: AppRuntimeMode) async {
         stopMockPolling()
         stopLivePolling()
+        stopMockSequenceTask()
+        stopPendingDeletionCountdown()
+        pendingCurveDeletionState.clear()
 
         // Strictly reset in-memory sandbox-scoped state & UI preferences before loading target sandbox
         // so stale preferences never leak across `.live` <-> `.mock` switches or on preference load errors.
+        resetM2SnapshotsForSandboxSwitch()
         appearance = AppAppearance()
         fontSize = .medium
         language = .chinese
@@ -1612,11 +1814,13 @@ final class AppShellStore {
         preferencesStore = PreferencesStore(sandbox: nextSandbox)
         credentialVault = nextSandbox.makeCredentialVault()
         shotHistoryStore = try? ShotHistoryStore(sandbox: nextSandbox)
+        await instantiateM2Stores(sandbox: nextSandbox)
 
         traceStore = cachedOrMakeTraceStore(for: mode, sandbox: nextSandbox)
         crashReportStore = cachedOrMakeCrashStore(for: mode, sandbox: nextSandbox)
 
         await reloadPreferences()
+        await reloadM2PreferencesAndSnapshots()
         guard runtimeMode == mode else { return }
 
         if activeCurveId == nil {
@@ -1691,18 +1895,23 @@ final class AppShellStore {
             )
         }
         if let presets = try? await preferencesStore.readEntries(group: Self.presetsGroup) {
-            if case .string(let curveId) = presets["active_curve_id"],
-               factoryCurveCatalog?.curve(id: curveId) != nil {
-                activeCurveId = curveId
-            }
-            var slots: [Int: String] = [:]
-            for slot in 1...5 {
-                if case .string(let curveId) = presets["slot_\(slot)"],
-                   factoryCurveCatalog?.curve(id: curveId) != nil {
-                    slots[slot] = curveId
+            var rawBindings: [Int: String] = [:]
+            var resolvedBare: [Int: String] = [:]
+            for slot in PresetSlots.persistedSlots {
+                if case .string(let stored) = presets["slot_\(slot)"] {
+                    rawBindings[slot] = stored
+                    if let library = curveLibrary,
+                       let curveId = try? await PresetSlots.curveId(slot: slot, raw: stored, library: library),
+                       curveId != PresetSlots.empty {
+                        resolvedBare[slot] = curveId
+                    } else if let bare = try? PresetSlots.curveId(slot: slot, raw: stored),
+                              bare != PresetSlots.empty {
+                        resolvedBare[slot] = bare
+                    }
                 }
             }
-            quickSlotCurveIds = slots
+            quickSlotBindings = rawBindings
+            quickSlotCurveIds = resolvedBare
         }
         if let idleEntries = try? await preferencesStore.readEntries(group: Self.idleTimerGroupName),
            case .bool(let enabled) = idleEntries["enabled"] {
@@ -1824,6 +2033,8 @@ final class AppShellStore {
         startUnresponsive = snap.startUnresponsive
         reconnectedNotice = snap.reconnectedNotice
         liveShotRecoveryPending = snap.shotRecoveryUnknown
+        activeSequenceStatus = snap.sequenceStatus
+        activeSequenceTerminalReason = snap.sequenceTerminalReason
 
         // Persist newly entered coffee password ONLY once `.ready` confirms BLE connect & 0x05 auth succeeded.
         if snap.coffeeState == .ready {
@@ -1869,13 +2080,25 @@ final class AppShellStore {
         case .failed, .unknown: scaleTareStatusKey = "home_tare_unknown"
         }
 
-        if let frame = snap.coffeeFrame, case .extraction(let ext) = frame {
-            appendLiveShotPointIfNeeded(
-                ext: ext,
-                observation: snap.scaleObservation,
-                nowMonoMs: snap.nowMs,
-                compensationTenths: snap.settings?.brewCompensationTenthsC ?? 0
-            )
+        if let frame = snap.coffeeFrame {
+            switch frame {
+            case .extraction(let ext):
+                appendLiveShotPointIfNeeded(
+                    ext: ext,
+                    observation: snap.scaleObservation,
+                    nowMonoMs: snap.nowMs,
+                    compensationTenths: snap.settings?.brewCompensationTenthsC ?? 0
+                )
+                if let fbId = activeFeedbackShotId {
+                    brewFeedbackTracker.observe(shotId: fbId, frame: ext, atElapsedMs: activeShotElapsedMs)
+                }
+            case .idle(let idle):
+                if snap.shotState == .endedObserved, let fbId = activeFeedbackShotId, let atMs = snap.coffeeAtMs {
+                    brewFeedbackTracker.observeEndCupCount(shotId: fbId, cupCount: idle.cupCount, atMs: atMs, nowMs: snap.nowMs)
+                }
+            default:
+                break
+            }
         }
 
         let previousShot = shotState
@@ -1971,16 +2194,24 @@ final class AppShellStore {
         if let frame = snapshot.coffee {
             let rawHundredths: Int
             switch frame {
-            case .idle(let idle):
-                rawHundredths = idle.brewTemperatureHundredthsC
             case .extraction(let ext):
                 rawHundredths = ext.brewTemperatureHundredthsC
-                appendLiveShotPointIfNeeded(
-                    ext: ext,
-                    observation: snapshot.scaleObservation,
-                    nowMonoMs: now,
-                    compensationTenths: compensationTenths
-                )
+                if mockSequenceTask == nil {
+                    appendLiveShotPointIfNeeded(
+                        ext: ext,
+                        observation: snapshot.scaleObservation,
+                        nowMonoMs: now,
+                        compensationTenths: compensationTenths
+                    )
+                    if let fbId = activeFeedbackShotId {
+                        brewFeedbackTracker.observe(shotId: fbId, frame: ext, atElapsedMs: activeShotElapsedMs)
+                    }
+                }
+            case .idle(let idle):
+                rawHundredths = idle.brewTemperatureHundredthsC
+                if currentShotState == .endedObserved, let fbId = activeFeedbackShotId, let atMs = snapshot.coffeeAt {
+                    brewFeedbackTracker.observeEndCupCount(shotId: fbId, cupCount: idle.cupCount, atMs: atMs, nowMs: now)
+                }
             default:
                 rawHundredths = correctedTempHundredthsC ?? 0
             }
@@ -1990,7 +2221,7 @@ final class AppShellStore {
             )
         }
 
-        if !injectedUnknownActive {
+        if !injectedUnknownActive && mockSequenceTask == nil {
             let previousShot = shotState
             shotState = currentShotState
             if previousShot == .running && currentShotState == .endedObserved && activeShotId != nil {

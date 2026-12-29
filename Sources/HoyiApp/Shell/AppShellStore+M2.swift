@@ -1,0 +1,1341 @@
+import Foundation
+import HoyiBluetooth
+import HoyiData
+import HoyiPresentation
+import HoyiProtocol
+import HoyiSession
+
+/// Countdown banner displayed for 6s after archiving a custom curve or user sequence.
+struct PendingCurveDeletionBanner: Equatable, Sendable {
+    let id: String
+    let name: String
+    let isSequence: Bool
+    var remainingMs: Int64
+}
+
+/// Immutable `@MainActor` snapshot of `BeanMetadataStore` consumed by Beans & Brew Journal views.
+struct BeanMetadataSnapshot: Equatable, Sendable {
+    var beans: [String: BeanMetadata] = [:]
+    var batches: [String: BatchMetadata] = [:]
+}
+
+extension AppShellStore {
+    private static let idleTimerKey = "enabled"
+
+    // MARK: - Unified Active Curve Queries
+
+    var activeCurveItem: CurveLibraryItem? {
+        guard let activeCurveId else { return nil }
+        return allCurveLibraryItems.first { $0.id == activeCurveId }
+    }
+
+    var activeCustomCurve: CustomCurveDocument? {
+        activeCurveItem?.customDocument
+    }
+
+    var activeSequenceDocument: CurveSequenceDocument? {
+        activeCurveItem?.sequenceDocument
+    }
+
+    var activeCurveDisplayName: String? {
+        activeCurveItem?.name ?? activeCurve?.name
+    }
+
+    var activeCurveTemperatureC: Int? {
+        if let factory = activeCurveItem?.factoryCurve ?? activeCurve {
+            return factory.temperatureC
+        }
+        if let custom = activeCurveItem?.customDocument {
+            return custom.temperatureC
+        }
+        if let sequence = activeCurveItem?.sequenceDocument {
+            return sequence.buildRuns().first?.desiredTemperatureC
+        }
+        return nil
+    }
+
+    func resolveActiveCurveProfile(scaleConnected: Bool? = nil, slot: Int = 7) async -> CurveProfile? {
+        guard let activeCurveId else { return nil }
+        let useScale = scaleConnected ?? (scaleState == .ready && latestScaleCapabilities?.eligibleForTargetWeight == true)
+        if let library = curveLibrary,
+           let resolved = await library.resolve(id: activeCurveId, scaleConnected: useScale, slot: slot) {
+            return resolved
+        }
+        return activeCurveProfile(scaleConnected: useScale, slot: slot)
+    }
+
+    // MARK: - Sandbox Store Lifecycle
+
+    func resetM2SnapshotsForSandboxSwitch() {
+        customCurveStore = nil
+        curveSequenceStore = nil
+        curveUsageLedger = nil
+        curveLibrary = nil
+        customCurves = []
+        userSequences = []
+        presetSequences = CurveSequenceCatalog.allPresets
+        allCurveLibraryItems = []
+        quickSlotBindings = [:]
+        pendingDeletionBanner = nil
+        pendingIncomingCurveImport = nil
+        curveUsageStatsById = [:]
+        activeSequenceStatus = nil
+        activeSequenceTerminalReason = nil
+        activeShotCurveId = nil
+        activeShotSlot = 7
+        activeShotSequenceDoc = nil
+        activeFeedbackShotId = nil
+        brewFeedbackTracker = BrewFeedbackTracker()
+
+        beanInventoryStore = nil
+        beanMetadataStore = nil
+        todayBeanMenuStore = nil
+        beanPreparationStore = nil
+        brewJournalStore = nil
+        beanBalances = []
+        beanMetadataSnapshot = BeanMetadataSnapshot()
+        todayMenuSnapshot = TodayBeanMenuSnapshot(
+            barSignature: TodayBeanMenuStore.defaultBarSignature,
+            customBarSignature: nil,
+            sharedShopSignature: nil,
+            hiddenBatchIds: [],
+            shownHoldBatchIds: []
+        )
+        beanPreparationState = nil
+        unconfirmedDoseBanner = nil
+        brewJournalEntries = [:]
+        lastBeanSettlementReport = nil
+
+        appBackupEngine = nil
+        pageBackgroundConfig = PageBackgroundConfig()
+        brewFeedbackEnabled = false
+        shotShareOptions = ShotShareOptions()
+        curveShareOptions = CurveShareOptions()
+        lastBackupManifest = nil
+        isBackupOperationInFlight = false
+    }
+
+    func instantiateM2Stores(sandbox targetSandbox: StorageSandbox) async {
+        // Single shared PendingCurveDeletionState injected into BOTH custom curve & sequence stores.
+        let customStore = try? CustomCurveStore(
+            sandbox: targetSandbox,
+            pendingDeletionState: pendingCurveDeletionState
+        )
+        let sequenceStore = try? CurveSequenceStore(
+            sandbox: targetSandbox,
+            pendingDeletionState: pendingCurveDeletionState
+        )
+        let usageLedger = try? CurveUsageLedger(sandbox: targetSandbox)
+        customCurveStore = customStore
+        curveSequenceStore = sequenceStore
+        curveUsageLedger = usageLedger
+
+        if let catalog = factoryCurveCatalog {
+            curveLibrary = CurveLibrary(
+                factoryCatalog: catalog,
+                customCurveStore: customStore,
+                sequenceStore: sequenceStore,
+                preferencesStore: preferencesStore,
+                enableCustomPressureExecution: true
+            )
+        } else {
+            curveLibrary = CurveLibrary(
+                factory: [],
+                customCurveStore: customStore,
+                sequenceStore: sequenceStore,
+                preferencesStore: preferencesStore,
+                enableCustomPressureExecution: true
+            )
+        }
+
+        beanInventoryStore = try? BeanInventoryStore(sandbox: targetSandbox)
+        beanMetadataStore = try? BeanMetadataStore(sandbox: targetSandbox)
+        todayBeanMenuStore = TodayBeanMenuStore(preferences: preferencesStore)
+        beanPreparationStore = try? BeanPreparationStore(sandbox: targetSandbox)
+
+        let historyForTiming = shotHistoryStore
+        brewJournalStore = try? BrewJournalStore(
+            sandbox: targetSandbox,
+            timingEvidence: { [historyForTiming] in
+                _ = historyForTiming
+                return [:]
+            }
+        )
+
+        appBackupEngine = AppBackupEngine(
+            sandbox: targetSandbox,
+            preferencesStore: preferencesStore,
+            shotHistoryStore: shotHistoryStore
+        )
+    }
+
+    func reloadM2PreferencesAndSnapshots() async {
+        // Migrate legacy `presets.active_curve_id` -> `curves.selected` one-way.
+        if let library = curveLibrary,
+           let selected = try? await library.selectedCurveId() {
+            setActiveCurveIdInternal(selected)
+        }
+        await reloadM2MediaPreferences()
+        await refreshCurveLibrarySnapshots()
+        await refreshBeanAndJournalSnapshots()
+    }
+
+    private func reloadM2MediaPreferences() async {
+        if let bgEntries = try? await preferencesStore.readEntries(group: .pageBackground),
+           case .string(let rawPointer) = bgEntries[AppBackupSpec.backgroundPointerKey] {
+            pageBackgroundConfig = PageBackgroundConfig.restore(rawPointer)
+        }
+        if let fbEntries = try? await preferencesStore.readEntries(group: .brewFeedback),
+           case .bool(let enabled) = fbEntries["enabled"] {
+            brewFeedbackEnabled = enabled
+        }
+        if let shotEntries = try? await preferencesStore.readEntries(group: .shotShareWorkbench) {
+            shotShareOptions = Self.decodeShotShareOptions(shotEntries)
+        }
+        if let curveEntries = try? await preferencesStore.readEntries(group: .curveShareWorkbench) {
+            curveShareOptions = Self.decodeCurveShareOptions(curveEntries)
+        }
+    }
+
+    // MARK: - Curves & Sequences API (Task 9)
+
+    func refreshCurveLibrarySnapshots() async {
+        if let customStore = customCurveStore {
+            customCurves = await customStore.list()
+        } else {
+            customCurves = []
+        }
+        if let seqStore = curveSequenceStore {
+            userSequences = await seqStore.list()
+        } else {
+            userSequences = []
+        }
+        presetSequences = CurveSequenceCatalog.allPresets
+        if let library = curveLibrary {
+            allCurveLibraryItems = await library.items()
+            // Re-resolve quick slots with clearedBindings semantics.
+            var bareSlots: [Int: String] = [:]
+            for (slot, raw) in quickSlotBindings {
+                if let resolved = try? await PresetSlots.curveId(slot: slot, raw: raw, library: library),
+                   resolved != PresetSlots.empty {
+                    bareSlots[slot] = resolved
+                }
+            }
+            setQuickSlotCurveIdsInternal(bareSlots)
+        } else {
+            allCurveLibraryItems = []
+        }
+        if let ledger = curveUsageLedger {
+            var statsMap: [String: CurveUsageStats] = [:]
+            for entry in await ledger.allEntries() {
+                if statsMap[entry.curveId] == nil {
+                    statsMap[entry.curveId] = await ledger.stats(curveId: entry.curveId)
+                }
+            }
+            curveUsageStatsById = statsMap
+        } else {
+            curveUsageStatsById = [:]
+        }
+    }
+
+    func selectCurve(id: String) async {
+        let validFactory = factoryCurveCatalog?.curve(id: id) != nil
+        let validLibrary = allCurveLibraryItems.contains { $0.id == id }
+        guard validFactory || validLibrary else { return }
+        setActiveCurveIdInternal(id)
+        if let library = curveLibrary {
+            do {
+                try await library.selectCurve(id: id)
+            } catch {
+                statusBannerMessage = error.localizedDescription
+            }
+        }
+        if runtimeMode == .live, let bridge = liveBridge {
+            // Clear stale single-curve custom authorization whenever selection changes.
+            await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+        }
+        syncIslandState()
+    }
+
+    func bindQuickSlot(_ slot: Int, toCurveId curveId: String?) async {
+        guard PresetSlots.persistedSlots.contains(slot) else { return }
+        var nextBindings = quickSlotBindings
+        var nextBare = quickSlotCurveIds
+        if let curveId, !curveId.isEmpty, curveId != PresetSlots.empty {
+            let exists = factoryCurveCatalog?.curve(id: curveId) != nil
+                || allCurveLibraryItems.contains { $0.id == curveId }
+            guard exists else { return }
+            nextBindings[slot] = PresetSlots.bind(id: curveId)
+            nextBare[slot] = curveId
+        } else {
+            nextBindings[slot] = PresetSlots.empty
+            nextBare.removeValue(forKey: slot)
+        }
+        quickSlotBindings = nextBindings
+        setQuickSlotCurveIdsInternal(nextBare)
+        await persistPresetSelections()
+    }
+
+    func saveCustomCurve(_ document: CustomCurveDocument, expected: CustomCurveDocument? = nil) async throws {
+        guard let store = customCurveStore else {
+            throw CustomCurveStoreError.persistenceFailed("CustomCurveStore unavailable")
+        }
+        try await store.save(document, expected: expected)
+        await refreshCurveLibrarySnapshots()
+    }
+
+    func saveCustomCurveCopy(_ document: CustomCurveDocument) async throws -> CustomCurveDocument {
+        guard let store = customCurveStore else {
+            throw CustomCurveStoreError.persistenceFailed("CustomCurveStore unavailable")
+        }
+        let saved = try await store.saveCopy(document)
+        await refreshCurveLibrarySnapshots()
+        return saved
+    }
+
+    @discardableResult
+    func deleteCustomCurve(
+        id: String,
+        expected: CustomCurveDocument? = nil
+    ) async throws -> CustomCurveStore.Deletion {
+        guard let store = customCurveStore else {
+            throw CustomCurveStoreError.persistenceFailed("CustomCurveStore unavailable")
+        }
+        let isBusy = isShotActiveOrUnsettled && (activeShotCurveId == id || activeCurveId == id)
+        let deletion = try await store.delete(
+            id: id,
+            bindings: quickSlotBindings,
+            expected: expected,
+            permitted: { !isBusy }
+        )
+        if activeCurveId == id {
+            setActiveCurveIdInternal(factoryCurveCatalog?.curves.first?.id)
+        }
+        await refreshCurveLibrarySnapshots()
+        startPendingDeletionCountdown(
+            id: deletion.document.id,
+            name: deletion.document.name,
+            isSequence: false
+        )
+        return deletion
+    }
+
+    func saveUserSequence(_ document: CurveSequenceDocument, expected: CurveSequenceDocument? = nil) async throws {
+        guard let store = curveSequenceStore else {
+            throw CurveSequenceStoreError.persistenceFailed("CurveSequenceStore unavailable")
+        }
+        try await store.save(document, expected: expected)
+        await refreshCurveLibrarySnapshots()
+    }
+
+    func saveUserSequenceCopy(_ document: CurveSequenceDocument) async throws -> CurveSequenceDocument {
+        guard let store = curveSequenceStore else {
+            throw CurveSequenceStoreError.persistenceFailed("CurveSequenceStore unavailable")
+        }
+        let saved = try await store.saveCopy(document)
+        await refreshCurveLibrarySnapshots()
+        return saved
+    }
+
+    @discardableResult
+    func deleteUserSequence(
+        id: String,
+        expected: CurveSequenceDocument? = nil
+    ) async throws -> CurveSequenceStore.Deletion {
+        guard let store = curveSequenceStore else {
+            throw CurveSequenceStoreError.persistenceFailed("CurveSequenceStore unavailable")
+        }
+        let isBusy = isShotActiveOrUnsettled && (activeShotCurveId == id || activeCurveId == id)
+        let deletion = try await store.delete(
+            id: id,
+            bindings: quickSlotBindings,
+            expected: expected,
+            permitted: { !isBusy }
+        )
+        if activeCurveId == id {
+            setActiveCurveIdInternal(factoryCurveCatalog?.curves.first?.id)
+        }
+        await refreshCurveLibrarySnapshots()
+        startPendingDeletionCountdown(
+            id: deletion.document.id,
+            name: deletion.document.name,
+            isSequence: true
+        )
+        return deletion
+    }
+
+    @discardableResult
+    func undoPendingCurveDeletion() async throws -> Bool {
+        let restored: Bool
+        if pendingCurveDeletionState.activeCurve() != nil, let store = customCurveStore {
+            restored = try await store.undoPending()
+        } else if pendingCurveDeletionState.activeSequence() != nil, let store = curveSequenceStore {
+            restored = try await store.undoPending()
+        } else {
+            restored = false
+        }
+        stopPendingDeletionCountdown()
+        pendingDeletionBanner = nil
+        if restored {
+            await refreshCurveLibrarySnapshots()
+        }
+        return restored
+    }
+
+    func dismissPendingDeletionBanner() {
+        stopPendingDeletionCountdown()
+        pendingDeletionBanner = nil
+        pendingCurveDeletionState.clear()
+    }
+
+    func stopPendingDeletionCountdown() {
+        pendingDeletionCountdownTask?.cancel()
+        pendingDeletionCountdownTask = nil
+    }
+
+    private func startPendingDeletionCountdown(id: String, name: String, isSequence: Bool) {
+        stopPendingDeletionCountdown()
+        let initialRemaining = pendingCurveDeletionState.remainingMs() ?? PendingCurveDeletionState.defaultTimeoutMs
+        pendingDeletionBanner = PendingCurveDeletionBanner(
+            id: id,
+            name: name,
+            isSequence: isSequence,
+            remainingMs: max(0, initialRemaining)
+        )
+        pendingDeletionCountdownTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, let self else { break }
+                guard let remaining = self.pendingCurveDeletionState.remainingMs(), remaining > 0 else {
+                    self.pendingDeletionBanner = nil
+                    break
+                }
+                self.pendingDeletionBanner = PendingCurveDeletionBanner(
+                    id: id,
+                    name: name,
+                    isSequence: isSequence,
+                    remainingMs: remaining
+                )
+            }
+        }
+    }
+
+    // MARK: - Curve Share, xBloom Import & Deep-Link Routing
+
+    func importCurveText(_ raw: String) throws -> CurveImportRoute {
+        try CurveImportRouter.decodeLocal(raw)
+    }
+
+    func importXBloomLink(_ raw: String) async throws -> XBloomMappedImport {
+        try await xBloomImporter.importFromLink(raw)
+    }
+
+    @discardableResult
+    func saveImportedCurveShare(_ share: DecodedCurveShare, asCopy: Bool) async throws -> CurveLibraryItem {
+        switch share {
+        case .singleCurve(let doc):
+            guard let store = customCurveStore else {
+                throw CustomCurveStoreError.persistenceFailed("CustomCurveStore unavailable")
+            }
+            let saved: CustomCurveDocument
+            if asCopy {
+                saved = try await store.saveCopy(doc)
+            } else {
+                let result = try await store.importDocument(doc)
+                if result.status == .conflict {
+                    throw CustomCurveStoreError.duplicateId(doc.id)
+                }
+                saved = result.document
+            }
+            await refreshCurveLibrarySnapshots()
+            return CurveLibraryItem(
+                id: saved.id,
+                name: saved.name,
+                category: saved.category ?? "local-draft",
+                details: "",
+                controlProfile: nil,
+                customDocument: saved
+            )
+        case .sequence(let seq):
+            guard let store = curveSequenceStore else {
+                throw CurveSequenceStoreError.persistenceFailed("CurveSequenceStore unavailable")
+            }
+            let saved: CurveSequenceDocument
+            if asCopy {
+                saved = try await store.saveCopy(seq)
+            } else {
+                let result = try await store.importDocument(seq)
+                if result.status == .conflict {
+                    throw CurveSequenceStoreError.sequenceChanged(seq.id)
+                }
+                saved = result.document
+            }
+            await refreshCurveLibrarySnapshots()
+            return CurveLibraryItem(
+                id: saved.id,
+                name: saved.name,
+                category: CurveSequenceStore.categoryKey,
+                details: "",
+                controlProfile: nil,
+                sequenceDocument: saved
+            )
+        }
+    }
+
+    func clearPendingIncomingCurveImport() {
+        pendingIncomingCurveImport = nil
+    }
+
+    /// Routes `openhoyi://curve...`, `https://boolean93.github.io/openhoyi/curve/#...`,
+    /// and official xBloom links into the Curves import confirmation flow (never auto-saves or auto-starts).
+    func handleIncomingURL(_ url: URL) {
+        let raw = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        let lower = raw.lowercased()
+        let isOpenHoyiDeepLink = lower.hasPrefix("openhoyi://curve")
+            || lower.hasPrefix(CurveShareCodec.pagesBaseUrl.lowercased())
+        let isXBloomURL = XBloomLinkParser.parse(raw) != nil
+        guard isOpenHoyiDeepLink || isXBloomURL else { return }
+
+        pendingIncomingCurveImport = raw
+        if !isNavigationLocked {
+            selectDestination(.curves)
+        }
+    }
+
+    // MARK: - Authorization & Multi-Stage Sequence Pour (Mock + Live)
+
+    func authorizeBridgeForCurveIfNeeded(
+        bridge: LiveRuntimeBridge,
+        item: CurveLibraryItem,
+        profile: CurveProfile
+    ) async {
+        guard let library = curveLibrary else {
+            await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+            return
+        }
+        if item.customDocument != nil {
+            var pressureAllowed: Set<StartParameters> = []
+            var curveAllowed: Set<StartParameters> = []
+            if await library.permitsCustomPressureStart(selectedId: item.id, parameters: profile.parameters) {
+                pressureAllowed.insert(profile.parameters)
+            }
+            if await library.permitsCustomStart(selectedId: item.id, parameters: profile.parameters) {
+                curveAllowed.insert(profile.parameters)
+            }
+            await bridge.authorizeCustomStart(
+                curveId: item.id,
+                pressureParameters: pressureAllowed,
+                curveParameters: curveAllowed
+            )
+        } else {
+            await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+        }
+    }
+
+    func startSequencePour(
+        _ explicitDocument: CurveSequenceDocument? = nil,
+        totalTargetHundredthsGram: Int? = nil
+    ) async {
+        guard !isStartingOrStopping else { return }
+        if explicitDocument == nil {
+            if let block = startBlockReason {
+                statusBannerMessage = block
+                return
+            }
+        } else {
+            if isUnknownOutcomeActive {
+                statusBannerMessage = strings("island_unknown_pop_title")
+                return
+            }
+            if let alarm = primaryBlockingAlarm {
+                let desc = language == .chinese ? alarm.localizedMessage : alarm.message
+                statusBannerMessage = strings.format("alarm_start_block", alarm.code, desc)
+                return
+            }
+            if coffeeState != .ready {
+                statusBannerMessage = strings("task_shell_machine_unavailable")
+                return
+            }
+            if sleepRaw == 1 {
+                statusBannerMessage = strings("task_shell_machine_asleep")
+                return
+            }
+            if controlUnresponsive {
+                statusBannerMessage = strings("extraction_start_blocked_downlink_unresponsive")
+                return
+            }
+            if isShotActiveOrUnsettled {
+                statusBannerMessage = strings("extraction_nav_locked_toast")
+                return
+            }
+        }
+        guard let document = explicitDocument ?? activeSequenceDocument else {
+            statusBannerMessage = strings("home_curve_missing")
+            return
+        }
+        do {
+            try document.validate()
+        } catch {
+            statusBannerMessage = error.localizedDescription
+            return
+        }
+        let runs = document.buildRuns()
+        guard (2...20).contains(runs.count) else {
+            statusBannerMessage = strings("home_curve_missing")
+            return
+        }
+
+        let scaleEligible = scaleState == .ready && latestScaleCapabilities?.eligibleForTargetWeight == true
+        let resolvedTarget = scaleEligible ? (totalTargetHundredthsGram ?? document.targetHundredthsGram) : 0
+        let startWallMs = wallNowMsInternal()
+        let startMonoMs = monotonicNowMsInternal()
+
+        if runtimeMode == .mock, let mock = mockRuntime {
+            await runMockSequencePour(
+                mock: mock,
+                document: document,
+                runs: runs,
+                scaleMode: scaleEligible && resolvedTarget > 0,
+                totalTargetHundredthsGram: resolvedTarget,
+                startWallMs: startWallMs,
+                startMonoMs: startMonoMs
+            )
+            return
+        }
+
+        if runtimeMode == .live, let bridge = liveBridge {
+            guard let library = curveLibrary else {
+                statusBannerMessage = strings("home_curve_missing")
+                return
+            }
+            // Validate every planned run against CurveLibrary before authorizing live BLE dispatch (待真机验收).
+            var pressureAllowed: Set<StartParameters> = []
+            var curveAllowed: Set<StartParameters> = []
+            for run in runs {
+                let p = run.parameters
+                if await library.permitsCustomPressureStart(selectedId: document.id, parameters: p) {
+                    pressureAllowed.insert(p)
+                }
+                if await library.permitsCustomStart(selectedId: document.id, parameters: p) {
+                    curveAllowed.insert(p)
+                }
+            }
+            guard runs.allSatisfy({ pressureAllowed.contains($0.parameters) || curveAllowed.contains($0.parameters) }) else {
+                statusBannerMessage = ExtractionStartGate.Block.curveUnverified.rawValue
+                return
+            }
+
+            var createdShotId: String?
+            if let history = shotHistoryStore {
+                do {
+                    createdShotId = try await history.begin(curveId: document.id, atMs: startWallMs, slot: 7)
+                } catch {
+                    statusBannerMessage = error.localizedDescription
+                    return
+                }
+            }
+            await bridge.authorizeCustomStart(
+                curveId: document.id,
+                pressureParameters: pressureAllowed,
+                curveParameters: curveAllowed
+            )
+            let err = await bridge.startSequence(
+                document: document,
+                shotId: createdShotId ?? UUID().uuidString.lowercased(),
+                totalTargetHundredthsGram: resolvedTarget,
+                scaleMode: scaleEligible && resolvedTarget > 0
+            )
+            guard ownsLiveBridgeInternal(bridge) else {
+                if let history = shotHistoryStore, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                }
+                return
+            }
+            if let err {
+                await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+                if let history = shotHistoryStore, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: err, atMs: wallNowMsInternal())
+                }
+                statusBannerMessage = err
+                bumpLiveSnapshotEpochInternal()
+                await refreshLiveSnapshotFromExtension()
+                return
+            }
+            setLiveShotPointsInternal([])
+            activeShotCurveId = document.id
+            activeShotSlot = 7
+            activeShotSequenceDoc = document
+            setActiveShotMetadataInternal(
+                shotId: createdShotId,
+                startWallMs: startWallMs,
+                startMonoMs: startMonoMs,
+                elapsedMs: 0,
+                observedRunning: false
+            )
+            setLastStopReasonTextInternal(nil)
+            setShotStateInternal(.running)
+            if let createdShotId {
+                await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: activeCurveItem, slot: 8)
+            }
+            bumpLiveSnapshotEpochInternal()
+            await refreshLiveSnapshotFromExtension()
+            return
+        }
+
+        statusBannerMessage = strings("task_shell_machine_unavailable")
+    }
+
+    func stopMockSequenceTask() {
+        mockSequenceStopRequested = true
+        mockSequenceTask?.cancel()
+        mockSequenceTask = nil
+        mockSequenceController = nil
+    }
+
+    private func runMockSequencePour(
+        mock: MockDeviceRuntime,
+        document: CurveSequenceDocument,
+        runs: [CurveSequenceDocument.PlannedRun],
+        scaleMode: Bool,
+        totalTargetHundredthsGram: Int,
+        startWallMs: Int64,
+        startMonoMs: Int64
+    ) async {
+        stopMockSequenceTask()
+        var createdShotId: String?
+        if let history = shotHistoryStore {
+            do {
+                createdShotId = try await history.begin(curveId: document.id, atMs: startWallMs, slot: 7)
+                _ = try await history.observeRunning()
+            } catch {
+                statusBannerMessage = error.localizedDescription
+                return
+            }
+        }
+
+        let shotId = createdShotId ?? UUID().uuidString.lowercased()
+        let controller: SequenceExecutionController
+        do {
+            controller = try SequenceExecutionController(
+                document: document,
+                runs: runs,
+                shotId: shotId,
+                scaleMode: scaleMode,
+                totalTargetHundredthsGram: totalTargetHundredthsGram,
+                startedAtMs: startMonoMs
+            )
+        } catch {
+            if let history = shotHistoryStore, let createdShotId {
+                try? await history.abandon(id: createdShotId, reason: error.localizedDescription, atMs: wallNowMsInternal())
+            }
+            statusBannerMessage = error.localizedDescription
+            return
+        }
+
+        mockSequenceController = controller
+        mockSequenceStopRequested = false
+        mockSequenceStopReason = StopReason.manual.rawValue
+        activeSequenceTerminalReason = nil
+        activeShotCurveId = document.id
+        activeShotSlot = 7
+        activeShotSequenceDoc = document
+        setLiveShotPointsInternal([])
+        setActiveShotMetadataInternal(
+            shotId: createdShotId,
+            startWallMs: startWallMs,
+            startMonoMs: startMonoMs,
+            elapsedMs: 0,
+            observedRunning: true
+        )
+        setLastStopReasonTextInternal(nil)
+        setReconnectedNoticeInternal(false)
+        setShotStateInternal(.running)
+        if let createdShotId {
+            await claimAndBeginFeedbackOnShotStart(
+                shotId: createdShotId,
+                curveItem: CurveLibraryItem(id: document.id, name: document.name, category: CurveSequenceStore.categoryKey, details: "", controlProfile: nil, sequenceDocument: document),
+                slot: 8
+            )
+        }
+        await mock.startSequencePour(now: startMonoMs, parameters: runs[0].parameters, firstPour: true)
+        activeSequenceStatus = await controller.liveStatus(nowMs: startMonoMs)
+        syncIslandState()
+        syncIdleTimer()
+
+        mockSequenceTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled && self.ownsMockRuntimeInternal(mock) {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, self.ownsMockRuntimeInternal(mock) else { break }
+
+                let now = self.monotonicNowMsInternal()
+                let snap = await mock.sample(now: now)
+                let underlying = await mock.shotState
+                guard self.ownsMockRuntimeInternal(mock) else { break }
+
+                if self.mockSequenceStopRequested {
+                    let needsStop = await controller.requestStop(reason: self.mockSequenceStopReason)
+                    self.mockSequenceStopRequested = false
+                    if needsStop {
+                        await mock.stop()
+                    }
+                }
+
+                // Honor simulated blocking alarm inside Mock sequence immediately.
+                if let bits = snap.alarmBits, !CoffeeAlarmPolicy.permitsNewControl(bits) {
+                    let needsStop = await controller.requestStop(reason: "alarm")
+                    if needsStop {
+                        await mock.stop()
+                    }
+                }
+
+                let compTenths = snap.settings?.brewCompensationTenthsC ?? 0
+                if let frame = snap.coffee {
+                    switch frame {
+                    case .extraction(let ext):
+                        let projected = await controller.projectExtractionFrame(ext, nowMs: now)
+                        let elapsed = max(0, now - startMonoMs)
+                        self.appendShotPointInternal(ShotPoint(
+                            elapsedMs: elapsed,
+                            pressureTenthsBar: projected.pressureTenthsBar,
+                            machineFlowTenthsMlPerSecond: projected.flowTenthsMlPerSecond,
+                            waterTenthsMl: projected.totalWaterTenthsMl,
+                            temperatureHundredthsC: projected.brewTemperatureHundredthsC,
+                            weightHundredthsGram: snap.scaleObservation?.hundredthsGram,
+                            scaleFlowHundredths: snap.scaleObservation?.hundredthsGramPerSecond,
+                            brewing: projected.valveOpen && !projected.brewWait,
+                            statusBits: projected.statusBits,
+                            brewCompensationTenthsC: compTenths
+                        ))
+                        if let fbId = self.activeFeedbackShotId {
+                            self.brewFeedbackTracker.observe(shotId: fbId, frame: projected, atElapsedMs: elapsed)
+                        }
+                    case .idle(let idle):
+                        if let restFrame = await controller.projectRestFrame(idle, nowMs: now) {
+                            let elapsed = max(0, now - startMonoMs)
+                            self.appendShotPointInternal(ShotPoint(
+                                elapsedMs: elapsed,
+                                pressureTenthsBar: restFrame.pressureTenthsBar,
+                                machineFlowTenthsMlPerSecond: restFrame.flowTenthsMlPerSecond,
+                                waterTenthsMl: restFrame.totalWaterTenthsMl,
+                                temperatureHundredthsC: restFrame.brewTemperatureHundredthsC,
+                                weightHundredthsGram: snap.scaleObservation?.hundredthsGram,
+                                scaleFlowHundredths: snap.scaleObservation?.hundredthsGramPerSecond,
+                                brewing: false,
+                                statusBits: restFrame.statusBits,
+                                brewCompensationTenthsC: compTenths
+                            ))
+                        }
+                    default:
+                        break
+                    }
+                }
+
+                await controller.onUnderlyingState(underlying, nowMs: now)
+                if await controller.phase == .resting {
+                    let action = await controller.evaluateRestTick(
+                        nowMs: now,
+                        coffeeReady: snap.coffeeState == .ready,
+                        studioMode: false,
+                        correctedHundredthsC: self.correctedTempHundredthsC,
+                        boilerHeatingEnabled: snap.settings?.brewHeating,
+                        firmwareInteger: snap.settings?.firmwareInteger
+                    )
+                    switch action {
+                    case .keepWaiting:
+                        break
+                    case .abortFailed(let reason):
+                        self.activeSequenceTerminalReason = reason
+                    case .dispatchNextRun(let run, let effectiveParameters, _):
+                        await mock.startSequencePour(now: now, parameters: effectiveParameters, firstPour: false)
+                        _ = await controller.markNextRunDispatched(runIndex: run.index, nowMs: now)
+                    }
+                }
+
+                let phase = await controller.phase
+                switch phase {
+                case .pouring, .resting, .stopping:
+                    self.activeSequenceStatus = await controller.liveStatus(nowMs: now)
+                    self.setShotStateInternal(phase == .stopping ? .stopRequested : .running)
+                case .endedObserved, .abortedIdle, .outcomeUnknown:
+                    let terminal = await controller.terminalReason
+                    self.activeSequenceTerminalReason = terminal
+                    self.activeSequenceStatus = nil
+                    self.mockSequenceController = nil
+                    self.mockSequenceTask = nil
+                    await mock.endSequenceMode()
+                    let finalStatus: ShotStatus = (phase == .outcomeUnknown) ? .unknown : (phase == .abortedIdle ? .notStarted : .ended)
+                    self.setShotStateInternal(phase == .outcomeUnknown ? .outcomeUnknown : (phase == .abortedIdle ? .idle : .endedObserved))
+                    self.setLastStopReasonTextInternal(terminal)
+                    await self.finalizeActiveShotFromExtension(status: finalStatus, reason: terminal)
+                    await self.refreshMockSnapshotFromExtension()
+                    self.syncIslandState()
+                    self.syncIdleTimer()
+                    return
+                }
+                self.syncIslandState()
+                self.syncIdleTimer()
+            }
+        }
+    }
+
+    // MARK: - Beans & Brew Journal API (Task 10)
+
+    func refreshBeanAndJournalSnapshots() async {
+        if let inventory = beanInventoryStore {
+            beanBalances = await inventory.batches()
+        } else {
+            beanBalances = []
+        }
+        if let meta = beanMetadataStore {
+            beanMetadataSnapshot = BeanMetadataSnapshot(
+                beans: await meta.all(),
+                batches: await meta.allBatches()
+            )
+        } else {
+            beanMetadataSnapshot = BeanMetadataSnapshot()
+        }
+        if let menu = todayBeanMenuStore, let snap = try? await menu.snapshot() {
+            todayMenuSnapshot = snap
+        }
+        if let prep = beanPreparationStore {
+            beanPreparationState = await prep.current()
+            unconfirmedDoseBanner = await prep.unconfirmedDoseForIsland(active: isShotActiveOrUnsettled)
+        } else {
+            beanPreparationState = nil
+            unconfirmedDoseBanner = nil
+        }
+        if let journal = brewJournalStore {
+            var map: [String: BrewJournalEntry] = [:]
+            for entry in await journal.entries() {
+                map[entry.observation.id] = entry
+            }
+            brewJournalEntries = map
+        } else {
+            brewJournalEntries = [:]
+        }
+        syncIslandState()
+    }
+
+    @discardableResult
+    func addBeanBatch(
+        eventId: String = UUID().uuidString.lowercased(),
+        batch: BeanBatch
+    ) async throws -> InventoryEvent {
+        guard let inventory = beanInventoryStore else {
+            throw BeanInventoryError.persistenceFailed("BeanInventoryStore unavailable")
+        }
+        let event = try await inventory.addBatch(eventId: eventId, batch: batch)
+        await refreshBeanAndJournalSnapshots()
+        return event
+    }
+
+    @discardableResult
+    func adjustBeanBatch(
+        eventId: String = UUID().uuidString.lowercased(),
+        batchId: String,
+        deltaMg: Int64,
+        reason: String
+    ) async throws -> InventoryEvent {
+        guard let inventory = beanInventoryStore else {
+            throw BeanInventoryError.persistenceFailed("BeanInventoryStore unavailable")
+        }
+        let event = try await inventory.adjust(eventId: eventId, batchId: batchId, deltaMg: deltaMg, reason: reason)
+        await refreshBeanAndJournalSnapshots()
+        return event
+    }
+
+    func updateBeanMetadata(beanId: String, _ edit: @Sendable (BeanMetadata) -> BeanMetadata) async throws {
+        guard let meta = beanMetadataStore else {
+            throw BeanMetadataError.persistenceFailed("BeanMetadataStore unavailable")
+        }
+        try await meta.editBeanProfile(beanId: beanId, edit)
+        await refreshBeanAndJournalSnapshots()
+    }
+
+    func updateBatchMetadata(batchId: String, _ edit: @Sendable (BatchMetadata) -> BatchMetadata) async throws {
+        guard let meta = beanMetadataStore else {
+            throw BeanMetadataError.persistenceFailed("BeanMetadataStore unavailable")
+        }
+        try await meta.editBatchProfile(batchId: batchId, edit)
+        await refreshBeanAndJournalSnapshots()
+    }
+
+    func toggleTodayMenuHidden(batchId: String) async throws {
+        guard let menu = todayBeanMenuStore else { return }
+        let isHidden = try await menu.isBatchHidden(batchId)
+        _ = try await menu.setBatchHidden(batchId, hidden: !isHidden)
+        todayMenuSnapshot = try await menu.snapshot()
+    }
+
+    func toggleTodayMenuHold(batchId: String) async throws {
+        guard let menu = todayBeanMenuStore else { return }
+        let isShown = try await menu.isHoldBatchShown(batchId)
+        _ = try await menu.setHoldBatchShown(batchId, shown: !isShown)
+        todayMenuSnapshot = try await menu.snapshot()
+    }
+
+    func setTodayMenuSignature(_ signature: String) async throws {
+        guard let menu = todayBeanMenuStore else { return }
+        _ = try await menu.setBarSignature(signature)
+        todayMenuSnapshot = try await menu.snapshot()
+    }
+
+    @discardableResult
+    func prepareBeanDose(
+        batchId: String,
+        doseMg: Int64,
+        eventId: String = UUID().uuidString.lowercased()
+    ) async throws -> BeanPreparationDose {
+        guard let prep = beanPreparationStore, let inventory = beanInventoryStore else {
+            throw BeanPreparationError.persistenceFailed("BeanPreparationStore unavailable")
+        }
+        guard let balance = await inventory.batch(id: batchId) else {
+            throw BeanPreparationError.invalidArgument("Batch not found: \(batchId)")
+        }
+        let dose = try await prep.prepare(
+            eventId: eventId,
+            batchId: batchId,
+            beanId: balance.batch.bean.id,
+            beanName: balance.batch.bean.name,
+            amountMg: doseMg,
+            inventory: inventory
+        )
+        await refreshBeanAndJournalSnapshots()
+        return dose
+    }
+
+    func clearPreparedBeanDose() async throws {
+        guard let prep = beanPreparationStore else { return }
+        try await prep.cancel()
+        await refreshBeanAndJournalSnapshots()
+    }
+
+    @discardableResult
+    func claimBeanDoseIfReady(shotId: String, passive: Bool = false) async throws -> BeanPreparationDose? {
+        guard let prep = beanPreparationStore else { return nil }
+        let claimed: BeanPreparationDose?
+        if passive {
+            claimed = try await prep.claimPassive(shotId: shotId)
+        } else {
+            claimed = try await prep.claim(shotId: shotId)
+        }
+        beanPreparationState = await prep.current()
+        unconfirmedDoseBanner = await prep.unconfirmedDoseForIsland(active: isShotActiveOrUnsettled)
+        syncIslandState()
+        return claimed
+    }
+
+    @discardableResult
+    func settleBeanPreparationIfNeeded(
+        shotId: String? = nil,
+        evidence: BeanPreparationShotEvidence? = nil
+    ) async throws -> BeanSettlementReport {
+        guard let prep = beanPreparationStore,
+              let journal = brewJournalStore,
+              let inventory = beanInventoryStore else {
+            return BeanSettlementReport(outcome: .none)
+        }
+        let report = try await prep.settlePending(
+            journal: journal,
+            inventory: inventory,
+            evidenceProvider: { requestedId in
+                if let shotId, requestedId == shotId { return evidence }
+                return evidence
+            }
+        )
+        lastBeanSettlementReport = report
+        await refreshBeanAndJournalSnapshots()
+        return report
+    }
+
+    @discardableResult
+    func revertSettledBeanShot(
+        shotId: String,
+        reason: String = "撤销误关联萃取"
+    ) async throws -> BeanRevertOutcome {
+        guard let prep = beanPreparationStore,
+              let inventory = beanInventoryStore,
+              let journal = brewJournalStore else {
+            return .notEligible
+        }
+        let outcome = try await prep.revertSettledShot(
+            shotId: shotId,
+            inventory: inventory,
+            journal: journal,
+            reason: reason
+        )
+        await refreshBeanAndJournalSnapshots()
+        return outcome
+    }
+
+    func updateBrewJournalNotes(
+        shotId: String,
+        _ transform: (inout BrewJournalNotes) -> Void
+    ) async throws {
+        guard let journal = brewJournalStore else {
+            throw BrewJournalError.persistenceFailed("BrewJournalStore unavailable")
+        }
+        let existing = await journal.find(id: shotId)
+        var notes = existing?.notes ?? BrewJournalNotes()
+        transform(&notes)
+        try await journal.editUserNotes(id: shotId, notes: notes)
+        await refreshBeanAndJournalSnapshots()
+    }
+
+    func loadShotSamples(shotId: String) async -> [ShotPoint] {
+        await loadHistorySamples(id: shotId)
+    }
+
+    // MARK: - Post-Shot Lifecycle Wiring (Usage Ledger, Journal, Bean Settlement, Feedback)
+
+    func claimAndBeginFeedbackOnShotStart(shotId: String, curveItem: CurveLibraryItem?, slot: Int) async {
+        _ = try? await claimBeanDoseIfReady(shotId: shotId, passive: false)
+        let preinfusion = curveItem?.factoryCurve?.preinfusionSeconds
+            ?? curveItem?.customDocument?.configuration?.preinfusionSeconds
+            ?? 0
+        brewFeedbackTracker.begin(shotId: shotId, slot: slot, preinfusionSeconds: preinfusion)
+        activeFeedbackShotId = shotId
+    }
+
+    func recordPostShotM2SideEffects(
+        shotId: String,
+        curveId: String,
+        slot: Int,
+        status: ShotStatus,
+        reason: String?,
+        startedAtMs: Int64,
+        endedAtMs: Int64,
+        elapsedMs: Int64,
+        observedRunning: Bool,
+        points: [ShotPoint],
+        finalWeightHundredths: Int?,
+        sequenceDocument: CurveSequenceDocument?
+    ) async {
+        // 1. Curve usage ledger (+ recipe fingerprint when applicable).
+        if curveId != ShotHistoryStore.manualCurveId, let ledger = curveUsageLedger {
+            _ = try? await ledger.record(shotId: shotId, curveId: curveId, startedAtMs: startedAtMs)
+            if let sequenceDocument, let fp = try? CurveSequenceDocument.fingerprint(sequenceDocument) {
+                _ = try? await ledger.attachFingerprint(shotId: shotId, fingerprint: fp)
+            } else if curveId.hasPrefix("draft-"),
+                      let custom = await customCurveStore?.find(id: curveId),
+                      let fp = try? CustomCurveFingerprint.of(custom) {
+                _ = try? await ledger.attachFingerprint(shotId: shotId, fingerprint: fp)
+            }
+        }
+
+        // 2. Brew journal observation.
+        if let journal = brewJournalStore {
+            let obs = BrewJournalObservation(
+                id: shotId,
+                curveId: curveId,
+                startedAtMs: startedAtMs,
+                endedAtMs: endedAtMs,
+                elapsedMs: elapsedMs > 0 ? elapsedMs : nil,
+                status: status,
+                reason: reason,
+                weightHundredthsGram: status == .ended ? finalWeightHundredths : nil,
+                observedSampleCoverageMs: elapsedMs > 0 ? elapsedMs : nil
+            )
+            try? await journal.observe(obs)
+        }
+
+        // 3. Delayed bean settlement.
+        let evidence = BeanPreparationShotEvidence(
+            status: status,
+            curveId: curveId,
+            slot: slot,
+            observedRunning: observedRunning,
+            observedSampleCoverageMs: elapsedMs > 0 ? elapsedMs : nil,
+            stopReason: reason,
+            endedAtMs: endedAtMs,
+            points: points,
+            completionWeight: finalWeightHundredths.map {
+                RealExtractionClassifier.CompletionWeight(hundredthsGram: $0, source: .beverage)
+            }
+        )
+        let settlement = try? await settleBeanPreparationIfNeeded(shotId: shotId, evidence: evidence)
+
+        // 4. Local audio encouragement trigger (delegates playback via `onBrewFeedbackReady`).
+        if let fbId = activeFeedbackShotId, fbId == shotId {
+            let observedEnd = (status == .ended)
+            let completionWeight = finalWeightHundredths.map {
+                CompletionWeight(hundredthsGram: $0, source: .beverage)
+            }
+            let feedback = brewFeedbackTracker.finish(
+                shotId: fbId,
+                observedEnd: observedEnd,
+                completionWeight: completionWeight,
+                allowShortBeanSettled: settlement?.settled == true
+            )
+            activeFeedbackShotId = nil
+            if brewFeedbackEnabled,
+               let feedback,
+               BrewFeedbackCompletion.allowed(
+                   observedEnd: observedEnd,
+                   coffeeState: coffeeState,
+                   alarmBits: latestAlarmBits.map(Int.init),
+                   stopReason: reason.flatMap(StopReason.init(rawValue:))
+               ) {
+                onBrewFeedbackReady?(feedback.level)
+            }
+        }
+
+        await refreshCurveLibrarySnapshots()
+    }
+
+    // MARK: - Media, Share Preferences & Backup API (Task 11)
+
+    func updatePageBackground(_ config: PageBackgroundConfig) async {
+        let previous = pageBackgroundConfig
+        pageBackgroundConfig = config
+        do {
+            try await preferencesStore.writeEntries(
+                [AppBackupSpec.backgroundPointerKey: .string(config.key)],
+                group: .pageBackground
+            )
+        } catch {
+            pageBackgroundConfig = previous
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
+    func setBrewFeedbackEnabled(_ enabled: Bool) async {
+        let previous = brewFeedbackEnabled
+        brewFeedbackEnabled = enabled
+        do {
+            try await preferencesStore.writeEntries(
+                [Self.idleTimerKey: .bool(enabled)],
+                group: .brewFeedback
+            )
+        } catch {
+            brewFeedbackEnabled = previous
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
+    func updateShotShareOptions(_ options: ShotShareOptions) async {
+        let previous = shotShareOptions
+        shotShareOptions = options
+        do {
+            try await preferencesStore.writeEntries(
+                Self.encodeShotShareOptions(options),
+                group: .shotShareWorkbench
+            )
+        } catch {
+            shotShareOptions = previous
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
+    func updateCurveShareOptions(_ options: CurveShareOptions) async {
+        let previous = curveShareOptions
+        curveShareOptions = options
+        do {
+            try await preferencesStore.writeEntries(
+                Self.encodeCurveShareOptions(options),
+                group: .curveShareWorkbench
+            )
+        } catch {
+            curveShareOptions = previous
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
+    func exportBackup(kind: AppBackupKind = .manual, to destinationURL: URL) async throws -> AppBackupManifest {
+        guard let engine = appBackupEngine else {
+            throw AppBackupError.ioError("AppBackupEngine unavailable")
+        }
+        isBackupOperationInFlight = true
+        defer { isBackupOperationInFlight = false }
+        let manifest = try await engine.exportBackup(
+            kind: kind,
+            appInfo: makeTraceAppInfoInternal(),
+            to: destinationURL
+        )
+        lastBackupManifest = manifest
+        return manifest
+    }
+
+    func inspectBackup(at archiveURL: URL) async throws -> AppBackupManifest {
+        guard let engine = appBackupEngine else {
+            throw AppBackupError.ioError("AppBackupEngine unavailable")
+        }
+        return try await engine.inspectBackup(at: archiveURL)
+    }
+
+    func restoreBackup(from archiveURL: URL) async throws -> AppBackupManifest {
+        guard let engine = appBackupEngine else {
+            throw AppBackupError.ioError("AppBackupEngine unavailable")
+        }
+        isBackupOperationInFlight = true
+        defer { isBackupOperationInFlight = false }
+        let manifest = try await engine.restoreBackup(
+            from: archiveURL,
+            isDeviceOperationActive: isNavigationLocked || isUnknownOutcomeActive
+        )
+        lastBackupManifest = manifest
+        await reloadAllM2StoresAfterRestore()
+        return manifest
+    }
+
+    /// Re-opens all M2 stores and reloads preferences & snapshots after a backup restore.
+    func reloadAllM2StoresAfterRestore() async {
+        stopPendingDeletionCountdown()
+        pendingCurveDeletionState.clear()
+        pendingDeletionBanner = nil
+        setShotHistoryStoreInternal(try? ShotHistoryStore(sandbox: sandbox))
+        await instantiateM2Stores(sandbox: sandbox)
+        await reloadPreferencesFromExtension()
+        await reloadM2PreferencesAndSnapshots()
+        await refreshHistory()
+        await refreshDiagnosticsStorage()
+    }
+
+    // MARK: - Share Workbench Preference Codecs
+
+    private static func encodeShotShareOptions(_ options: ShotShareOptions) -> [String: PreferenceValue] {
+        [
+            "theme": .string(options.theme.rawValue),
+            "show_bean_flavor": .bool(options.showBeanFlavor),
+            "show_notes": .bool(options.showNotes),
+            "show_signature": .bool(options.showSignature),
+            "include_recipe_qr": .bool(options.includeRecipeQr),
+            "show_pressure": .bool(options.showPressure),
+            "show_water_flow": .bool(options.showWaterFlow),
+            "show_scale_flow": .bool(options.showScaleFlow),
+            "show_temperature": .bool(options.showTemperature),
+        ]
+    }
+
+    private static func decodeShotShareOptions(_ entries: [String: PreferenceValue]) -> ShotShareOptions {
+        var result = ShotShareOptions()
+        if case .string(let rawTheme) = entries["theme"] { result.theme = ShareCardTheme.fromKey(rawTheme) }
+        if case .bool(let v) = entries["show_bean_flavor"] { result.showBeanFlavor = v }
+        if case .bool(let v) = entries["show_notes"] { result.showNotes = v }
+        if case .bool(let v) = entries["show_signature"] { result.showSignature = v }
+        if case .bool(let v) = entries["include_recipe_qr"] { result.includeRecipeQr = v }
+        if case .bool(let v) = entries["show_pressure"] { result.showPressure = v }
+        if case .bool(let v) = entries["show_water_flow"] { result.showWaterFlow = v }
+        if case .bool(let v) = entries["show_scale_flow"] { result.showScaleFlow = v }
+        if case .bool(let v) = entries["show_temperature"] { result.showTemperature = v }
+        return result
+    }
+
+    private static func encodeCurveShareOptions(_ options: CurveShareOptions) -> [String: PreferenceValue] {
+        [
+            "theme": .string(options.theme.rawValue),
+            "include_qr": .bool(options.includeQr),
+            "brew_note": .string(options.brewNote),
+        ]
+    }
+
+    private static func decodeCurveShareOptions(_ entries: [String: PreferenceValue]) -> CurveShareOptions {
+        var result = CurveShareOptions()
+        if case .string(let rawTheme) = entries["theme"] { result.theme = ShareCardTheme.fromKey(rawTheme) }
+        if case .bool(let v) = entries["include_qr"] { result.includeQr = v }
+        if case .string(let v) = entries["brew_note"] { result.brewNote = v }
+        return result
+    }
+}

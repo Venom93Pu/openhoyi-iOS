@@ -43,6 +43,10 @@ public struct LiveRuntimeSnapshot: Sendable {
     public let lastStopReason: StopReason?
     public let lastMessage: String?
     public let lastMessageSeq: UInt64
+    /// Non-nil while a multi-stage `CurveSequenceDocument` run is active (`.pouring`, `.resting`, `.stopping`).
+    public let sequenceStatus: SequenceExecutionController.LiveStatus?
+    /// Terminal reason from the most recent sequence run (cleared on next start or manual acknowledgement).
+    public let sequenceTerminalReason: String?
 
     public init(
         nowMs: Int64,
@@ -74,7 +78,9 @@ public struct LiveRuntimeSnapshot: Sendable {
         tareStatus: StandaloneTare.State,
         lastStopReason: StopReason?,
         lastMessage: String?,
-        lastMessageSeq: UInt64 = 0
+        lastMessageSeq: UInt64 = 0,
+        sequenceStatus: SequenceExecutionController.LiveStatus? = nil,
+        sequenceTerminalReason: String? = nil
     ) {
         self.nowMs = nowMs
         self.coffeeState = coffeeState
@@ -106,6 +112,94 @@ public struct LiveRuntimeSnapshot: Sendable {
         self.lastStopReason = lastStopReason
         self.lastMessage = lastMessage
         self.lastMessageSeq = lastMessageSeq
+        self.sequenceStatus = sequenceStatus
+        self.sequenceTerminalReason = sequenceTerminalReason
+    }
+}
+
+/// Thread-safe start-permit snapshot bridging async `CurveLibrary` verification on `@MainActor`
+/// into synchronous `DeviceSession` permit callbacks on `@HoyiSessionActor`.
+///
+/// While a sequence is active, ONLY that sequence's planned parameters (plus bounded step-down
+/// cooling adjustments) are permitted — unrelated single-curve permits never apply.
+private final class StartPermitBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeSequenceId: String?
+    private var activeSequenceRuns: [CurveSequenceDocument.PlannedRun] = []
+    private var activeSequenceInitialTempC: Int?
+    private var authorizedSingleCurveId: String?
+    private var authorizedPressureParams: Set<StartParameters> = []
+    private var authorizedCurveParams: Set<StartParameters> = []
+
+    func setAuthorizedSingleCurve(
+        curveId: String?,
+        pressureParameters: Set<StartParameters>,
+        curveParameters: Set<StartParameters>
+    ) {
+        lock.withLock {
+            authorizedSingleCurveId = curveId
+            authorizedPressureParams = pressureParameters
+            authorizedCurveParams = curveParameters
+        }
+    }
+
+    func setActiveSequence(documentId: String, runs: [CurveSequenceDocument.PlannedRun]) {
+        lock.withLock {
+            activeSequenceId = documentId
+            activeSequenceRuns = runs
+            activeSequenceInitialTempC = runs.first?.desiredTemperatureC
+        }
+    }
+
+    func clearActiveSequence() {
+        lock.withLock {
+            activeSequenceId = nil
+            activeSequenceRuns = []
+            activeSequenceInitialTempC = nil
+        }
+    }
+
+    func clearAll() {
+        lock.withLock {
+            activeSequenceId = nil
+            activeSequenceRuns = []
+            activeSequenceInitialTempC = nil
+            authorizedSingleCurveId = nil
+            authorizedPressureParams = []
+            authorizedCurveParams = []
+        }
+    }
+
+    private func sequencePermitsLocked(_ parameters: StartParameters) -> Bool {
+        guard parameters.slot == 7, let initialTemp = activeSequenceInitialTempC else { return false }
+        return activeSequenceRuns.contains { run in
+            if run.parameters == parameters { return true }
+            guard run.desiredTemperatureC < initialTemp,
+                  (run.desiredTemperatureC...(initialTemp + 2)).contains(parameters.temperatureC) else {
+                return false
+            }
+            var adjusted = run.parameters
+            adjusted.temperatureC = parameters.temperatureC
+            return adjusted == parameters
+        }
+    }
+
+    func permitsPressure(_ parameters: StartParameters, external: (StartParameters) -> Bool) -> Bool {
+        lock.withLock {
+            if activeSequenceId != nil {
+                return sequencePermitsLocked(parameters)
+            }
+            return authorizedPressureParams.contains(parameters) || external(parameters)
+        }
+    }
+
+    func permitsCurve(_ parameters: StartParameters, external: (StartParameters) -> Bool) -> Bool {
+        lock.withLock {
+            if activeSequenceId != nil {
+                return sequencePermitsLocked(parameters)
+            }
+            return authorizedCurveParams.contains(parameters) || external(parameters)
+        }
     }
 }
 
@@ -132,6 +226,9 @@ public final class LiveRuntimeBridge {
     private let backend: any BLECentralBackend
     private let traceStore: TraceStore?
     private let allowedStartFrames: Set<String>
+    private let externalCustomPressureStartPermit: @Sendable (StartParameters) -> Bool
+    private let externalCustomCurveStartPermit: @Sendable (StartParameters) -> Bool
+    private let startPermitBox = StartPermitBox()
     private let coffeeDriverFactory: CoffeeDriverFactory
     private let scaleDriverFactory: ScaleDriverFactory
     public nonisolated let coordinator: CentralManagerCoordinator
@@ -196,6 +293,19 @@ public final class LiveRuntimeBridge {
     private var lastMessage: String?
     private var lastMessageSeq: UInt64 = 0
 
+    // Multi-stage sequence runtime state (实机 BLE 编排执行待真机验收).
+    private var activeSequence: SequenceExecutionController?
+    private var sequenceStatusCache: SequenceExecutionController.LiveStatus?
+    private var sequenceTerminalReason: String?
+    private var sequenceEndedAsUnknown: Bool = false
+    private var sequenceStopRequested: Bool = false
+    private var sequenceStopReason: String = StopReason.manual.rawValue
+    private var sequenceTickInFlight: Bool = false
+    private var interPourPreheatInFlight: Bool = false
+    private var projectedSequenceFrame: HoyiMessage?
+    private var pendingRawExtractionForSequence: (ExtractionTelemetry, Int64)?
+    private var activeSequenceRecoveryOwner: RecoveryOwnership?
+
     // Test-only inspection & deterministic suspension seams (no-op in production).
     var testAfterValidateCanReplaceScale: (@HoyiSessionActor () async -> Void)?
     var testAfterAttachCoffeeDriver: (@HoyiSessionActor () async -> Void)?
@@ -223,7 +333,9 @@ public final class LiveRuntimeBridge {
         coordinator: CentralManagerCoordinator? = nil,
         clock: @escaping @Sendable () -> Int64 = { Int64(ProcessInfo.processInfo.systemUptime * 1_000) },
         coffeeDriverFactory: CoffeeDriverFactory? = nil,
-        scaleDriverFactory: ScaleDriverFactory? = nil
+        scaleDriverFactory: ScaleDriverFactory? = nil,
+        customPressureStartPermit: @escaping @Sendable (StartParameters) -> Bool = { _ in false },
+        customCurveStartPermit: @escaping @Sendable (StartParameters) -> Bool = { _ in false }
     ) throws {
         self.clock = clock
         self.wallClock = {
@@ -243,6 +355,8 @@ public final class LiveRuntimeBridge {
         self.backend = backend
         self.traceStore = traceStore
         self.allowedStartFrames = allowedStartFrames
+        self.externalCustomPressureStartPermit = customPressureStartPermit
+        self.externalCustomCurveStartPermit = customCurveStartPermit
         self.coordinator = coordinator ?? CentralManagerCoordinator(backend: backend, traceStore: traceStore)
 
         let resolvedCoffeeFactory: CoffeeDriverFactory = coffeeDriverFactory ?? { events in
@@ -355,6 +469,9 @@ public final class LiveRuntimeBridge {
     // MARK: - Pipeline Builders
 
     private func rebuildCoffeePipeline() throws {
+        let permitBox = self.startPermitBox
+        let pressurePermit = self.externalCustomPressureStartPermit
+        let curvePermit = self.externalCustomCurveStartPermit
         let session = try DeviceSession(
             role: .coffee,
             driver: coffeeDriverBridge,
@@ -370,6 +487,13 @@ public final class LiveRuntimeBridge {
                 self?.traceStore?.record(kind: "session.coffee", fields: ["detail": msg])
             },
             legacyVerifiedStartFrames: allowedStartFrames,
+            // Real BLE custom-curve / sequence execution remains pending physical HOYI verification (待真机验收).
+            customPressureStartPermit: { parameters in
+                permitBox.permitsPressure(parameters, external: pressurePermit)
+            },
+            customCurveStartPermit: { parameters in
+                permitBox.permitsCurve(parameters, external: curvePermit)
+            },
             onMalformedCoffeeFrame: { [weak self] atMs in
                 guard let self else { return }
                 self.downlinkRecovery.onMalformedCoffeeFrame(generation: self.coffeeSession.generation, atMs: atMs)
@@ -445,8 +569,18 @@ public final class LiveRuntimeBridge {
         }
 
         let currentShotState = extractionController.state
-        let shotUnsettled = isShotUnsettled(currentShotState)
-        if activeShotOwnedByController && !shotUnsettled {
+        let rawShotUnsettled = isShotUnsettled(currentShotState)
+
+        // Advance active multi-stage sequence state machine before single-shot cleanup so
+        // inter-pour `.endedObserved` transitions keep `shotRecovery` armed across rests.
+        let sequenceActiveBeforeTick = activeSequence != nil
+        if let seq = activeSequence {
+            await processActiveSequenceTick(seq, nowMs: now)
+        }
+        let effectiveShotState = currentEffectiveShotState()
+        let shotUnsettled = isShotUnsettled(effectiveShotState) || activeSequence != nil
+
+        if !sequenceActiveBeforeTick && activeSequence == nil && activeShotOwnedByController && !rawShotUnsettled && !sequenceEndedAsUnknown {
             if currentShotState == .endedObserved || currentShotState == .idle {
                 if let owner = activeShotRecoveryOwner {
                     _ = shotRecovery.clear(owner: owner, matching: coffeeSession.address)
@@ -466,16 +600,16 @@ public final class LiveRuntimeBridge {
             nowMs: now,
             coffeeState: coffeeSession.state,
             generation: coffeeSession.generation,
-            shotState: currentShotState,
+            shotState: effectiveShotState,
             isMachineAwakeIdle: isAwakeIdle,
             isManualLeverActive: false,
             canProbeNow: coffeeSession.canProbeDownlink
         )
         await executeDownlinkActions(actions)
 
-        if currentShotState != lastShotState {
+        if effectiveShotState != lastShotState {
             let wasUnsettled = isShotUnsettled(lastShotState)
-            lastShotState = currentShotState
+            lastShotState = effectiveShotState
             let extractionAddr = DeviceConnectionGate.unsettled(lastShotState)
                 ? currentExtractionCoffeeAddress()
                 : coffeeSession.address
@@ -540,8 +674,10 @@ public final class LiveRuntimeBridge {
         let sleepRaw = coffeeSession.lastIdle?.sleepStateRaw
         let schedule = coffeeSession.latestWeeklySleepSchedule(nowMs: nowMs)
 
-        let shotUnsettled = isShotUnsettled(extractionController.state)
-        let genuineShotUnknown = extractionController.state == .outcomeUnknown
+        let effectiveShotState = currentEffectiveShotState()
+        let shotUnsettled = isShotUnsettled(effectiveShotState) || activeSequence != nil
+        let genuineShotUnknown = effectiveShotState == .outcomeUnknown
+            || sequenceEndedAsUnknown
             || (restoredShotRecoveryOrphan && shotRecovery.pending)
             || (shotRecovery.pending && !shotUnsettled && !activeShotOwnedByController)
 
@@ -550,6 +686,7 @@ public final class LiveRuntimeBridge {
             || (restoredMachineWriteOrphan && machineWriteRecovery.kind == .brewWait && !MachineRecoveryActivity.isBusy(brewPreparation.state))
 
         let resolvedUnknownWriteKind = computeGenuineUnknownWriteKind()
+        let exposedFrame = (activeSequence != nil ? (projectedSequenceFrame ?? lastCoffeeFrame) : lastCoffeeFrame)
 
         return LiveRuntimeSnapshot(
             nowMs: nowMs,
@@ -560,7 +697,7 @@ public final class LiveRuntimeBridge {
             scaleProtocolId: activeScaleProtocolId,
             scaleCapabilities: scaleSession.state == .ready ? scaleSession.scaleCapabilities : nil,
             scaleObservation: lastScaleObservation,
-            coffeeFrame: lastCoffeeFrame,
+            coffeeFrame: exposedFrame,
             coffeeAtMs: lastCoffeeAtMs,
             alarmBits: lastAlarmBits,
             alarmAtMs: lastAlarmAtMs,
@@ -569,7 +706,7 @@ public final class LiveRuntimeBridge {
             sleepSchedule: schedule,
             sleepRaw: sleepRaw,
             correctedTempHundredthsC: corrected,
-            shotState: extractionController.state,
+            shotState: effectiveShotState,
             brewPreparationState: brewPreparation.state,
             preheatTargetC: brewPreparation.targetC,
             downlinkUnresponsive: coffeeSession.downlinkUnresponsive || dl.isControlUnresponsive,
@@ -581,7 +718,9 @@ public final class LiveRuntimeBridge {
             tareStatus: standaloneTare.state,
             lastStopReason: extractionController.stopReason,
             lastMessage: lastMessage,
-            lastMessageSeq: lastMessageSeq
+            lastMessageSeq: lastMessageSeq,
+            sequenceStatus: sequenceStatusCache,
+            sequenceTerminalReason: sequenceTerminalReason
         )
     }
 
@@ -602,11 +741,28 @@ public final class LiveRuntimeBridge {
     }
 
     private func isAnyMachineWriteBusy() -> Bool {
-        MachineRecoveryActivity.isBusy(settingsTracker.state)
+        interPourPreheatInFlight
+            || MachineRecoveryActivity.isBusy(settingsTracker.state)
             || MachineRecoveryActivity.isBusy(cupResetTracker.state)
             || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
             || MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
             || MachineRecoveryActivity.isBusy(brewPreparation.state)
+    }
+
+    private func currentEffectiveShotState() -> ExtractionState {
+        if sequenceEndedAsUnknown {
+            return .outcomeUnknown
+        }
+        if activeSequence != nil, let status = sequenceStatusCache {
+            switch status.phase {
+            case .pouring, .resting: return .running
+            case .stopping: return .stopRequested
+            case .abortedIdle: return .idle
+            case .endedObserved: return .endedObserved
+            case .outcomeUnknown: return .outcomeUnknown
+            }
+        }
+        return extractionController.state
     }
 
     private func computeGenuineUnknownWriteKind() -> MachineWriteRecoveryState.Kind? {
@@ -820,16 +976,62 @@ public final class LiveRuntimeBridge {
         try await coordinator.detachScaleDriver()
     }
 
-    // MARK: - Guarded Control Operations
+    // MARK: - Guarded Control Operations & Custom Curve/Sequence Authorization
 
+    /// Stages pre-verified custom single-curve parameters resolved via `CurveLibrary` on `@MainActor`.
+    /// Passing empty sets clears single-curve authorization so deleted/edited drafts cannot linger.
+    public func authorizeCustomStart(
+        curveId: String?,
+        pressureParameters: Set<StartParameters>,
+        curveParameters: Set<StartParameters>
+    ) {
+        startPermitBox.setAuthorizedSingleCurve(
+            curveId: curveId,
+            pressureParameters: pressureParameters,
+            curveParameters: curveParameters
+        )
+    }
+
+    private func isStartParametersValidated(_ parameters: StartParameters) -> Bool {
+        let frameHex = (try? CoffeeCommands.start(parameters).frame.hex) ?? ""
+        if !frameHex.isEmpty && allowedStartFrames.contains(frameHex) {
+            return true
+        }
+        if CustomPressureStartPolicy.permits(parameters)
+            && startPermitBox.permitsPressure(parameters, external: externalCustomPressureStartPermit) {
+            return true
+        }
+        if CustomCurveStartPolicy.permits(parameters)
+            && CustomCurveFirmwarePolicy.permits(parameters, firmware: coffeeSession.observedFirmware)
+            && startPermitBox.permitsCurve(parameters, external: externalCustomCurveStartPermit) {
+            return true
+        }
+        return false
+    }
+
+    private func isSequenceRunPermitted(_ parameters: StartParameters) -> Bool {
+        guard parameters.slot == 7 else { return false }
+        if CustomCurveStartPolicy.permits(parameters)
+            && CustomCurveFirmwarePolicy.permits(parameters, firmware: coffeeSession.observedFirmware)
+            && startPermitBox.permitsCurve(parameters, external: externalCustomCurveStartPermit) {
+            return true
+        }
+        if CustomPressureStartPolicy.permits(parameters)
+            && startPermitBox.permitsPressure(parameters, external: externalCustomPressureStartPermit) {
+            return true
+        }
+        return false
+    }
+
+    // Real BLE custom-curve execution remains pending physical HOYI verification (待真机验收).
     public func startExtraction(profile: CurveProfile) async -> String? {
-        if restoredShotRecoveryOrphan || shotRecovery.pending || machineWriteRecovery.pending || computeGenuineUnknownWriteKind() != nil {
+        if activeSequence != nil || sequenceEndedAsUnknown || restoredShotRecoveryOrphan || shotRecovery.pending || machineWriteRecovery.pending || computeGenuineUnknownWriteKind() != nil {
             return "Unresolved recovery state requires inspection before starting"
         }
         let now = clock()
         let block = ExtractionStartGate.block(
             targetHundredthsGram: profile.targetHundredthsGram,
-            validated: allowedStartFrames.contains((try? CoffeeCommands.start(profile.parameters).frame.hex) ?? ""),
+            validated: isStartParametersValidated(profile.parameters),
             coffee: coffeeSession.state,
             coffeeFrame: lastCoffeeFrame,
             coffeeAt: lastCoffeeAtMs,
@@ -850,6 +1052,7 @@ public final class LiveRuntimeBridge {
         activeShotRecoveryOwner = owner
         activeShotOwnedByController = true
         activeShotAddress = address
+        sequenceTerminalReason = nil
 
         let started = extractionController.start(
             parameters: profile.parameters,
@@ -876,9 +1079,149 @@ public final class LiveRuntimeBridge {
         return nil
     }
 
+    /// Starts a multi-stage `CurveSequenceDocument` on live BLE (`待真机验收`).
+    ///
+    /// Safety invariants:
+    /// - Every planned run must pass slot-7 protocol, firmware, and explicit permit verification.
+    /// - Inter-pour `0x11 brewWait` and 90s rest timeout are enforced by `SequenceExecutionController`.
+    /// - Any `OUTCOME_UNKNOWN`, mid-sequence disconnect, blocking alarm, or rest timeout immediately
+    ///   aborts all remaining pours with ZERO automatic retry.
+    public func startSequence(
+        document: CurveSequenceDocument,
+        shotId: String = UUID().uuidString.lowercased(),
+        totalTargetHundredthsGram: Int = 0,
+        scaleMode: Bool = false
+    ) async -> String? {
+        guard !isShutDown && !shutdownInFlight else {
+            return "Bridge shut down"
+        }
+        if activeSequence != nil || sequenceEndedAsUnknown || restoredShotRecoveryOrphan || shotRecovery.pending || machineWriteRecovery.pending || computeGenuineUnknownWriteKind() != nil {
+            return "Unresolved recovery state requires inspection before starting"
+        }
+        do {
+            try document.validate()
+        } catch {
+            return error.localizedDescription
+        }
+        let runs = document.buildRuns()
+        guard (2...20).contains(runs.count), let firstRun = runs.first else {
+            return "Sequence requires 2...20 valid planned runs"
+        }
+        guard runs.allSatisfy({ isSequenceRunPermitted($0.parameters) }) else {
+            return ExtractionStartGate.Block.curveUnverified.rawValue
+        }
+
+        let effectiveTarget = scaleMode ? max(0, totalTargetHundredthsGram) : 0
+        let now = clock()
+        let block = ExtractionStartGate.block(
+            targetHundredthsGram: effectiveTarget,
+            validated: true,
+            coffee: coffeeSession.state,
+            coffeeFrame: lastCoffeeFrame,
+            coffeeAt: lastCoffeeAtMs,
+            scale: scaleSession.state,
+            weightAt: lastScaleObservation?.receivedAtMs,
+            now: now,
+            shot: extractionController.state,
+            scaleControlValidated: scaleSession.scaleCapabilities.eligibleForTargetWeight,
+            downlinkUnresponsive: coffeeSession.downlinkUnresponsive || downlinkRecovery.snapshot.isControlUnresponsive
+        )
+        if let block {
+            return block.rawValue
+        }
+
+        let controller: SequenceExecutionController
+        do {
+            controller = try SequenceExecutionController(
+                document: document,
+                runs: runs,
+                shotId: shotId,
+                scaleMode: scaleMode,
+                totalTargetHundredthsGram: effectiveTarget,
+                startedAtMs: now
+            )
+        } catch {
+            return error.localizedDescription
+        }
+
+        guard let address = coffeeSession.address, shotRecovery.arm(address) else {
+            return "Unable to persist shot recovery marker"
+        }
+        let owner = shotRecovery.captureOwnership()
+        startPermitBox.setActiveSequence(documentId: document.id, runs: runs)
+        activeSequence = controller
+        activeSequenceRecoveryOwner = owner
+        activeShotRecoveryOwner = owner
+        activeShotOwnedByController = true
+        activeShotAddress = address
+        sequenceStopRequested = false
+        sequenceStopReason = StopReason.manual.rawValue
+        sequenceTerminalReason = nil
+        sequenceEndedAsUnknown = false
+        projectedSequenceFrame = nil
+        pendingRawExtractionForSequence = nil
+        sequenceStatusCache = await controller.liveStatus(nowMs: now)
+
+        let started = extractionController.start(
+            parameters: firstRun.parameters,
+            targetHundredthsGram: 0,
+            compensationHundredthsGram: 0,
+            suppressAutomaticTare: !scaleMode,
+            beforeDispatch: { [weak self] in
+                guard let self else { return false }
+                return self.activeSequence === controller
+                    && !self.sequenceStopRequested
+                    && self.shotRecovery.owns(owner)
+                    && self.coffeeSession.state == .ready
+                    && !self.machineWriteRecovery.pending
+                    && !self.hasBlockingAlarmNow(nowMs: self.clock())
+            }
+        )
+        if !started {
+            startPermitBox.clearActiveSequence()
+            activeSequence = nil
+            activeSequenceRecoveryOwner = nil
+            sequenceStatusCache = nil
+            if let owner {
+                _ = shotRecovery.clear(owner: owner, matching: address)
+            }
+            activeShotRecoveryOwner = nil
+            activeShotOwnedByController = false
+            activeShotAddress = nil
+            return "Sequence start rejected by safety gate"
+        }
+        lastShotState = .running
+        await coordinator.updateExtractionState(.running, coffeeAddress: address)
+        return nil
+    }
+
     public func stopExtraction() {
+        if activeSequence != nil {
+            sequenceStopRequested = true
+            sequenceStopReason = StopReason.manual.rawValue
+            if isShotUnsettled(extractionController.state) || sequenceStatusCache?.phase == .pouring {
+                extractionController.manualStop()
+            }
+            downlinkRecovery.onManualStopRequested(generation: coffeeSession.generation, nowMs: clock())
+            return
+        }
         extractionController.manualStop()
         downlinkRecovery.onManualStopRequested(generation: coffeeSession.generation, nowMs: clock())
+    }
+
+    public func stopSequence(reason: String = StopReason.manual.rawValue) async {
+        guard let seq = activeSequence else {
+            extractionController.manualStop()
+            return
+        }
+        sequenceStopRequested = true
+        sequenceStopReason = reason
+        let needsStop = await seq.requestStop(reason: reason)
+        if needsStop {
+            extractionController.manualStop()
+        }
+        downlinkRecovery.onManualStopRequested(generation: coffeeSession.generation, nowMs: clock())
+        await processActiveSequenceTick(seq, nowMs: clock())
     }
 
     public func startPreheat(targetC: Int, profileId: String) -> String? {
@@ -1279,11 +1622,13 @@ public final class LiveRuntimeBridge {
             && !MachineRecoveryActivity.isBusy(sleepNowTracker.state)
             && !MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
         if isShotUnsettled(extractionController.state)
+            || activeSequence != nil
             || (isAnyMachineWriteBusy() && !onlyBrewClearFailed) {
             return "Operation still in progress; wait for completion or timeout"
         }
 
         let hasShotUnknown = extractionController.state == .outcomeUnknown
+            || sequenceEndedAsUnknown
             || (restoredShotRecoveryOrphan && shotRecovery.pending)
             || (shotRecovery.pending && !activeShotOwnedByController)
         let hasWriteUnknown = computeGenuineUnknownWriteKind() != nil
@@ -1292,7 +1637,7 @@ public final class LiveRuntimeBridge {
             return "No unconfirmed outcome to clear"
         }
 
-        let previousShotState = extractionController.state
+        let previousShotState = currentEffectiveShotState()
         let now = clock()
         if hasShotUnknown {
             // Manual confirmation of `.outcomeUnknown` strictly enforces matching device + connected `.ready`
@@ -1331,6 +1676,8 @@ public final class LiveRuntimeBridge {
             activeShotOwnedByController = false
             activeShotAddress = nil
             restoredShotRecoveryOrphan = false
+            sequenceEndedAsUnknown = false
+            sequenceTerminalReason = nil
             lastObservedStartSentAtMs = nil
             if extractionController.state == .outcomeUnknown {
                 extractionController.machineIdle()
@@ -1398,6 +1745,12 @@ public final class LiveRuntimeBridge {
         shutdownInFlight = true
         defer { shutdownInFlight = false }
         watchdogDeadlines.removeAll()
+        startPermitBox.clearAll()
+        activeSequence = nil
+        sequenceStatusCache = nil
+        projectedSequenceFrame = nil
+        pendingRawExtractionForSequence = nil
+        interPourPreheatInFlight = false
         if !machineWriteRecovery.pending {
             brewRecoveryClearFailed = false
         }
@@ -1621,7 +1974,10 @@ public final class LiveRuntimeBridge {
                     restoredMachineWriteOrphan = false
                 }
             }
-        case .extraction:
+        case .extraction(let ext):
+            if activeSequence != nil {
+                pendingRawExtractionForSequence = (ext, receivedAtMs)
+            }
             extractionController.machineFrame(frame, receivedAtMs: receivedAtMs)
             let actions = downlinkRecovery.onExtractionTelemetryObserved(
                 generation: coffeeSession.generation,
@@ -1688,6 +2044,297 @@ public final class LiveRuntimeBridge {
             capturedAtMs: obs.receivedAtMs
         )
         extractionController.weight(obs)
+    }
+
+    private func hasBlockingAlarmNow(nowMs: Int64) -> Bool {
+        guard let bits = lastAlarmBits,
+              TelemetryFreshness.isFresh(atMs: lastAlarmAtMs, nowMs: nowMs) else {
+            return false
+        }
+        return !CoffeeAlarmPolicy.permitsNewControl(bits)
+    }
+
+    private func canRetrySequenceInRest(nowMs: Int64) -> Bool {
+        coffeeSession.state == .ready
+            && !coffeeSession.downlinkUnresponsive
+            && !downlinkRecovery.snapshot.isControlUnresponsive
+            && isFreshAwakeIdle(nowMs: nowMs)
+            && !hasBlockingAlarmNow(nowMs: nowMs)
+            && !machineWriteRecovery.pending
+    }
+
+    private func processActiveSequenceTick(_ seq: SequenceExecutionController, nowMs: Int64) async {
+        guard !sequenceTickInFlight, activeSequence === seq else { return }
+        sequenceTickInFlight = true
+        defer { sequenceTickInFlight = false }
+
+        if let (ext, atMs) = pendingRawExtractionForSequence {
+            pendingRawExtractionForSequence = nil
+            let projected = await seq.projectExtractionFrame(ext, nowMs: atMs)
+            projectedSequenceFrame = .extraction(projected)
+            let comp = coffeeSession.lastSettings?.brewCompensationTenthsC ?? 0
+            let corrected = BrewPreparation.correctedTemperature(
+                rawHundredthsC: ext.brewTemperatureHundredthsC,
+                compensationTenthsC: comp
+            )
+            await seq.observeTelemetry(
+                correctedHundredthsC: corrected,
+                flowMlPerSec: Double(ext.flowTenthsMlPerSecond) / 10.0,
+                isBrewing: ext.valveOpen && !ext.brewWait,
+                boilerSetpointC: coffeeSession.lastSettings?.brewTemperatureC,
+                nowMs: atMs
+            )
+        }
+
+        if sequenceStopRequested {
+            let needsStop = await seq.requestStop(reason: sequenceStopReason)
+            sequenceStopRequested = false
+            if needsStop {
+                extractionController.manualStop()
+            }
+        }
+
+        // Blocking hardware alarm immediately halts all remaining pours with zero retry.
+        if hasBlockingAlarmNow(nowMs: nowMs) {
+            let needsStop = await seq.requestStop(reason: "alarm")
+            if needsStop {
+                extractionController.manualStop()
+            }
+        }
+
+        // Check cumulative scale target weight across pours if enabled and sample is fresh.
+        if let obs = lastScaleObservation,
+           TelemetryFreshness.isFresh(atMs: obs.receivedAtMs, nowMs: nowMs),
+           await seq.checkTotalWeightReached(currentBeverageOrWeightHundredths: obs.hundredthsGram) {
+            let needsStop = await seq.requestStop(reason: StopReason.targetWeight.rawValue)
+            if needsStop {
+                extractionController.manualStop()
+            }
+        }
+
+        let underlying = extractionController.state
+        await seq.onUnderlyingState(
+            underlying,
+            nowMs: nowMs,
+            startRejectedBeforeTransport: extractionController.lastStartRejectedBeforeTransport,
+            canRetryInRest: canRetrySequenceInRest(nowMs: nowMs)
+        )
+
+        var phase = await seq.phase
+        if phase == .resting {
+            let settings = coffeeSession.lastSettings
+            let comp = settings?.brewCompensationTenthsC ?? 0
+            let corrected: Int? = {
+                guard let idle = coffeeSession.lastIdle,
+                      TelemetryFreshness.isFresh(atMs: coffeeSession.lastIdleAtMs, nowMs: nowMs) else {
+                    return nil
+                }
+                return BrewPreparation.correctedTemperature(
+                    rawHundredthsC: idle.brewTemperatureHundredthsC,
+                    compensationTenthsC: comp
+                )
+            }()
+            if let idle = coffeeSession.lastIdle,
+               let projectedRest = await seq.projectRestFrame(idle, nowMs: nowMs) {
+                projectedSequenceFrame = .extraction(projectedRest)
+            }
+            if let corrected {
+                await seq.observeRestTemperature(
+                    correctedHundredthsC: corrected,
+                    nowMs: nowMs,
+                    boilerSetpointC: settings?.brewTemperatureC
+                )
+            }
+
+            if coffeeSession.state == .ready,
+               let settings,
+               settings.studioMode,
+               !machineWriteRecovery.pending,
+               !interPourPreheatInFlight,
+               let desiredPreheat = await seq.pendingInterPourPreheatTarget(
+                   studioMode: true,
+                   boilerSetpointC: settings.brewTemperatureC,
+                   correctedHundredthsC: corrected,
+                   boilerHeatingEnabled: settings.brewHeating,
+                   firmwareInteger: settings.firmwareInteger,
+                   nowMs: nowMs
+               ) {
+                let nextIndex = (await seq.currentRunIndex) + 1
+                await dispatchSequenceInterPourPreheat(
+                    seq: seq,
+                    runIndex: nextIndex,
+                    targetC: desiredPreheat,
+                    nowMs: nowMs
+                )
+            }
+
+            let action = await seq.evaluateRestTick(
+                nowMs: nowMs,
+                coffeeReady: coffeeSession.state == .ready,
+                studioMode: settings?.studioMode ?? false,
+                correctedHundredthsC: corrected,
+                boilerHeatingEnabled: settings?.brewHeating,
+                firmwareInteger: settings?.firmwareInteger
+            )
+            switch action {
+            case .keepWaiting:
+                break
+            case .abortFailed(let reason):
+                sequenceTerminalReason = reason
+                setLastMessage(reason)
+            case .dispatchNextRun(let run, let effectiveParameters, let allowThermalLeadStart):
+                guard !isShutDown && !shutdownInFlight,
+                      coffeeSession.state == .ready,
+                      !machineWriteRecovery.pending,
+                      !hasBlockingAlarmNow(nowMs: nowMs),
+                      coffeeSession.yieldSettingsReadbackForStart() else {
+                    break
+                }
+                let owner = activeSequenceRecoveryOwner
+                let started = extractionController.start(
+                    parameters: effectiveParameters,
+                    targetHundredthsGram: 0,
+                    compensationHundredthsGram: 0,
+                    suppressAutomaticTare: true,
+                    allowThermalLeadStart: allowThermalLeadStart,
+                    beforeDispatch: { [weak self] in
+                        guard let self else { return false }
+                        return self.activeSequence === seq
+                            && !self.sequenceStopRequested
+                            && (owner == nil || self.shotRecovery.owns(owner))
+                            && self.coffeeSession.state == .ready
+                            && !self.machineWriteRecovery.pending
+                            && !self.hasBlockingAlarmNow(nowMs: self.clock())
+                    }
+                )
+                if extractionController.state == .outcomeUnknown {
+                    await seq.markDispatchFailed(
+                        reason: SequenceExecutionController.reasonNextRunUnknown,
+                        unknown: true
+                    )
+                } else if !started || extractionController.state == .idle {
+                    let definitePreTransportReject = (extractionController.state == .idle || extractionController.state == .endedObserved)
+                        && (!started || extractionController.lastStartRejectedBeforeTransport)
+                    let retryAllowed = definitePreTransportReject && canRetrySequenceInRest(nowMs: nowMs)
+                    _ = await seq.onSyncDispatchRejected(nowMs: nowMs, canRetryInRest: retryAllowed)
+                } else {
+                    _ = await seq.markNextRunDispatched(runIndex: run.index, nowMs: nowMs)
+                }
+            }
+            phase = await seq.phase
+        }
+
+        switch phase {
+        case .pouring, .resting, .stopping:
+            sequenceStatusCache = await seq.liveStatus(nowMs: nowMs)
+        case .abortedIdle, .endedObserved:
+            let terminal = await seq.terminalReason
+            let shouldCancelPreheat = await seq.consumeInterPourPreheatForCancel()
+            sequenceTerminalReason = terminal
+            sequenceStatusCache = nil
+            projectedSequenceFrame = nil
+            pendingRawExtractionForSequence = nil
+            activeSequence = nil
+            activeSequenceRecoveryOwner = nil
+            startPermitBox.clearActiveSequence()
+            if !isShotUnsettled(extractionController.state) {
+                if let owner = activeShotRecoveryOwner {
+                    _ = shotRecovery.clear(owner: owner, matching: coffeeSession.address)
+                } else {
+                    _ = shotRecovery.clear()
+                }
+                activeShotRecoveryOwner = nil
+                activeShotOwnedByController = false
+                activeShotAddress = nil
+                restoredShotRecoveryOrphan = false
+                lastObservedStartSentAtMs = nil
+            }
+            if shouldCancelPreheat && coffeeSession.state == .ready && !machineWriteRecovery.pending && !shotRecovery.pending {
+                coffeeSession.setBrewWait(celsius: 0, beforeDispatch: { [weak self] in
+                    self?.coffeeSession.state == .ready && self?.activeSequence == nil
+                }, callback: { _ in })
+            }
+        case .outcomeUnknown:
+            // Preserve shotRecovery marker strictly until manual confirmation after reconnecting & fresh idle.
+            sequenceTerminalReason = await seq.terminalReason
+            sequenceEndedAsUnknown = true
+            sequenceStatusCache = nil
+            projectedSequenceFrame = nil
+            pendingRawExtractionForSequence = nil
+            activeSequence = nil
+            activeSequenceRecoveryOwner = nil
+            startPermitBox.clearActiveSequence()
+            if let reason = sequenceTerminalReason {
+                setLastMessage(reason)
+            }
+        }
+    }
+
+    private func dispatchSequenceInterPourPreheat(
+        seq: SequenceExecutionController,
+        runIndex: Int,
+        targetC: Int,
+        nowMs: Int64
+    ) async {
+        guard let address = coffeeSession.address,
+              await seq.markInterPourPreheatRequesting(runIndex: runIndex, targetC: targetC, nowMs: nowMs) else {
+            return
+        }
+        guard machineWriteRecovery.arm(kind: .brewWait, address: address) else {
+            await seq.markInterPourPreheatResult(runIndex: runIndex, targetC: targetC, succeeded: false, unknown: false, nowMs: nowMs)
+            return
+        }
+        let owner = machineWriteRecovery.captureOwnership()
+        interPourPreheatInFlight = true
+        coffeeSession.setBrewWait(
+            celsius: targetC,
+            beforeDispatch: { [weak self] in
+                guard let self else { return false }
+                return self.activeSequence === seq
+                    && self.coffeeSession.state == .ready
+                    && self.machineWriteRecovery.owns(owner)
+                    && !self.sequenceStopRequested
+            },
+            callback: { [weak self] result in
+                guard let self else { return }
+                self.interPourPreheatInFlight = false
+                if result.isSuccess {
+                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
+                    Task { @HoyiSessionActor in
+                        await seq.markInterPourPreheatResult(
+                            runIndex: runIndex,
+                            targetC: targetC,
+                            succeeded: true,
+                            unknown: false,
+                            nowMs: self.clock()
+                        )
+                    }
+                } else if Self.didDefinitelyNotExecute(result) {
+                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
+                    Task { @HoyiSessionActor in
+                        await seq.markInterPourPreheatResult(
+                            runIndex: runIndex,
+                            targetC: targetC,
+                            succeeded: false,
+                            unknown: false,
+                            nowMs: self.clock()
+                        )
+                    }
+                } else {
+                    // UNKNOWN inter-pour 0x11 outcome: keep durable marker armed and halt sequence immediately.
+                    self.setLastMessage(SequenceExecutionController.reasonInterPourPreheatUnknown)
+                    Task { @HoyiSessionActor in
+                        await seq.markInterPourPreheatResult(
+                            runIndex: runIndex,
+                            targetC: targetC,
+                            succeeded: false,
+                            unknown: true,
+                            nowMs: self.clock()
+                        )
+                    }
+                }
+            }
+        )
     }
 
     private func isShotUnsettled(_ state: ExtractionState) -> Bool {
