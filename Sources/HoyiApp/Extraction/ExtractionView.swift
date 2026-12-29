@@ -53,7 +53,7 @@ struct ExtractionView: View {
     }
 
     private var isStopDockVisible: Bool {
-        store.isShotActiveOrUnsettled || store.shotState == .outcomeUnknown
+        store.isShotActiveOrUnsettled || store.isStartingExtraction || store.shotState == .outcomeUnknown
     }
 
     var body: some View {

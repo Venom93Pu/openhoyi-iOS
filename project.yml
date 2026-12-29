@@ -1,6 +1,7 @@
 name: OpenHOYI
 options:
   minimumXcodeGenVersion: "2.38.0"
+  developmentLanguage: zh-Hans
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -49,6 +50,7 @@ targets:
         # Single Universal target (iPhone + iPad, including iPhone 18 Pro Max) consumes only 1 free App ID.
         TARGETED_DEVICE_FAMILY: "1,2"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        DEVELOPMENT_LANGUAGE: zh-Hans
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         GENERATE_INFOPLIST_FILE: NO

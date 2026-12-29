@@ -217,7 +217,7 @@ struct AdaptiveRootShell: View {
                     Spacer(minLength: 8)
 
                     Button {
-                        store.statusBannerMessage = nil
+                        store.dismissStatusBanner()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 14, weight: .medium))

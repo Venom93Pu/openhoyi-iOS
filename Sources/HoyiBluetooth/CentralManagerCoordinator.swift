@@ -188,6 +188,9 @@ public actor CentralManagerCoordinator {
     public var activeScanOwner: ScanLeaseOwner? { scanOwner }
     public var hasExternalScanLease: Bool { externalLeaseActive }
     var isConnectFallbackScanActive: Bool { connectFallbackScanActive }
+    var activeCoffeeOwnerSnapshotForTesting: (address: String, generation: UInt64)? {
+        coffeeOwner.map { ($0.address, $0.generation) }
+    }
 
     private let backend: any BLECentralBackend
     private let traceStore: TraceStore?
@@ -397,6 +400,22 @@ public actor CentralManagerCoordinator {
     }
 
     // MARK: - Single Coffee & Single Scale Owner Connections
+
+    /// Validates that the coordinator is open in `.live` mode and the coffee slot can safely connect
+    /// to `address`, throwing the exact gating error without mutating `coffeeOwner`.
+    public func validateCanConnectCoffee(address: String) throws {
+        try requireLiveAndOpen()
+        guard let identity = DeviceIdentity(parsing: address), identity.isUUID else {
+            throw BluetoothCoordinatorError.invalidDeviceIdentity("Invalid CoreBluetooth UUID")
+        }
+        guard DeviceConnectionGate.mayConnectCoffee(
+            state: extractionState,
+            originalAddress: extractionCoffeeAddress,
+            requestedAddress: identity.canonical
+        ) else {
+            throw BluetoothCoordinatorError.extractionInProgress(extractionState)
+        }
+    }
 
     /// Validates that the coordinator is open in `.live` mode and the scale slot can safely be replaced,
     /// throwing the exact gating error (`coordinatorClosed`, `mockModeActive`, `extractionInProgress`, `scaleSlotBlocked`).

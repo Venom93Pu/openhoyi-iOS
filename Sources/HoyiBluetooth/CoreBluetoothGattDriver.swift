@@ -419,6 +419,7 @@ public final class CoreBluetoothCentralBackend: NSObject, CBCentralManagerDelega
 
     public func startScan(serviceUUIDs: [String]?) {
         runOnQueue {
+            guard self.centralManager.state == .poweredOn else { return }
             let uuids = serviceUUIDs?.compactMap { CBUUID(string: $0) }
             self.centralManager.scanForPeripherals(
                 withServices: uuids?.isEmpty == false ? uuids : nil,
@@ -429,6 +430,7 @@ public final class CoreBluetoothCentralBackend: NSObject, CBCentralManagerDelega
 
     public func stopScan() {
         runOnQueue {
+            guard self.centralManager.state == .poweredOn else { return }
             if self.centralManager.isScanning {
                 self.centralManager.stopScan()
             }

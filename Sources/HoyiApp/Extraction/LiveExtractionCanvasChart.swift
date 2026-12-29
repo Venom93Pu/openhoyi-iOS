@@ -26,16 +26,26 @@ struct LiveExtractionCanvasChart: View {
     @Environment(\.hoyiStrings) private var strings
 
     var body: some View {
+        let pointsSnapshot = points
+        let mode = axisMode
+        let activeMetric = focusedMetric
+        let borderColor = theme.border
+        let pressureColor = theme.pressure
+        let flowColor = theme.flow
+        let tempColor = theme.temperature
+        let weightColor = theme.weight
+        let mutedColor = theme.muted
+
         VStack(alignment: .leading, spacing: 8) {
-            if axisMode == .focusedScale {
+            if mode == .focusedScale {
                 focusedMetricSelector
             } else {
                 legendRow
             }
 
             Canvas(rendersAsynchronously: true) { context, size in
-                let leftGutter: CGFloat = axisMode == .allScales ? 42 : 38
-                let rightGutter: CGFloat = axisMode == .allScales ? 42 : 12
+                let leftGutter: CGFloat = mode == .allScales ? 42 : 38
+                let rightGutter: CGFloat = mode == .allScales ? 42 : 12
                 let topGutter: CGFloat = 12
                 let bottomGutter: CGFloat = 22
                 let plot = CGRect(
@@ -51,45 +61,60 @@ struct LiveExtractionCanvasChart: View {
                     var grid = Path()
                     grid.move(to: CGPoint(x: plot.minX, y: y))
                     grid.addLine(to: CGPoint(x: plot.maxX, y: y))
-                    context.stroke(grid, with: .color(theme.border), lineWidth: 0.75)
+                    context.stroke(grid, with: .color(borderColor), lineWidth: 0.75)
                 }
 
                 // Plot border
-                context.stroke(Path(plot), with: .color(theme.border), lineWidth: 1)
+                context.stroke(Path(plot), with: .color(borderColor), lineWidth: 1)
 
-                let maxTimeMs = max(Double(points.last?.elapsedMs ?? 0), 30_000.0)
-                let visibleMetrics: [ExtractionChartMetric] = axisMode == .allScales
+                let maxTimeMs = max(Double(pointsSnapshot.last?.elapsedMs ?? 0), 30_000.0)
+                let visibleMetrics: [ExtractionChartMetric] = mode == .allScales
                     ? ExtractionChartMetric.allCases
-                    : [focusedMetric]
+                    : [activeMetric]
 
                 // Y-axis tick labels
-                if axisMode == .allScales {
-                    drawAxisLabel(context: &context, text: "12 bar", color: theme.pressure, point: CGPoint(x: leftGutter - 4, y: plot.minY + 6), anchor: .trailing)
-                    drawAxisLabel(context: &context, text: "0 bar", color: theme.pressure, point: CGPoint(x: leftGutter - 4, y: plot.maxY - 4), anchor: .trailing)
-                    drawAxisLabel(context: &context, text: "60 g", color: theme.weight, point: CGPoint(x: plot.maxX + 4, y: plot.minY + 6), anchor: .leading)
-                    drawAxisLabel(context: &context, text: "0 g", color: theme.weight, point: CGPoint(x: plot.maxX + 4, y: plot.maxY - 4), anchor: .leading)
+                if mode == .allScales {
+                    Self.drawAxisLabel(context: &context, text: "12 bar", color: pressureColor, point: CGPoint(x: leftGutter - 4, y: plot.minY + 6), anchor: .trailing)
+                    Self.drawAxisLabel(context: &context, text: "0 bar", color: pressureColor, point: CGPoint(x: leftGutter - 4, y: plot.maxY - 4), anchor: .trailing)
+                    Self.drawAxisLabel(context: &context, text: "60 g", color: weightColor, point: CGPoint(x: plot.maxX + 4, y: plot.minY + 6), anchor: .leading)
+                    Self.drawAxisLabel(context: &context, text: "0 g", color: weightColor, point: CGPoint(x: plot.maxX + 4, y: plot.maxY - 4), anchor: .leading)
                 } else {
-                    let range = axisRange(for: focusedMetric)
-                    let color = color(for: focusedMetric)
-                    drawAxisLabel(context: &context, text: range.topLabel, color: color, point: CGPoint(x: leftGutter - 4, y: plot.minY + 6), anchor: .trailing)
-                    drawAxisLabel(context: &context, text: range.bottomLabel, color: color, point: CGPoint(x: leftGutter - 4, y: plot.maxY - 4), anchor: .trailing)
+                    let range = Self.axisRange(for: activeMetric)
+                    let metricColor = Self.metricColor(
+                        for: activeMetric,
+                        pressure: pressureColor,
+                        flow: flowColor,
+                        temperature: tempColor,
+                        weight: weightColor
+                    )
+                    Self.drawAxisLabel(context: &context, text: range.topLabel, color: metricColor, point: CGPoint(x: leftGutter - 4, y: plot.minY + 6), anchor: .trailing)
+                    Self.drawAxisLabel(context: &context, text: range.bottomLabel, color: metricColor, point: CGPoint(x: leftGutter - 4, y: plot.maxY - 4), anchor: .trailing)
                 }
 
                 // Time axis labels
                 let totalSec = Int(maxTimeMs / 1_000.0)
-                drawAxisLabel(context: &context, text: "0s", color: theme.muted, point: CGPoint(x: plot.minX, y: plot.maxY + 12), anchor: .leading)
-                drawAxisLabel(context: &context, text: "\(totalSec / 2)s", color: theme.muted, point: CGPoint(x: plot.midX, y: plot.maxY + 12), anchor: .center)
-                drawAxisLabel(context: &context, text: "\(totalSec)s", color: theme.muted, point: CGPoint(x: plot.maxX, y: plot.maxY + 12), anchor: .trailing)
+                Self.drawAxisLabel(context: &context, text: "0s", color: mutedColor, point: CGPoint(x: plot.minX, y: plot.maxY + 12), anchor: .leading)
+                Self.drawAxisLabel(context: &context, text: "\(totalSec / 2)s", color: mutedColor, point: CGPoint(x: plot.midX, y: plot.maxY + 12), anchor: .center)
+                Self.drawAxisLabel(context: &context, text: "\(totalSec)s", color: mutedColor, point: CGPoint(x: plot.maxX, y: plot.maxY + 12), anchor: .trailing)
 
-                guard !points.isEmpty else { return }
+                guard !pointsSnapshot.isEmpty else { return }
 
                 for metric in visibleMetrics {
-                    drawSeries(
+                    let seriesColor = Self.metricColor(
+                        for: metric,
+                        pressure: pressureColor,
+                        flow: flowColor,
+                        temperature: tempColor,
+                        weight: weightColor
+                    )
+                    Self.drawSeries(
                         metric: metric,
+                        points: pointsSnapshot,
+                        color: seriesColor,
                         in: &context,
                         plot: plot,
                         maxTimeMs: maxTimeMs,
-                        lineWidth: axisMode == .focusedScale ? 2.8 : 2.2
+                        lineWidth: mode == .focusedScale ? 2.8 : 2.2
                     )
                 }
             }
@@ -143,8 +168,10 @@ struct LiveExtractionCanvasChart: View {
         }
     }
 
-    private func drawSeries(
+    nonisolated private static func drawSeries(
         metric: ExtractionChartMetric,
+        points: [ShotPoint],
+        color: Color,
         in context: inout GraphicsContext,
         plot: CGRect,
         maxTimeMs: Double,
@@ -175,12 +202,12 @@ struct LiveExtractionCanvasChart: View {
 
         context.stroke(
             path,
-            with: .color(color(for: metric)),
+            with: .color(color),
             style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
         )
     }
 
-    private func drawAxisLabel(
+    nonisolated private static func drawAxisLabel(
         context: inout GraphicsContext,
         text: String,
         color: Color,
@@ -194,7 +221,7 @@ struct LiveExtractionCanvasChart: View {
         )
     }
 
-    private func normalizedValue(for metric: ExtractionChartMetric, in point: ShotPoint) -> Double? {
+    nonisolated private static func normalizedValue(for metric: ExtractionChartMetric, in point: ShotPoint) -> Double? {
         switch metric {
         case .pressure:
             // 0...12 bar (tenths)
@@ -212,7 +239,7 @@ struct LiveExtractionCanvasChart: View {
         }
     }
 
-    private func axisRange(for metric: ExtractionChartMetric) -> (topLabel: String, bottomLabel: String) {
+    nonisolated private static func axisRange(for metric: ExtractionChartMetric) -> (topLabel: String, bottomLabel: String) {
         switch metric {
         case .pressure: return ("12 bar", "0")
         case .flow: return ("10 ml/s", "0")
@@ -221,13 +248,29 @@ struct LiveExtractionCanvasChart: View {
         }
     }
 
-    private func color(for metric: ExtractionChartMetric) -> Color {
+    nonisolated private static func metricColor(
+        for metric: ExtractionChartMetric,
+        pressure: Color,
+        flow: Color,
+        temperature: Color,
+        weight: Color
+    ) -> Color {
         switch metric {
-        case .pressure: return theme.pressure
-        case .flow: return theme.flow
-        case .temperature: return theme.temperature
-        case .weight: return theme.weight
+        case .pressure: return pressure
+        case .flow: return flow
+        case .temperature: return temperature
+        case .weight: return weight
         }
+    }
+
+    private func color(for metric: ExtractionChartMetric) -> Color {
+        Self.metricColor(
+            for: metric,
+            pressure: theme.pressure,
+            flow: theme.flow,
+            temperature: theme.temperature,
+            weight: theme.weight
+        )
     }
 
     private func label(for metric: ExtractionChartMetric) -> String {

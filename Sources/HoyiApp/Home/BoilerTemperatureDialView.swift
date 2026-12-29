@@ -57,6 +57,10 @@ struct BoilerTemperatureDialView: View {
     }
 
     var body: some View {
+        let trackColor = theme.homeDialTrack
+        let activeArcColor = heatingEnabled ? theme.homeDialProgress : theme.muted
+        let progress = progressFraction
+
         VStack(spacing: 10) {
             ZStack {
                 Circle()
@@ -84,22 +88,22 @@ struct BoilerTemperatureDialView: View {
                     )
                     context.stroke(
                         track,
-                        with: .color(theme.homeDialTrack),
+                        with: .color(trackColor),
                         style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
                     )
 
-                    if progressFraction > 0.001 {
+                    if progress > 0.001 {
                         var active = Path()
                         active.addArc(
                             center: center,
                             radius: radius,
                             startAngle: startAngle,
-                            endAngle: Angle.degrees(140 + totalSweep * progressFraction),
+                            endAngle: Angle.degrees(140 + totalSweep * progress),
                             clockwise: false
                         )
                         context.stroke(
                             active,
-                            with: .color(heatingEnabled ? theme.homeDialProgress : theme.muted),
+                            with: .color(activeArcColor),
                             style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
                         )
                     }

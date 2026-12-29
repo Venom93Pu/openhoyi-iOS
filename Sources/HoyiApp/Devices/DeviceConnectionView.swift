@@ -14,6 +14,7 @@ struct DeviceConnectionView: View {
 
     @State private var selectedSection: Int = 0 // 0 = Connections, 1 = Machine Settings
     @State private var passwordPromptTarget: PasswordPromptTarget?
+    @State private var lastPromptedDeviceId: UUID?
     @State private var passwordDraft: String = ""
     @State private var passwordErrorMessage: String?
     @State private var isConnectingCoffee: Bool = false
@@ -56,6 +57,16 @@ struct DeviceConnectionView: View {
         .sheet(item: $passwordPromptTarget) { target in
             passwordPromptSheet(for: target.device)
         }
+        .onChange(of: passwordPromptTarget?.id) { _, newTargetId in
+            if let newTargetId, newTargetId != lastPromptedDeviceId {
+                passwordDraft = ""
+                lastPromptedDeviceId = newTargetId
+            } else if newTargetId == nil {
+                passwordDraft = ""
+                passwordErrorMessage = nil
+                lastPromptedDeviceId = nil
+            }
+        }
     }
 
     private var connectedDevicesPane: some View {
@@ -80,9 +91,56 @@ struct DeviceConnectionView: View {
                             .hoyiTypography(.navBottomLabel)
                             .foregroundStyle(theme.preheatAmber)
                     } else if let addr = store.coffeeDeviceAddress, store.hasSavedPassword(for: addr) {
-                        Text(strings.bi("6 位密码已安全保存于 Keychain", "6-digit password saved securely in Keychain"))
-                            .hoyiTypography(.navBottomLabel)
-                            .foregroundStyle(theme.success)
+                        HStack(spacing: 8) {
+                            Text(strings.bi("6 位密码已安全保存于 Keychain", "6-digit password saved securely in Keychain"))
+                                .hoyiTypography(.navBottomLabel)
+                                .foregroundStyle(theme.success)
+                            Spacer(minLength: 4)
+                            Button {
+                                resetSavedPasswordAndPrompt(forAddress: addr)
+                            } label: {
+                                Text(strings.bi("重设密码", "Reset Password"))
+                                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                                    .foregroundStyle(theme.ink)
+                                    .padding(.horizontal, 10)
+                                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
+                                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(store.isShotActiveOrUnsettled)
+                        }
+                    }
+
+                    if store.runtimeMode == .live,
+                       (store.coffeeState == .failed || store.coffeeAuthFailureAddress != nil),
+                       let failedAddr = store.coffeeAuthFailureAddress ?? store.coffeeDeviceAddress {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(strings.bi(
+                                "咖啡机连接或密码认证失败，请核对 6 位密码后重试。",
+                                "Coffee machine connection or password authentication failed. Verify the 6-digit password and try again."
+                            ))
+                            .hoyiTypography(.auxiliary, weightOverride: 500)
+                            .foregroundStyle(theme.alarm)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                            Button {
+                                openPasswordPrompt(forAddress: failedAddr, errorMessage: nil)
+                            } label: {
+                                Text(strings("coffee_guide_password_reenter"))
+                                    .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
+                                    .foregroundStyle(theme.onPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(store.isShotActiveOrUnsettled)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.alarm.opacity(theme.isDark ? 0.18 : 0.09)))
+                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.alarm, lineWidth: 1))
                     }
 
                     if store.coffeeState == .ready {
@@ -141,13 +199,22 @@ struct DeviceConnectionView: View {
                     }
 
                     if store.isReadOnlySoftwareTareScale {
-                        HStack(spacing: 8) {
+                        HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "info.circle.fill")
                                 .foregroundStyle(theme.preheatAmber)
-                            Text(strings("scale_read_only_software_live"))
-                                .hoyiTypography(.auxiliary)
-                                .foregroundStyle(theme.ink)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(strings("scale_read_only_software_live"))
+                                    .hoyiTypography(.auxiliary, weightOverride: 500)
+                                    .foregroundStyle(theme.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(strings.bi(
+                                    "蓝牙硬件去皮按钮已禁用：开始萃取时将自动执行零写入软件归零。",
+                                    "Hardware BLE tare is disabled: zero-write software tare runs automatically on brew start."
+                                ))
+                                .hoyiTypography(.navBottomLabel)
+                                .foregroundStyle(theme.muted)
                                 .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,19 +222,24 @@ struct DeviceConnectionView: View {
                         .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
                     }
 
+                    let canHardwareTare = store.scaleState == .ready
+                        && !store.isShotActiveOrUnsettled
+                        && !store.isReadOnlySoftwareTareScale
+                        && (store.latestScaleCapabilities?.tare ?? true)
+
                     HStack(spacing: 8) {
                         Button {
                             Task { await store.tareScale() }
                         } label: {
                             Text(strings("scale_tare"))
                                 .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(store.scaleState == .ready ? theme.ink : theme.onDisabled)
+                                .foregroundStyle(canHardwareTare ? theme.ink : theme.onDisabled)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(store.scaleState == .ready ? theme.selected : theme.disabled))
+                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(canHardwareTare ? theme.selected : theme.disabled))
                         }
                         .buttonStyle(.plain)
-                        .disabled(store.scaleState != .ready || store.isShotActiveOrUnsettled)
+                        .disabled(!canHardwareTare)
 
                         if store.scaleState == .ready {
                             Button {
@@ -267,17 +339,40 @@ struct DeviceConnectionView: View {
                 }
             }
             Spacer(minLength: 8)
+            if device.candidateRole == .coffee && store.hasSavedPassword(for: device.id.uuidString) {
+                Button {
+                    store.clearSavedCoffeePassword(for: device.id.uuidString)
+                    passwordDraft = ""
+                    passwordErrorMessage = nil
+                    lastPromptedDeviceId = device.id
+                    passwordPromptTarget = PasswordPromptTarget(device: device)
+                } label: {
+                    Text(strings.bi("重设密码", "Reset Password"))
+                        .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                        .foregroundStyle(theme.ink)
+                        .padding(.horizontal, 10)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
+                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isNavigationLocked)
+            }
             Button {
                 if device.candidateRole == .coffee {
                     if store.hasSavedPassword(for: device.id.uuidString) {
                         Task {
                             if let error = await store.connectCoffeeDevice(address: device.id.uuidString, password: nil) {
+                                passwordDraft = ""
                                 passwordErrorMessage = error
+                                lastPromptedDeviceId = device.id
                                 passwordPromptTarget = PasswordPromptTarget(device: device)
                             }
                         }
                     } else {
+                        passwordDraft = ""
                         passwordErrorMessage = nil
+                        lastPromptedDeviceId = device.id
                         passwordPromptTarget = PasswordPromptTarget(device: device)
                     }
                 } else {
@@ -341,6 +436,7 @@ struct DeviceConnectionView: View {
 
             HStack(spacing: 12) {
                 Button {
+                    passwordDraft = ""
                     passwordErrorMessage = nil
                     passwordPromptTarget = nil
                 } label: {
@@ -386,6 +482,32 @@ struct DeviceConnectionView: View {
         }
         .padding(20)
         .background(theme.surface)
+    }
+
+    private func resetSavedPasswordAndPrompt(forAddress address: String) {
+        store.clearSavedCoffeePassword(for: address)
+        openPasswordPrompt(forAddress: address, errorMessage: nil)
+    }
+
+    private func openPasswordPrompt(forAddress address: String, errorMessage: String?) {
+        let device: DiscoveredBluetoothDevice
+        if let found = store.discoveredDevices.first(where: { $0.id.uuidString.caseInsensitiveCompare(address) == .orderedSame }) {
+            device = found
+        } else if let uuid = UUID(uuidString: address) {
+            device = DiscoveredBluetoothDevice(
+                id: uuid,
+                advertisedName: address,
+                rssi: 0,
+                candidateRole: .coffee,
+                scaleProtocolId: nil
+            )
+        } else {
+            return
+        }
+        passwordDraft = ""
+        passwordErrorMessage = errorMessage
+        lastPromptedDeviceId = device.id
+        passwordPromptTarget = PasswordPromptTarget(device: device)
     }
 
     private func stateChip(ready: Bool) -> some View {

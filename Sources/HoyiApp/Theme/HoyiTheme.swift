@@ -72,18 +72,22 @@ struct HoyiTheme: Equatable, Sendable {
 }
 
 /// Runtime bilingual lookup supporting instant `zh-Hans` / `en` switching independent of iOS
-/// system language. Checks compiled `<lang>.lproj/Localizable.strings` first and falls back to
-/// raw `Localizable.xcstrings` JSON if bundled.
+/// system language. Checks cached `<lang>.lproj/Localizable.strings` first, falls back to
+/// compiled binary `.loctable` catalogs via `LocalizedStringResource` (Xcode 16+), and finally
+/// falls back to raw `Localizable.xcstrings` JSON if bundled.
 struct HoyiStrings: Sendable {
     let language: AppLanguage
-    private let localizedBundlePath: String?
+    private let locale: Locale
+    private let bundleURL: URL
+    private let lprojBundle: Bundle?
     private let xcstringsCatalog: HoyiLocalizationCatalog?
 
     static func make(language: AppLanguage, bundle: Bundle = .main) -> HoyiStrings {
         let lprojPath = bundle.path(forResource: language.rawValue, ofType: "lproj")
             ?? (language == .chinese ? bundle.path(forResource: "zh-Hans", ofType: "lproj") : nil)
+        let cachedLprojBundle = lprojPath.flatMap(Bundle.init(path:))
         let catalog: HoyiLocalizationCatalog?
-        if lprojPath == nil,
+        if cachedLprojBundle == nil,
            let xcstringsURL = bundle.url(forResource: "Localizable", withExtension: "xcstrings") {
             catalog = try? HoyiLocalizationCatalog.load(xcstringsURL: xcstringsURL)
         } else {
@@ -91,16 +95,30 @@ struct HoyiStrings: Sendable {
         }
         return HoyiStrings(
             language: language,
-            localizedBundlePath: lprojPath,
+            locale: Locale(identifier: language.rawValue),
+            bundleURL: bundle.bundleURL,
+            lprojBundle: cachedLprojBundle,
             xcstringsCatalog: catalog
         )
     }
 
     func callAsFunction(_ key: String, fallback: String? = nil) -> String {
-        if let path = localizedBundlePath, let langBundle = Bundle(path: path) {
-            let missingSentinel = "\u{001E}__MISSING__\u{001E}"
-            let resolved = langBundle.localizedString(forKey: key, value: missingSentinel, table: "Localizable")
+        let missingSentinel = "\u{001E}__MISSING__\u{001E}"
+        if let lprojBundle {
+            let resolved = lprojBundle.localizedString(forKey: key, value: missingSentinel, table: "Localizable")
             if resolved != missingSentinel {
+                return resolved
+            }
+        }
+        if #available(iOS 16, macOS 13, *) {
+            let resource = LocalizedStringResource(
+                String.LocalizationValue(key),
+                table: "Localizable",
+                locale: locale,
+                bundle: .atURL(bundleURL)
+            )
+            let resolved = String(localized: resource)
+            if resolved != key {
                 return resolved
             }
         }

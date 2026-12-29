@@ -13,6 +13,8 @@ struct HomeView: View {
     let decision: TaskLayoutDecision
     let onOpenExtraction: () -> Void
 
+    @State private var showConnectionSheet: Bool = false
+
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
@@ -46,6 +48,18 @@ struct HomeView: View {
             .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
         }
         .background(theme.homePage)
+        .sheet(isPresented: $showConnectionSheet) {
+            NavigationStack {
+                DeviceConnectionView(store: store, decision: decision)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(strings("island_pop_close")) {
+                                showConnectionSheet = false
+                            }
+                        }
+                    }
+            }
+        }
     }
 
     // MARK: - Left Pane (Boiler Dials, Fresh Readings, Active Curve & Quick Slots)
@@ -286,22 +300,33 @@ struct HomeView: View {
                             .foregroundStyle(theme.muted)
                     }
 
+                    let canHardwareTare = store.scaleState == .ready
+                        && !store.isShotActiveOrUnsettled
+                        && !store.isReadOnlySoftwareTareScale
+                        && (store.latestScaleCapabilities?.tare ?? true)
+
                     HStack(spacing: 8) {
                         Button {
                             Task { await store.tareScale() }
                         } label: {
                             Text(strings("home_tare_button"))
                                 .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(store.scaleState == .ready ? theme.ink : theme.onDisabled)
+                                .foregroundStyle(canHardwareTare ? theme.ink : theme.onDisabled)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(store.scaleState == .ready ? theme.selected : theme.disabled))
+                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(canHardwareTare ? theme.selected : theme.disabled))
                         }
                         .buttonStyle(.plain)
-                        .disabled(store.scaleState != .ready || store.isShotActiveOrUnsettled)
+                        .disabled(!canHardwareTare)
 
                         Button {
-                            store.selectDestination(.scale)
+                            if store.isNavigationLocked {
+                                store.statusBannerMessage = strings("extraction_nav_locked_toast")
+                            } else if store.navigationVisibility.isVisible(.scale) {
+                                store.selectDestination(.scale)
+                            } else {
+                                showConnectionSheet = true
+                            }
                         } label: {
                             Text(strings("scale_connection_manager"))
                                 .hoyiTypography(.action, weightOverride: 500)
@@ -314,9 +339,27 @@ struct HomeView: View {
                         .buttonStyle(.plain)
                     }
 
-                    Text("\(strings("home_tare_prefix"))\(strings(store.scaleTareStatusKey))")
-                        .hoyiTypography(.navBottomLabel)
-                        .foregroundStyle(theme.muted)
+                    if store.isReadOnlySoftwareTareScale {
+                        HStack(spacing: 6) {
+                            Image(systemName: "info.circle.fill")
+                                .foregroundStyle(theme.preheatAmber)
+                            Text(strings.bi(
+                                "此电子秤为只读协议，不支持蓝牙硬件去皮；开始萃取时将自动零写入软件归零（秤屏显示毛重）。",
+                                "Read-only scale: hardware BLE tare is unsupported; zero-write software tare applies automatically on brew start (scale shows gross weight)."
+                            ))
+                            .hoyiTypography(.navBottomLabel)
+                            .foregroundStyle(theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
+                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                    } else {
+                        Text("\(strings("home_tare_prefix"))\(strings(store.scaleTareStatusKey))")
+                            .hoyiTypography(.navBottomLabel)
+                            .foregroundStyle(theme.muted)
+                    }
                 }
             }
 

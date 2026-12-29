@@ -346,8 +346,13 @@ struct FactoryCurveSparklineView: View {
 
     var body: some View {
         let planned = FactoryCurveSparklinePlanner.points(for: curve)
+        let drawAxes = showAxes
+        let borderColor = theme.border
+        let flowColor = theme.flow
+        let pressureColor = theme.pressure
+
         Canvas { context, size in
-            let inset: CGFloat = showAxes ? 8 : 3
+            let inset: CGFloat = drawAxes ? 8 : 3
             let plotRect = CGRect(
                 x: inset,
                 y: inset,
@@ -355,13 +360,13 @@ struct FactoryCurveSparklineView: View {
                 height: max(size.height - inset * 2, 1)
             )
 
-            if showAxes {
+            if drawAxes {
                 for step in 0...2 {
                     let y = plotRect.minY + plotRect.height * CGFloat(step) / 2.0
                     var grid = Path()
                     grid.move(to: CGPoint(x: plotRect.minX, y: y))
                     grid.addLine(to: CGPoint(x: plotRect.maxX, y: y))
-                    context.stroke(grid, with: .color(theme.border), lineWidth: 0.75)
+                    context.stroke(grid, with: .color(borderColor), lineWidth: 0.75)
                 }
             }
 
@@ -379,11 +384,11 @@ struct FactoryCurveSparklineView: View {
                         path.addLine(to: CGPoint(x: px, y: py))
                     }
                 }
-                let strokeColor = segment.first?.isFlow == true ? theme.flow : theme.pressure
+                let strokeColor = segment.first?.isFlow == true ? flowColor : pressureColor
                 context.stroke(
                     path,
                     with: .color(strokeColor),
-                    style: StrokeStyle(lineWidth: showAxes ? 3 : 2, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: drawAxes ? 3 : 2, lineCap: .round, lineJoin: .round)
                 )
             }
         }

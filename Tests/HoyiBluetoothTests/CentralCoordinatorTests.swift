@@ -1150,4 +1150,41 @@ struct CentralCoordinatorTests {
         #expect(recorder.completions.filter { $0.0 == 1 && $0.1 == 1 && $0.2 == .succeeded(characteristics: []) }.count == 2)
         try bridge.close(generation: 1)
     }
+
+    @Test
+    func validateCanConnectCoffeeEnforcesExtractionAndModeGatesWithoutMutatingOwner() async throws {
+        let backend = MockBLECentralBackend()
+        let coordinator = CentralManagerCoordinator(backend: backend)
+        let log = EventLog()
+        let driver = SpyTransportDriver(label: "coffee", log: log)
+        let otherCoffeeID = UUID(uuidString: "99999999-8888-7777-6666-555555555555")!
+
+        try await coordinator.attachCoffeeDriver(driver, address: coffeeID.uuidString, generation: 1)
+        let ownerBefore = await coordinator.activeCoffeeOwnerSnapshotForTesting
+        #expect(ownerBefore?.address == coffeeID.uuidString)
+        #expect(ownerBefore?.generation == 1)
+
+        // Active `.running` extraction rejects connecting a different coffee machine without mutating coffeeOwner.
+        await coordinator.updateExtractionState(.running, coffeeAddress: coffeeID.uuidString)
+        await #expect(throws: BluetoothCoordinatorError.extractionInProgress(.running)) {
+            try await coordinator.validateCanConnectCoffee(address: otherCoffeeID.uuidString)
+        }
+        let ownerAfterReject = await coordinator.activeCoffeeOwnerSnapshotForTesting
+        #expect(ownerAfterReject?.address == coffeeID.uuidString)
+        #expect(ownerAfterReject?.generation == 1)
+
+        // `.outcomeUnknown` allows same-device recovery validation, rejects a different machine.
+        await coordinator.updateExtractionState(.outcomeUnknown, coffeeAddress: coffeeID.uuidString)
+        try await coordinator.validateCanConnectCoffee(address: coffeeID.uuidString)
+        await #expect(throws: BluetoothCoordinatorError.extractionInProgress(.outcomeUnknown)) {
+            try await coordinator.validateCanConnectCoffee(address: otherCoffeeID.uuidString)
+        }
+
+        // Mock mode rejects live coffee connects.
+        await coordinator.updateExtractionState(.idle, coffeeAddress: nil)
+        try await coordinator.setRuntimeMode(.mock)
+        await #expect(throws: BluetoothCoordinatorError.mockModeActive) {
+            try await coordinator.validateCanConnectCoffee(address: coffeeID.uuidString)
+        }
+    }
 }

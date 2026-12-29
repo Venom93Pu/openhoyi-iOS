@@ -12,6 +12,7 @@ struct HoyiAppMain: App {
                 .environment(\.hoyiTheme, store.theme)
                 .environment(\.hoyiStrings, store.strings)
                 .environment(\.hoyiLanguage, store.language)
+                .environment(\.locale, Locale(identifier: store.language.rawValue))
                 .hoyiFontRoot(size: store.fontSize)
                 .preferredColorScheme(store.appearance.dark ? .dark : .light)
                 .task {

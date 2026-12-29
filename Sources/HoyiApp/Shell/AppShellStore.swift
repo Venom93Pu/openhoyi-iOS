@@ -90,7 +90,10 @@ final class AppShellStore {
     private(set) var activeShotStartMonotonicMs: Int64?
     private(set) var activeShotElapsedMs: Int64 = 0
     private(set) var lastStopReasonText: String?
-    private(set) var isStartingOrStopping: Bool = false
+    private(set) var isStartingExtraction: Bool = false
+    private(set) var isStoppingExtraction: Bool = false
+    private var emergencyStopRequestedDuringStart: Bool = false
+    private var activeShotObservedRunning: Bool = false
 
     // History list & selection
     private(set) var historyEntries: [ShotHistoryEntry] = []
@@ -102,6 +105,7 @@ final class AppShellStore {
     private(set) var coffeeDeviceAddress: String?
     private(set) var scaleDeviceAddress: String?
     private(set) var savedCoffeePasswordAddresses: Set<String> = []
+    private(set) var coffeeAuthFailureAddress: String?
     private(set) var bleScanMessage: String?
 
     // Diagnostics storage & ZIP export
@@ -120,10 +124,17 @@ final class AppShellStore {
 
     private var mockPollingTask: Task<Void, Never>?
     private var livePollingTask: Task<Void, Never>?
+    private var liveSnapshotEpoch: UInt64 = 0
+    private var lastAppliedBridgeMessageSeq: UInt64 = 0
+    private var pendingCoffeePasswordToPersist: (address: String, password: String)?
     private var appInForeground: Bool = true
     private let baseDirectoryOverride: URL?
     private var cachedTraceStores: [AppRuntimeMode: TraceStore] = [:]
     private var cachedCrashStores: [AppRuntimeMode: CrashReportStore] = [:]
+
+    var isStartingOrStopping: Bool {
+        isStartingExtraction || isStoppingExtraction
+    }
 
     var theme: HoyiTheme {
         HoyiTheme(appearance: appearance)
@@ -325,6 +336,7 @@ final class AppShellStore {
         }
 
         isSwitchingMode = true
+        liveSnapshotEpoch &+= 1
         defer {
             isSwitchingMode = false
             syncIslandState()
@@ -561,6 +573,15 @@ final class AppShellStore {
         syncIslandState()
     }
 
+    func dismissStatusBanner() {
+        statusBannerMessage = nil
+        if runtimeMode == .live, let bridge = liveBridge {
+            Task {
+                await bridge.clearLastMessage()
+            }
+        }
+    }
+
     // MARK: - Mock Fault Injection & Manual Recovery Confirmation
 
     func injectMockUnknownOutcome(kind: ExtractionIslandUnknownWriteKind = .generic) {
@@ -598,14 +619,17 @@ final class AppShellStore {
                 readOnlyTransport: true
             )
             latestScaleProtocolId = "timemore-legacy-read-only"
+            scaleTareStatusKey = "scale_tare_software_hint"
         } else if let mockSnapshot {
             latestScaleCapabilities = mockSnapshot.scaleCapabilities
             latestScaleProtocolId = "mock-scale"
+            scaleTareStatusKey = "home_tare_idle"
         }
     }
 
     func acknowledgeUnknownOutcome() async {
         if runtimeMode == .live, let bridge = liveBridge {
+            liveSnapshotEpoch &+= 1
             let error = await bridge.acknowledgeUnknownOutcome()
             guard ownsLiveBridge(bridge) else { return }
             if let error {
@@ -613,6 +637,7 @@ final class AppShellStore {
                 return
             }
             statusBannerMessage = nil
+            liveSnapshotEpoch &+= 1
             await refreshLiveSnapshot()
             return
         }
@@ -799,7 +824,7 @@ final class AppShellStore {
     }
 
     func startExtraction() async {
-        guard !isStartingOrStopping else { return }
+        guard !isStartingExtraction && !isStoppingExtraction else { return }
         if let block = startBlockReason {
             statusBannerMessage = block
             return
@@ -809,9 +834,12 @@ final class AppShellStore {
             return
         }
 
-        isStartingOrStopping = true
+        isStartingExtraction = true
+        emergencyStopRequestedDuringStart = false
+        liveSnapshotEpoch &+= 1
         defer {
-            isStartingOrStopping = false
+            isStartingExtraction = false
+            emergencyStopRequestedDuringStart = false
             syncIslandState()
             syncIdleTimer()
         }
@@ -839,6 +867,16 @@ final class AppShellStore {
                 }
             }
 
+            if emergencyStopRequestedDuringStart {
+                if let history, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
+                    guard ownsMockRuntime(mock) else { return }
+                    await refreshHistory()
+                }
+                await refreshMockSnapshot()
+                return
+            }
+
             do {
                 try await mock.start(now: startMonoMs, slot: 7, parameters: profile.parameters)
                 guard ownsMockRuntime(mock) else {
@@ -846,6 +884,16 @@ final class AppShellStore {
                     if let history, let createdShotId {
                         try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
                     }
+                    return
+                }
+                if emergencyStopRequestedDuringStart {
+                    await mock.stop()
+                    if let history, let createdShotId {
+                        try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
+                        guard ownsMockRuntime(mock) else { return }
+                        await refreshHistory()
+                    }
+                    await refreshMockSnapshot()
                     return
                 }
                 if let history, createdShotId != nil {
@@ -863,6 +911,7 @@ final class AppShellStore {
                 activeShotStartWallMs = startWallMs
                 activeShotStartMonotonicMs = startMonoMs
                 activeShotElapsedMs = 0
+                activeShotObservedRunning = true
                 lastStopReasonText = nil
                 reconnectedNotice = false
                 shotState = .running
@@ -883,6 +932,7 @@ final class AppShellStore {
                 activeShotId = nil
                 activeShotStartWallMs = nil
                 activeShotStartMonotonicMs = nil
+                activeShotObservedRunning = false
                 shotState = .idle
                 statusBannerMessage = error.localizedDescription
             }
@@ -909,6 +959,16 @@ final class AppShellStore {
                     return
                 }
             }
+            if emergencyStopRequestedDuringStart {
+                if let history, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
+                    guard ownsLiveBridge(bridge) else { return }
+                    await refreshHistory()
+                }
+                liveSnapshotEpoch &+= 1
+                await refreshLiveSnapshot()
+                return
+            }
             let err = await bridge.startExtraction(profile: profile)
             guard ownsLiveBridge(bridge) else {
                 if let history, let createdShotId {
@@ -922,6 +982,7 @@ final class AppShellStore {
                     guard ownsLiveBridge(bridge) else { return }
                 }
                 statusBannerMessage = err
+                liveSnapshotEpoch &+= 1
                 await refreshLiveSnapshot()
                 return
             }
@@ -930,11 +991,17 @@ final class AppShellStore {
             activeShotStartWallMs = startWallMs
             activeShotStartMonotonicMs = startMonoMs
             activeShotElapsedMs = 0
+            activeShotObservedRunning = false
             lastStopReasonText = nil
-            shotState = .starting
-            if let history, createdShotId != nil {
-                _ = try? await history.observeRunning()
+            liveSnapshotEpoch &+= 1
+            if emergencyStopRequestedDuringStart {
+                shotState = .stopRequested
+                await bridge.stopExtraction()
                 guard ownsLiveBridge(bridge) else { return }
+            } else {
+                shotState = .starting
+            }
+            if history != nil {
                 await refreshHistory()
                 guard ownsLiveBridge(bridge) else { return }
             }
@@ -946,10 +1013,15 @@ final class AppShellStore {
     }
 
     func stopExtraction(reason: String? = nil) async {
-        guard !isStartingOrStopping else { return }
-        isStartingOrStopping = true
+        // Emergency stop MUST penetrate immediately even while `startExtraction()` is awaiting.
+        if isStartingExtraction {
+            emergencyStopRequestedDuringStart = true
+        }
+        guard !isStoppingExtraction else { return }
+        isStoppingExtraction = true
+        liveSnapshotEpoch &+= 1
         defer {
-            isStartingOrStopping = false
+            isStoppingExtraction = false
             syncIslandState()
             syncIdleTimer()
         }
@@ -972,6 +1044,7 @@ final class AppShellStore {
             lastStopReasonText = stopReason
             await bridge.stopExtraction()
             guard ownsLiveBridge(bridge) else { return }
+            liveSnapshotEpoch &+= 1
             await refreshLiveSnapshot()
             return
         }
@@ -1023,6 +1096,7 @@ final class AppShellStore {
         activeShotId = nil
         activeShotStartWallMs = nil
         activeShotStartMonotonicMs = nil
+        activeShotObservedRunning = false
         await refreshHistory()
     }
 
@@ -1148,27 +1222,46 @@ final class AppShellStore {
         return exists
     }
 
-    /// Returns `nil` on success, or a persistent error string on failure (without clearing saved draft).
+    func clearSavedCoffeePassword(for address: String) {
+        let normalized = address.lowercased()
+        let key = "coffee_password_\(normalized)"
+        do {
+            try credentialVault.delete(key: key)
+            savedCoffeePasswordAddresses.remove(normalized)
+            if pendingCoffeePasswordToPersist?.address == normalized {
+                pendingCoffeePasswordToPersist = nil
+            }
+            traceStore?.record(kind: "vault.coffee_password_cleared", fields: ["redacted": "true"])
+        } catch {
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
+    /// Returns `nil` on success, or a persistent error string on failure (without overwriting Keychain on failure).
     func connectCoffeeDevice(address: String, password: String?) async -> String? {
         let effectivePassword: String
+        let newlyProvidedPassword: String?
         if let password, !password.isEmpty {
             let digits = Array(password.utf8)
             guard digits.count == 6, digits.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else {
                 return strings.bi("咖啡机密码必须为 6 位数字", "Coffee machine password must be exactly 6 digits.")
             }
-            guard saveCoffeePassword(password, for: address) else {
-                return strings.bi("无法保存密码至 Keychain", "Unable to save password to Keychain.")
-            }
             effectivePassword = password
+            newlyProvidedPassword = password
         } else if let saved = loadCoffeePassword(for: address) {
             effectivePassword = saved
+            newlyProvidedPassword = nil
         } else {
             return strings.bi("请先输入 6 位数字密码", "Enter the 6-digit password first.")
         }
 
         guard runtimeMode == .live else {
             coffeeDeviceAddress = address
-            statusBannerMessage = strings("machine_settings_mock_connection")
+            if let newlyProvidedPassword, !saveCoffeePassword(newlyProvidedPassword, for: address) {
+                statusBannerMessage = strings.bi("已切换连接，但保存密码至 Keychain 失败。", "Connected, but saving password to Keychain failed.")
+            } else {
+                statusBannerMessage = strings("machine_settings_mock_connection")
+            }
             return nil
         }
         guard let bridge = liveBridge else {
@@ -1178,6 +1271,13 @@ final class AppShellStore {
             try await bridge.connectCoffee(address: address, password: effectivePassword)
             guard ownsLiveBridge(bridge) else { return nil }
             coffeeDeviceAddress = address
+            coffeeAuthFailureAddress = nil
+            if let newlyProvidedPassword {
+                // Defer Keychain persistence until coffeeSession actually reaches `.ready` (0x05 auth succeeded).
+                pendingCoffeePasswordToPersist = (address: address.lowercased(), password: newlyProvidedPassword)
+            } else {
+                pendingCoffeePasswordToPersist = nil
+            }
             await refreshLiveSnapshot()
             return nil
         } catch {
@@ -1222,6 +1322,8 @@ final class AppShellStore {
             try await bridge.disconnectCoffee()
             guard ownsLiveBridge(bridge) else { return }
             coffeeDeviceAddress = nil
+            pendingCoffeePasswordToPersist = nil
+            coffeeAuthFailureAddress = nil
             await refreshLiveSnapshot()
         } catch {
             guard ownsLiveBridge(bridge) else { return }
@@ -1249,6 +1351,19 @@ final class AppShellStore {
     }
 
     func tareScale() async {
+        if isReadOnlySoftwareTareScale {
+            scaleTareStatusKey = "scale_tare_software_hint"
+            statusBannerMessage = strings.bi(
+                "此电子秤为只读协议，不支持蓝牙硬件去皮；开始萃取时会自动零写入软件归零。",
+                "This read-only scale does not support hardware BLE tare; zero-write software tare applies automatically on brew start."
+            )
+            return
+        }
+        if scaleState == .ready, let caps = latestScaleCapabilities, !caps.tare {
+            scaleTareStatusKey = "scale_tare_unsupported"
+            statusBannerMessage = strings("scale_tare_unsupported")
+            return
+        }
         if runtimeMode == .mock, let mock = mockRuntime {
             scaleTareStatusKey = "home_tare_writing"
             let err = await mock.tare()
@@ -1406,7 +1521,23 @@ final class AppShellStore {
         stopMockPolling()
         stopLivePolling()
 
-        // Strictly reset in-memory sandbox-scoped state before loading target sandbox.
+        // Strictly reset in-memory sandbox-scoped state & UI preferences before loading target sandbox
+        // so stale preferences never leak across `.live` <-> `.mock` switches or on preference load errors.
+        appearance = AppAppearance()
+        fontSize = .medium
+        language = .chinese
+        strings = HoyiStrings.make(language: .chinese)
+        navigationVisibility = NavigationVisibility()
+        selectedDestination = TaskNavigationModel.fallbackDestination(
+            from: selectedDestination,
+            visibility: navigationVisibility
+        )
+        liveSnapshotEpoch &+= 1
+        lastAppliedBridgeMessageSeq = 0
+        pendingCoffeePasswordToPersist = nil
+        coffeeAuthFailureAddress = nil
+        activeShotObservedRunning = false
+        emergencyStopRequestedDuringStart = false
         activeCurveId = nil
         quickSlotCurveIds = [:]
         keepScreenAwakeEnabled = true
@@ -1565,6 +1696,7 @@ final class AppShellStore {
         activeShotStartWallMs = nil
         activeShotStartMonotonicMs = nil
         activeShotElapsedMs = 0
+        activeShotObservedRunning = false
         liveShotPoints.removeAll()
         mockReadOnlyScaleMode = false
         islandController.reset()
@@ -1634,9 +1766,11 @@ final class AppShellStore {
 
     private func refreshLiveSnapshot() async {
         guard let bridge = liveBridge else { return }
+        let epoch = liveSnapshotEpoch
         let snap = await bridge.tick()
-        guard ownsLiveBridge(bridge) else { return }
+        guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
 
+        let previousCoffeeAddress = coffeeDeviceAddress
         lastObservedMonotonicMs = snap.nowMs
         coffeeState = snap.coffeeState
         coffeeDeviceAddress = snap.coffeeAddress
@@ -1662,6 +1796,28 @@ final class AppShellStore {
         reconnectedNotice = snap.reconnectedNotice
         liveShotRecoveryPending = snap.shotRecoveryUnknown
 
+        // Persist newly entered coffee password ONLY once `.ready` confirms BLE connect & 0x05 auth succeeded.
+        if snap.coffeeState == .ready {
+            coffeeAuthFailureAddress = nil
+            if let pending = pendingCoffeePasswordToPersist,
+               let addr = snap.coffeeAddress?.lowercased(),
+               pending.address == addr {
+                pendingCoffeePasswordToPersist = nil
+                if !saveCoffeePassword(pending.password, for: addr) {
+                    statusBannerMessage = strings.bi(
+                        "咖啡机已连接，但保存密码至 Keychain 失败，下次连接需重新输入。",
+                        "Coffee machine connected, but saving password to Keychain failed; re-enter it next time."
+                    )
+                }
+            }
+        } else if snap.coffeeState == .failed {
+            let failedAddr = snap.coffeeAddress ?? pendingCoffeePasswordToPersist?.address ?? previousCoffeeAddress
+            pendingCoffeePasswordToPersist = nil
+            if let failedAddr {
+                coffeeAuthFailureAddress = failedAddr
+            }
+        }
+
         if snap.preheatRecoveryUnknown {
             unknownWriteKind = .preheat
         } else if let kind = snap.unknownWriteKind {
@@ -1676,7 +1832,8 @@ final class AppShellStore {
         }
 
         switch snap.tareStatus {
-        case .idle: scaleTareStatusKey = "home_tare_idle"
+        case .idle:
+            scaleTareStatusKey = isReadOnlySoftwareTareScale ? "scale_tare_software_hint" : "home_tare_idle"
         case .writing: scaleTareStatusKey = "home_tare_writing"
         case .waitingZero: scaleTareStatusKey = "home_tare_waiting"
         case .confirmed: scaleTareStatusKey = "home_tare_confirmed"
@@ -1694,31 +1851,45 @@ final class AppShellStore {
 
         let previousShot = shotState
         shotState = snap.shotState
+        if snap.shotState == .running && activeShotId != nil && !activeShotObservedRunning {
+            if let history = shotHistoryStore {
+                if (try? await history.observeRunning()) != nil {
+                    activeShotObservedRunning = true
+                }
+                guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
+            } else {
+                activeShotObservedRunning = true
+            }
+        }
         if previousShot != .endedObserved && snap.shotState == .endedObserved && activeShotId != nil {
             let reason = snap.lastStopReason?.rawValue ?? strings("history_status_ended")
             lastStopReasonText = reason
             await finalizeActiveShotIfNeeded(status: .ended, reason: reason)
-            guard ownsLiveBridge(bridge) else { return }
+            guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
         } else if previousShot != .outcomeUnknown && snap.shotState == .outcomeUnknown && activeShotId != nil {
             await finalizeActiveShotIfNeeded(status: .unknown, reason: strings("history_unknown_warning"))
-            guard ownsLiveBridge(bridge) else { return }
+            guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
         } else if snap.shotState == .idle && !snap.shotRecoveryUnknown && activeShotId != nil {
             // Preflight tare/precondition abort (including before first poll) returned controller to .idle — abandon cleanly.
             let reason = snap.lastStopReason?.rawValue ?? "aborted before start"
             lastStopReasonText = reason
             if let history = shotHistoryStore, let shotId = activeShotId {
                 try? await history.abandon(id: shotId, reason: reason, atMs: Self.wallNowMs())
-                guard ownsLiveBridge(bridge) else { return }
+                guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
                 activeShotId = nil
                 activeShotStartWallMs = nil
                 activeShotStartMonotonicMs = nil
+                activeShotObservedRunning = false
                 await refreshHistory()
-                guard ownsLiveBridge(bridge) else { return }
+                guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
             }
         }
 
-        if let msg = snap.lastMessage, !msg.isEmpty {
-            statusBannerMessage = msg
+        if snap.lastMessageSeq > lastAppliedBridgeMessageSeq {
+            lastAppliedBridgeMessageSeq = snap.lastMessageSeq
+            if let msg = snap.lastMessage, !msg.isEmpty {
+                statusBannerMessage = msg
+            }
         }
 
         syncIslandState()

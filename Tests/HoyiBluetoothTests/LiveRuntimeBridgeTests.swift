@@ -336,9 +336,10 @@ struct LiveRuntimeBridgeTests {
         clock: BridgeFakeClock,
         brewTempC: UInt8 = 92
     ) async throws {
+        let writesBefore = driverBox.coffee?.recordedWrites().count ?? 0
         try await bridge.connectCoffee(address: coffeeID.uuidString, password: "123456")
         _ = await waitUntil(bridge) { _ in
-            (driverBox.coffee?.recordedWrites().count ?? 0) >= 1
+            (driverBox.coffee?.recordedWrites().count ?? 0) > writesBefore
         }
         driverBox.coffee?.completeLastWrite(.succeeded())
         _ = await bridge.tick()
@@ -1172,9 +1173,13 @@ struct LiveRuntimeBridgeTests {
                 #expect(error == .extractionInProgress(.starting))
             }
 
-            // Active coffee connection & extraction MUST remain intact (zero close, zero second connect).
+            // Active coffee connection & extraction MUST remain intact (zero close, zero second connect),
+            // AND coordinator.coffeeOwner MUST be genuinely restored to the active coffee machine/generation!
             #expect(box.coffee?.closedCount() == 0)
             #expect(box.coffee?.connectGenerations().count == 1)
+            let restoredOwner = await bridge.coordinator.activeCoffeeOwnerSnapshotForTesting
+            #expect(restoredOwner?.address == coffeeID.uuidString)
+            #expect(restoredOwner?.generation == 1)
             let afterSnap = await bridge.snapshot()
             #expect(afterSnap.coffeeState == .ready)
             #expect(afterSnap.coffeeAddress == coffeeID.uuidString)
@@ -1305,6 +1310,230 @@ struct LiveRuntimeBridgeTests {
             #expect(sleepInFlight.unknownWriteKind == nil)
             #expect(sleepInFlight.preheatRecoveryUnknown == false)
             try await bridge.shutdown()
+        }
+    }
+
+    // 16. Final Review Critical #2: Live BLE `.outcomeUnknown` (0x02 `.unknown` / disconnect before 0x80)
+    //     MUST refuse clearing while stale or disconnected, allow clearing once reconnected + fresh 0x40 idle,
+    //     sync coordinator out of `.outcomeUnknown`, and unlock subsequent startExtraction.
+    @Test
+    func liveOutcomeUnknownAcknowledgeRequiresFreshReadyIdleAndUnlocksNextShot() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let params = StartParameters(
+            pressureLogic: true, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 70, firstSegmentFlowMode: false, preinfusionSeconds: 3,
+            target1: 30, target2: 90, target3: 0, target4: 0,
+            firstFlowTenths: 150, firstDurationSeconds: 8, secondFlowTenths: 400, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        let startHex = try CoffeeCommands.start(params).frame.hex
+        let (bridge, coordinator, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            allowedStartFrames: [startHex]
+        )
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        let profile = CurveProfile(
+            id: "test-unknown-shot",
+            name: "Test Unknown Shot",
+            endMode: "VOLUME",
+            targetHundredthsGram: 0,
+            parameters: params,
+            compensationHundredthsGram: 0,
+            scaleMode: false
+        )
+
+        let writesBefore = box.coffee?.recordedWrites().count ?? 0
+        #expect(await bridge.startExtraction(profile: profile) == nil)
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) > writesBefore
+        })
+        // 0x02 write completes as `.unknown` before any 0x80 extraction frame arrives -> `.outcomeUnknown`.
+        box.coffee?.completeLastWrite(.unknown(reason: "ble write status lost"))
+        let unknownSnap = await waitUntil(bridge) { $0.shotState == .outcomeUnknown }
+        #expect(unknownSnap.shotState == .outcomeUnknown)
+        #expect(unknownSnap.shotRecoveryUnknown == true)
+        #expect(await coordinator.extractionState == .outcomeUnknown)
+
+        // Safety #1: stale 0x40 idle (>1500ms old) MUST still reject manual acknowledgement.
+        clock.advance(by: 2_000)
+        let staleErr = await bridge.acknowledgeUnknownOutcome()
+        #expect(staleErr == ShotRecoveryGate.Block.idleNotFresh.rawValue)
+        #expect(await bridge.snapshot().shotState == .outcomeUnknown)
+
+        // Safety #2: disconnected/failed machine MUST reject manual acknowledgement.
+        let activeGen = box.coffee?.connectGenerations().last ?? 1
+        box.coffee?.events.onDisconnected(activeGen, "link dropped")
+        let disconnectedSnap = await waitUntil(bridge) { $0.coffeeState == .disconnected || $0.coffeeState == .failed }
+        #expect(disconnectedSnap.coffeeState == .disconnected || disconnectedSnap.coffeeState == .failed)
+        let disconnectedErr = await bridge.acknowledgeUnknownOutcome()
+        #expect(disconnectedErr == ShotRecoveryGate.Block.deviceMismatch.rawValue || disconnectedErr == ShotRecoveryGate.Block.idleNotFresh.rawValue)
+        #expect(disconnectedErr != ShotRecoveryGate.Block.extractionUnsettled.rawValue)
+        #expect(await bridge.snapshot().shotState == .outcomeUnknown)
+
+        // Reconnect SAME coffee machine, authenticate, and emit a fresh 0x40 idle frame.
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        #expect(await waitUntilCondition(bridge) { b in
+            b.snapshot().coffeeAtMs == clock.now() && b.snapshot().coffeeState == .ready
+        })
+        // ExtractionController stays in `.outcomeUnknown` (lastActiveFrame == nil) awaiting explicit confirmation.
+        #expect(await bridge.snapshot().shotState == .outcomeUnknown)
+
+        // Explicit manual acknowledgement MUST now succeed, transition to `.endedObserved`, and sync coordinator!
+        let ackErr = await bridge.acknowledgeUnknownOutcome()
+        #expect(ackErr == nil)
+        let clearedSnap = await bridge.tick()
+        #expect(clearedSnap.shotState == .endedObserved)
+        #expect(clearedSnap.shotRecoveryUnknown == false)
+        #expect(await coordinator.extractionState == .endedObserved)
+
+        // Subsequent extraction MUST succeed cleanly!
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        #expect(await waitUntilCondition(bridge) { b in
+            b.snapshot().coffeeAtMs == clock.now()
+        })
+        #expect(await bridge.startExtraction(profile: profile) == nil)
+        try await bridge.shutdown()
+    }
+
+    // 17. Final Review Important #2: LiveRuntimeSnapshot.lastMessageSeq increments monotonically on errors,
+    //     and clearLastMessage() clears lastMessage without decrementing lastMessageSeq so banners never resurrect.
+    @Test
+    func lastMessageSeqMonotonicallyIncrementsAndClearLastMessagePreventsResurrection() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        let initial = await bridge.snapshot()
+        #expect(initial.lastMessage == nil)
+        #expect(initial.lastMessageSeq == 0)
+
+        // First error bumps lastMessageSeq -> 1.
+        #expect(await bridge.writeSetting(.brewTemperature(celsius: 94)) == nil)
+        box.coffee?.completeLastWrite(.failed(reason: "gatt write error 1"))
+        let firstErrSnap = await waitUntil(bridge) { $0.lastMessage == "gatt write error 1" }
+        #expect(firstErrSnap.lastMessage == "gatt write error 1")
+        #expect(firstErrSnap.lastMessageSeq == 1)
+
+        // Dismissing clears lastMessage without resetting lastMessageSeq.
+        await bridge.clearLastMessage()
+        let afterClear = await bridge.tick()
+        #expect(afterClear.lastMessage == nil)
+        #expect(afterClear.lastMessageSeq == 1)
+
+        // Second error bumps lastMessageSeq -> 2.
+        #expect(await bridge.writeSetting(.brewTemperature(celsius: 95)) == nil)
+        box.coffee?.completeLastWrite(.failed(reason: "gatt write error 2"))
+        let secondErrSnap = await waitUntil(bridge) { $0.lastMessage == "gatt write error 2" }
+        #expect(secondErrSnap.lastMessage == "gatt write error 2")
+        #expect(secondErrSnap.lastMessageSeq == 2)
+
+        try await bridge.shutdown()
+    }
+
+    // 18. Final Review Important #7: shutdown() interleaving with suspended connectCoffee/connectScale rolls back
+    //     attached drivers cleanly, and post-shutdown connects are rejected without mutating coordinator ownership.
+    @Test
+    func shutdownDuringSuspendedConnectRollsBackAndRejectsPostShutdownConnects() async throws {
+        // Part A: shutdown() completes cleanly while connectCoffee is suspended after attachCoffeeDriver.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, coordinator, box) = try await makeBridge(dir: dir, clock: clock)
+
+            let entered = AsyncSignal()
+            let release = AsyncSignal()
+            await bridge.setTestAfterAttachCoffeeDriver {
+                await entered.signal()
+                await release.wait()
+            }
+
+            let connectTask = Task { () -> Result<Void, Error> in
+                do {
+                    try await bridge.connectCoffee(address: coffeeID.uuidString, password: "123456")
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }
+
+            await entered.wait()
+            try await bridge.shutdown()
+            await release.signal()
+
+            let outcome = await connectTask.value
+            await bridge.setTestAfterAttachCoffeeDriver(nil)
+            switch outcome {
+            case .success:
+                Issue.record("Expected connectCoffee to fail after concurrent shutdown()")
+            case .failure(let err):
+                if case BluetoothCoordinatorError.connectionRejected = err {
+                    // expected
+                } else {
+                    Issue.record("Expected .connectionRejected, got \(err)")
+                }
+            }
+            #expect((box.coffee?.connectGenerations().count ?? 0) == 0)
+            #expect(await coordinator.activeCoffeeOwnerSnapshotForTesting == nil)
+
+            // Post-shutdown connects MUST also be rejected cleanly without attaching.
+            await #expect(throws: BluetoothCoordinatorError.connectionRejected("Bridge shut down")) {
+                try await bridge.connectCoffee(address: coffeeID.uuidString, password: "123456")
+            }
+            #expect(await coordinator.activeCoffeeOwnerSnapshotForTesting == nil)
+        }
+
+        // Part B: shutdown() completes cleanly while connectScale is suspended after validateCanReplaceScale.
+        do {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clock = BridgeFakeClock()
+            let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+            let scalesBefore = box.scales.count
+
+            let entered = AsyncSignal()
+            let release = AsyncSignal()
+            await bridge.setTestAfterValidateCanReplaceScale {
+                await entered.signal()
+                await release.wait()
+            }
+
+            let connectTask = Task { () -> Result<Void, Error> in
+                do {
+                    try await bridge.connectScale(address: scaleID.uuidString, protocolId: BookooScaleProtocolAdapter.id)
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }
+
+            await entered.wait()
+            try await bridge.shutdown()
+            await release.signal()
+
+            let outcome = await connectTask.value
+            await bridge.setTestAfterValidateCanReplaceScale(nil)
+            switch outcome {
+            case .success:
+                Issue.record("Expected connectScale to fail after concurrent shutdown()")
+            case .failure(let err):
+                if case BluetoothCoordinatorError.connectionRejected = err {
+                    // expected
+                } else {
+                    Issue.record("Expected .connectionRejected, got \(err)")
+                }
+            }
+            #expect(box.scales.count == scalesBefore)
+
+            await #expect(throws: BluetoothCoordinatorError.connectionRejected("Bridge shut down")) {
+                try await bridge.connectScale(address: scaleID.uuidString, protocolId: BookooScaleProtocolAdapter.id)
+            }
         }
     }
 
