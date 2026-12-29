@@ -911,6 +911,7 @@ private struct HistoryReplayCanvasChart: View {
         let mode = axisMode
         let activeMetric = focusedMetric
         let gridColor = theme.hairlineColor
+        let isDark = theme.isDark
         let pressureColor = theme.pressure
         let flowColor = theme.flow
         let tempColor = theme.temperature
@@ -980,6 +981,16 @@ private struct HistoryReplayCanvasChart: View {
                 guard !pointsSnapshot.isEmpty else { return }
 
                 let visibleMetrics: [Metric] = mode == .allScales ? Metric.allCases : [activeMetric]
+                if visibleMetrics.contains(.pressure) {
+                    Self.drawPressureAreaGradient(
+                        points: pointsSnapshot,
+                        color: pressureColor,
+                        isDark: isDark,
+                        in: &context,
+                        plot: plot,
+                        maxTimeMs: maxTimeMs
+                    )
+                }
                 for metric in visibleMetrics {
                     let seriesColor = Self.metricColor(
                         for: metric,
@@ -1065,6 +1076,62 @@ private struct HistoryReplayCanvasChart: View {
         }
     }
 
+    nonisolated private static func drawPressureAreaGradient(
+        points: [ShotPoint],
+        color: Color,
+        isDark: Bool,
+        in context: inout GraphicsContext,
+        plot: CGRect,
+        maxTimeMs: Double
+    ) {
+        var segmentPoints: [MonotoneCubicPoint] = []
+        let gradient = Gradient(colors: [
+            color.opacity(isDark ? 0.20 : 0.13),
+            color.opacity(0.01)
+        ])
+        let shading = GraphicsContext.Shading.linearGradient(
+            gradient,
+            startPoint: CGPoint(x: plot.midX, y: plot.minY),
+            endPoint: CGPoint(x: plot.midX, y: plot.maxY)
+        )
+
+        func flushSegment() {
+            defer { segmentPoints.removeAll(keepingCapacity: true) }
+            guard segmentPoints.count >= 2 else { return }
+            let cubics = MonotoneCubicSpline.cubics(points: segmentPoints)
+            guard let first = cubics.first, let last = cubics.last else { return }
+            var fillPath = Path()
+            fillPath.move(to: CGPoint(x: first.start.x, y: Double(plot.maxY)))
+            fillPath.addLine(to: CGPoint(x: first.start.x, y: first.start.y))
+            for cubic in cubics {
+                fillPath.addCurve(
+                    to: CGPoint(x: cubic.end.x, y: cubic.end.y),
+                    control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
+                    control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
+                )
+            }
+            fillPath.addLine(to: CGPoint(x: last.end.x, y: Double(plot.maxY)))
+            fillPath.closeSubpath()
+            context.fill(fillPath, with: shading)
+        }
+
+        for sample in points {
+            guard let normalizedY = normalizedValue(for: .pressure, in: sample) else {
+                flushSegment()
+                continue
+            }
+            let xRatio = min(max(Double(sample.elapsedMs) / maxTimeMs, 0), 1)
+            let clampedY = min(max(normalizedY, 0), 1)
+            segmentPoints.append(
+                MonotoneCubicPoint(
+                    x: Double(plot.minX) + xRatio * Double(plot.width),
+                    y: Double(plot.maxY) - clampedY * Double(plot.height)
+                )
+            )
+        }
+        flushSegment()
+    }
+
     nonisolated private static func drawSeries(
         metric: Metric,
         points: [ShotPoint],
@@ -1075,27 +1142,39 @@ private struct HistoryReplayCanvasChart: View {
         lineWidth: CGFloat
     ) {
         var path = Path()
-        var hasOpenSegment = false
+        var segmentPoints: [MonotoneCubicPoint] = []
+
+        func flushSegment() {
+            defer { segmentPoints.removeAll(keepingCapacity: true) }
+            guard segmentPoints.count >= 2 else { return }
+            let cubics = MonotoneCubicSpline.cubics(points: segmentPoints)
+            guard let first = cubics.first else { return }
+            path.move(to: CGPoint(x: first.start.x, y: first.start.y))
+            for cubic in cubics {
+                path.addCurve(
+                    to: CGPoint(x: cubic.end.x, y: cubic.end.y),
+                    control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
+                    control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
+                )
+            }
+        }
 
         for sample in points {
             guard let normalizedY = normalizedValue(for: metric, in: sample) else {
-                // Break line across missing scale samples (zero interpolation across gaps).
-                hasOpenSegment = false
+                // Break curve across missing scale samples (zero interpolation across gaps).
+                flushSegment()
                 continue
             }
             let xRatio = min(max(Double(sample.elapsedMs) / maxTimeMs, 0), 1)
             let clampedY = min(max(normalizedY, 0), 1)
-            let pt = CGPoint(
-                x: plot.minX + CGFloat(xRatio) * plot.width,
-                y: plot.maxY - CGFloat(clampedY) * plot.height
+            segmentPoints.append(
+                MonotoneCubicPoint(
+                    x: Double(plot.minX) + xRatio * Double(plot.width),
+                    y: Double(plot.maxY) - clampedY * Double(plot.height)
+                )
             )
-            if !hasOpenSegment {
-                path.move(to: pt)
-                hasOpenSegment = true
-            } else {
-                path.addLine(to: pt)
-            }
         }
+        flushSegment()
 
         context.stroke(
             path,

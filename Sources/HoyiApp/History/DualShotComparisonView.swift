@@ -722,8 +722,7 @@ struct DualShotComparisonView: View {
         style: StrokeStyle
     ) {
         for segment in segments where !segment.isEmpty {
-            var path = Path()
-            for (idx, item) in segment.enumerated() {
+            let screenPoints = segment.map { item -> MonotoneCubicPoint in
                 let x = ChartScrubMath.xForTime(
                     item.elapsedMs,
                     plotLeft: plotLeft,
@@ -737,12 +736,27 @@ struct DualShotComparisonView: View {
                     plotTop: plotTop,
                     plotBottom: plotBottom
                 )
-                let pt = CGPoint(x: x, y: y)
-                if idx == 0 {
-                    path.move(to: pt)
-                } else {
-                    path.addLine(to: pt)
+                return MonotoneCubicPoint(x: x, y: y)
+            }
+            let cubics = MonotoneCubicSpline.cubics(points: screenPoints)
+            guard let first = cubics.first else {
+                if let solo = screenPoints.first {
+                    let r = max(2.0, style.lineWidth)
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: solo.x - r, y: solo.y - r, width: r * 2, height: r * 2)),
+                        with: .color(color)
+                    )
                 }
+                continue
+            }
+            var path = Path()
+            path.move(to: CGPoint(x: first.start.x, y: first.start.y))
+            for cubic in cubics {
+                path.addCurve(
+                    to: CGPoint(x: cubic.end.x, y: cubic.end.y),
+                    control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
+                    control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
+                )
             }
             context.stroke(path, with: .color(color), style: style)
         }

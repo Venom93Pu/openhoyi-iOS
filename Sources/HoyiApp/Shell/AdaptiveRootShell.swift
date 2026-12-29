@@ -73,6 +73,7 @@ struct AdaptiveRootShell: View {
     let backupCoordinator: BackupFolderCoordinator
 
     @State private var showingExtraction: Bool = false
+    @State private var showingScaleConnectionSheet: Bool = false
     @State private var loadedWallpaperImage: UIImage?
     @State private var loadedWallpaperCacheKey: String?
     @State private var wallpaperPhotoUnavailable: Bool = false
@@ -152,6 +153,18 @@ struct AdaptiveRootShell: View {
             }
             .onChange(of: showingExtraction) { _, _ in
                 dismissKeyboard()
+            }
+            .sheet(isPresented: $showingScaleConnectionSheet) {
+                NavigationStack {
+                    DeviceConnectionView(store: store, decision: decision, presentedInSheet: true)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(strings("island_pop_close")) {
+                                    showingScaleConnectionSheet = false
+                                }
+                            }
+                        }
+                }
             }
         }
     }
@@ -287,8 +300,12 @@ struct AdaptiveRootShell: View {
         let connected = store.scaleState == .ready
         let cardShape = RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
         return Button {
-            if !store.isNavigationLocked, store.navigationVisibility.isVisible(.scale) {
+            if store.isNavigationLocked {
+                return
+            } else if store.navigationVisibility.isVisible(.scale) {
                 store.selectDestination(.scale)
+            } else {
+                showingScaleConnectionSheet = true
             }
         } label: {
             VStack(alignment: .leading, spacing: 4) {

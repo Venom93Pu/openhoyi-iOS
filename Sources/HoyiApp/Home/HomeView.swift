@@ -329,7 +329,7 @@ struct HomeView: View {
     private func activeCurveSparklineTrough(height: CGFloat) -> some View {
         Group {
             if let factory = store.activeCurveItem?.factoryCurve ?? store.activeCurve {
-                FactoryCurveSparklineView(curve: factory)
+                FactoryCurveSparklineView(curve: factory, showAreaFill: true)
             } else if let custom = store.activeCurveItem?.customDocument {
                 CustomCurveSparklineView(document: custom)
             } else if let seq = store.activeCurveItem?.sequenceDocument {

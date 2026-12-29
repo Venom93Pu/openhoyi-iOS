@@ -959,7 +959,7 @@ enum PosterCardRenderer {
             secTick += max(5, data.timeTickStepSec)
         }
 
-        // Soft pressure area fill
+        // Soft pressure area fill (hugs smooth Fritsch–Carlson monotone cubic curve)
         if options.showPressure && !data.pressureSegments.isEmpty {
             let topAlpha: CGFloat = palette.dark ? 78.0 / 255.0 : 48.0 / 255.0
             let startColor = uiColor(palette.pressure, alpha: topAlpha).cgColor
@@ -967,11 +967,22 @@ enum PosterCardRenderer {
             let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
             if let gradient = CGGradient(colorsSpace: space, colors: [startColor, endColor] as CFArray, locations: [0, 1]) {
                 for seg in data.pressureSegments where seg.count >= 2 {
+                    let cubics = MonotoneCubicSpline.cubics(
+                        points: seg.map { MonotoneCubicPoint(x: Double(xFor($0.sec)), y: Double(yLeft($0.value))) }
+                    )
+                    guard let first = cubics.first, let last = cubics.last else { continue }
                     ctx.saveGState()
                     let path = CGMutablePath()
-                    path.move(to: CGPoint(x: xFor(seg[0].sec), y: plotBottom))
-                    for pt in seg { path.addLine(to: CGPoint(x: xFor(pt.sec), y: yLeft(pt.value))) }
-                    path.addLine(to: CGPoint(x: xFor(seg[seg.count - 1].sec), y: plotBottom))
+                    path.move(to: CGPoint(x: first.start.x, y: Double(plotBottom)))
+                    path.addLine(to: CGPoint(x: first.start.x, y: first.start.y))
+                    for cubic in cubics {
+                        path.addCurve(
+                            to: CGPoint(x: cubic.end.x, y: cubic.end.y),
+                            control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
+                            control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
+                        )
+                    }
+                    path.addLine(to: CGPoint(x: last.end.x, y: Double(plotBottom)))
                     path.closeSubpath()
                     ctx.addPath(path)
                     ctx.clip()
@@ -1054,10 +1065,18 @@ enum PosterCardRenderer {
                 let cy = yFor(seg[0].value)
                 ctx.fillEllipse(in: CGRect(x: cx - lineWidth, y: cy - lineWidth, width: lineWidth * 2, height: lineWidth * 2))
             } else if seg.count >= 2 {
+                let cubics = MonotoneCubicSpline.cubics(
+                    points: seg.map { MonotoneCubicPoint(x: Double(xFor($0.sec)), y: Double(yFor($0.value))) }
+                )
+                guard let first = cubics.first else { continue }
                 ctx.beginPath()
-                ctx.move(to: CGPoint(x: xFor(seg[0].sec), y: yFor(seg[0].value)))
-                for idx in 1..<seg.count {
-                    ctx.addLine(to: CGPoint(x: xFor(seg[idx].sec), y: yFor(seg[idx].value)))
+                ctx.move(to: CGPoint(x: first.start.x, y: first.start.y))
+                for cubic in cubics {
+                    ctx.addCurve(
+                        to: CGPoint(x: cubic.end.x, y: cubic.end.y),
+                        control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
+                        control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
+                    )
                 }
                 ctx.strokePath()
             }

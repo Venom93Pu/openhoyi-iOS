@@ -239,10 +239,27 @@ struct CurvesM1PickerView: View {
                     .hoyiReadableContentWidth(enabled: true)
                 }
             } else {
-                ScrollView {
-                    listPane
-                        .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-                        .hoyiReadableContentWidth(enabled: true)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("curves_list_top")
+                        listPane
+                            .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                            .hoyiReadableContentWidth(enabled: true)
+                    }
+                    .onChange(of: selectedScope) { _, _ in
+                        proxy.scrollTo("curves_list_top", anchor: .top)
+                    }
+                    .onChange(of: selectedCategory) { _, _ in
+                        proxy.scrollTo("curves_list_top", anchor: .top)
+                    }
+                    .onChange(of: sortOrder) { _, _ in
+                        proxy.scrollTo("curves_list_top", anchor: .top)
+                    }
+                    .onChange(of: searchQuery) { _, _ in
+                        proxy.scrollTo("curves_list_top", anchor: .top)
+                    }
                 }
             }
         }
@@ -382,8 +399,8 @@ struct CurvesM1PickerView: View {
     // MARK: - List Pane
 
     private var listPane: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if decision.navigation == .rail {
+        VStack(alignment: .leading, spacing: decision.compactHome ? 6 : 10) {
+            if decision.navigation == .rail && !decision.compactHome {
                 HStack(spacing: 8) {
                     Text(strings("ui_curves"))
                         .hoyiTypography(.title, weightOverride: 700)
@@ -520,8 +537,8 @@ struct CurvesM1PickerView: View {
                 }
             }
 
-            // Category filter pills (applicable to factory/custom curves)
-            if selectedScope != .sequences {
+            // Category filter pills (applicable to factory/all curves; omitted on sequences & compact custom scope)
+            if selectedScope != .sequences && !(decision.compactHome && selectedScope == .custom) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(categories, id: \.id) { category in
@@ -542,8 +559,17 @@ struct CurvesM1PickerView: View {
             }
 
             if decision.twoPaneAllowed {
-                ScrollView {
-                    curveListRows
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("curves_list_top")
+                        curveListRows
+                    }
+                    .id("\(selectedScope.rawValue)|\(selectedCategory)|\(sortOrder.rawValue)")
+                    .onChange(of: searchQuery) { _, _ in
+                        proxy.scrollTo("curves_list_top", anchor: .top)
+                    }
                 }
             } else {
                 curveListRows
@@ -1138,16 +1164,20 @@ private struct SequenceEditorSheetHost: View {
 }
 
 /// Pure SwiftUI `Canvas` sparkline rendering factory curve stages using locked semantic colors,
-/// subtle dashed gridlines, and clear Y/X axis labels when `showAxes` is enabled.
+/// Fritsch–Carlson monotone cubic transitions across contiguous same-mode stages, optional subtle
+/// vertical gradient area fill, dashed gridlines, and clear Y/X axis labels when `showAxes` is enabled.
 struct FactoryCurveSparklineView: View {
     let curve: FactoryCurve
     var showAxes: Bool = false
+    var showAreaFill: Bool = false
 
     @Environment(\.hoyiTheme) private var theme
 
     var body: some View {
         let planned = FactoryCurveSparklinePlanner.points(for: curve)
         let drawAxes = showAxes
+        let fillArea = showAxes || showAreaFill
+        let isDark = theme.isDark
         let gridColor = theme.hairlineColor
         let mutedColor = theme.muted
         let flowColor = theme.flow
@@ -1209,24 +1239,90 @@ struct FactoryCurveSparklineView: View {
             }
 
             guard !planned.isEmpty else { return }
+
+            // Collect ordered stages and group contiguous same-mode stages (pressure vs flow)
+            // so same-mode stages flow smoothly via Fritsch–Carlson monotone cubic transitions.
             let grouped = Dictionary(grouping: planned, by: \.stageIndex)
-            for stageIndex in grouped.keys.sorted() {
-                guard let segment = grouped[stageIndex], segment.count >= 2 else { continue }
-                var path = Path()
-                for (offset, pt) in segment.enumerated() {
-                    let px = plotRect.minX + CGFloat(pt.x) * plotRect.width
-                    let py = plotRect.maxY - CGFloat(pt.y) * plotRect.height
-                    if offset == 0 {
-                        path.move(to: CGPoint(x: px, y: py))
+            let orderedStages: [(startX: Double, endX: Double, y: Double, isFlow: Bool)] = grouped.keys
+                .sorted()
+                .compactMap { idx in
+                    guard let seg = grouped[idx], let first = seg.first, let last = seg.last else { return nil }
+                    return (startX: first.x, endX: last.x, y: first.y, isFlow: first.isFlow)
+                }
+
+            var modeRuns: [(isFlow: Bool, stages: [(startX: Double, endX: Double, y: Double)])] = []
+            for stage in orderedStages {
+                if let last = modeRuns.last, last.isFlow == stage.isFlow {
+                    modeRuns[modeRuns.count - 1].stages.append((stage.startX, stage.endX, stage.y))
+                } else {
+                    modeRuns.append((isFlow: stage.isFlow, stages: [(stage.startX, stage.endX, stage.y)]))
+                }
+            }
+
+            for run in modeRuns {
+                var anchors: [MonotoneCubicPoint] = []
+                for (stageOffset, stage) in run.stages.enumerated() {
+                    let span = max(0, stage.endX - stage.startX)
+                    let leftInset = stageOffset > 0 ? min(0.055, span * 0.25) : 0.0
+                    let rightInset = (stageOffset + 1 < run.stages.count) ? min(0.055, span * 0.25) : 0.0
+                    let x0 = stage.startX + leftInset
+                    let x1 = stage.endX - rightInset
+                    let py = Double(plotRect.maxY) - stage.y * Double(plotRect.height)
+                    if x1 > x0 + 1e-6 {
+                        anchors.append(MonotoneCubicPoint(x: Double(plotRect.minX) + x0 * Double(plotRect.width), y: py))
+                        anchors.append(MonotoneCubicPoint(x: Double(plotRect.minX) + x1 * Double(plotRect.width), y: py))
                     } else {
-                        path.addLine(to: CGPoint(x: px, y: py))
+                        let midX = (stage.startX + stage.endX) * 0.5
+                        anchors.append(MonotoneCubicPoint(x: Double(plotRect.minX) + midX * Double(plotRect.width), y: py))
                     }
                 }
-                let strokeColor = segment.first?.isFlow == true ? flowColor : pressureColor
+
+                let cubics = MonotoneCubicSpline.cubics(points: anchors)
+                guard let first = cubics.first, let last = cubics.last else { continue }
+                let strokeColor = run.isFlow ? flowColor : pressureColor
+
+                var strokePath = Path()
+                strokePath.move(to: CGPoint(x: first.start.x, y: first.start.y))
+                for cubic in cubics {
+                    strokePath.addCurve(
+                        to: CGPoint(x: cubic.end.x, y: cubic.end.y),
+                        control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
+                        control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
+                    )
+                }
+
+                if fillArea {
+                    var fillPath = Path()
+                    fillPath.move(to: CGPoint(x: first.start.x, y: Double(plotRect.maxY)))
+                    fillPath.addLine(to: CGPoint(x: first.start.x, y: first.start.y))
+                    for cubic in cubics {
+                        fillPath.addCurve(
+                            to: CGPoint(x: cubic.end.x, y: cubic.end.y),
+                            control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
+                            control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
+                        )
+                    }
+                    fillPath.addLine(to: CGPoint(x: last.end.x, y: Double(plotRect.maxY)))
+                    fillPath.closeSubpath()
+
+                    let gradient = Gradient(colors: [
+                        strokeColor.opacity(isDark ? 0.20 : 0.13),
+                        strokeColor.opacity(0.01)
+                    ])
+                    context.fill(
+                        fillPath,
+                        with: .linearGradient(
+                            gradient,
+                            startPoint: CGPoint(x: plotRect.midX, y: plotRect.minY),
+                            endPoint: CGPoint(x: plotRect.midX, y: plotRect.maxY)
+                        )
+                    )
+                }
+
                 context.stroke(
-                    path,
+                    strokePath,
                     with: .color(strokeColor),
-                    style: StrokeStyle(lineWidth: drawAxes ? 2.8 : 2, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: drawAxes ? 2.6 : 2.0, lineCap: .round, lineJoin: .round)
                 )
             }
         }

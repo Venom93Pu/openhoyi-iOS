@@ -238,16 +238,28 @@ struct LiveExtractionCanvasChart: View {
         )
 
         func flushSegment() {
-            guard segmentPoints.count >= 2, let first = segmentPoints.first, let last = segmentPoints.last else {
+            guard segmentPoints.count >= 2 else {
+                segmentPoints.removeAll(keepingCapacity: true)
+                return
+            }
+            let cubics = MonotoneCubicSpline.cubics(
+                points: segmentPoints.map { MonotoneCubicPoint(x: Double($0.x), y: Double($0.y)) }
+            )
+            guard let firstCubic = cubics.first, let lastCubic = cubics.last else {
                 segmentPoints.removeAll(keepingCapacity: true)
                 return
             }
             var fillPath = Path()
-            fillPath.move(to: CGPoint(x: first.x, y: plot.maxY))
-            for pt in segmentPoints {
-                fillPath.addLine(to: pt)
+            fillPath.move(to: CGPoint(x: firstCubic.start.x, y: Double(plot.maxY)))
+            fillPath.addLine(to: CGPoint(x: firstCubic.start.x, y: firstCubic.start.y))
+            for cubic in cubics {
+                fillPath.addCurve(
+                    to: CGPoint(x: cubic.end.x, y: cubic.end.y),
+                    control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
+                    control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
+                )
             }
-            fillPath.addLine(to: CGPoint(x: last.x, y: plot.maxY))
+            fillPath.addLine(to: CGPoint(x: lastCubic.end.x, y: Double(plot.maxY)))
             fillPath.closeSubpath()
             context.fill(fillPath, with: shading)
             segmentPoints.removeAll(keepingCapacity: true)
@@ -281,29 +293,38 @@ struct LiveExtractionCanvasChart: View {
         lineWidth: CGFloat
     ) -> SeriesEndpoint? {
         var path = Path()
-        var hasOpenSegment = false
+        var segmentPoints: [MonotoneCubicPoint] = []
         var endpoint: SeriesEndpoint? = nil
+
+        func flushSegment() {
+            defer { segmentPoints.removeAll(keepingCapacity: true) }
+            guard segmentPoints.count >= 2 else { return }
+            let cubics = MonotoneCubicSpline.cubics(points: segmentPoints)
+            guard let first = cubics.first else { return }
+            path.move(to: CGPoint(x: first.start.x, y: first.start.y))
+            for cubic in cubics {
+                path.addCurve(
+                    to: CGPoint(x: cubic.end.x, y: cubic.end.y),
+                    control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
+                    control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
+                )
+            }
+        }
 
         for sample in points {
             guard let normalizedY = normalizedValue(for: metric, in: sample) else {
-                // Break line across missing scale samples (zero interpolation across gaps).
-                hasOpenSegment = false
+                // Break curve across missing scale samples (zero interpolation across gaps).
+                flushSegment()
                 continue
             }
             let xRatio = min(max(Double(sample.elapsedMs) / maxTimeMs, 0), 1)
             let clampedY = min(max(normalizedY, 0), 1)
-            let pt = CGPoint(
-                x: plot.minX + CGFloat(xRatio) * plot.width,
-                y: plot.maxY - CGFloat(clampedY) * plot.height
-            )
-            if !hasOpenSegment {
-                path.move(to: pt)
-                hasOpenSegment = true
-            } else {
-                path.addLine(to: pt)
-            }
-            endpoint = SeriesEndpoint(position: pt, sample: sample)
+            let px = Double(plot.minX) + xRatio * Double(plot.width)
+            let py = Double(plot.maxY) - clampedY * Double(plot.height)
+            segmentPoints.append(MonotoneCubicPoint(x: px, y: py))
+            endpoint = SeriesEndpoint(position: CGPoint(x: px, y: py), sample: sample)
         }
+        flushSegment()
 
         context.stroke(
             path,
