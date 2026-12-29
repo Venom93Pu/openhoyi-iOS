@@ -1,5 +1,14 @@
 import HoyiProtocol
 
+/// Unified Swift concurrency isolation domain for synchronous session state machines
+/// (`DeviceSession`, `CoffeeSessionControl`, `ScaleSessionControl`, `ExtractionController`),
+/// eliminating cross-actor `await` reentrancy gaps between admission checks, `beforeDispatch`
+/// dequeue guards, and transport handoff.
+@globalActor
+public actor HoyiSessionActor {
+    public static let shared = HoyiSessionActor()
+}
+
 public enum DeviceRole: String, Equatable, Hashable, Sendable {
     case coffee
     case scale

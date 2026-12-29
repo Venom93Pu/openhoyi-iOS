@@ -309,7 +309,8 @@ public enum ShotSafetyPolicy {
     }
 }
 
-/// Synchronous coffee control interface consumed by `ExtractionController`.
+/// Synchronous `@HoyiSessionActor`-isolated coffee control interface consumed by `ExtractionController`.
+@HoyiSessionActor
 public protocol CoffeeControl: AnyObject {
     var ready: Bool { get }
     func prepareStart(
@@ -320,12 +321,13 @@ public protocol CoffeeControl: AnyObject {
     func startConditionsValid(_ parameters: StartParameters) -> Bool
     func start(
         _ parameters: StartParameters,
-        beforeDispatch: @escaping () throws -> Bool,
-        done: @escaping (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     )
-    func stop(done: @escaping (GattOperationResult) -> Void)
+    func stop(done: @escaping @HoyiSessionActor (GattOperationResult) -> Void)
 }
 
+@HoyiSessionActor
 public extension CoffeeControl {
     func prepareStart(_ parameters: StartParameters) -> Bool {
         prepareStart(parameters, allowThermalLeadStart: false, allowTareIdleJitter: false)
@@ -335,40 +337,45 @@ public extension CoffeeControl {
         prepareStart(parameters, allowThermalLeadStart: allowThermalLeadStart, allowTareIdleJitter: false)
     }
 
-    func start(_ parameters: StartParameters, done: @escaping (GattOperationResult) -> Void) {
+    func start(_ parameters: StartParameters, done: @escaping @HoyiSessionActor (GattOperationResult) -> Void) {
         start(parameters, beforeDispatch: { true }, done: done)
     }
 }
 
-/// Synchronous scale control interface consumed by `ExtractionController`.
+/// Synchronous `@HoyiSessionActor`-isolated scale control interface consumed by `ExtractionController`.
+@HoyiSessionActor
 public protocol ScaleControl: AnyObject {
     var ready: Bool { get }
     var startAllowed: Bool { get }
     var capabilities: ScaleCapabilities { get }
     func canRetryUnknownTare(readingAtMs: Int64) -> Bool
     func tare(
-        beforeDispatch: @escaping () throws -> Bool,
-        done: @escaping (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     )
     func tareBestEffort(
-        beforeDispatch: @escaping () throws -> Bool,
-        done: @escaping (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     )
 }
 
+@HoyiSessionActor
 public extension ScaleControl {
     var capabilities: ScaleCapabilities { ScaleCapabilities(weight: false) }
     func canRetryUnknownTare(readingAtMs: Int64) -> Bool { false }
     func tareBestEffort(
-        beforeDispatch: @escaping () throws -> Bool,
-        done: @escaping (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         tare(beforeDispatch: beforeDispatch, done: done)
     }
 }
 
-/// Actor-isolated coffee control adapter binding `DeviceSession` start context and explicit stop ownership.
-public actor CoffeeSessionControl {
+/// `@HoyiSessionActor`-isolated coffee control adapter directly conforming to `CoffeeControl`.
+/// Shares the exact isolation domain of `DeviceSession` so start-context validation, queue admission,
+/// `beforeDispatch`, and `stopOwner` handoff execute synchronously without `await` reentrancy gaps.
+@HoyiSessionActor
+public final class CoffeeSessionControl: CoffeeControl {
     private struct StopOwner: Sendable {
         let address: String
         let slot: Int
@@ -376,11 +383,13 @@ public actor CoffeeSessionControl {
 
     private let session: DeviceSession
     private var stopOwner: StopOwner?
+    private var queuedStartOwner: (attemptId: UInt64, owner: StopOwner)?
+    private var nextStartAttempt: UInt64 = 0
     private var approvedStart: CoffeeStartContext?
 
     public private(set) var startAddress: String?
 
-    public init(session: DeviceSession) throws {
+    public nonisolated init(session: DeviceSession) throws {
         guard session.role == .coffee else {
             throw SessionError.invalidArgument("CoffeeSessionControl requires a coffee DeviceSession")
         }
@@ -388,15 +397,15 @@ public actor CoffeeSessionControl {
     }
 
     public var ready: Bool {
-        get async { await session.state == .ready }
+        session.state == .ready
     }
 
     public func prepareStart(
         _ parameters: StartParameters,
         allowThermalLeadStart: Bool = false,
         allowTareIdleJitter: Bool = false
-    ) async -> Bool {
-        let captured = await session.captureStartContext(
+    ) -> Bool {
+        let captured = session.captureStartContext(
             parameters: parameters,
             allowThermalLeadStart: allowThermalLeadStart,
             allowTareIdleJitter: allowTareIdleJitter
@@ -408,42 +417,63 @@ public actor CoffeeSessionControl {
         return captured != nil
     }
 
-    public func startConditionsValid(_ parameters: StartParameters) async -> Bool {
+    public func startConditionsValid(_ parameters: StartParameters) -> Bool {
         guard let approvedStart else { return false }
-        return await session.startConditionsValid(parameters: parameters, context: approvedStart)
+        return session.startConditionsValid(parameters: parameters, context: approvedStart)
     }
 
     public func start(
         _ parameters: StartParameters,
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        done: @escaping @Sendable (GattOperationResult) -> Void
-    ) async {
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool = { true },
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
+    ) {
         let context = approvedStart
         approvedStart = nil
         guard let context,
               let address = context.address,
-              await session.startConditionsValid(parameters: parameters, context: context) else {
+              session.startConditionsValid(parameters: parameters, context: context) else {
             done(.failed(reason: "start context not prepared or no longer valid"))
             return
         }
-        stopOwner = StopOwner(address: address, slot: parameters.slot)
-        await session.startExtraction(
+        nextStartAttempt &+= 1
+        let attemptId = nextStartAttempt
+        let owner = StopOwner(address: address, slot: parameters.slot)
+        session.startExtraction(
             parameters: parameters,
             context: context,
-            beforeDispatch: beforeDispatch,
-            callback: done
+            beforeDispatch: { (try? beforeDispatch()) ?? false },
+            onEnqueued: { [weak self] _ in
+                self?.queuedStartOwner = (attemptId, owner)
+            },
+            onHandoff: { [weak self] _ in
+                guard let self else { return }
+                self.stopOwner = owner
+                if self.queuedStartOwner?.attemptId == attemptId {
+                    self.queuedStartOwner = nil
+                }
+            },
+            callback: { [weak self] result in
+                if let self, self.queuedStartOwner?.attemptId == attemptId {
+                    self.queuedStartOwner = nil
+                }
+                done(result)
+            }
         )
     }
 
+    public func stop(done: @escaping @HoyiSessionActor (GattOperationResult) -> Void) {
+        stop(beforeDispatch: { true }, done: done)
+    }
+
     public func stop(
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        done: @escaping @Sendable (GattOperationResult) -> Void
-    ) async {
-        guard let owner = stopOwner else {
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
+    ) {
+        guard let owner = queuedStartOwner?.owner ?? stopOwner else {
             done(.failed(reason: "no submitted start owns this stop"))
             return
         }
-        await session.stopExtraction(
+        session.stopExtraction(
             slot: owner.slot,
             expectedAddress: owner.address,
             beforeDispatch: beforeDispatch,
@@ -452,16 +482,19 @@ public actor CoffeeSessionControl {
     }
 }
 
-/// Actor-isolated scale control adapter coordinating `DeviceSession` and `StandaloneTare`.
-public actor ScaleSessionControl {
+/// `@HoyiSessionActor`-isolated scale control adapter directly conforming to `ScaleControl`.
+/// Shares the exact isolation domain of `DeviceSession`, eliminating multi-`await` disconnect races
+/// between readiness checks, durable tare persistence, and GATT queue submission.
+@HoyiSessionActor
+public final class ScaleSessionControl: ScaleControl {
     private let session: DeviceSession
     private let tareState: StandaloneTare
-    private let sampleSerial: @Sendable () -> UInt64
+    private let sampleSerial: @HoyiSessionActor () -> UInt64
 
-    public init(
+    public nonisolated init(
         session: DeviceSession,
         tareState: StandaloneTare,
-        sampleSerial: @escaping @Sendable () -> UInt64
+        sampleSerial: @escaping @HoyiSessionActor () -> UInt64
     ) throws {
         guard session.role == .scale else {
             throw SessionError.invalidArgument("ScaleSessionControl requires a scale DeviceSession")
@@ -471,11 +504,11 @@ public actor ScaleSessionControl {
         self.sampleSerial = sampleSerial
     }
 
-    public init(
+    public nonisolated convenience init(
         session: DeviceSession,
         tareStorage: StandaloneTare.Storage = .volatile(),
         clock: @escaping @Sendable () -> Int64,
-        sampleSerial: @escaping @Sendable () -> UInt64
+        sampleSerial: @escaping @HoyiSessionActor () -> UInt64
     ) throws {
         try self.init(
             session: session,
@@ -485,18 +518,14 @@ public actor ScaleSessionControl {
     }
 
     public var capabilities: ScaleCapabilities {
-        get async { await session.scaleCapabilities }
+        session.scaleCapabilities
     }
 
     public var startAllowed: Bool { !tareState.unresolved }
     public var tareStatus: StandaloneTare.State { tareState.state }
 
     public var ready: Bool {
-        get async {
-            let state = await session.state
-            let caps = await session.scaleCapabilities
-            return state == .ready && caps.weight
-        }
+        session.state == .ready && capabilities.weight
     }
 
     public func canRetryUnknownTare(readingAtMs: Int64) -> Bool {
@@ -516,27 +545,25 @@ public actor ScaleSessionControl {
     }
 
     public func tare(
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        done: @escaping @Sendable (GattOperationResult) -> Void
-    ) async {
-        await dispatchTare(bestEffort: false, beforeDispatch: beforeDispatch, done: done)
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool = { true },
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
+    ) {
+        dispatchTare(bestEffort: false, beforeDispatch: beforeDispatch, done: done)
     }
 
     public func tareBestEffort(
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        done: @escaping @Sendable (GattOperationResult) -> Void
-    ) async {
-        await dispatchTare(bestEffort: true, beforeDispatch: beforeDispatch, done: done)
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool = { true },
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
+    ) {
+        dispatchTare(bestEffort: true, beforeDispatch: beforeDispatch, done: done)
     }
 
     private func dispatchTare(
         bestEffort: Bool,
-        beforeDispatch: @escaping @Sendable () -> Bool,
-        done: @escaping @Sendable (GattOperationResult) -> Void
-    ) async {
-        let caps = await session.scaleCapabilities
-        let isReady = await session.state == .ready && caps.weight
-        guard isReady, caps.tare else {
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
+    ) {
+        guard ready, capabilities.tare else {
             done(.failed(reason: "scale not ready or tare unavailable"))
             return
         }
@@ -546,10 +573,13 @@ public actor ScaleSessionControl {
         }
         let tareState = self.tareState
         let sampleSerial = self.sampleSerial
-        await session.tare(beforeDispatch: beforeDispatch) { result in
-            _ = tareState.written(token: token, result: result, sampleSerial: sampleSerial())
-            done(result)
-        }
+        session.tare(
+            beforeDispatch: { (try? beforeDispatch()) ?? false },
+            callback: { result in
+                _ = tareState.written(token: token, result: result, sampleSerial: sampleSerial())
+                done(result)
+            }
+        )
     }
 }
 
@@ -567,7 +597,8 @@ public struct StopResendEvent: Equatable, Hashable, Sendable {
 }
 
 /// Deterministic extraction lifecycle coordinator (IDLE / STARTING / RUNNING / STOP_REQUESTED /
-/// ENDED_OBSERVED / OUTCOME_UNKNOWN). Caller supplies monotonic clock, decoded weights, and machine frames.
+/// ENDED_OBSERVED / OUTCOME_UNKNOWN). Runs on `@HoyiSessionActor` alongside `DeviceSession`.
+@HoyiSessionActor
 public final class ExtractionController {
     public static let stopConfirmationTimeoutMs: Int64 = 5_000
     public static let stopResendActiveFlowDelayMs: Int64 = 200
@@ -599,14 +630,14 @@ public final class ExtractionController {
         let target: Int
         let compensation: Int
         let deadline: Int64
-        let beforeDispatch: () throws -> Bool
+        let beforeDispatch: @HoyiSessionActor () throws -> Bool
     }
 
     private let coffee: any CoffeeControl
     private let scale: any ScaleControl
-    private let clock: () -> Int64
-    private let observationSerial: () -> UInt64?
-    private let onStopResend: (StopResendEvent) throws -> Void
+    private let clock: @HoyiSessionActor () -> Int64
+    private let observationSerial: @HoyiSessionActor () -> UInt64?
+    private let onStopResend: @HoyiSessionActor (StopResendEvent) throws -> Void
 
     public private(set) var state: ExtractionState = .idle {
         didSet {
@@ -661,9 +692,9 @@ public final class ExtractionController {
     public init(
         coffee: any CoffeeControl,
         scale: any ScaleControl,
-        clock: @escaping () -> Int64,
-        observationSerial: @escaping () -> UInt64? = { nil },
-        onStopResend: @escaping (StopResendEvent) throws -> Void = { _ in }
+        clock: @escaping @HoyiSessionActor () -> Int64,
+        observationSerial: @escaping @HoyiSessionActor () -> UInt64? = { nil },
+        onStopResend: @escaping @HoyiSessionActor (StopResendEvent) throws -> Void = { _ in }
     ) {
         self.coffee = coffee
         self.scale = scale
@@ -692,7 +723,7 @@ public final class ExtractionController {
         compensationHundredthsGram: Int,
         suppressAutomaticTare: Bool = false,
         allowThermalLeadStart: Bool = false,
-        beforeDispatch: @escaping () throws -> Bool = { true }
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool = { true }
     ) -> Bool {
         guard permitted(beforeDispatch) else { return false }
         guard state == .idle || state == .endedObserved else { return false }
@@ -810,12 +841,13 @@ public final class ExtractionController {
     }
 
     /// Generic live input; offline decode evidence is never an extraction observation.
+    /// Unit-gated scales enforce gram confirmation inside their own `ScaleStreamDecoder`;
+    /// read-only scales without a wire unit field (e.g. `timemore-legacy-read-only`) remain eligible.
     public func weight(_ observation: ScaleObservation) {
-        guard observation.unitVerified,
-              ScaleObservation.isEligibleForTargetWeight(
-                  evidence: observation.evidence,
-                  capabilities: scale.capabilities
-              ) else {
+        guard ScaleObservation.isEligibleForTargetWeight(
+            evidence: observation.evidence,
+            capabilities: scale.capabilities
+        ) else {
             return
         }
         weight(WeightReading(hundredthsGram: observation.hundredthsGram, receivedAtMs: observation.receivedAtMs))
@@ -1023,7 +1055,7 @@ public final class ExtractionController {
         compensation: Int,
         atMs: Int64,
         baseline: WeightReading?,
-        beforeDispatch: @escaping () throws -> Bool,
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
         softwareTareBaseline: Bool = false
     ) {
         guard id == serial, state == .starting else { return }
@@ -1121,7 +1153,7 @@ public final class ExtractionController {
         )
     }
 
-    private func permitted(_ predicate: () throws -> Bool) -> Bool {
+    private func permitted(_ predicate: @HoyiSessionActor () throws -> Bool) -> Bool {
         (try? predicate()) ?? false
     }
 

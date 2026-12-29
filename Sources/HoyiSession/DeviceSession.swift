@@ -197,9 +197,12 @@ private final class ScaleAdapterBox: @unchecked Sendable {
     }
 }
 
-/// Actor-isolated BLE device session coordinating lifecycle, timeouts, authentication handoff,
+/// Global-actor-isolated BLE device session coordinating lifecycle, timeouts, authentication handoff,
 /// freshness gates, firmware whitelist, sleep-schedule pairing, and scale stream decoding.
-public actor DeviceSession {
+/// Sharing `@HoyiSessionActor` with `CoffeeSessionControl`, `ScaleSessionControl`, and
+/// `ExtractionController` keeps admission checks, `beforeDispatch` dequeue guards, and handoff atomic.
+@HoyiSessionActor
+public final class DeviceSession {
     public static let protocolTimeoutReason = "protocol initialization timeout"
     public static let connectTimeoutMs: Int64 = 22_000
     public static let discoverTimeoutMs: Int64 = 10_000
@@ -259,13 +262,13 @@ public actor DeviceSession {
     }
 
     private final class ScaleTare {
-        let callback: @Sendable (GattOperationResult) -> Void
+        let callback: @HoyiSessionActor (GattOperationResult) -> Void
         var dispatched: Bool = false
         var written: GattOperationResult?
         var acknowledgement: Bool?
         var deadline: Int64 = Int64.max
 
-        init(callback: @escaping @Sendable (GattOperationResult) -> Void) {
+        init(callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void) {
             self.callback = callback
         }
     }
@@ -276,8 +279,8 @@ public actor DeviceSession {
         let authentication: CoffeeAuthentication
         let timeoutMs: Int64
         var deadline: Int64
-        let permitted: @Sendable () -> Bool
-        let done: @Sendable (GattOperationResult) -> Void
+        let permitted: @HoyiSessionActor () -> Bool
+        let done: @HoyiSessionActor (GattOperationResult) -> Void
         var dispatched: Bool = false
         var written: Bool = false
         var received: Bool = false
@@ -289,8 +292,8 @@ public actor DeviceSession {
             authentication: CoffeeAuthentication,
             timeoutMs: Int64,
             deadline: Int64,
-            permitted: @escaping @Sendable () -> Bool,
-            done: @escaping @Sendable (GattOperationResult) -> Void
+            permitted: @escaping @HoyiSessionActor () -> Bool,
+            done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
         ) {
             self.generation = generation
             self.address = address
@@ -307,8 +310,8 @@ public actor DeviceSession {
         let address: String
         let authentication: CoffeeAuthentication
         let deadline: Int64
-        let permitted: @Sendable () -> Bool
-        let done: @Sendable (GattOperationResult) -> Void
+        let permitted: @HoyiSessionActor () -> Bool
+        let done: @HoyiSessionActor (GattOperationResult) -> Void
         var dispatched: Bool = false
         var written: Bool = false
         var received: Bool = false
@@ -319,8 +322,8 @@ public actor DeviceSession {
             address: String,
             authentication: CoffeeAuthentication,
             deadline: Int64,
-            permitted: @escaping @Sendable () -> Bool,
-            done: @escaping @Sendable (GattOperationResult) -> Void
+            permitted: @escaping @HoyiSessionActor () -> Bool,
+            done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
         ) {
             self.generation = generation
             self.address = address
@@ -337,8 +340,8 @@ public actor DeviceSession {
         let expected: WeeklySleepSchedule
         let target: WeeklySleepSchedule
         let baselineAt: Int64
-        let beforeDispatch: @Sendable () -> Bool
-        let callback: @Sendable (GattOperationResult) -> Void
+        let beforeDispatch: @HoyiSessionActor () -> Bool
+        let callback: @HoyiSessionActor (GattOperationResult) -> Void
         var secondDue: Int64?
 
         init(
@@ -347,8 +350,8 @@ public actor DeviceSession {
             expected: WeeklySleepSchedule,
             target: WeeklySleepSchedule,
             baselineAt: Int64,
-            beforeDispatch: @escaping @Sendable () -> Bool,
-            callback: @escaping @Sendable (GattOperationResult) -> Void
+            beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
+            callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
         ) {
             self.frames = frames
             self.generation = generation
@@ -372,35 +375,51 @@ public actor DeviceSession {
         case scaleKeepalive(expected: UInt64, commands: [EncodedCommand], index: Int, intervalMs: Int64)
         case downlinkProbe(task: DownlinkProbe)
         case staleRefresh(task: StaleSettingsRefresh)
-        case scaleTare(pending: ScaleTare, expected: UInt64, userGuard: @Sendable () -> Bool)
+        case scaleTare(pending: ScaleTare, expected: UInt64, userGuard: @HoyiSessionActor () -> Bool)
         case sleepFirst(write: SleepWrite)
         case sleepSecond(write: SleepWrite)
-        case start(context: CoffeeStartContext, userGuard: @Sendable () -> Bool, callback: @Sendable (GattOperationResult) -> Void)
-        case stop(expectedGeneration: UInt64, expectedAddress: String, userGuard: @Sendable () -> Bool, callback: @Sendable (GattOperationResult) -> Void)
-        case setting(change: MachineSettingChange, expectedFirmware: CoffeeFirmware?, enablingPlan: [WeeklySleepDay]?, userGuard: @Sendable () -> Bool, callback: @Sendable (GattOperationResult) -> Void)
-        case sleepNow(userGuard: @Sendable () -> Bool, callback: @Sendable (GattOperationResult) -> Void)
-        case cupReset(expectedCount: Int, userGuard: @Sendable () -> Bool, callback: @Sendable (GattOperationResult) -> Void)
-        case brewWait(targetC: Int, userGuard: @Sendable () -> Bool, callback: @Sendable (GattOperationResult) -> Void)
+        case start(
+            context: CoffeeStartContext,
+            userGuard: @HoyiSessionActor () -> Bool,
+            onEnqueued: @HoyiSessionActor (UInt64) -> Void,
+            onHandoff: @HoyiSessionActor (UInt64) -> Void,
+            callback: @HoyiSessionActor (GattOperationResult) -> Void
+        )
+        case stop(expectedGeneration: UInt64, expectedAddress: String, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
+        case setting(change: MachineSettingChange, expectedFirmware: CoffeeFirmware?, enablingPlan: [WeeklySleepDay]?, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
+        case sleepNow(userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
+        case cupReset(expectedCount: Int, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
+        case brewWait(targetC: Int, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
     }
 
-    public let role: DeviceRole
-    public let scaleAdapter: any ScaleProtocolAdapter
+    public nonisolated let role: DeviceRole
+    public nonisolated let scaleAdapter: any ScaleProtocolAdapter
 
     private let clock: @Sendable () -> Int64
     private let wallClock: @Sendable () -> WallClockDateTime
-    private let stateChanged: @Sendable (DeviceState) -> Void
-    private let coffeeFrame: @Sendable (HoyiMessage, Int64) -> Void
-    private let scaleObservationCallback: @Sendable (ScaleObservation) -> Void
-    private let diagnostic: @Sendable (String) -> Void
+    private let stateChanged: @HoyiSessionActor (DeviceState) -> Void
+    private let coffeeFrame: @HoyiSessionActor (HoyiMessage, Int64) -> Void
+    private let scaleObservationCallback: @HoyiSessionActor (ScaleObservation) -> Void
+    private let diagnostic: @HoyiSessionActor (String) -> Void
     private let customPressureStartPermit: @Sendable (StartParameters) -> Bool
     private let customCurveStartPermit: @Sendable (StartParameters) -> Bool
     private let synchronizationRefreshPermit: @Sendable () -> Bool
-    private let onMalformedCoffeeFrame: @Sendable (Int64) -> Void
+    private let onMalformedCoffeeFrame: @HoyiSessionActor (Int64) -> Void
     private let trackCoffeeDelivery: Bool
     private let additionalStartFrames: Set<String>
 
     private let scaleAdapterBox: ScaleAdapterBox
-    private let queue: GattQueueCore
+    private let guardedDriver: GuardedGattDriver
+    private var _queue: GattQueueCore?
+    private var queue: GattQueueCore {
+        if let _queue { return _queue }
+        let created = GattQueueCore(driver: guardedDriver, clock: clock)
+        if trackCoffeeDelivery && role == .coffee {
+            created.enableCoffeeDelivery()
+        }
+        _queue = created
+        return created
+    }
     private var pendingOps: [UInt64: PendingOp] = [:]
 
     private var connectionRequest: UInt64 = 0
@@ -446,7 +465,18 @@ public actor DeviceSession {
     private var statusQueryDue: Int64?
     private var statusQuerySent: Bool = false
     private var lastScaleObservationAt: Int64?
-    private var scaleDecoder: any ScaleStreamDecoder
+    private var _scaleDecoder: (any ScaleStreamDecoder)?
+    private var scaleDecoder: any ScaleStreamDecoder {
+        get {
+            if let _scaleDecoder { return _scaleDecoder }
+            let created = scaleAdapter.makeStreamDecoder()
+            _scaleDecoder = created
+            return created
+        }
+        set {
+            _scaleDecoder = newValue
+        }
+    }
     private var scaleTare: ScaleTare?
     private var downlinkProbe: DownlinkProbe?
     private var staleSettingsRefresh: StaleSettingsRefresh?
@@ -473,7 +503,7 @@ public actor DeviceSession {
             && sleepWrite == nil
     }
 
-    public init(
+    public nonisolated init(
         role: DeviceRole,
         driver: any GattTransportDriver,
         clock: @escaping @Sendable () -> Int64,
@@ -488,17 +518,17 @@ public actor DeviceSession {
                 second: comps.second ?? 0
             )
         },
-        stateChanged: @escaping @Sendable (DeviceState) -> Void = { _ in },
-        coffeeFrame: @escaping @Sendable (HoyiMessage, Int64) -> Void = { _, _ in },
-        scaleObservation: @escaping @Sendable (ScaleObservation) -> Void = { _ in },
-        diagnostic: @escaping @Sendable (String) -> Void = { _ in },
+        stateChanged: @escaping @HoyiSessionActor (DeviceState) -> Void = { _ in },
+        coffeeFrame: @escaping @HoyiSessionActor (HoyiMessage, Int64) -> Void = { _, _ in },
+        scaleObservation: @escaping @HoyiSessionActor (ScaleObservation) -> Void = { _ in },
+        diagnostic: @escaping @HoyiSessionActor (String) -> Void = { _ in },
         legacyVerifiedStartFrames: Set<String> = [],
         scaleAdapter: any ScaleProtocolAdapter = BookooScaleProtocolAdapter,
         customPressureStartPermit: @escaping @Sendable (StartParameters) -> Bool = { _ in false },
         customCurveStartPermit: @escaping @Sendable (StartParameters) -> Bool = { _ in false },
         synchronizationRefreshPermit: @escaping @Sendable () -> Bool = { false },
         trackCoffeeDelivery: Bool = true,
-        onMalformedCoffeeFrame: @escaping @Sendable (Int64) -> Void = { _ in }
+        onMalformedCoffeeFrame: @escaping @HoyiSessionActor (Int64) -> Void = { _ in }
     ) throws {
         if role == .scale {
             try Self.validateScaleAdapter(scaleAdapter)
@@ -507,16 +537,13 @@ public actor DeviceSession {
 
         self.role = role
         self.scaleAdapter = scaleAdapter
-        self.scaleAdapterBox = ScaleAdapterBox(scaleAdapter)
-        let guarded = GuardedGattDriver(
+        let box = ScaleAdapterBox(scaleAdapter)
+        self.scaleAdapterBox = box
+        self.guardedDriver = GuardedGattDriver(
             role: role,
             delegate: driver,
-            scaleAdapterProvider: { [box = scaleAdapterBox] in box.get() }
+            scaleAdapterProvider: { box.get() }
         )
-        self.queue = GattQueueCore(driver: guarded, clock: clock)
-        if trackCoffeeDelivery && role == .coffee {
-            self.queue.enableCoffeeDelivery()
-        }
         self.clock = clock
         self.wallClock = wallClock
         self.stateChanged = stateChanged
@@ -529,7 +556,6 @@ public actor DeviceSession {
         self.synchronizationRefreshPermit = synchronizationRefreshPermit
         self.trackCoffeeDelivery = trackCoffeeDelivery
         self.onMalformedCoffeeFrame = onMalformedCoffeeFrame
-        self.scaleDecoder = scaleAdapter.makeStreamDecoder()
 
         if role == .coffee {
             self.notifyEndpoint = KnownGatt.coffeeNotify
@@ -884,8 +910,10 @@ public actor DeviceSession {
     public func startExtraction(
         parameters: StartParameters,
         context: CoffeeStartContext,
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        callback: @escaping @Sendable (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
+        onEnqueued: @escaping @HoyiSessionActor (UInt64) -> Void = { _ in },
+        onHandoff: @escaping @HoyiSessionActor (UInt64) -> Void = { _ in },
+        callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         if sleepWrite != nil {
             callback(.failed(reason: "weekly sleep write active"))
@@ -907,7 +935,13 @@ public actor DeviceSession {
             command,
             urgent: false,
             kind: .start,
-            op: .start(context: context, userGuard: beforeDispatch, callback: callback),
+            op: .start(
+                context: context,
+                userGuard: beforeDispatch,
+                onEnqueued: onEnqueued,
+                onHandoff: onHandoff,
+                callback: callback
+            ),
             immediateFail: callback
         )
     }
@@ -915,8 +949,8 @@ public actor DeviceSession {
     public func stopExtraction(
         slot: Int,
         expectedAddress: String? = nil,
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        callback: @escaping @Sendable (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
+        callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         guard let command = try? CoffeeCommands.stop(slot: slot) else {
             callback(.failed(reason: "unsupported stop slot"))
@@ -978,8 +1012,8 @@ public actor DeviceSession {
 
     public func writeSetting(
         _ change: MachineSettingChange,
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        callback: @escaping @Sendable (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
+        callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         if sleepWrite != nil {
             callback(.failed(reason: "weekly sleep write active"))
@@ -1012,8 +1046,8 @@ public actor DeviceSession {
     public func writeSleepSchedule(
         _ schedule: WeeklySleepSchedule,
         expected: WeeklySleepSchedule,
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        callback: @escaping @Sendable (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
+        callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         guard sleepWrite == nil, canBeginSleepWrite(expected: expected),
               let firstAt = sleepFirstAtMs, let secondAt = sleepSecondAtMs else {
@@ -1040,8 +1074,8 @@ public actor DeviceSession {
     }
 
     public func enterSleep(
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        callback: @escaping @Sendable (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
+        callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         if sleepWrite != nil {
             callback(.failed(reason: "weekly sleep write active"))
@@ -1062,8 +1096,8 @@ public actor DeviceSession {
 
     public func resetCupCount(
         expectedCount: Int,
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        callback: @escaping @Sendable (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
+        callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         if sleepWrite != nil {
             callback(.failed(reason: "weekly sleep write active"))
@@ -1084,8 +1118,8 @@ public actor DeviceSession {
 
     public func setBrewWait(
         celsius: Int,
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        callback: @escaping @Sendable (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
+        callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         if sleepWrite != nil {
             callback(.failed(reason: "weekly sleep write active"))
@@ -1130,8 +1164,8 @@ public actor DeviceSession {
 
     public func probeDownlinkReadOnly(
         timeoutMs: Int64 = CoffeeDownlinkRecoveryConstants.probeTimeoutMs,
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        done: @escaping @Sendable (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         guard canProbeDownlink,
               let authentication = coffeeAuthentication,
@@ -1167,9 +1201,9 @@ public actor DeviceSession {
     }
 
     public func refreshStaleSettings(
-        beforeDispatch: @escaping @Sendable () -> Bool,
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
         forceFreshReadback: Bool = false,
-        done: @escaping @Sendable (GattOperationResult) -> Void
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         guard role == .coffee,
               stopAdmissionGeneration != generation,
@@ -1211,8 +1245,8 @@ public actor DeviceSession {
     }
 
     public func tare(
-        beforeDispatch: @escaping @Sendable () -> Bool = { true },
-        callback: @escaping @Sendable (GattOperationResult) -> Void
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
+        callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         let adapter = scaleAdapterBox.get()
         guard role == .scale, state == .ready, let writeEndpoint,
@@ -1277,6 +1311,9 @@ public actor DeviceSession {
             coffeeKind: coffeeKind,
             onRegistered: { token in
                 pendingOps[token] = op
+                if case .start(_, _, let onEnqueued, _, _) = op {
+                    onEnqueued(token)
+                }
             },
             handlers: makeHandlers(),
             onInvalidated: { reason in fail(reason) }
@@ -1298,7 +1335,7 @@ public actor DeviceSession {
             },
             onHandoff: { token in
                 if let op = self.pendingOps[token] {
-                    self.handleHandoff(op)
+                    self.handleHandoff(token: token, op: op)
                 }
             },
             onDeliver: { token, result in
@@ -1368,7 +1405,7 @@ public actor DeviceSession {
         case .sleepSecond(let write):
             return state == .ready && stopAdmissionGeneration != generation && staleSettingsRefresh == nil && downlinkProbe == nil
                 && write.beforeDispatch() && canContinueSleepWrite(write)
-        case .start(let context, let userGuard, _):
+        case .start(let context, let userGuard, _, _, _):
             return state == .ready && stopAdmissionGeneration != generation && staleSettingsRefresh == nil && downlinkProbe == nil
                 && userGuard() && startConditionsValid(parameters: context.parameters, context: context)
         case .stop(let expectedGeneration, let expectedAddress, let userGuard, _):
@@ -1399,7 +1436,7 @@ public actor DeviceSession {
         }
     }
 
-    private func handleHandoff(_ op: PendingOp) {
+    private func handleHandoff(token: UInt64, op: PendingOp) {
         switch op {
         case .downlinkProbe(let task):
             task.dispatched = true
@@ -1409,6 +1446,8 @@ public actor DeviceSession {
         case .staleRefresh(let task):
             task.dispatched = true
             task.handoffAt = clock()
+        case .start(_, _, _, let onHandoff, _):
+            onHandoff(token)
         default:
             break
         }
@@ -1592,7 +1631,7 @@ public actor DeviceSession {
                 finishSleepWrite(write, result: .unknown(reason: "weekly sleep schedule may be partially applied"))
             }
 
-        case .start(_, _, let callback),
+        case .start(_, _, _, _, let callback),
              .stop(_, _, _, let callback),
              .setting(_, _, _, _, let callback),
              .sleepNow(_, let callback),
@@ -2259,7 +2298,7 @@ public actor DeviceSession {
         diagnostic(reason)
     }
 
-    private static func validateScaleAdapter(_ adapter: any ScaleProtocolAdapter) throws {
+    private nonisolated static func validateScaleAdapter(_ adapter: any ScaleProtocolAdapter) throws {
         guard let binding = adapter.binding else {
             throw SessionError.invalidArgument("Offline scale candidates cannot connect")
         }
@@ -2310,7 +2349,7 @@ public actor DeviceSession {
         }
     }
 
-    private static func validateLegacyStartFrames(_ frames: Set<String>) throws {
+    private nonisolated static func validateLegacyStartFrames(_ frames: Set<String>) throws {
         guard frames.count <= 1_200 else {
             throw SessionError.invalidArgument("Too many legacy start-frame permits")
         }

@@ -297,6 +297,7 @@ private func connectBookooScaleSession(
 
 // MARK: - Synchronous Fakes for ExtractionController
 
+@HoyiSessionActor
 private final class FakeCoffeeControl: CoffeeControl {
     var ready: Bool = true
     var permitValid: Bool = true
@@ -306,8 +307,8 @@ private final class FakeCoffeeControl: CoffeeControl {
     var nextStartResult: GattOperationResult = .succeeded()
     var nextStopResult: GattOperationResult = .succeeded()
     var deferStop: Bool = false
-    var pendingStopCallback: ((GattOperationResult) -> Void)?
-    var clock: (() -> Int64)?
+    var pendingStopCallback: (@HoyiSessionActor (GattOperationResult) -> Void)?
+    var clock: (@HoyiSessionActor () -> Int64)?
 
     func prepareStart(_ parameters: StartParameters, allowThermalLeadStart: Bool, allowTareIdleJitter: Bool) -> Bool {
         ready
@@ -317,7 +318,7 @@ private final class FakeCoffeeControl: CoffeeControl {
         ready && permitValid
     }
 
-    func start(_ parameters: StartParameters, beforeDispatch: @escaping () throws -> Bool, done: @escaping (GattOperationResult) -> Void) {
+    func start(_ parameters: StartParameters, beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool, done: @escaping @HoyiSessionActor (GattOperationResult) -> Void) {
         let allowed = (try? beforeDispatch()) ?? false
         guard allowed else {
             done(.rejectedBeforeDispatch(reason: "caller rejected"))
@@ -327,7 +328,7 @@ private final class FakeCoffeeControl: CoffeeControl {
         done(nextStartResult)
     }
 
-    func stop(done: @escaping (GattOperationResult) -> Void) {
+    func stop(done: @escaping @HoyiSessionActor (GattOperationResult) -> Void) {
         stops += 1
         if let clock { stopTimes.append(clock()) }
         if deferStop {
@@ -338,6 +339,7 @@ private final class FakeCoffeeControl: CoffeeControl {
     }
 }
 
+@HoyiSessionActor
 private final class FakeScaleControl: ScaleControl {
     var ready: Bool = true
     var startAllowed: Bool = true
@@ -351,7 +353,7 @@ private final class FakeScaleControl: ScaleControl {
 
     func canRetryUnknownTare(readingAtMs: Int64) -> Bool { false }
 
-    func tare(beforeDispatch: @escaping () throws -> Bool, done: @escaping (GattOperationResult) -> Void) {
+    func tare(beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool, done: @escaping @HoyiSessionActor (GattOperationResult) -> Void) {
         let allowed = (try? beforeDispatch()) ?? false
         guard allowed else {
             done(.rejectedBeforeDispatch(reason: "guard rejected"))
@@ -368,6 +370,7 @@ private final class FakeScaleControl: ScaleControl {
 struct ExtractionAndSafetyGateTests {
 
     @Test("shots.tsv real replay parity: shots 1 & 2, cup 3 out-of-order rejection, and adapted target-weight stop")
+    @HoyiSessionActor
     func shotsTsvRealReplayParity() throws {
         let url = try #require(
             Bundle.module.url(forResource: "shots", withExtension: "tsv", subdirectory: "Fixtures")
@@ -396,17 +399,17 @@ struct ExtractionAndSafetyGateTests {
 
         func replay(shotIndex: Int, requestDelta: Int64 = 0) -> ReplayResult {
             let replayOrigin: Int64 = 10_000
-            var now = replayOrigin - 2_000
+            let clock = StepClock(replayOrigin - 2_000)
             let coffee = FakeCoffeeControl()
-            coffee.clock = { now - replayOrigin }
+            coffee.clock = { clock.now() - replayOrigin }
             let scale = FakeScaleControl(capabilities: BookooScaleProtocolAdapter.capabilities)
-            let controller = ExtractionController(coffee: coffee, scale: scale, clock: { now })
+            let controller = ExtractionController(coffee: coffee, scale: scale, clock: { clock.now() })
 
             var started = false
             for row in rows where Int(row[0]) == shotIndex + 1 {
                 let at = replayOrigin + Int64(row[1])!
                 if !started && at >= replayOrigin + requestDelta {
-                    now = replayOrigin + requestDelta
+                    clock.set(replayOrigin + requestDelta)
                     let ok = controller.start(
                         parameters: profiles[shotIndex],
                         targetHundredthsGram: targets[shotIndex],
@@ -415,11 +418,11 @@ struct ExtractionAndSafetyGateTests {
                     #expect(ok)
                     started = true
                 }
-                while started && now + 50 < at {
-                    now += 50
+                while started && clock.now() + 50 < at {
+                    clock.advance(by: 50)
                     controller.tick()
                 }
-                now = at
+                clock.set(at)
                 let bytes = hexBytes(row[4])
                 if row[2] == "manual-stop" {
                     controller.manualStop()
@@ -427,13 +430,13 @@ struct ExtractionAndSafetyGateTests {
                 if row[2] == "rx" {
                     if row[3] == "scale" {
                         if case .valid(let sample) = BookooScaleCodec.decode(bytes) {
-                            controller.weight(WeightReading(hundredthsGram: sample.weightHundredthsGram, receivedAtMs: now))
+                            controller.weight(WeightReading(hundredthsGram: sample.weightHundredthsGram, receivedAtMs: clock.now()))
                         } else {
                             Issue.record("Unexpected invalid Bookoo row in shots.tsv")
                         }
                     } else if started {
                         if case .valid(let message) = HoyiCodec.decode(bytes) {
-                            controller.machineFrame(message, receivedAtMs: now)
+                            controller.machineFrame(message, receivedAtMs: clock.now())
                         } else {
                             Issue.record("Unexpected invalid coffee row in shots.tsv")
                         }
@@ -1036,6 +1039,7 @@ struct ExtractionAndSafetyGateTests {
     }
 
     @Test("Target-weight 7s min brew, read-only software tare (0 BLE writes), >1.5s scale drop stop, 3 stop resends (200ms/2s), and >2.8s idle ENDED_OBSERVED")
+    @HoyiSessionActor
     func targetWeightStopAndThreeStopResends() async throws {
         let profile = StartParameters(
             pressureLogic: false, variableFlowLogic: false, segmentCount: 3, slot: 7,
@@ -1059,19 +1063,19 @@ struct ExtractionAndSafetyGateTests {
 
         // Part A: Read-only scale (software tare with 0 BLE scale writes) + 7s minimumBrewMs + 3 automatic stop resends + >2.8s idle -> ENDED_OBSERVED.
         do {
-            var now: Int64 = 1_000
+            let clock = StepClock(1_000)
             let coffee = FakeCoffeeControl()
             let readOnlyScale = FakeScaleControl(capabilities: FelicitaReadOnlyScaleProtocolAdapter.capabilities)
-            var resendEvents: [StopResendEvent] = []
+            let resendEvents = ResultLog<StopResendEvent>()
             let controller = ExtractionController(
                 coffee: coffee,
                 scale: readOnlyScale,
-                clock: { now },
+                clock: { clock.now() },
                 onStopResend: { resendEvents.append($0) }
             )
 
             // Cup weighs 150.00g on a read-only scale -> software tare locks baseline 15000 with 0 BLE scale writes.
-            controller.weight(WeightReading(hundredthsGram: 15_000, receivedAtMs: now))
+            controller.weight(WeightReading(hundredthsGram: 15_000, receivedAtMs: clock.now()))
             #expect(controller.start(parameters: profile, targetHundredthsGram: 3_600, compensationHundredthsGram: 100))
             #expect(readOnlyScale.tares == 0)
             #expect(coffee.starts == 1)
@@ -1080,74 +1084,74 @@ struct ExtractionAndSafetyGateTests {
             #expect(controller.displayTareBaseline?.baselineHundredthsGram == 15_000)
 
             // At 6s: net = (18_600 - 15_000) + 100 = 3_700 >= 3_600, but elapsed < 7s -> MUST NOT stop yet!
-            now = 7_000
-            controller.machineFrame(activeFrame(elapsed: 6), receivedAtMs: now)
-            controller.weight(WeightReading(hundredthsGram: 18_600, receivedAtMs: now))
+            clock.set(7_000)
+            controller.machineFrame(activeFrame(elapsed: 6), receivedAtMs: clock.now())
+            controller.weight(WeightReading(hundredthsGram: 18_600, receivedAtMs: clock.now()))
             #expect(coffee.stops == 0)
             #expect(controller.state == .running)
 
             // At 7s: net >= target -> triggers stop #1!
-            now = 8_000
-            controller.machineFrame(activeFrame(elapsed: 7), receivedAtMs: now)
-            controller.weight(WeightReading(hundredthsGram: 18_650, receivedAtMs: now))
+            clock.set(8_000)
+            controller.machineFrame(activeFrame(elapsed: 7), receivedAtMs: clock.now())
+            controller.weight(WeightReading(hundredthsGram: 18_650, receivedAtMs: clock.now()))
             #expect(coffee.stops == 1)
             #expect(controller.state == .stopRequested)
             #expect(controller.stopReason == .targetWeight)
 
             // Active frame at +199ms must NOT resend.
-            now = 8_199
-            controller.machineFrame(activeFrame(elapsed: 7), receivedAtMs: now)
+            clock.set(8_199)
+            controller.machineFrame(activeFrame(elapsed: 7), receivedAtMs: clock.now())
             #expect(coffee.stops == 1)
-            #expect(resendEvents.isEmpty)
+            #expect(resendEvents.snapshot().isEmpty)
 
             // 3 fresh valveOpen frames spaced 200ms within 2s -> 3 automatic resends!
             for idx in 1...3 {
-                now = 8_000 + Int64(idx) * 200
-                controller.machineFrame(activeFrame(elapsed: 7 + idx), receivedAtMs: now)
+                clock.set(8_000 + Int64(idx) * 200)
+                controller.machineFrame(activeFrame(elapsed: 7 + idx), receivedAtMs: clock.now())
                 #expect(coffee.stops == 1 + idx)
                 #expect(controller.state == .stopRequested)
             }
-            #expect(resendEvents.map(\.resendNumber) == [1, 2, 3])
+            #expect(resendEvents.snapshot().map(\.resendNumber) == [1, 2, 3])
 
             // 4th active frame does NOT exceed cap of 3 automatic resends!
-            now = 8_800
-            controller.machineFrame(activeFrame(elapsed: 11), receivedAtMs: now)
+            clock.set(8_800)
+            controller.machineFrame(activeFrame(elapsed: 11), receivedAtMs: clock.now())
             #expect(coffee.stops == 4)
-            #expect(resendEvents.count == 3)
+            #expect(resendEvents.snapshot().count == 3)
 
             // Idle at +2800ms after last active (8800 + 2800 = 11600): still STOP_REQUESTED (strictly > 2800ms required!)
-            now = 11_600
-            controller.machineFrame(idleFrame, receivedAtMs: now)
+            clock.set(11_600)
+            controller.machineFrame(idleFrame, receivedAtMs: clock.now())
             #expect(controller.state == .stopRequested)
 
             // Idle at +2801ms (11601): enters ENDED_OBSERVED!
-            now = 11_601
-            controller.machineFrame(idleFrame, receivedAtMs: now)
+            clock.set(11_601)
+            controller.machineFrame(idleFrame, receivedAtMs: clock.now())
             #expect(controller.state == .endedObserved)
             #expect(readOnlyScale.tares == 0)
         }
 
         // Part B: Scale drop >1.5s triggers SCALE_UNAVAILABLE stop.
         do {
-            var now: Int64 = 1_000
+            let clock = StepClock(1_000)
             let coffee = FakeCoffeeControl()
             let scale = FakeScaleControl(capabilities: BookooScaleProtocolAdapter.capabilities)
-            let controller = ExtractionController(coffee: coffee, scale: scale, clock: { now })
+            let controller = ExtractionController(coffee: coffee, scale: scale, clock: { clock.now() })
 
-            controller.weight(WeightReading(hundredthsGram: 0, receivedAtMs: now))
+            controller.weight(WeightReading(hundredthsGram: 0, receivedAtMs: clock.now()))
             #expect(controller.start(parameters: profile, targetHundredthsGram: 3_600, compensationHundredthsGram: 0))
-            now = 1_100
-            controller.weight(WeightReading(hundredthsGram: 0, receivedAtMs: now))
+            clock.set(1_100)
+            controller.weight(WeightReading(hundredthsGram: 0, receivedAtMs: clock.now()))
             #expect(controller.state == .running)
 
             // At +1500ms: still healthy
-            now = 2_600
+            clock.set(2_600)
             controller.tick()
             #expect(controller.state == .running)
             #expect(coffee.stops == 0)
 
             // At +1501ms: scale dropped > 1.5s -> triggers SCALE_UNAVAILABLE stop!
-            now = 2_601
+            clock.set(2_601)
             controller.tick()
             #expect(controller.state == .stopRequested)
             #expect(controller.stopReason == .scaleUnavailable)
@@ -1166,18 +1170,18 @@ struct ExtractionAndSafetyGateTests {
                 customCurveStartPermit: { _ in true }
             )
             try await connectCoffeeSession(session, driver: driver, clock: clock, settingsBytes: makeSettingsBytes(flags: 0x3A))
-            let gen = await session.generation
-            await session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeIdleBytes(), capturedAtMs: clock.now())
+            let gen = session.generation
+            session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeIdleBytes(), capturedAtMs: clock.now())
 
             let control = try CoffeeSessionControl(session: session)
-            #expect(await control.prepareStart(profile))
+            #expect(control.prepareStart(profile))
             let startDone = ResultLog<GattOperationResult>()
-            await control.start(profile, beforeDispatch: { true }, done: { startDone.append($0) })
+            control.start(profile, beforeDispatch: { true }, done: { startDone.append($0) })
             await completeLastCall(session, driver: driver, result: .succeeded())
             #expect(startDone.snapshot().first?.isSuccess == true)
 
             let stopDone = ResultLog<GattOperationResult>()
-            await control.stop(done: { stopDone.append($0) })
+            control.stop(done: { stopDone.append($0) })
             await completeLastCall(session, driver: driver, result: .succeeded())
             #expect(stopDone.snapshot().first?.isSuccess == true)
 
@@ -1579,7 +1583,7 @@ struct ExtractionAndSafetyGateTests {
         #expect(await scaleControl.startAllowed)
         #expect(!persistedFlag.get())
 
-        // 4. PreheatGate, ShotDispatchPermit, ShotSafetyPolicy, MachineWriteAutoClearPolicy
+        // 4. PreheatGate, ShotDispatchPermit, ShotSafetyPolicy
         let prep = BrewPreparation()
         let pTok = try #require(prep.begin(profile: "p1", target: 92))
         prep.written(token: pTok, result: .succeeded(), sampleSerial: 1)
@@ -1629,5 +1633,407 @@ struct ExtractionAndSafetyGateTests {
         #expect(dr.snapshot.showReconnectedNotice)
         dr.dismissReconnectedNotice()
         #expect(!dr.snapshot.showReconnectedNotice)
+    }
+
+    @Test("Fix Round 1 Critical #1: TimemoreLegacyReadOnly (unitVerified=false) stops at target weight with 0 BLE writes; offlineCandidate rejected")
+    @HoyiSessionActor
+    func timemoreLegacyReadOnlyObservationAndOfflineRejection() throws {
+        func makeTimemoreLegacyFrame(primaryTenths: Int32, secondaryTenths: Int32 = 0) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 9)
+            bytes[0] = 0x10
+            var sec = secondaryTenths.littleEndian
+            var pri = primaryTenths.littleEndian
+            withUnsafeBytes(of: &sec) { src in
+                for i in 0..<4 { bytes[1 + i] = src[i] }
+            }
+            withUnsafeBytes(of: &pri) { src in
+                for i in 0..<4 { bytes[5 + i] = src[i] }
+            }
+            return bytes
+        }
+
+        let profile = StartParameters(
+            pressureLogic: false, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 108, firstSegmentFlowMode: false, preinfusionSeconds: 0,
+            target1: 90, target2: 65, target3: 0, target4: 0,
+            firstFlowTenths: 350, firstDurationSeconds: 22, secondFlowTenths: 170, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+
+        let clock = StepClock(1_000)
+        let coffee = FakeCoffeeControl()
+        let scale = FakeScaleControl(capabilities: TimemoreLegacyReadOnlyScaleProtocolAdapter.capabilities)
+        let controller = ExtractionController(coffee: coffee, scale: scale, clock: { clock.now() })
+        let decoder = TimemoreLegacyReadOnlyScaleProtocolAdapter.makeStreamDecoder()
+
+        // 1. Offline candidate observation MUST be rejected even when fresh and within weight bounds.
+        let offlineObs = ScaleObservation(
+            hundredthsGram: 12_000,
+            unitVerified: true,
+            raw: ByteFrame([0x01, 0x02]),
+            evidence: .offlineCandidate,
+            receivedAtMs: clock.now()
+        )
+        controller.weight(offlineObs)
+        #expect(!controller.start(parameters: profile, targetHundredthsGram: 3_600, compensationHundredthsGram: 0))
+        #expect(coffee.starts == 0)
+
+        // 2. Real 9B Timemore legacy frame decodes with unitVerified == false and evidence == .liveReadOnly.
+        //    ExtractionController.weight(_ observation:) MUST accept it and lock software tare baseline with 0 BLE writes.
+        let batch0 = decoder.feed(makeTimemoreLegacyFrame(primaryTenths: 1_500), receivedAtMs: clock.now()) // 150.0g cup
+        guard case .valid(let obs0) = batch0.latest else {
+            Issue.record("Expected valid Timemore legacy frame")
+            return
+        }
+        #expect(!obs0.unitVerified)
+        #expect(obs0.evidence == .liveReadOnly)
+        #expect(obs0.hundredthsGram == 15_000)
+
+        controller.weight(obs0)
+        #expect(controller.start(parameters: profile, targetHundredthsGram: 3_600, compensationHundredthsGram: 0))
+        #expect(scale.tares == 0)
+        #expect(coffee.starts == 1)
+        #expect(controller.state == .running)
+        #expect(controller.displayTareBaseline?.softwareTare == true)
+        #expect(controller.displayTareBaseline?.baselineHundredthsGram == 15_000)
+
+        // 3. Offline candidate cannot trigger target stop during running shot.
+        clock.set(8_500)
+        controller.weight(ScaleObservation(
+            hundredthsGram: 25_000,
+            unitVerified: true,
+            raw: ByteFrame([0x01, 0x02]),
+            evidence: .offlineCandidate,
+            receivedAtMs: clock.now()
+        ))
+        #expect(coffee.stops == 0)
+        #expect(controller.state == .running)
+
+        // 4. Live Timemore legacy frame reaching 150.0g + 36.0g = 186.0g at >=7s triggers TARGET_WEIGHT stop with 0 BLE scale writes!
+        let batchTarget = decoder.feed(makeTimemoreLegacyFrame(primaryTenths: 1_860), receivedAtMs: clock.now())
+        guard case .valid(let obsTarget) = batchTarget.latest else {
+            Issue.record("Expected valid Timemore legacy target frame")
+            return
+        }
+        #expect(!obsTarget.unitVerified)
+        controller.weight(obsTarget)
+        #expect(coffee.stops == 1)
+        #expect(controller.state == .stopRequested)
+        #expect(controller.stopReason == .targetWeight)
+        #expect(scale.tares == 0)
+    }
+
+    @Test("Fix Round 1 Critical #2: ExtractionController wired directly to real CoffeeSessionControl + ScaleSessionControl + DeviceSession enforces dequeue scale staleness and preserves stopOwner on rejected start")
+    @HoyiSessionActor
+    func extractionControllerWiredToRealDeviceSessionControls() async throws {
+        let profileSlot7 = StartParameters(
+            pressureLogic: false, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 108, firstSegmentFlowMode: false, preinfusionSeconds: 0,
+            target1: 90, target2: 65, target3: 0, target4: 0,
+            firstFlowTenths: 350, firstDurationSeconds: 22, secondFlowTenths: 170, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        let profileSlot5 = StartParameters(
+            pressureLogic: false, variableFlowLogic: false, segmentCount: 2, slot: 5,
+            temperatureC: 92, maximumWaterMl: 108, firstSegmentFlowMode: false, preinfusionSeconds: 0,
+            target1: 90, target2: 65, target3: 0, target4: 0,
+            firstFlowTenths: 350, firstDurationSeconds: 0, secondFlowTenths: 170, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+
+        let clock = StepClock(10_000)
+        let coffeeDriver = RecordingGattDriver()
+        let scaleDriver = RecordingGattDriver()
+
+        let coffeeSession = try DeviceSession(
+            role: .coffee,
+            driver: coffeeDriver,
+            clock: { clock.now() },
+            customPressureStartPermit: { _ in true },
+            customCurveStartPermit: { _ in true }
+        )
+        let scaleSession = try DeviceSession(
+            role: .scale,
+            driver: scaleDriver,
+            clock: { clock.now() },
+            scaleAdapter: BookooScaleProtocolAdapter
+        )
+
+        try await connectCoffeeSession(coffeeSession, driver: coffeeDriver, clock: clock, settingsBytes: makeSettingsBytes(flags: 0x3E, brewTempC: 92))
+        try await connectBookooScaleSession(scaleSession, driver: scaleDriver, clock: clock)
+
+        let coffeeGen = coffeeSession.generation
+        coffeeSession.onNotification(generation: coffeeGen, endpoint: KnownGatt.coffeeNotify, bytes: makeIdleBytes(brewTempHundredths: 9200), capturedAtMs: clock.now())
+
+        let tarePersisted = Box(false)
+        let tareState = StandaloneTare(
+            storage: .init(read: { tarePersisted.get() }, write: { tarePersisted.set($0); return true }),
+            clock: { clock.now() }
+        )
+        let scaleSerial = Box<UInt64>(1)
+        let coffeeControl = try CoffeeSessionControl(session: coffeeSession)
+        let scaleControl = try ScaleSessionControl(session: scaleSession, tareState: tareState, sampleSerial: { scaleSerial.get() })
+        let controller = ExtractionController(
+            coffee: coffeeControl,
+            scale: scaleControl,
+            clock: { clock.now() },
+            observationSerial: { scaleSerial.get() }
+        )
+
+        // Step 1: Real end-to-end start (slot 7) -> establishes stopOwner(slot 7) -> settles to ENDED_OBSERVED.
+        let obsInitial = ScaleObservation(
+            hundredthsGram: 0,
+            unitVerified: true,
+            raw: ByteFrame([]),
+            evidence: .verifiedTransport,
+            receivedAtMs: clock.now()
+        )
+        controller.weight(obsInitial)
+        #expect(controller.start(parameters: profileSlot7, targetHundredthsGram: 0, compensationHundredthsGram: 0))
+        await completeLastCall(coffeeSession, driver: coffeeDriver, result: .succeeded())
+        #expect(controller.state == .running)
+        controller.machineIdle()
+        #expect(controller.state == .endedObserved)
+
+        // Step 2: Queue a new weight-target start (slot 5) behind an in-flight light write.
+        // Scale completes preflight tare and zero reading, queueing 0x02(slot 5) in coffeeSession.
+        // Then scale reading goes stale (>1500ms) while coffee idle is kept fresh!
+        // When blocker completes, ExtractionController's real beforeDispatch MUST reject with 0 bytes emitted
+        // AND MUST NOT overwrite CoffeeSessionControl's earlier stopOwner (slot 7)!
+        coffeeSession.writeSetting(.light(false), callback: { _ in })
+        let coffeeWritesWithBlockerOnly = coffeeDriver.writeFrames().count
+
+        clock.advance(by: 100)
+        coffeeSession.onNotification(generation: coffeeGen, endpoint: KnownGatt.coffeeNotify, bytes: makeIdleBytes(brewTempHundredths: 9200), capturedAtMs: clock.now())
+        scaleSerial.set(scaleSerial.get() + 1)
+        controller.weight(ScaleObservation(hundredthsGram: 0, unitVerified: true, raw: ByteFrame([]), evidence: .verifiedTransport, receivedAtMs: clock.now()))
+
+        #expect(controller.start(parameters: profileSlot5, targetHundredthsGram: 3_600, compensationHundredthsGram: 0))
+        #expect(controller.preparingScale)
+        await completeLastCall(scaleSession, driver: scaleDriver, result: .succeeded()) // Bookoo tare write succeeds
+
+        clock.advance(by: 50)
+        scaleSerial.set(scaleSerial.get() + 1)
+        tareState.sample(sampleSerial: scaleSerial.get(), hundredthsGram: 0, capturedAtMs: clock.now())
+        controller.weight(ScaleObservation(hundredthsGram: 0, unitVerified: true, raw: ByteFrame([]), evidence: .verifiedTransport, receivedAtMs: clock.now()))
+        #expect(!controller.preparingScale) // 0x02(slot 5) is now queued behind the in-flight light write!
+
+        // Let scale reading age 1600ms (>1500ms), while refreshing coffee idle so ONLY scale is stale!
+        clock.advance(by: 1_600)
+        coffeeSession.onNotification(generation: coffeeGen, endpoint: KnownGatt.coffeeNotify, bytes: makeIdleBytes(brewTempHundredths: 9200), capturedAtMs: clock.now())
+
+        // Complete the in-flight light write -> queued 0x02(slot 5) dequeues and runs ExtractionController's real beforeDispatch!
+        await completeLastCall(coffeeSession, driver: coffeeDriver, result: .succeeded())
+
+        #expect(controller.state == .idle)
+        #expect(controller.lastStartRejectedBeforeTransport)
+        // ZERO new coffee writes emitted (0x02(slot 5) was never handed off to driver)!
+        #expect(coffeeDriver.writeFrames().count == coffeeWritesWithBlockerOnly)
+
+        // Verify stopOwner was NOT overwritten by the rejected slot-5 start: stop() MUST emit stop(slot: 7)!
+        let stopResults = ResultLog<GattOperationResult>()
+        coffeeControl.stop(done: { stopResults.append($0) })
+        await completeLastCall(coffeeSession, driver: coffeeDriver, result: .succeeded())
+        #expect(stopResults.snapshot().first?.isSuccess == true)
+        let stop7Frame = try CoffeeCommands.stop(slot: 7).frame
+        let stop5Frame = try CoffeeCommands.stop(slot: 5).frame
+        #expect(coffeeDriver.writeFrames().last == stop7Frame)
+        #expect(coffeeDriver.writeFrames().filter { $0 == stop5Frame }.isEmpty)
+
+        // Step 3: Disconnected scale fails ScaleSessionControl.tare immediately without arming durable storage!
+        scaleSession.disconnect()
+        tareState.disconnected()
+        #expect(!tarePersisted.get())
+        let disconnectedTareResults = ResultLog<GattOperationResult>()
+        scaleControl.tare(beforeDispatch: { true }, done: { disconnectedTareResults.append($0) })
+        #expect(disconnectedTareResults.snapshot().count == 1)
+        if case .failed = disconnectedTareResults.snapshot()[0] {} else {
+            Issue.record("Expected disconnected scale tare to fail immediately")
+        }
+        #expect(!tarePersisted.get())
+    }
+
+    @Test("Fix Round 1 Important #1: MachineWriteAutoClearPolicy, BrewWriteDispatchPermit, MachineWriteAcknowledgement, MachineWriteDisconnection, and MachineRecoveryActivity")
+    func remainingSafetyPoliciesAndTrackersCoverage() throws {
+        // 1. MachineWriteAutoClearPolicy: auto-clear & user dismiss invariants
+        func makeAutoFacts(
+            recoveryKind: MachineWriteRecoveryState.Kind? = .brewWait,
+            matchesDevice: Bool = true,
+            downlinkUnresponsive: Bool = false,
+            opaqueFence: Bool = false,
+            splitOwned: Bool = false,
+            frame: MachineWriteAutoClearPolicy.LiveStatusFrame = .idleAwakeClear,
+            brewState: BrewPreparation.State = .unknown,
+            settingsState: SettingsWriteTracker.State = .idle
+        ) -> MachineWriteAutoClearPolicy.AutoClearFacts {
+            MachineWriteAutoClearPolicy.AutoClearFacts(
+                recoveryKind: recoveryKind,
+                recoveryMatchesConnectedDevice: matchesDevice,
+                connectedReady: true,
+                connectedAddressPresent: true,
+                downlinkControlUnresponsive: downlinkUnresponsive,
+                opaqueV2RecoveryFence: opaqueFence,
+                splitOwned: splitOwned,
+                frame: frame,
+                frameFresh: true,
+                brewState: brewState,
+                brewWaitConsumedByActiveShot: false,
+                settingsState: settingsState,
+                cupResetState: .idle,
+                scheduleState: .idle,
+                sleepNowState: .idle,
+                idleSerialAfterBoundary: true,
+                sleepSerialAfterBoundary: true,
+                settingsFreshAfterBoundary: true,
+                cupPairMatchedAfterBoundary: true,
+                schedulePairFreshAfterBoundary: true,
+                hasFreshAwakeOrAsleepIdle: true
+            )
+        }
+        #expect(MachineWriteAutoClearPolicy.evaluateAutoClear(makeAutoFacts()) == .brewWaitRecord)
+        #expect(MachineWriteAutoClearPolicy.evaluateAutoClear(makeAutoFacts(matchesDevice: false)) == .none) // cross-machine blocked
+        #expect(MachineWriteAutoClearPolicy.evaluateAutoClear(makeAutoFacts(downlinkUnresponsive: true)) == .none) // downlink fault blocked
+        #expect(MachineWriteAutoClearPolicy.evaluateAutoClear(makeAutoFacts(opaqueFence: true)) == .none) // opaque fence blocked
+        #expect(MachineWriteAutoClearPolicy.evaluateAutoClear(makeAutoFacts(splitOwned: true)) == .none) // split journal blocked
+        #expect(MachineWriteAutoClearPolicy.evaluateAutoClear(makeAutoFacts(brewState: .writing)) == .none) // in-flight busy blocked
+        #expect(MachineWriteAutoClearPolicy.evaluateAutoClear(makeAutoFacts(recoveryKind: .unknown)) == .none) // corrupt blocked
+        #expect(MachineWriteAutoClearPolicy.evaluateAutoClear(makeAutoFacts(recoveryKind: nil, brewState: .unknown)) == .brewPreparationMemoryOnly)
+        #expect(MachineWriteAutoClearPolicy.evaluateAutoClear(makeAutoFacts(recoveryKind: .setting, frame: .settings)) == .settingRecord)
+
+        let dismissAllowed = MachineWriteAutoClearPolicy.UserDismissFacts(
+            recoveryKind: .setting,
+            manualSafetyPending: false,
+            opaqueV2RecoveryFence: false,
+            splitOwned: false,
+            shotActive: false,
+            brewWaitConsumedByActiveShot: false,
+            brewState: .idle,
+            settingsState: .unknown,
+            cupResetState: .idle,
+            scheduleState: .idle,
+            sleepNowState: .idle
+        )
+        #expect(MachineWriteAutoClearPolicy.evaluateUserDismiss(dismissAllowed) == .settingRecord)
+        let dismissBlockedByBusy = MachineWriteAutoClearPolicy.UserDismissFacts(
+            recoveryKind: .setting,
+            manualSafetyPending: false,
+            opaqueV2RecoveryFence: false,
+            splitOwned: false,
+            shotActive: false,
+            brewWaitConsumedByActiveShot: false,
+            brewState: .idle,
+            settingsState: .waitingReadback,
+            cupResetState: .idle,
+            scheduleState: .idle,
+            sleepNowState: .idle
+        )
+        #expect(MachineWriteAutoClearPolicy.evaluateUserDismiss(dismissBlockedByBusy) == .none)
+        let dismissBlockedByManualSafety = MachineWriteAutoClearPolicy.UserDismissFacts(
+            recoveryKind: .brewWait,
+            manualSafetyPending: true,
+            opaqueV2RecoveryFence: false,
+            splitOwned: false,
+            shotActive: false,
+            brewWaitConsumedByActiveShot: false,
+            brewState: .unknown,
+            settingsState: .idle,
+            cupResetState: .idle,
+            scheduleState: .idle,
+            sleepNowState: .idle
+        )
+        #expect(MachineWriteAutoClearPolicy.evaluateUserDismiss(dismissBlockedByManualSafety) == .none)
+
+        // 2. BrewWriteDispatchPermit: valid owner vs stale owner vs profile change vs zero cancel
+        let brewStorage = Box(MachineWriteRecoveryState.Record(kind: nil, address: nil))
+        let brewRecovery = MachineWriteRecoveryState(storage: .init(
+            read: { brewStorage.get() },
+            write: { brewStorage.set($0); return true }
+        ))
+        let prep = BrewPreparation()
+        let brewToken = try #require(prep.begin(profile: "curve-A", target: 92))
+        #expect(brewRecovery.arm(kind: .brewWait, address: testCoffeeUUID))
+        let brewOwner = try #require(brewRecovery.captureOwnership())
+
+        func makeBrewContext(
+            owner: RecoveryOwnership? = brewOwner,
+            currentAddress: String? = testCoffeeUUID.lowercased(),
+            manualShot: Bool = false,
+            sameProfile: Bool = true
+        ) -> BrewWriteDispatchPermit.Context {
+            BrewWriteDispatchPermit.Context(
+                recovery: brewRecovery,
+                owner: owner,
+                originalAddress: testCoffeeUUID,
+                currentAddress: currentAddress,
+                sameHub: true,
+                ready: true,
+                manualShot: manualShot,
+                shotPending: false,
+                shotActive: false,
+                sameValidatedProfile: sameProfile
+            )
+        }
+        #expect(BrewWriteDispatchPermit.allows(token: brewToken, preparation: prep, targetC: 92, context: makeBrewContext()))
+        #expect(!BrewWriteDispatchPermit.allows(token: brewToken, preparation: prep, targetC: 92, context: makeBrewContext(currentAddress: testScaleUUID)))
+        #expect(!BrewWriteDispatchPermit.allows(token: brewToken, preparation: prep, targetC: 92, context: makeBrewContext(manualShot: true)))
+        #expect(!BrewWriteDispatchPermit.allows(token: brewToken, preparation: prep, targetC: 92, context: makeBrewContext(sameProfile: false)))
+        // Zero-target cancel does NOT require sameValidatedProfile
+        let cancelToken = try #require(prep.beginCancel())
+        #expect(BrewWriteDispatchPermit.allows(token: cancelToken, preparation: prep, targetC: 0, context: makeBrewContext(sameProfile: false)))
+
+        // 3. MachineWriteAcknowledgement: waiting -> clearFailed -> acknowledged
+        let allowClearWrite = Box(false)
+        let ackStorage = Box(MachineWriteRecoveryState.Record(kind: nil, address: nil))
+        let ackRecovery = MachineWriteRecoveryState(storage: .init(
+            read: { ackStorage.get() },
+            write: { next in
+                if !next.pending && !allowClearWrite.get() { return false }
+                ackStorage.set(next)
+                return true
+            }
+        ))
+        #expect(ackRecovery.arm(kind: .brewWait, address: testCoffeeUUID))
+        let ackOwner = try #require(ackRecovery.captureOwnership())
+        let brewEvidence = MachineWriteRecoveryState.BrewWaitEvidence(
+            address: testCoffeeUUID,
+            idleAwake: true,
+            idleSerial: 12,
+            idleAtMs: 5_000,
+            nowMs: 5_200,
+            writeActive: false
+        )
+        #expect(MachineWriteAcknowledgement.acknowledge(recovery: ackRecovery, ready: false, request: .brewWait(evidence: brewEvidence, afterIdleSerial: 10), expectedOwner: ackOwner) == .waiting)
+        #expect(MachineWriteAcknowledgement.acknowledge(recovery: ackRecovery, ready: true, request: .brewWait(evidence: brewEvidence, afterIdleSerial: 10), expectedOwner: ackOwner) == .clearFailed)
+        allowClearWrite.set(true)
+        #expect(MachineWriteAcknowledgement.acknowledge(recovery: ackRecovery, ready: true, request: .brewWait(evidence: brewEvidence, afterIdleSerial: 10), expectedOwner: ackOwner) == .acknowledged)
+        #expect(!ackRecovery.pending)
+
+        // 4. MachineWriteDisconnection & MachineRecoveryActivity
+        let sTracker = SettingsWriteTracker()
+        let cTracker = CupResetTracker()
+        let schedTracker = SleepScheduleWriteTracker()
+        let slTracker = SleepNowTracker()
+        let bTracker = BrewPreparation()
+        _ = sTracker.begin(.light(true))
+        _ = try cTracker.begin(count: 10)
+        let days = (0..<7).map { _ in WeeklySleepDay(enabled: false, time: SleepDay(sleepHour: 22, sleepMinute: 0, wakeHour: 7, wakeMinute: 0)) }
+        _ = schedTracker.begin(schedule: try WeeklySleepSchedule(days: days), firstSerial: 1, secondSerial: 2)
+        _ = slTracker.begin()
+        _ = bTracker.begin(profile: "p", target: 92)
+
+        #expect(MachineRecoveryActivity.isBusy(sTracker.state))
+        #expect(MachineRecoveryActivity.isBusy(cTracker.state))
+        #expect(MachineRecoveryActivity.isBusy(schedTracker.state))
+        #expect(MachineRecoveryActivity.isBusy(slTracker.state))
+        #expect(MachineRecoveryActivity.isBusy(bTracker.state))
+        #expect(!MachineRecoveryActivity.available(kind: .setting, cup: cTracker.state, setting: sTracker.state, schedule: schedTracker.state, sleep: slTracker.state, brew: bTracker.state, shotPending: false, shotActive: false))
+
+        let disconnection = MachineWriteDisconnection(settings: sTracker, cups: cTracker, schedule: schedTracker, sleep: slTracker, brew: bTracker)
+        disconnection.apply(.init(settings: 5, cupSettings: 6, cupIdle: 7, sleepFirst: 8, sleepSecond: 9, sleep: 10))
+        #expect(sTracker.state == .unknown)
+        #expect(cTracker.state == .unknown)
+        #expect(schedTracker.state == .unknown)
+        #expect(slTracker.state == .unknown)
+        #expect(bTracker.state == .unknown)
+        #expect(MachineRecoveryActivity.available(kind: .setting, cup: cTracker.state, setting: sTracker.state, schedule: schedTracker.state, sleep: slTracker.state, brew: bTracker.state, shotPending: false, shotActive: false))
+        #expect(!MachineRecoveryActivity.available(kind: .brewWait, cup: cTracker.state, setting: sTracker.state, schedule: schedTracker.state, sleep: slTracker.state, brew: bTracker.state, shotPending: true, shotActive: false))
+        #expect(MachineRecoveryActivity.available(kind: .brewWait, cup: cTracker.state, setting: sTracker.state, schedule: schedTracker.state, sleep: slTracker.state, brew: bTracker.state, shotPending: false, shotActive: false))
     }
 }
