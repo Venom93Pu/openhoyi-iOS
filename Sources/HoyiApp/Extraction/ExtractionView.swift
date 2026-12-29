@@ -4,12 +4,14 @@ import HoyiProtocol
 import HoyiSession
 import SwiftUI
 
-/// M1 Live Extraction screen featuring:
-/// - 7-priority `ExtractionDynamicIslandView` (`0pt` height when idle).
+/// Live Extraction cockpit:
+/// - 7-priority `ExtractionDynamicIslandView` (`0pt` / absent when idle).
 /// - Persistent read-only software-tare banner (never Toast) when connected to a read-only scale.
+/// - Borderless Level-2 telemetry tiles with locked 4-metric semantic accent bars (5×7 LED dot-matrix in Studio,
+///   `SF Pro Rounded` `.metricHero` in Classic).
 /// - 60fps SwiftUI `Canvas` 4-metric chart honoring `.allScales` vs `.focusedScale`.
 /// - Explicit 2-step confirmation before starting extraction.
-/// - Fixed red emergency Stop button (`>= 48×56pt`) inside safe areas on both iPad and iPhone 18 Pro Max.
+/// - Fixed translucent chrome bottom dock with red Emergency Stop button (`>= 48×56pt`) inside safe areas.
 struct ExtractionView: View {
     @Bindable var store: AppShellStore
     let decision: TaskLayoutDecision
@@ -18,10 +20,18 @@ struct ExtractionView: View {
     @State private var showStartConfirmation: Bool = false
     @State private var showMockDebugPanel: Bool = false
     @State private var showReconnectSheet: Bool = false
+    @State private var softHapticTrigger: Int = 0
+    @State private var mediumHapticTrigger: Int = 0
+    @State private var heavyHapticTrigger: Int = 0
+    @State private var errorHapticTrigger: Int = 0
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var isPhotoWallpaper: Bool {
+        store.pageBackgroundConfig.isPhoto
+    }
 
     private var currentFrame: ExtractionTelemetry? {
         guard let frame = store.latestCoffeeFrame,
@@ -59,7 +69,7 @@ struct ExtractionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 7-tier Dynamic Island pinned above ScrollView (strictly 0pt height when idle; never scrolls off-screen).
+            // 7-tier Dynamic Island pinned above ScrollView (strictly 0pt / absent when idle; never scrolls off-screen).
             if store.islandState.isVisible {
                 ExtractionDynamicIslandView(
                     store: store,
@@ -92,7 +102,8 @@ struct ExtractionView: View {
                     LiveExtractionCanvasChart(
                         points: store.liveShotPoints,
                         axisMode: decision.fullWidthChartAxisMode,
-                        height: decision.compactLandscapeExtraction ? 170 : (decision.twoPaneAllowed ? 280 : 230)
+                        height: decision.compactLandscapeExtraction ? 170 : (decision.twoPaneAllowed ? 280 : 230),
+                        photoWallpaper: isPhotoWallpaper
                     )
 
                     if let stopReason = store.lastStopReasonText, !store.isShotActiveOrUnsettled {
@@ -101,7 +112,7 @@ struct ExtractionView: View {
                             .foregroundStyle(theme.muted)
                     }
 
-                    // Mock-only fault & scenario injector for M1 smoke checklist verification
+                    // Mock-only fault & scenario injector for smoke checklist verification
                     if store.runtimeMode == .mock {
                         mockFaultControls
                     }
@@ -115,11 +126,16 @@ struct ExtractionView: View {
             bottomActionDock
         }
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
+        .hoyiHaptic(.softImpact, trigger: softHapticTrigger)
+        .hoyiHaptic(.mediumImpact, trigger: mediumHapticTrigger)
+        .hoyiHaptic(.heavyImpact, trigger: heavyHapticTrigger)
+        .hoyiHaptic(.error, trigger: errorHapticTrigger)
         .alert(
             strings("extraction_start"),
             isPresented: $showStartConfirmation
         ) {
             Button(strings("extraction_start")) {
+                mediumHapticTrigger &+= 1
                 Task { await store.startExtraction() }
             }
             Button(strings("curve_back"), role: .cancel) {}
@@ -156,26 +172,26 @@ struct ExtractionView: View {
 
     private var headerBar: some View {
         HStack(spacing: 10) {
-            Button(action: onBackToHome) {
+            Button {
+                softHapticTrigger &+= 1
+                onBackToHome()
+            } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(store.isNavigationLocked ? theme.onDisabled : theme.ink)
+                    .font(.system(size: 16, weight: .bold))
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    .background(Circle().fill(theme.surface))
-                    .overlay(Circle().stroke(theme.border, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiSubtle(shape: .circle))
             .disabled(store.isNavigationLocked)
             .accessibilityLabel(strings("task_home_tab"))
             .accessibilityIdentifier("extraction_back_button")
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(strings("extraction_live_data"))
-                    .hoyiTypography(decision.compactLandscapeExtraction ? .action : .section, weightOverride: 700)
+                    .hoyiTypography(decision.compactLandscapeExtraction ? .action : .section, weightOverride: 700, singleLine: true)
                     .foregroundStyle(theme.ink)
                     .lineLimit(1)
                 Text("\(strings("extraction_elapsed")): \(elapsedText)")
-                    .hoyiTypography(.navBottomLabel)
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                     .foregroundStyle(theme.muted)
                     .monospacedDigit()
             }
@@ -184,17 +200,22 @@ struct ExtractionView: View {
 
             if store.runtimeMode == .mock {
                 Button {
+                    softHapticTrigger &+= 1
                     showMockDebugPanel.toggle()
                 } label: {
-                    Text(strings.bi("模拟注入", "Mock Inject"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
-                        .padding(.horizontal, 12)
-                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(Capsule().fill(theme.warningSurface))
-                        .overlay(Capsule().stroke(theme.warningBorder, lineWidth: 1))
+                    HStack(spacing: 5) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 12, weight: .medium))
+                        Text(strings.bi("模拟注入", "Mock Inject"))
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    }
+                    .foregroundStyle(theme.ink)
+                    .padding(.horizontal, 12)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    .background(Capsule(style: .continuous).fill(theme.warningSurface))
+                    .overlay(Capsule(style: .continuous).strokeBorder(theme.warningBorder, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiChrome)
                 .accessibilityIdentifier("extraction_mock_inject_toggle")
             }
         }
@@ -203,6 +224,7 @@ struct ExtractionView: View {
     private var readOnlySoftwareTareBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: "info.circle.fill")
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(theme.preheatAmber)
             Text(strings("extraction_software_tare_banner"))
                 .hoyiTypography(.auxiliary, weightOverride: 500)
@@ -212,8 +234,7 @@ struct ExtractionView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+        .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("extraction_readonly_tare_banner")
     }
@@ -225,12 +246,13 @@ struct ExtractionView: View {
                     .frame(width: 56, height: 32)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(factory.name)
-                        .hoyiTypography(.action, weightOverride: 500)
+                        .hoyiTypography(.action, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.ink)
                         .lineLimit(1)
                     Text("\(factory.temperatureC)°C · \(factory.flowMl) ml")
-                        .hoyiTypography(.navBottomLabel)
+                        .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
+                        .monospacedDigit()
                 }
             } else if let custom = store.activeCurveItem?.customDocument {
                 CustomCurveSparklineView(document: custom)
@@ -238,19 +260,20 @@ struct ExtractionView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(custom.name)
-                            .hoyiTypography(.action, weightOverride: 500)
+                            .hoyiTypography(.action, weightOverride: 550, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .lineLimit(1)
                         Text(strings.bi("自建", "Custom"))
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(theme.selected))
+                            .background(Capsule(style: .continuous).fill(theme.selected))
                     }
                     Text("\(custom.temperatureC)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))")
-                        .hoyiTypography(.navBottomLabel)
+                        .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
+                        .monospacedDigit()
                 }
             } else if let seq = store.activeCurveItem?.sequenceDocument {
                 let runs = seq.buildRuns()
@@ -261,19 +284,20 @@ struct ExtractionView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(seq.name)
-                            .hoyiTypography(.action, weightOverride: 500)
+                            .hoyiTypography(.action, weightOverride: 550, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .lineLimit(1)
                         Text(seq.isPreset ? strings.bi("预设序列", "Preset Seq") : strings.bi("序列", "Sequence"))
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(theme.selected))
+                            .background(Capsule(style: .continuous).fill(theme.selected))
                     }
                     Text("\(tempPrefix)\(runs.count)\(strings.bi("轮", " runs")) · \(totalMl) ml")
-                        .hoyiTypography(.navBottomLabel)
+                        .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
+                        .monospacedDigit()
                 }
             } else {
                 Text(strings("home_curve_missing"))
@@ -282,22 +306,19 @@ struct ExtractionView: View {
             }
             Spacer(minLength: 8)
             Button {
+                softHapticTrigger &+= 1
                 store.selectDestination(.curves)
             } label: {
                 Text(strings("home_curve_select"))
-                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                    .foregroundStyle(store.isNavigationLocked ? theme.onDisabled : theme.ink)
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                     .padding(.horizontal, 12)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    .background(Capsule().fill(theme.surface))
-                    .overlay(Capsule().stroke(theme.border, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiSubtle(shape: .capsule))
             .disabled(store.isNavigationLocked)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.card, cornerRadius: theme.groupedCardRadius, photoWallpaper: isPhotoWallpaper)
     }
 
     private var liveMetricsGrid: some View {
@@ -307,29 +328,74 @@ struct ExtractionView: View {
             columns: columns,
             spacing: 8
         ) {
-            metricCard(label: strings("task_chart_pressure"), value: pressureText, color: theme.pressure)
-            metricCard(label: strings("task_chart_flow"), value: flowText, color: theme.flow)
-            metricCard(label: strings("task_chart_temperature"), value: temperatureText, color: theme.temperature)
-            metricCard(label: strings("task_chart_weight"), value: store.freshWeightText, color: theme.weight)
+            metricCard(label: strings("task_chart_pressure"), rawValue: pressureText, unit: "bar", color: theme.pressure)
+            metricCard(label: strings("task_chart_flow"), rawValue: flowText, unit: "ml/s", color: theme.flow)
+            metricCard(label: strings("task_chart_temperature"), rawValue: temperatureText, unit: "°C", color: theme.temperature)
+            metricCard(label: strings("task_chart_weight"), rawValue: store.freshWeightText, unit: "g", color: theme.weight)
         }
     }
 
-    private func metricCard(label: String, value: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                .foregroundStyle(color)
-            Text(value)
-                .hoyiTypography(decision.compactLandscapeExtraction ? .compactMetric : .section, weightOverride: 700)
-                .foregroundStyle(theme.ink)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+    private func metricCard(label: String, rawValue: String, unit: String, color: Color) -> some View {
+        let digits = numericDigits(from: rawValue, removingUnit: unit)
+        let showUnit = digits != MachineHomeReadings.placeholder && digits != "-" && digits != "--"
+        let compact = decision.compactLandscapeExtraction
+
+        return HStack(spacing: 10) {
+            Capsule(style: .continuous)
+                .fill(color)
+                .frame(width: 3.5)
+                .padding(.vertical, 2)
+
+            VStack(alignment: .leading, spacing: compact ? 3 : 5) {
+                Text(label)
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    if theme.isStudio {
+                        StudioDotMatrixView(
+                            text: digits,
+                            dotStep: compact ? 2.6 : 3.2,
+                            dotRadius: compact ? 1.15 : 1.4,
+                            onColor: theme.ink,
+                            offColor: theme.ink.opacity(theme.isDark ? 0.08 : 0.07),
+                            showOffDots: true,
+                            fallbackRole: compact ? .compactMetric : .metricHero,
+                            fallbackWeight: 700,
+                            accessibilityLabelText: rawValue
+                        )
+                    } else {
+                        Text(digits)
+                            .hoyiNumericReadout(compact ? .compactMetric : .metricHero, weightOverride: 700, rounded: true)
+                            .foregroundStyle(theme.ink)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.72)
+                    }
+
+                    if showUnit {
+                        Text(unit)
+                            .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, compact ? 8 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label) \(rawValue)")
+    }
+
+    private func numericDigits(from raw: String, removingUnit unit: String) -> String {
+        let stripped = raw
+            .replacingOccurrences(of: unit, with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? MachineHomeReadings.placeholder : stripped
     }
 
     @ViewBuilder
@@ -337,59 +403,62 @@ struct ExtractionView: View {
         if showMockDebugPanel {
             VStack(alignment: .leading, spacing: 8) {
                 Text(strings.bi("Mock 故障注入（仅演示沙盒）", "Mock Fault Injection (Sandbox Only)"))
-                    .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                     .foregroundStyle(theme.ink)
 
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
                     Button {
+                        softHapticTrigger &+= 1
                         store.injectMockUnknownOutcome(kind: .generic)
                     } label: {
                         mockChipLabel(strings.bi("注入 UNKNOWN", "Inject UNKNOWN"))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                     .accessibilityIdentifier("mock_inject_unknown")
 
                     Button {
+                        softHapticTrigger &+= 1
                         Task { await store.injectMockAlarm(bits: 0x0400) }
                     } label: {
                         mockChipLabel(strings.bi("注入 C11 缺水告警", "Inject C11 Tank Alarm"))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                     .accessibilityIdentifier("mock_inject_c11")
 
                     Button {
+                        softHapticTrigger &+= 1
                         Task { await store.injectMockAlarm(bits: 0) }
                     } label: {
                         mockChipLabel(strings.bi("清除模拟告警", "Clear Mock Alarm"))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                     .accessibilityIdentifier("mock_clear_alarm")
 
                     Button {
+                        softHapticTrigger &+= 1
                         store.setMockReadOnlySoftwareTareScale(!store.mockReadOnlyScaleMode)
                     } label: {
                         mockChipLabel(store.mockReadOnlyScaleMode
                             ? strings.bi("恢复普通秤", "Restore Normal Scale")
                             : strings.bi("切换只读软去皮秤", "Read-Only Software Tare"))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                     .accessibilityIdentifier("mock_toggle_readonly_scale")
                 }
             }
             .padding(12)
-            .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.warningSurface))
-            .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.warningBorder, lineWidth: 1))
+            .hoyiSurface(.semanticWarning, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
         }
     }
 
     private func mockChipLabel(_ title: String) -> some View {
         Text(title)
-            .hoyiTypography(.navBottomLabel, weightOverride: 500)
-            .foregroundStyle(theme.ink)
+            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
+            .padding(.horizontal, 8)
             .frame(maxWidth: .infinity)
             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
     }
 
     // MARK: - Fixed Safe-Area Bottom Action Dock (Emergency Stop Always Reachable)
@@ -399,49 +468,49 @@ struct ExtractionView: View {
             if store.shotState == .outcomeUnknown {
                 HStack(spacing: 8) {
                     Button {
+                        heavyHapticTrigger &+= 1
                         Task { await store.stopExtraction(reason: strings("extraction_stop_manual")) }
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "stop.fill")
+                                .font(.system(size: 15, weight: .bold))
                             Text(strings("extraction_stop"))
-                                .hoyiTypography(.action, weightOverride: 700)
+                                .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                         }
-                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .hoyiPrimaryTouchTarget()
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.stop))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiDestructive(prominent: true, shape: .rounded(theme.primaryActionRadius)))
 
                     Button {
+                        errorHapticTrigger &+= 1
                         Task { await store.acknowledgeUnknownOutcome() }
                     } label: {
                         Text(strings("island_unknown_pop_action"))
-                            .hoyiTypography(.action, weightOverride: 700)
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .padding(.horizontal, 16)
                             .hoyiPrimaryTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1.5))
+                            .hoyiSurface(.semanticWarning, cornerRadius: theme.primaryActionRadius, photoWallpaper: isPhotoWallpaper)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiChrome)
                     .accessibilityIdentifier("extraction_acknowledge_unknown")
                 }
             } else if isStopDockVisible {
                 Button {
+                    heavyHapticTrigger &+= 1
                     Task { await store.stopExtraction(reason: strings("extraction_stop_manual")) }
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "stop.fill")
+                            .font(.system(size: 15, weight: .bold))
                         Text(strings("extraction_stop"))
-                            .hoyiTypography(.action, weightOverride: 700)
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                     }
-                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .hoyiPrimaryTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.stop))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiDestructive(prominent: true, shape: .rounded(theme.primaryActionRadius)))
                 .accessibilityIdentifier("extraction_emergency_stop")
             } else {
                 let blockedReason = store.startBlockReason
@@ -470,27 +539,28 @@ struct ExtractionView: View {
                 }()
 
                 Button {
+                    mediumHapticTrigger &+= 1
                     showStartConfirmation = true
                 } label: {
                     Text(buttonTitle)
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(!startDisabled ? theme.onPrimary : theme.onDisabled)
+                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                         .frame(maxWidth: .infinity)
                         .hoyiPrimaryTouchTarget()
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(!startDisabled ? theme.primary : theme.disabled))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
                 .disabled(startDisabled)
                 .accessibilityIdentifier("extraction_start_button")
             }
         }
         .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
         .padding(.vertical, 10)
-        .background {
-            theme.surface.ignoresSafeArea(edges: .bottom)
-        }
+        .hoyiChromeMaterial(
+            photoWallpaper: isPhotoWallpaper,
+            backdropActive: store.pageBackgroundConfig.isBackdropActive,
+            edges: .bottom
+        )
         .overlay(alignment: .top) {
-            Rectangle().fill(theme.border).frame(height: 1)
+            HoyiHairlineDivider()
         }
     }
 
@@ -500,9 +570,11 @@ struct ExtractionView: View {
         studioInfo: (currentC: Double, targetC: Int)?
     ) -> some View {
         let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
+        let isBlockingAlarm = blockedReason != nil && store.hasBlockingAlarm
         HStack(spacing: 10) {
             Image(systemName: blockedReason != nil ? "exclamationmark.triangle.fill" : "thermometer.medium")
-                .foregroundStyle(blockedReason != nil && store.hasBlockingAlarm ? theme.alarm : theme.preheatAmber)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(isBlockingAlarm ? theme.alarm : theme.preheatAmber)
             Text(blockedReason ?? store.studioTemperatureMismatchReason ?? "")
                 .hoyiTypography(.auxiliary, weightOverride: 500)
                 .foregroundStyle(theme.ink)
@@ -512,80 +584,109 @@ struct ExtractionView: View {
                 HStack(spacing: 6) {
                     if store.canResyncUnknownWrite {
                         Button {
+                            softHapticTrigger &+= 1
                             Task { await store.resyncUnknownMachineWrite() }
                         } label: {
                             Text(strings.bi("重新同步", "Resync"))
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                                 .foregroundStyle(theme.ink)
                                 .lineLimit(1)
                                 .padding(.horizontal, 10)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                                .background(
+                                    RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                        .fill(theme.surface)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                        .strokeBorder(theme.warningBorder, lineWidth: 1)
+                                )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiChrome)
                         .accessibilityIdentifier("extraction_resync_unknown_button")
                     }
                     Button {
+                        errorHapticTrigger &+= 1
                         Task { await store.acknowledgeUnknownOutcome() }
                     } label: {
                         Text(strings("island_unknown_pop_action"))
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                             .foregroundStyle(amberButtonInk)
                             .lineLimit(1)
                             .padding(.horizontal, 10)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                    .fill(theme.preheatAmber)
+                            )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiChrome)
                     .accessibilityIdentifier("extraction_block_acknowledge_unknown_button")
                 }
             } else if blockedReason == nil, let info = studioInfo {
                 if store.preheatSnapshot.isWarming {
                     Button {
+                        softHapticTrigger &+= 1
                         Task { await store.cancelPreheat() }
                     } label: {
                         Text(strings("preheat_nav_cancel"))
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .lineLimit(1)
                             .padding(.horizontal, 12)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                    .fill(theme.surface)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                    .strokeBorder(theme.warningBorder, lineWidth: 1)
+                            )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiChrome)
                     .accessibilityIdentifier("extraction_studio_cancel_preheat_button")
                 } else {
                     HStack(spacing: 6) {
                         if store.preheatSnapshot.holdingReady {
                             Button {
+                                softHapticTrigger &+= 1
                                 Task { await store.cancelPreheat() }
                             } label: {
                                 Text(strings.bi("取消保温", "Cancel Hold"))
-                                    .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                                     .foregroundStyle(theme.ink)
                                     .lineLimit(1)
                                     .padding(.horizontal, 10)
                                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                                    .background(
+                                        RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                            .fill(theme.surface)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                            .strokeBorder(theme.warningBorder, lineWidth: 1)
+                                    )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.hoyiChrome)
                             .accessibilityIdentifier("extraction_studio_cancel_hold_button")
                         }
                         Button {
+                            mediumHapticTrigger &+= 1
                             Task { await store.startPreheat(targetC: info.targetC, curveName: store.activeCurveDisplayName) }
                         } label: {
                             Text(strings.bi("预热至 \(info.targetC)°C", "Preheat to \(info.targetC)°C"))
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                                 .foregroundStyle(amberButtonInk)
                                 .lineLimit(1)
                                 .padding(.horizontal, 12)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                                .background(
+                                    RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                        .fill(theme.preheatAmber)
+                                )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiChrome)
                         .accessibilityIdentifier("extraction_studio_preheat_button")
                     }
                 }
@@ -594,8 +695,11 @@ struct ExtractionView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+        .hoyiSurface(
+            isBlockingAlarm ? .semanticAlarm : .semanticWarning,
+            cornerRadius: theme.innerCellRadius,
+            photoWallpaper: isPhotoWallpaper
+        )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("extraction_start_block_card")
     }

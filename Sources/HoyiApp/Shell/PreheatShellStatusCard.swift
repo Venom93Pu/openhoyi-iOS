@@ -88,6 +88,8 @@ struct PreheatShellStatusCard: View {
     private var railCard: some View {
         let cardHeight = compact ? Self.compactRailCardHeight : Self.railCardHeight
         let buttonHeight = compact ? Self.compactActionSlotHeight : Self.actionSlotHeight
+        let cardShape = RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
+        let actionShape = RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
         return VStack(alignment: .leading, spacing: compact ? 3 : 6) {
             HStack(spacing: 6) {
                 Circle()
@@ -111,11 +113,10 @@ struct PreheatShellStatusCard: View {
                     .padding(.horizontal, 4)
                     .frame(maxWidth: .infinity, minHeight: buttonHeight, maxHeight: buttonHeight)
                     .background(
-                        RoundedRectangle(cornerRadius: theme.controlRadius)
-                            .fill(actionDisabled ? theme.disabled : theme.selected)
+                        actionShape.fill(actionDisabled ? theme.disabled : theme.selected)
                     )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiChrome)
             .disabled(actionDisabled)
             .accessibilityLabel(actionLabel)
             .accessibilityIdentifier("preheat_rail_action")
@@ -123,14 +124,8 @@ struct PreheatShellStatusCard: View {
         .padding(.horizontal, compact ? 6 : 8)
         .padding(.vertical, compact ? 4 : 8)
         .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight)
-        .background(
-            RoundedRectangle(cornerRadius: theme.cardRadius)
-                .fill(theme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.cardRadius)
-                .stroke(theme.border, lineWidth: 1)
-        )
+        .background(cardShape.fill(theme.surface))
+        .overlay(cardShape.strokeBorder(theme.cardBorderStroke, lineWidth: 0.5))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("preheat_rail_card")
     }
@@ -145,26 +140,26 @@ struct PreheatShellStatusCard: View {
                         .fill(statusDotColor)
                         .frame(width: 8, height: 8)
                     Text(statusLabel)
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.ink)
                         .lineLimit(1)
                     Text("· \(strings("preheat_nav_cancel"))")
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 12)
                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 .background(
-                    Capsule()
+                    Capsule(style: .continuous)
                         .fill(theme.surface)
                 )
                 .overlay(
-                    Capsule()
-                        .stroke(theme.border, lineWidth: 1)
+                    Capsule(style: .continuous)
+                        .strokeBorder(theme.cardBorderStroke, lineWidth: 0.5)
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiChrome)
             .disabled(!snapshot.canCancel)
             .accessibilityIdentifier("preheat_compact_chip")
         }

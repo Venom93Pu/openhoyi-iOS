@@ -40,16 +40,16 @@ struct ExtractionDynamicIslandView: View {
                                 .fill(palette.dot.color)
                                 .frame(width: 8, height: 8)
                             Text(miniLabel(for: primary))
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                                 .foregroundStyle(palette.ink.color)
                                 .lineLimit(1)
                         }
                         .padding(.horizontal, 12)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(Capsule().fill(palette.fill.color))
-                        .overlay(Capsule().stroke(palette.border.color, lineWidth: 1))
+                        .background(Capsule(style: .continuous).fill(palette.fill.color))
+                        .overlay(Capsule(style: .continuous).strokeBorder(palette.border.color, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiChrome)
                 } else {
                     HStack(spacing: 8) {
                         Button {
@@ -65,7 +65,7 @@ struct ExtractionDynamicIslandView: View {
                                         .frame(width: 8, height: 8)
                                 }
                                 Text(pillLabel(for: primary))
-                                    .hoyiTypography(compact ? .navRailCompactLabel : .auxiliary, weightOverride: 500)
+                                    .hoyiTypography(compact ? .caption : .auxiliary, weightOverride: 500, singleLine: true)
                                     .foregroundStyle(palette.ink.color)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
@@ -75,37 +75,37 @@ struct ExtractionDynamicIslandView: View {
                             .frame(minHeight: CGFloat(ExtractionIslandPolicy.capsuleMinHeightPt))
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiChrome)
 
                         if state.overflowCount > 0 {
                             Button {
                                 store.toggleIslandPopover()
                             } label: {
                                 Text("+\(state.overflowCount) ▾")
-                                    .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                                     .foregroundStyle(palette.ink.color)
                                     .padding(.horizontal, 10)
                                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                    .background(Capsule().fill(palette.ink.color.opacity(0.10)))
+                                    .background(Capsule(style: .continuous).fill(palette.ink.color.opacity(0.10)))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.hoyiChrome)
                             .accessibilityLabel(strings.format("island_more_desc", state.overflowCount))
                         } else if primary.dismissible {
                             Button {
                                 store.collapseIslandTop()
                             } label: {
                                 Image(systemName: "chevron.up")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(palette.ink.color)
                                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.hoyiChrome)
                             .accessibilityLabel(strings("island_collapse_desc"))
                         }
                     }
                     .padding(.trailing, 4)
-                    .background(Capsule().fill(palette.fill.color))
-                    .overlay(Capsule().stroke(palette.border.color, lineWidth: 1))
+                    .background(Capsule(style: .continuous).fill(palette.fill.color))
+                    .overlay(Capsule(style: .continuous).strokeBorder(palette.border.color, lineWidth: 1))
                 }
             }
             .popover(
@@ -139,11 +139,11 @@ struct ExtractionDynamicIslandView: View {
                     store.closeIslandPopover()
                 } label: {
                     Text(strings("island_pop_close"))
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiChrome)
             }
 
             ScrollView {
@@ -167,6 +167,7 @@ struct ExtractionDynamicIslandView: View {
             dark: theme.isDark,
             photoWallpaper: store.pageBackgroundConfig.isPhoto
         )
+        let rowShape = RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Circle()
@@ -187,19 +188,22 @@ struct ExtractionDynamicIslandView: View {
             if let action = popoverAction(for: item) {
                 Button(action: action.handler) {
                     Text(action.label)
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                         .foregroundStyle(rowPalette.quickBtnInk.color)
                         .padding(.horizontal, 14)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(rowPalette.quickBtnFill.color))
+                        .background(
+                            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                .fill(rowPalette.quickBtnFill.color)
+                        )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiChrome)
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(rowPalette.fill.color))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(rowPalette.border.color, lineWidth: 1))
+        .background(rowShape.fill(rowPalette.fill.color))
+        .overlay(rowShape.strokeBorder(rowPalette.border.color, lineWidth: 1))
     }
 
     private func pillLabel(for item: ExtractionIslandItem) -> String {

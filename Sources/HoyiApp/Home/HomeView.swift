@@ -4,51 +4,95 @@ import HoyiProtocol
 import HoyiSession
 import SwiftUI
 
-/// M1 Home Dashboard:
-/// - Two-pane landscape on `>=840pt` (`decision.twoPaneAllowed`), single scrollable column on narrow/portrait.
-/// - Fresh blocking hardware alarms always surface above primary actions (never Toast).
-/// - Boiler dials update target values strictly in place with zero confirmation banner/toast/layout shift.
-/// - Live telemetry readings render `"—"` when stale (`>1500ms`).
+/// Native iOS / iPadOS Home Dashboard (Home v2 Bento layout):
+/// - Wide landscape (`decision.twoPaneAllowed`): 40/60 upper hero (Left: OpenHOYI header + Active Curve Hero Card
+///   with sparkline, primary Brew CTA, Preheat/Tare row, inline scale & software-tare status; Right: Side-by-side
+///   Dual Boiler Cards + compact utility bar) + full-width bottom 4-card `[A–D]` preset strip.
+/// - Portrait / narrow (`!decision.twoPaneAllowed`): Readable centered column (`<=720pt`) with compact active-curve
+///   hero, Dual Boiler cards (`ViewThatFits` side-by-side when width allows), `2×2` `[A–D]` preset grid, and compact
+///   device/sleep utility bar.
+/// - Fresh blocking hardware alarms and unknown-write recovery cards always surface ABOVE primary actions (never Toast).
+/// - Removes redundant 2×2 `task_brew_machine_readings` card; boiler cards are the sole authoritative temperature & pressure readout.
 struct HomeView: View {
     @Bindable var store: AppShellStore
     let decision: TaskLayoutDecision
     let onOpenExtraction: () -> Void
 
     @State private var showConnectionSheet: Bool = false
+    @State private var softHapticTrigger: Int = 0
+    @State private var mediumHapticTrigger: Int = 0
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+    @Environment(\.hoyiIsPortrait) private var isPortrait
+
+    private var isPhotoWallpaper: Bool {
+        store.pageBackgroundConfig.isPhoto
+    }
+
+    private var controlsEnabled: Bool {
+        store.coffeeState == .ready
+            && store.sleepRaw != 1
+            && !store.isShotActiveOrUnsettled
+            && !store.preheatSnapshot.isWarming
+            && !store.isUnknownOutcomeActive
+            && !store.hasBlockingAlarm
+            && !store.controlUnresponsive
+    }
+
+    private var machineActionBlocked: Bool {
+        store.coffeeState != .ready
+            || store.sleepRaw == 1
+            || store.isShotActiveOrUnsettled
+            || store.isUnknownOutcomeActive
+            || store.hasBlockingAlarm
+            || store.controlUnresponsive
+    }
+
+    private var canHardwareTare: Bool {
+        store.scaleState == .ready
+            && !store.isShotActiveOrUnsettled
+            && !store.isReadOnlySoftwareTareScale
+            && (store.latestScaleCapabilities?.tare ?? true)
+    }
+
+    private var activeTargetC: Int {
+        store.activeCurveTemperatureC ?? 93
+    }
 
     var body: some View {
         let readings = store.machineHomeReadings
+        let outerPadding: CGFloat = decision.compactHome ? 12 : CGFloat(HoyiDesignMetrics.cardPaddingPt)
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: CGFloat(HoyiDesignMetrics.groupGapPt)) {
-                // Fresh blocking hardware alarms always render ABOVE primary actions (never Toast).
-                if let blocking = store.primaryBlockingAlarm {
-                    blockingAlarmCard(blocking)
-                }
+        GeometryReader { geometry in
+            let contentWidth = max(280, geometry.size.width - outerPadding * 2)
 
-                // Persistent unknown recovery reminder if present.
-                if store.isUnknownOutcomeActive {
-                    unknownRecoveryCard
-                }
-
-                if decision.twoPaneAllowed {
-                    HStack(alignment: .top, spacing: CGFloat(TaskLayoutMetrics.paneGapPt)) {
-                        leftPane(readings: readings)
-                            .frame(maxWidth: .infinity)
-                        rightPane(readings: readings)
-                            .frame(maxWidth: .infinity)
+            ScrollView {
+                VStack(alignment: .leading, spacing: decision.compactHome ? 12 : CGFloat(HoyiDesignMetrics.groupGapPt)) {
+                    // Fresh blocking hardware alarms always render ABOVE primary actions (never Toast).
+                    if let blocking = store.primaryBlockingAlarm {
+                        blockingAlarmCard(blocking)
                     }
-                } else {
-                    leftPane(readings: readings)
-                    rightPane(readings: readings)
+
+                    // Persistent unknown recovery reminder if present.
+                    if store.isUnknownOutcomeActive {
+                        unknownRecoveryCard
+                    }
+
+                    if decision.twoPaneAllowed {
+                        landscapeBentoLayout(readings: readings, contentWidth: contentWidth)
+                    } else {
+                        portraitStackLayout(readings: readings, contentWidth: contentWidth)
+                    }
                 }
+                .padding(outerPadding)
+                .hoyiReadableContentWidth(enabled: isPortrait && !decision.twoPaneAllowed)
             }
-            .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.homePage)
+        .hoyiHaptic(.softImpact, trigger: softHapticTrigger)
+        .hoyiHaptic(.mediumImpact, trigger: mediumHapticTrigger)
         .sheet(isPresented: $showConnectionSheet) {
             NavigationStack {
                 DeviceConnectionView(store: store, decision: decision, presentedInSheet: true)
@@ -63,406 +107,730 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Left Pane (Boiler Dials, Fresh Readings, Active Curve & Quick Slots)
+    // MARK: - Wide Landscape Bento Layout (40/60 Upper Hero + Full-Width [A–D] Bottom Strip)
 
-    private func leftPane(readings: MachineHomeReadings) -> some View {
-        VStack(alignment: .leading, spacing: CGFloat(HoyiDesignMetrics.groupGapPt)) {
-            // Dual Boiler Dials (in-place readback, zero confirmation row or layout shift).
-            // ViewThatFits keeps side-by-side layout when room allows and stacks cleanly on narrow Split View.
-            let settings = store.latestSettings
-            let controlsEnabled = store.coffeeState == .ready
-                && store.sleepRaw != 1
-                && !store.isShotActiveOrUnsettled
-                && !store.preheatSnapshot.isWarming
-                && !store.isUnknownOutcomeActive
-                && !store.hasBlockingAlarm
-                && !store.controlUnresponsive
-            let dialDiameter: CGFloat = decision.compactHome ? 164 : (decision.twoPaneAllowed ? 204 : 176)
+    private func landscapeBentoLayout(readings: MachineHomeReadings, contentWidth: CGFloat) -> some View {
+        let paneGap = CGFloat(TaskLayoutMetrics.paneGapPt)
+        let leftWidth = max(296, floor((contentWidth - paneGap) * 0.40))
+        let rightWidth = max(340, contentWidth - paneGap - leftWidth)
 
-            let brewDial = BoilerTemperatureDialView(
-                title: strings("home_brew_boiler"),
-                currentTemperatureC: readings.correctedBrewTempC,
-                currentTemperatureText: readings.brewTemperature,
-                pressureText: readings.brewPressure,
-                targetTemperatureC: settings?.brewTemperatureC,
-                heatingEnabled: settings?.brewHeating ?? false,
-                steam: false,
-                controlsEnabled: controlsEnabled,
-                diameter: dialDiameter,
-                onAdjustTarget: { nextC in
-                    Task {
-                        if let err = await store.changeMachineSetting(.brewTemperature(celsius: nextC)) {
-                            store.statusBannerMessage = err
-                        }
-                    }
-                },
-                onToggleHeating: { enabled in
-                    Task {
-                        if let err = await store.changeMachineSetting(.brewHeating(enabled)) {
-                            store.statusBannerMessage = err
-                        }
-                    }
+        return VStack(alignment: .leading, spacing: decision.compactHome ? 12 : 16) {
+            HStack(alignment: .top, spacing: paneGap) {
+                VStack(alignment: .leading, spacing: decision.compactHome ? 8 : 12) {
+                    landscapeBrandHeader
+                    activeCurveHeroCard(compact: decision.compactHome)
                 }
-            )
+                .frame(width: leftWidth, alignment: .topLeading)
 
-            let steamDial = BoilerTemperatureDialView(
-                title: strings("home_steam_boiler"),
-                currentTemperatureC: readings.steamTempC,
-                currentTemperatureText: readings.steamTemperature,
-                pressureText: readings.steamPressure,
-                targetTemperatureC: settings?.steamTemperatureC,
-                heatingEnabled: settings?.steamHeating ?? false,
-                steam: true,
-                controlsEnabled: controlsEnabled,
-                diameter: dialDiameter,
-                onAdjustTarget: { nextC in
-                    Task {
-                        if let err = await store.changeMachineSetting(.steamTemperature(celsius: nextC)) {
-                            store.statusBannerMessage = err
-                        }
+                VStack(alignment: .leading, spacing: decision.compactHome ? 10 : 12) {
+                    if !readings.isFresh {
+                        staleTelemetryNoticeBar
                     }
-                },
-                onToggleHeating: { enabled in
-                    Task {
-                        if let err = await store.changeMachineSetting(.steamHeating(enabled)) {
-                            store.statusBannerMessage = err
-                        }
-                    }
+                    dualBoilerSection(readings: readings, availableWidth: rightWidth)
+                    utilityActionBar(compact: decision.compactHome)
                 }
-            )
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: decision.twoPaneAllowed ? 20 : 14) {
-                    brewDial
-                    steamDial
-                }
-                VStack(spacing: 14) {
-                    brewDial
-                    steamDial
-                }
-            }
-            .frame(maxWidth: .infinity)
-
-            // Live freshness-checked telemetry grid ("—" when stale >1500ms)
-            cardContainer {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(strings("task_brew_machine_readings"))
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
-
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                        readingCell(label: strings("home_brew_temperature"), value: readings.brewTemperature, color: theme.temperature)
-                        readingCell(label: strings("home_brew_pressure"), value: readings.brewPressure, color: theme.pressure)
-                        readingCell(label: strings("home_steam_temperature"), value: readings.steamTemperature, color: theme.temperature)
-                        readingCell(label: strings("home_steam_pressure"), value: readings.steamPressure, color: theme.pressure)
-                    }
-                }
+                .frame(width: rightWidth, alignment: .topLeading)
             }
 
-            // Active Curve & Quick Slots 1–5
-            cardContainer {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text(strings("home_current_curve"))
-                            .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
-                        Spacer()
-                        Button {
-                            store.selectDestination(.curves)
-                        } label: {
-                            Text(strings("home_curve_browse"))
-                                .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
-                                .padding(.horizontal, 12)
-                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(Capsule().fill(theme.selected))
-                        }
-                        .buttonStyle(.plain)
-                    }
+            presetStripSection(columns: 4)
+        }
+    }
 
-                    if let activeItem = store.activeCurveItem {
-                        activeCurveSummaryRow(for: activeItem)
-                    } else if let curve = store.activeCurve {
-                        HStack(spacing: 12) {
-                            FactoryCurveSparklineView(curve: curve)
-                                .frame(width: 76, height: 44)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(curve.name)
-                                    .hoyiTypography(.section, weightOverride: 500)
-                                    .foregroundStyle(theme.ink)
-                                    .lineLimit(1)
-                                Text("\(curve.temperatureC)°C · \(curve.flowMl) ml · \(curve.segmentCount)\(strings.bi("段", " stg"))")
-                                    .hoyiTypography(.auxiliary)
-                                    .foregroundStyle(theme.muted)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    } else {
-                        Text(strings("home_curve_missing"))
-                            .hoyiTypography(.auxiliary)
-                            .foregroundStyle(theme.muted)
-                    }
+    private var landscapeBrandHeader: some View {
+        HStack(spacing: 8) {
+            Text("OpenHOYI")
+                .hoyiTypography(decision.compactHome ? .section : .title, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.ink)
 
-                    // Quick Slots 1–4 selector strip (PresetSlots.userFacingSlots)
-                    HStack(spacing: 8) {
-                        ForEach(Array(PresetSlots.userFacingSlots), id: \.self) { slot in
-                            let assignedId = store.quickSlotCurveIds[slot]
-                            let assignedName = assignedId.flatMap { id -> String? in
-                                store.allCurveLibraryItems.first(where: { $0.id == id })?.name
-                                    ?? store.factoryCurveCatalog?.curve(id: id)?.name
-                            }
-                            let isSelected = assignedId != nil && assignedId == store.activeCurveId
-                            Button {
-                                if let assignedId {
-                                    Task { await store.selectCurve(id: assignedId) }
-                                } else {
-                                    store.selectDestination(.curves)
-                                }
-                            } label: {
-                                VStack(spacing: 2) {
-                                    Text("S\(slot)")
-                                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                                    Text(assignedName.map { String($0.prefix(4)) } ?? "—")
-                                        .hoyiTypography(.navBottomLabel)
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(isSelected ? theme.onPrimary : (assignedName == nil ? theme.muted : theme.ink))
-                                .frame(maxWidth: .infinity)
-                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(isSelected ? theme.primary : theme.page))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(isSelected ? theme.primary : theme.border, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
+            Text(theme.isStudio ? "Studio" : "Classic")
+                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                .foregroundStyle(theme.muted)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(store.coffeeState == .ready ? theme.success : theme.muted)
+                    .frame(width: 7, height: 7)
+                Text(store.coffeeState == .ready ? strings("home_connected") : strings("task_shell_machine_unavailable"))
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    // MARK: - Portrait / Narrow Stack Layout
+
+    private func portraitStackLayout(readings: MachineHomeReadings, contentWidth: CGFloat) -> some View {
+        let effectiveWidth = min(contentWidth, CGFloat(HoyiDesignMetrics.readableColumnMaxWidthPt))
+        return VStack(alignment: .leading, spacing: 14) {
+            activeCurveHeroCard(compact: true)
+
+            if !readings.isFresh {
+                staleTelemetryNoticeBar
+            }
+
+            dualBoilerSection(readings: readings, availableWidth: effectiveWidth)
+
+            presetStripSection(columns: 2)
+
+            utilityActionBar(compact: true)
+        }
+    }
+
+    // MARK: - Active-Curve Hero Card (Sparkline + Brew / Preheat / Tare + Inline Scale Footer)
+
+    private func activeCurveHeroCard(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 10 : 12) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(strings("home_current_curve"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                    activeCurveTitleRow
+                }
+                Spacer(minLength: 6)
+                Button {
+                    softHapticTrigger &+= 1
+                    store.selectDestination(.curves)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(strings("home_curve_browse"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
                     }
+                    .padding(.horizontal, 12)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .capsule))
+            }
+
+            activeCurveMetaLine
+
+            // Sparkline inside Level-2 borderless trough
+            activeCurveSparklineTrough(height: compact ? 58 : 82)
+
+            // Primary CTA: Open Live Extraction
+            Button {
+                mediumHapticTrigger &+= 1
+                onOpenExtraction()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 17, weight: .bold))
+                    Text(strings("task_brew_title"))
+                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .bold))
+                }
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+                .hoyiPrimaryTouchTarget()
+            }
+            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
+            .accessibilityIdentifier("home_open_extraction")
+
+            // Compact secondary action row: Preheat / Cancel Preheat + Scale Tare
+            HStack(spacing: 8) {
+                preheatActionButton
+                tareActionButton
+            }
+
+            HoyiHairlineDivider()
+
+            // Inline scale telemetry & software-tare status
+            inlineScaleFooter
+        }
+        .padding(compact ? 14 : CGFloat(HoyiDesignMetrics.cardPaddingPt))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.card, cornerRadius: theme.groupedCardRadius, photoWallpaper: isPhotoWallpaper)
+    }
+
+    @ViewBuilder
+    private var activeCurveTitleRow: some View {
+        if let activeItem = store.activeCurveItem {
+            HStack(spacing: 6) {
+                Text(activeItem.name)
+                    .hoyiTypography(.section, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                if activeItem.customDocument != nil {
+                    curveKindChip(strings.bi("自建", "Custom"))
+                } else if let seq = activeItem.sequenceDocument {
+                    curveKindChip(seq.isPreset ? strings.bi("预设序列", "Preset Seq") : strings.bi("序列", "Sequence"))
+                }
+            }
+        } else if let curve = store.activeCurve {
+            Text(curve.name)
+                .hoyiTypography(.section, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+        } else {
+            Text(strings("home_curve_missing"))
+                .hoyiTypography(.auxiliary)
+                .foregroundStyle(theme.muted)
+        }
+    }
+
+    private func curveKindChip(_ text: String) -> some View {
+        Text(text)
+            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+            .foregroundStyle(theme.ink)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule(style: .continuous).fill(theme.selected))
+    }
+
+    @ViewBuilder
+    private var activeCurveMetaLine: some View {
+        if let factory = store.activeCurveItem?.factoryCurve ?? store.activeCurve {
+            Text("\(factory.temperatureC)°C · \(factory.flowMl) ml · \(factory.segmentCount)\(strings.bi("段", " stg"))")
+                .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                .foregroundStyle(theme.muted)
+                .monospacedDigit()
+                .lineLimit(1)
+        } else if let custom = store.activeCurveItem?.customDocument {
+            Text("\(custom.temperatureC)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))")
+                .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                .foregroundStyle(theme.muted)
+                .monospacedDigit()
+                .lineLimit(1)
+        } else if let seq = store.activeCurveItem?.sequenceDocument {
+            let runs = seq.buildRuns()
+            let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }
+            let highPressure = SequenceSafetyInspector.hasHighPressureChannelingRisk(seq)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(runs.count)\(strings.bi("轮", " runs")) · \(totalMl) ml")
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                if highPressure {
+                    Text(strings.bi("含 > 2.0 bar 压力段，请注意通道效应风险", "Contains > 2.0 bar pressure stage; watch for channeling"))
+                        .hoyiTypography(.caption, weightOverride: 500)
+                        .foregroundStyle(theme.alarm)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
 
-    // MARK: - Right Pane (Connection Status, Scale Tare, Preheat, Sleep & Enter Extraction)
+    @ViewBuilder
+    private func activeCurveSparklineTrough(height: CGFloat) -> some View {
+        Group {
+            if let factory = store.activeCurveItem?.factoryCurve ?? store.activeCurve {
+                FactoryCurveSparklineView(curve: factory)
+            } else if let custom = store.activeCurveItem?.customDocument {
+                CustomCurveSparklineView(document: custom)
+            } else if let seq = store.activeCurveItem?.sequenceDocument {
+                SequenceTimelinePreviewView(document: seq)
+            } else {
+                Text("—")
+                    .hoyiTypography(.auxiliary)
+                    .foregroundStyle(theme.muted)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+    }
 
-    private func rightPane(readings: MachineHomeReadings) -> some View {
-        VStack(alignment: .leading, spacing: CGFloat(HoyiDesignMetrics.groupGapPt)) {
-            // Primary jump to Live Extraction screen
-            Button(action: onOpenExtraction) {
-                HStack(spacing: 10) {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text(strings("task_brew_title"))
-                        .hoyiTypography(.action, weightOverride: 700)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 14, weight: .semibold))
+    @ViewBuilder
+    private var preheatActionButton: some View {
+        if store.preheatSnapshot.isWarming || store.preheatSnapshot.holdingReady {
+            let cancelDisabled = store.coffeeState != .ready
+                || store.sleepRaw == 1
+                || store.isShotActiveOrUnsettled
+                || store.controlUnresponsive
+            let cancelText = store.preheatSnapshot.isWarming
+                ? strings("preheat_nav_cancel")
+                : strings.bi("取消保温 (\(store.preheatTargetC ?? activeTargetC)°C)", "Cancel Hold (\(store.preheatTargetC ?? activeTargetC)°C)")
+            Button {
+                mediumHapticTrigger &+= 1
+                Task { await store.cancelPreheat() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "flame.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(cancelDisabled ? theme.onDisabled : theme.preheatAmber)
+                    Text(cancelText)
+                        .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(cancelDisabled ? theme.onDisabled : theme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                 }
-                .foregroundStyle(theme.onPrimary)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity)
-                .hoyiPrimaryTouchTarget()
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("home_open_extraction")
-
-            // Coffee & Scale Connection Status
-            cardContainer {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text(strings("home_coffee"))
-                            .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
-                        Spacer()
-                        statusBadge(
-                            text: store.coffeeState == .ready ? strings("home_connected") : strings("task_shell_machine_unavailable"),
-                            active: store.coffeeState == .ready
-                        )
-                    }
-
-                    HStack {
-                        Text(strings("home_scale"))
-                            .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
-                        Spacer()
-                        statusBadge(
-                            text: store.scaleState == .ready
-                                ? (store.latestScaleBatteryPercent.map { strings.format("task_shell_scale_connected_battery_desc", $0) } ?? strings("home_connected"))
-                                : strings("scale_disconnected"),
-                            active: store.scaleState == .ready
-                        )
-                    }
-
-                    HStack {
-                        Text(strings("task_chart_weight"))
-                            .hoyiTypography(.auxiliary)
-                            .foregroundStyle(theme.muted)
-                        Spacer()
-                        Text(store.freshWeightText)
-                            .hoyiTypography(.section, weightOverride: 700)
-                            .foregroundStyle(theme.weight)
-                            .monospacedDigit()
-                    }
-
-                    if let proto = store.latestScaleProtocolId, store.scaleState == .ready {
-                        Text("\(strings.bi("协议", "Protocol")): \(proto)")
-                            .hoyiTypography(.navBottomLabel)
-                            .foregroundStyle(theme.muted)
-                    }
-
-                    let canHardwareTare = store.scaleState == .ready
-                        && !store.isShotActiveOrUnsettled
-                        && !store.isReadOnlySoftwareTareScale
-                        && (store.latestScaleCapabilities?.tare ?? true)
-
-                    HStack(spacing: 8) {
-                        Button {
-                            Task { await store.tareScale() }
-                        } label: {
-                            Text(strings("home_tare_button"))
-                                .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(canHardwareTare ? theme.ink : theme.onDisabled)
-                                .frame(maxWidth: .infinity)
-                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(canHardwareTare ? theme.selected : theme.disabled))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canHardwareTare)
-                        .accessibilityIdentifier("home_tare_button")
-
-                        Button {
-                            if store.isNavigationLocked {
-                                store.statusBannerMessage = strings("extraction_nav_locked_toast")
-                            } else if store.navigationVisibility.isVisible(.scale) {
-                                store.selectDestination(.scale)
-                            } else {
-                                showConnectionSheet = true
-                            }
-                        } label: {
-                            Text(strings("scale_connection_manager"))
-                                .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
-                                .frame(maxWidth: .infinity)
-                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if store.isReadOnlySoftwareTareScale {
-                        HStack(spacing: 6) {
-                            Image(systemName: "info.circle.fill")
-                                .foregroundStyle(theme.preheatAmber)
-                            Text(strings.bi(
-                                "此电子秤为只读协议，不支持蓝牙硬件去皮；开始萃取时将自动零写入软件归零（秤屏显示毛重）。",
-                                "Read-only scale: hardware BLE tare is unsupported; zero-write software tare applies automatically on brew start (scale shows gross weight)."
-                            ))
-                            .hoyiTypography(.navBottomLabel)
-                            .foregroundStyle(theme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
-                    } else {
-                        Text("\(strings("home_tare_prefix"))\(strings(store.scaleTareStatusKey))")
-                            .hoyiTypography(.navBottomLabel)
-                            .foregroundStyle(theme.muted)
-                    }
+            .buttonStyle(.hoyiChrome)
+            .disabled(cancelDisabled)
+            .accessibilityIdentifier("home_cancel_preheat_button")
+        } else {
+            Button {
+                mediumHapticTrigger &+= 1
+                Task { await store.startPreheat(targetC: activeTargetC, curveName: store.activeCurveDisplayName) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "flame")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("\(strings("extraction_notice_cta_preheat")) \(activeTargetC)°C")
+                        .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                 }
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+            .disabled(machineActionBlocked)
+            .accessibilityIdentifier("home_start_preheat_button")
+        }
+    }
+
+    private var tareActionButton: some View {
+        Button {
+            softHapticTrigger &+= 1
+            Task { await store.tareScale() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "scalemass")
+                    .font(.system(size: 13, weight: .medium))
+                Text(strings("home_tare_button"))
+                    .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity)
+            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+        .disabled(!canHardwareTare)
+        .accessibilityIdentifier("home_tare_button")
+    }
+
+    private var inlineScaleFooter: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(store.scaleState == .ready ? theme.success : theme.muted)
+                        .frame(width: 7, height: 7)
+                    Text(strings("home_scale"))
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                }
+
+                if store.scaleState == .ready, let battery = store.latestScaleBatteryPercent {
+                    Text("\(battery)%")
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
+                }
+
+                Spacer(minLength: 4)
+
+                Text(store.freshWeightText)
+                    .hoyiNumericReadout(.action, weightOverride: 700, rounded: true)
+                    .foregroundStyle(theme.weight)
+                    .lineLimit(1)
             }
 
-            // Preheat & Sleep actions
-            cardContainer {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(strings.bi("预热与休眠", "Preheat & Sleep"))
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
-
-                    let machineActionBlocked = store.coffeeState != .ready
-                        || store.sleepRaw == 1
-                        || store.isShotActiveOrUnsettled
-                        || store.isUnknownOutcomeActive
-                        || store.hasBlockingAlarm
-                        || store.controlUnresponsive
-                    let activeTargetC = store.activeCurveTemperatureC ?? 93
-
-                    HStack(spacing: 8) {
-                        if store.preheatSnapshot.isWarming || store.preheatSnapshot.holdingReady {
-                            Button {
-                                Task { await store.cancelPreheat() }
-                            } label: {
-                                let cancelText = store.preheatSnapshot.isWarming
-                                    ? strings("preheat_nav_cancel")
-                                    : strings.bi("取消保温 (\(store.preheatTargetC ?? activeTargetC)°C)", "Cancel Hold (\(store.preheatTargetC ?? activeTargetC)°C)")
-                                Text(cancelText)
-                                    .hoyiTypography(.action, weightOverride: 500)
-                                    .foregroundStyle(theme.ink)
-                                    .frame(maxWidth: .infinity)
-                                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-                                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(store.coffeeState != .ready || store.sleepRaw == 1 || store.isShotActiveOrUnsettled || store.controlUnresponsive)
-                            .accessibilityIdentifier("home_cancel_preheat_button")
-                        } else {
-                            Button {
-                                Task { await store.startPreheat(targetC: activeTargetC, curveName: store.activeCurveDisplayName) }
-                            } label: {
-                                Text("\(strings("extraction_notice_cta_preheat")) \(activeTargetC)°C")
-                                    .hoyiTypography(.action, weightOverride: 500)
-                                    .foregroundStyle(machineActionBlocked ? theme.onDisabled : theme.ink)
-                                    .frame(maxWidth: .infinity)
-                                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(machineActionBlocked ? theme.disabled : theme.selected))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(machineActionBlocked)
-                            .accessibilityIdentifier("home_start_preheat_button")
-                        }
-
-                        Button {
-                            Task { await store.sleepNow() }
-                        } label: {
-                            Text(strings("task_shell_action_sleep"))
-                                .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(machineActionBlocked ? theme.onDisabled : theme.ink)
-                                .frame(maxWidth: .infinity)
-                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(machineActionBlocked ? theme.disabled : theme.page))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(machineActionBlocked)
-                    }
-
-                    if store.preheatSnapshot.holdingReady,
-                       let heldC = store.preheatTargetC,
-                       activeTargetC != heldC {
-                        Button {
-                            Task { await store.startPreheat(targetC: activeTargetC, curveName: store.activeCurveDisplayName) }
-                        } label: {
-                            Text("\(strings("extraction_notice_cta_preheat")) \(activeTargetC)°C")
-                                .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(machineActionBlocked ? theme.onDisabled : theme.ink)
-                                .frame(maxWidth: .infinity)
-                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(machineActionBlocked ? theme.disabled : theme.selected))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(machineActionBlocked)
-                        .accessibilityIdentifier("home_retarget_preheat_button")
-                    }
-
-                    if !readings.isFresh {
-                        Text(strings.bi("遥测已超过 1.5s 未更新，读数显示为 —", "Telemetry stale (>1.5s); readings show —"))
-                            .hoyiTypography(.navBottomLabel)
+            if store.isReadOnlySoftwareTareScale {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(theme.preheatAmber)
+                        .padding(.top, 1)
+                    Text(strings.bi(
+                        "此电子秤为只读协议，不支持蓝牙硬件去皮；开始萃取时将自动零写入软件归零（秤屏显示毛重）。",
+                        "Read-only scale: hardware BLE tare is unsupported; zero-write software tare applies automatically on brew start (scale shows gross weight)."
+                    ))
+                    .hoyiTypography(.caption, weightOverride: 500)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+            } else {
+                HStack(spacing: 6) {
+                    Text("\(strings("home_tare_prefix"))\(strings(store.scaleTareStatusKey))")
+                        .hoyiTypography(.caption, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                    if let proto = store.latestScaleProtocolId, store.scaleState == .ready {
+                        Text("· \(proto)")
+                            .hoyiTypography(.caption, singleLine: true)
                             .foregroundStyle(theme.muted)
+                            .lineLimit(1)
                     }
+                    Spacer(minLength: 0)
                 }
             }
         }
+    }
+
+    // MARK: - Dual Boiler Section (Sole Authoritative Temperature & Pressure Readout)
+
+    private func dualBoilerSection(readings: MachineHomeReadings, availableWidth: CGFloat) -> some View {
+        let settings = store.latestSettings
+        let sideBySideFits = availableWidth >= (theme.isStudio ? 380 : 390)
+        let dialDiameter: CGFloat = decision.compactHome
+            ? 156
+            : (decision.twoPaneAllowed ? min(204, max(168, floor((availableWidth - 56) / 2))) : 172)
+
+        let brewDial = BoilerTemperatureDialView(
+            title: strings("home_brew_boiler"),
+            currentTemperatureC: readings.correctedBrewTempC,
+            currentTemperatureText: readings.brewTemperature,
+            pressureText: readings.brewPressure,
+            targetTemperatureC: settings?.brewTemperatureC,
+            heatingEnabled: settings?.brewHeating ?? false,
+            steam: false,
+            controlsEnabled: controlsEnabled,
+            diameter: dialDiameter,
+            compact: decision.compactHome || !decision.twoPaneAllowed,
+            photoWallpaper: isPhotoWallpaper,
+            onAdjustTarget: { nextC in
+                Task {
+                    if let err = await store.changeMachineSetting(.brewTemperature(celsius: nextC)) {
+                        store.statusBannerMessage = err
+                    }
+                }
+            },
+            onToggleHeating: { enabled in
+                Task {
+                    if let err = await store.changeMachineSetting(.brewHeating(enabled)) {
+                        store.statusBannerMessage = err
+                    }
+                }
+            }
+        )
+
+        let steamDial = BoilerTemperatureDialView(
+            title: strings("home_steam_boiler"),
+            currentTemperatureC: readings.steamTempC,
+            currentTemperatureText: readings.steamTemperature,
+            pressureText: readings.steamPressure,
+            targetTemperatureC: settings?.steamTemperatureC,
+            heatingEnabled: settings?.steamHeating ?? false,
+            steam: true,
+            controlsEnabled: controlsEnabled,
+            diameter: dialDiameter,
+            compact: decision.compactHome || !decision.twoPaneAllowed,
+            photoWallpaper: isPhotoWallpaper,
+            onAdjustTarget: { nextC in
+                Task {
+                    if let err = await store.changeMachineSetting(.steamTemperature(celsius: nextC)) {
+                        store.statusBannerMessage = err
+                    }
+                }
+            },
+            onToggleHeating: { enabled in
+                Task {
+                    if let err = await store.changeMachineSetting(.steamHeating(enabled)) {
+                        store.statusBannerMessage = err
+                    }
+                }
+            }
+        )
+
+        return Group {
+            if sideBySideFits {
+                HStack(alignment: .top, spacing: decision.twoPaneAllowed ? 12 : 10) {
+                    brewDial
+                    steamDial
+                }
+            } else {
+                VStack(spacing: 10) {
+                    brewDial
+                    steamDial
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Stale telemetry (>1.5s) notice placed strictly outside `brew_dial_face`.
+    private var staleTelemetryNoticeBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "clock.badge.exclamationmark")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.preheatAmber)
+            Text(strings.bi("遥测已超过 1.5s 未更新，读数显示为 —", "Telemetry stale (>1.5s); readings show —"))
+                .hoyiTypography(.caption, weightOverride: 500)
+                .foregroundStyle(theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+    }
+
+    // MARK: - Compact Utility Action Bar (Sleep, Retarget Preheat if Holding, Device Manager)
+
+    private func utilityActionBar(compact: Bool) -> some View {
+        let needsRetarget = store.preheatSnapshot.holdingReady
+            && store.preheatTargetC != nil
+            && store.preheatTargetC != activeTargetC
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    softHapticTrigger &+= 1
+                    Task { await store.sleepNow() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "moon.zzz")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(strings("task_shell_action_sleep"))
+                            .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .disabled(machineActionBlocked)
+
+                Button {
+                    softHapticTrigger &+= 1
+                    if store.isNavigationLocked {
+                        store.statusBannerMessage = strings("extraction_nav_locked_toast")
+                    } else if store.navigationVisibility.isVisible(.scale) {
+                        store.selectDestination(.scale)
+                    } else {
+                        showConnectionSheet = true
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(strings("scale_connection_manager"))
+                            .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+            }
+
+            if needsRetarget {
+                Button {
+                    mediumHapticTrigger &+= 1
+                    Task { await store.startPreheat(targetC: activeTargetC, curveName: store.activeCurveDisplayName) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "flame")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("\(strings("extraction_notice_cta_preheat")) \(activeTargetC)°C")
+                            .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                .disabled(machineActionBlocked)
+                .accessibilityIdentifier("home_retarget_preheat_button")
+            }
+        }
+        .padding(compact ? 10 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.card, cornerRadius: theme.groupedCardRadius, photoWallpaper: isPhotoWallpaper)
+    }
+
+    // MARK: - [A–D] Quick Preset Cards Strip (Full Curve Names, Pastel Letter Badges)
+
+    private struct PresetBadgeColors {
+        let letter: String
+        let background: Color
+        let foreground: Color
+    }
+
+    private func presetBadgeColors(for slot: Int) -> PresetBadgeColors {
+        switch slot {
+        case 1:
+            return PresetBadgeColors(
+                letter: "A",
+                background: theme.isDark
+                    ? Color(.sRGB, red: 0.149, green: 0.173, blue: 0.275, opacity: 1)
+                    : Color(.sRGB, red: 0.902, green: 0.918, blue: 0.996, opacity: 1),
+                foreground: theme.isDark
+                    ? Color(.sRGB, red: 0.659, green: 0.714, blue: 0.973, opacity: 1)
+                    : Color(.sRGB, red: 0.267, green: 0.318, blue: 0.604, opacity: 1)
+            )
+        case 2:
+            return PresetBadgeColors(
+                letter: "B",
+                background: theme.isDark
+                    ? Color(.sRGB, red: 0.122, green: 0.204, blue: 0.165, opacity: 1)
+                    : Color(.sRGB, red: 0.882, green: 0.937, blue: 0.906, opacity: 1),
+                foreground: theme.isDark
+                    ? Color(.sRGB, red: 0.541, green: 0.835, blue: 0.690, opacity: 1)
+                    : Color(.sRGB, red: 0.169, green: 0.412, blue: 0.298, opacity: 1)
+            )
+        case 3:
+            return PresetBadgeColors(
+                letter: "C",
+                background: theme.isDark
+                    ? Color(.sRGB, red: 0.227, green: 0.173, blue: 0.125, opacity: 1)
+                    : Color(.sRGB, red: 0.957, green: 0.918, blue: 0.878, opacity: 1),
+                foreground: theme.isDark
+                    ? Color(.sRGB, red: 0.894, green: 0.718, blue: 0.533, opacity: 1)
+                    : Color(.sRGB, red: 0.529, green: 0.345, blue: 0.165, opacity: 1)
+            )
+        default:
+            return PresetBadgeColors(
+                letter: "D",
+                background: theme.isDark
+                    ? Color(.sRGB, red: 0.231, green: 0.137, blue: 0.176, opacity: 1)
+                    : Color(.sRGB, red: 0.961, green: 0.890, blue: 0.918, opacity: 1),
+                foreground: theme.isDark
+                    ? Color(.sRGB, red: 0.902, green: 0.627, blue: 0.722, opacity: 1)
+                    : Color(.sRGB, red: 0.557, green: 0.239, blue: 0.353, opacity: 1)
+            )
+        }
+    }
+
+    private func presetStripSection(columns: Int) -> some View {
+        let slots = Array(PresetSlots.userFacingSlots)
+        let gridColumns = Array(repeating: GridItem(.flexible(), spacing: columns == 4 ? 12 : 10), count: columns)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(strings.bi("预设 A–D", "Presets A–D"))
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                Spacer(minLength: 0)
+                Text(strings.bi("点按切换当前曲线", "Tap to switch active curve"))
+                    .hoyiTypography(.navBottomLabel, singleLine: true)
+                    .foregroundStyle(theme.muted)
+            }
+            .padding(.horizontal, 2)
+
+            LazyVGrid(columns: gridColumns, spacing: columns == 4 ? 12 : 10) {
+                ForEach(slots, id: \.self) { slot in
+                    presetSlotCard(slot: slot)
+                }
+            }
+        }
+    }
+
+    private func presetSlotCard(slot: Int) -> some View {
+        let badge = presetBadgeColors(for: slot)
+        let assignedId = store.quickSlotCurveIds[slot]
+        let matchedItem = assignedId.flatMap { id in
+            store.allCurveLibraryItems.first(where: { $0.id == id })
+        }
+        let fallbackFactory = assignedId.flatMap { store.factoryCurveCatalog?.curve(id: $0) }
+        let curveName = matchedItem?.name ?? fallbackFactory?.name
+        let metaText: String = {
+            if let factory = matchedItem?.factoryCurve ?? fallbackFactory {
+                return "\(factory.temperatureC)°C · \(factory.flowMl) ml"
+            }
+            if let custom = matchedItem?.customDocument {
+                return "\(custom.temperatureC)°C · \(custom.assignedWaterTenthsMl / 10) ml"
+            }
+            if let seq = matchedItem?.sequenceDocument {
+                let runs = seq.buildRuns()
+                let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }
+                let tempPrefix = runs.first.map { "\($0.desiredTemperatureC)°C · " } ?? ""
+                return "\(tempPrefix)\(totalMl) ml"
+            }
+            return strings.bi("点按选择曲线", "Tap to assign")
+        }()
+        let isSelected = assignedId != nil && assignedId == store.activeCurveId
+        let roleTag: String = {
+            if isSelected { return strings.bi("当前", "Active") }
+            if matchedItem?.customDocument != nil { return strings.bi("自建", "Custom") }
+            if matchedItem?.sequenceDocument != nil { return strings.bi("序列", "Seq") }
+            if let factory = matchedItem?.factoryCurve ?? fallbackFactory {
+                return "\(factory.segmentCount)\(strings.bi("段", " stg"))"
+            }
+            return "—"
+        }()
+
+        let cardShape = RoundedRectangle(cornerRadius: theme.groupedCardRadius, style: .continuous)
+
+        return Button {
+            softHapticTrigger &+= 1
+            if let assignedId {
+                Task { await store.selectCurve(id: assignedId) }
+            } else {
+                store.selectDestination(.curves)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(badge.letter)
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(badge.foreground)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(badge.background)
+                        )
+
+                    Spacer(minLength: 4)
+
+                    Text(roleTag)
+                        .hoyiTypography(.navBottomLabel, weightOverride: isSelected ? 700 : 500, singleLine: true)
+                        .foregroundStyle(isSelected ? theme.ink : theme.muted)
+                        .lineLimit(1)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(curveName ?? strings.bi("未绑定", "Empty"))
+                        .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(curveName == nil ? theme.muted : theme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                        .allowsTightening(true)
+
+                    Text(metaText)
+                        .hoyiTypography(.navBottomLabel, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+            .hoyiSurface(.card, cornerRadius: theme.groupedCardRadius, photoWallpaper: isPhotoWallpaper)
+            .overlay(
+                cardShape.strokeBorder(
+                    isSelected ? theme.ink : Color.clear,
+                    lineWidth: isSelected ? 1.5 : 0
+                )
+            )
+        }
+        .buttonStyle(.hoyiRow(cornerRadius: theme.groupedCardRadius))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("home_preset_slot_\(badge.letter)")
     }
 
     // MARK: - Persistent Safety Cards (Never Toast)
@@ -470,17 +838,22 @@ struct HomeView: View {
     private func blockingAlarmCard(_ alarm: CoffeeAlarm) -> some View {
         let description = store.language == .chinese ? alarm.localizedMessage : alarm.message
         return VStack(alignment: .leading, spacing: 6) {
-            Text(strings("alarm_blocking_heading"))
-                .hoyiTypography(.action, weightOverride: 700)
-                .foregroundStyle(theme.alarm)
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.octagon.fill")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(theme.alarm)
+                Text(strings("alarm_blocking_heading"))
+                    .hoyiTypography(.action, weightOverride: 700)
+                    .foregroundStyle(theme.alarm)
+            }
             Text(strings.format("alarm_row", alarm.code, description))
                 .hoyiTypography(.body)
                 .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.alarm.opacity(theme.isDark ? 0.18 : 0.09)))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.alarm, lineWidth: 1.5))
+        .hoyiSurface(.semanticAlarm, photoWallpaper: isPhotoWallpaper)
     }
 
     private var unknownRecoveryCard: some View {
@@ -504,154 +877,45 @@ struct HomeView: View {
             HStack(spacing: 8) {
                 if store.canResyncUnknownWrite {
                     Button {
+                        softHapticTrigger &+= 1
                         Task { await store.resyncUnknownMachineWrite() }
                     } label: {
                         Text(strings.bi("重新同步确认", "Resync"))
-                            .hoyiTypography(.action, weightOverride: 500)
+                            .hoyiTypography(.action, weightOverride: 500, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .padding(.horizontal, 14)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                    .fill(theme.surface)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                    .strokeBorder(theme.warningBorder, lineWidth: 1)
+                            )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiChrome)
                     .accessibilityIdentifier("home_resync_unknown_button")
                 }
                 Button {
+                    mediumHapticTrigger &+= 1
                     Task { await store.acknowledgeUnknownOutcome() }
                 } label: {
                     Text(strings("island_unknown_pop_action"))
-                        .hoyiTypography(.action, weightOverride: 700)
+                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                         .foregroundStyle(amberButtonInk)
                         .padding(.horizontal, 14)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                        .background(
+                            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                .fill(theme.preheatAmber)
+                        )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiChrome)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.warningSurface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.warningBorder, lineWidth: 1.5))
-    }
-
-    private func readingCell(label: String, value: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                .foregroundStyle(color)
-                .lineLimit(1)
-            Text(value)
-                .hoyiTypography(.compactMetric, weightOverride: 700)
-                .foregroundStyle(theme.ink)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-    }
-
-    private func statusBadge(text: String, active: Bool) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(active ? theme.success : theme.muted)
-                .frame(width: 8, height: 8)
-            Text(text)
-                .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                .foregroundStyle(theme.ink)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Capsule().fill(theme.page))
-        .overlay(Capsule().stroke(theme.border, lineWidth: 1))
-    }
-
-    @ViewBuilder
-    private func activeCurveSummaryRow(for item: CurveLibraryItem) -> some View {
-        if let factory = item.factoryCurve {
-            HStack(spacing: 12) {
-                FactoryCurveSparklineView(curve: factory)
-                    .frame(width: 76, height: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(factory.name)
-                        .hoyiTypography(.section, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
-                        .lineLimit(1)
-                    Text("\(factory.temperatureC)°C · \(factory.flowMl) ml · \(factory.segmentCount)\(strings.bi("段", " stg"))")
-                        .hoyiTypography(.auxiliary)
-                        .foregroundStyle(theme.muted)
-                }
-                Spacer(minLength: 0)
-            }
-        } else if let custom = item.customDocument {
-            HStack(spacing: 12) {
-                CustomCurveSparklineView(document: custom)
-                    .frame(width: 76, height: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(custom.name)
-                            .hoyiTypography(.section, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
-                            .lineLimit(1)
-                        Text(strings.bi("自建", "Custom"))
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                            .foregroundStyle(theme.ink)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(theme.selected))
-                    }
-                    Text("\(custom.temperatureC)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))")
-                        .hoyiTypography(.auxiliary)
-                        .foregroundStyle(theme.muted)
-                }
-                Spacer(minLength: 0)
-            }
-        } else if let seq = item.sequenceDocument {
-            let runs = seq.buildRuns()
-            let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }
-            let highPressure = SequenceSafetyInspector.hasHighPressureChannelingRisk(seq)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 12) {
-                    SequenceTimelinePreviewView(document: seq)
-                        .frame(width: 76, height: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(seq.name)
-                                .hoyiTypography(.section, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
-                                .lineLimit(1)
-                            Text(seq.isPreset ? strings.bi("预设序列", "Preset Seq") : strings.bi("序列", "Sequence"))
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                                .foregroundStyle(theme.ink)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(theme.selected))
-                        }
-                        Text("\(runs.count)\(strings.bi("轮", " runs")) · \(totalMl) ml")
-                            .hoyiTypography(.auxiliary)
-                            .foregroundStyle(theme.muted)
-                    }
-                    Spacer(minLength: 0)
-                }
-                if highPressure {
-                    Text(strings.bi("含 > 2.0 bar 压力段，请注意通道效应风险", "Contains > 2.0 bar pressure stage; watch for channeling"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                        .foregroundStyle(theme.alarm)
-                }
-            }
-        }
-    }
-
-    private func cardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.semanticWarning, photoWallpaper: isPhotoWallpaper)
     }
 }

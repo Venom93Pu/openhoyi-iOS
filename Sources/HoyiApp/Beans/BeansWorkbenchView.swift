@@ -722,8 +722,22 @@ struct BeansWorkbenchView: View {
                 .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
             }
 
-            ForEach(visibleBalances, id: \.batch.id) { balance in
-                batchRowCard(balance)
+            if todayMenuMode {
+                if layout.twoPaneAllowed {
+                    ForEach(Array(visibleBalances.enumerated()), id: \.element.batch.id) { index, balance in
+                        todayMenuBeanCard(balance, index: index)
+                    }
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12)], spacing: 12) {
+                        ForEach(Array(visibleBalances.enumerated()), id: \.element.batch.id) { index, balance in
+                            todayMenuBeanCard(balance, index: index)
+                        }
+                    }
+                }
+            } else {
+                ForEach(visibleBalances, id: \.batch.id) { balance in
+                    batchRowCard(balance)
+                }
             }
 
             if hiddenCount > 0 {
@@ -818,6 +832,270 @@ struct BeansWorkbenchView: View {
         }
         .buttonStyle(.hoyiRow(cornerRadius: theme.cardRadius))
         .accessibilityIdentifier("beans_row_\(balance.batch.id)")
+    }
+
+    // MARK: - Studio Morandi Today Bean Menu Card
+
+    private struct MorandiGlaze {
+        let start: Color
+        let end: Color
+    }
+
+    private func morandiGlaze(at index: Int) -> MorandiGlaze {
+        let light: [(UInt32, UInt32)] = [
+            (0xC7D6B6, 0xB4C6A3), // Sage
+            (0xE8C4C6, 0xD9AEB3), // Dusty Rose
+            (0xE6D4BC, 0xD6BFA2), // Warm Oat
+            (0xBACDE3, 0xA3B9D4), // Mist Blue
+            (0xCEC7E3, 0xB9B0D3), // Smoke Lavender
+        ]
+        let dark: [(UInt32, UInt32)] = [
+            (0x364938, 0x29382B), // Nocturnal Sage
+            (0x583A42, 0x432B31), // Nocturnal Dusty Rose
+            (0x544635, 0x3F3427), // Nocturnal Warm Oat
+            (0x354960, 0x273749), // Nocturnal Mist Blue
+            (0x463E5E, 0x342E47), // Nocturnal Smoke Lavender
+        ]
+        let palette = theme.isDark ? dark : light
+        let pair = palette[index % palette.count]
+        return MorandiGlaze(
+            start: morandiColor(hex: pair.0),
+            end: morandiColor(hex: pair.1)
+        )
+    }
+
+    private func morandiColor(hex: UInt32) -> Color {
+        let r = Double((hex >> 16) & 0xFF) / 255.0
+        let g = Double((hex >> 8) & 0xFF) / 255.0
+        let b = Double(hex & 0xFF) / 255.0
+        return Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
+    }
+
+    private func isLastCup(balance: BatchBalance, beanMeta: BeanMetadata?) -> Bool {
+        guard balance.balanceMg > 0 else { return false }
+        let doseMg = (beanMeta?.defaultDoseMg).flatMap { $0 > 0 ? $0 : nil } ?? 18_000
+        return balance.balanceMg < doseMg * 2
+    }
+
+    private func todayMenuDotMatrixBadge(phase: BeanPhaseInfo, index: Int) -> String {
+        if let days = phase.daysSinceRoast, days >= 0 {
+            let capped = min(days, 999)
+            return capped < 10 ? "D+0\(capped)" : "D+\(capped)"
+        }
+        let oneBased = min(max(index + 1, 1), 99)
+        return oneBased < 10 ? "0\(oneBased)" : "\(oneBased)"
+    }
+
+    /// Maps roast level label or Agtron score to 1...6 filled segments; returns nil when absent.
+    private func roastSegmentCount(roastLevel: String, agtron: Int?) -> Int? {
+        let normalized = roastLevel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !normalized.isEmpty {
+            if normalized.contains("极浅") || normalized.contains("extra light") || normalized.contains("nordic") { return 1 }
+            if normalized.contains("中浅") || normalized.contains("light-medium") || normalized.contains("light medium") || normalized.contains("medium-light") { return 3 }
+            if normalized.contains("浅") || normalized.contains("light") { return 2 }
+            if normalized.contains("中深") || normalized.contains("medium-dark") || normalized.contains("medium dark") { return 5 }
+            if normalized.contains("深") || normalized.contains("dark") || normalized.contains("french") || normalized.contains("italian") { return 6 }
+            if normalized.contains("中") || normalized.contains("medium") || normalized.contains("omni") || normalized.contains("全能") { return 4 }
+        }
+        if let agtron, agtron > 0 {
+            switch agtron {
+            case 80...: return 1
+            case 70..<80: return 2
+            case 62..<70: return 3
+            case 52..<62: return 4
+            case 42..<52: return 5
+            default: return 6
+            }
+        }
+        return nil
+    }
+
+    private func todayMenuBeanCard(_ balance: BatchBalance, index: Int) -> some View {
+        let isSelected = layout.twoPaneAllowed && selectedBalance?.batch.id == balance.batch.id
+        let beanMeta = store.beanMetadataSnapshot.beans[balance.batch.bean.id]
+        let batchMeta = store.beanMetadataSnapshot.batches[balance.batch.id]
+        let phase = BeanMetadataStore.beanPhase(
+            batch: balance.batch,
+            beanMeta: beanMeta,
+            batchMeta: batchMeta,
+            todayEpochDay: todayEpochDay
+        )
+        let isPrepared = store.beanPreparationState?.batchId == balance.batch.id
+        let lastCup = isLastCup(balance: balance, beanMeta: beanMeta)
+        let glaze = morandiGlaze(at: index)
+        let coverInk: Color = theme.isDark
+            ? Color(.sRGB, red: 0.94, green: 0.94, blue: 0.95, opacity: 1)
+            : Color(.sRGB, red: 0.11, green: 0.11, blue: 0.13, opacity: 1)
+        let badgeText = todayMenuDotMatrixBadge(phase: phase, index: index)
+        let subtitleParts = [beanMeta?.roaster, beanMeta?.country, beanMeta?.process]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let roastSegments = roastSegmentCount(
+            roastLevel: beanMeta?.roastLevel ?? "",
+            agtron: beanMeta?.agtron
+        )
+        let roastLabel = [beanMeta?.roastLevel, beanMeta?.agtron.map { "#\($0)" }]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let flavorText = (beanMeta?.flavorNotes ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cardShape = RoundedRectangle(cornerRadius: theme.groupedCardRadius, style: .continuous)
+
+        return Button {
+            selectedBatchId = balance.batch.id
+            if !layout.twoPaneAllowed {
+                showingNarrowDetail = true
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                // Top ~38% muted Morandi glaze band
+                HStack(alignment: .center, spacing: 8) {
+                    StudioDotMatrixView(
+                        text: badgeText,
+                        dotStep: 2.7,
+                        dotRadius: 1.15,
+                        onColor: coverInk,
+                        offColor: coverInk.opacity(theme.isDark ? 0.18 : 0.14),
+                        showOffDots: true,
+                        fallbackRole: .action,
+                        fallbackWeight: 700,
+                        fallbackColor: coverInk,
+                        accessibilityLabelText: badgeText
+                    )
+
+                    Spacer(minLength: 6)
+
+                    if lastCup {
+                        Text(strings.bi("最后一杯", "Last Cup"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.isDark ? Color(red: 0.10, green: 0.10, blue: 0.10) : .white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(theme.isDark ? theme.preheatAmber : coverInk.opacity(0.84))
+                            )
+                    } else if isPrepared {
+                        Text(strings.bi("已备豆", "Prepared"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(coverInk)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(coverInk.opacity(theme.isDark ? 0.18 : 0.12))
+                            )
+                    } else {
+                        todayMenuPhaseTag(phase: phase, coverInk: coverInk)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                .background(
+                    LinearGradient(
+                        colors: [glaze.start, glaze.end],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+                // Bottom ~62% tasting surface (strictly hides empty metadata fields)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        if beanMeta?.pinned == true {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(theme.primary)
+                        }
+                        Text(displayName(for: balance.batch))
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if !layout.twoPaneAllowed {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(theme.muted)
+                        }
+                    }
+
+                    if !subtitleParts.isEmpty {
+                        Text(subtitleParts.joined(separator: " · "))
+                            .hoyiTypography(.caption, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(1)
+                    }
+
+                    if let roastSegments {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 3) {
+                                ForEach(1...6, id: \.self) { step in
+                                    Capsule(style: .continuous)
+                                        .fill(step <= roastSegments
+                                            ? (theme.isStudio ? theme.ink : theme.coffee)
+                                            : theme.border.opacity(theme.isDark ? 0.55 : 0.45))
+                                        .frame(width: 14, height: 4)
+                                }
+                            }
+                            if !roastLabel.isEmpty {
+                                Text(roastLabel)
+                                    .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
+                                    .foregroundStyle(theme.muted)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+
+                    if !flavorText.isEmpty {
+                        Text(flavorText)
+                            .hoyiTypography(.caption)
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+            }
+            .clipShape(cardShape)
+            .hoyiSurface(.card, cornerRadius: theme.groupedCardRadius, photoWallpaper: isPhotoWallpaper)
+            .overlay(
+                cardShape.strokeBorder(
+                    isSelected ? theme.primary.opacity(0.85) : Color.clear,
+                    lineWidth: isSelected ? 1.5 : 0
+                )
+            )
+        }
+        .buttonStyle(.hoyiRow(cornerRadius: theme.groupedCardRadius))
+        .accessibilityIdentifier("beans_row_\(balance.batch.id)")
+    }
+
+    @ViewBuilder
+    private func todayMenuPhaseTag(phase: BeanPhaseInfo, coverInk: Color) -> some View {
+        let label: String? = {
+            switch phase.phase {
+            case .resting: return strings("bean_v3_phase_resting_short")
+            case .peak: return strings("bean_v3_phase_peak_short")
+            case .decline: return strings("bean_v3_phase_decline_short")
+            case .frozen: return strings("bean_v3_phase_frozen")
+            case .chilled: return strings("bean_v3_phase_chilled")
+            case .transit: return strings("bean_v3_status_transit")
+            case .done, .unknown: return nil
+            }
+        }()
+        if let label, !label.isEmpty {
+            Text(label)
+                .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                .foregroundStyle(coverInk)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(coverInk.opacity(theme.isDark ? 0.16 : 0.10))
+                )
+        }
     }
 
     // MARK: - Detail Pane

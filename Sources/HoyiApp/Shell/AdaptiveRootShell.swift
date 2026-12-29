@@ -108,6 +108,7 @@ struct AdaptiveRootShell: View {
             let fullWindowWidth = Double(geometry.size.width) + leadingInset + trailingInset
             let fullWindowHeight = Double(geometry.size.height) + topInset + bottomInset
             let isPortrait = fullWindowHeight >= fullWindowWidth
+            let isNarrow = HoyiFontPolicy.isNarrowViewport(windowWidth: fullWindowWidth)
             let decision = TaskLayoutMetrics.resolve(
                 windowWidth: fullWindowWidth,
                 availableHeight: fullWindowHeight,
@@ -120,9 +121,11 @@ struct AdaptiveRootShell: View {
                 if decision.navigation == .rail {
                     railShell(decision: decision)
                 } else {
-                    bottomBarShell(decision: decision)
+                    bottomBarShell(decision: decision, isNarrow: isNarrow)
                 }
             }
+            .environment(\.hoyiIsPortrait, isPortrait)
+            .environment(\.hoyiIsNarrow, isNarrow)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(alignment: .topLeading) {
                 WallpaperBackdropLayer(
@@ -182,21 +185,6 @@ struct AdaptiveRootShell: View {
         wallpaperPhotoUnavailable = (loaded == nil)
     }
 
-    @ViewBuilder
-    private var navigationChromeBackground: some View {
-        if hasRenderedPhotoBackdrop {
-            ZStack {
-                theme.page.opacity(PageBackgroundConfig.photoScrimAlpha)
-                Rectangle().fill(.ultraThinMaterial)
-                theme.surface.opacity(0.84)
-            }
-        } else if store.pageBackgroundConfig.isBackdropActive {
-            theme.surface.opacity(0.68)
-        } else {
-            theme.surface
-        }
-    }
-
     private func dismissKeyboard() {
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -204,6 +192,8 @@ struct AdaptiveRootShell: View {
     }
 
     // MARK: - Landscape Rail Shell (iPad Landscape & iPhone 18 Pro Max Landscape)
+
+    private static let railScaleCardHeight: CGFloat = 84
 
     private func railShell(decision: TaskLayoutDecision) -> some View {
         HStack(spacing: 0) {
@@ -213,29 +203,30 @@ struct AdaptiveRootShell: View {
                         .padding(.top, decision.compactHome ? 0 : 2)
                 }
 
-                // Opaque fixed-geometry card (strict 0pt invariant across states & wallpapers).
-                PreheatShellStatusCard(
-                    snapshot: store.preheatSnapshot,
-                    coffeeState: store.coffeeState,
-                    sleepRaw: store.sleepRaw,
-                    isBrewing: store.isNavigationLocked,
-                    variant: .rail,
-                    compact: decision.compactHome,
-                    onAction: { Task { await store.handleStatusCardAction() } }
-                )
+                if decision.compactHome {
+                    // Compact short-landscape rail keeps PreheatShellStatusCard pinned at top (`0pt` minY delta).
+                    PreheatShellStatusCard(
+                        snapshot: store.preheatSnapshot,
+                        coffeeState: store.coffeeState,
+                        sleepRaw: store.sleepRaw,
+                        isBrewing: store.isNavigationLocked,
+                        variant: .rail,
+                        compact: true,
+                        onAction: { Task { await store.handleStatusCardAction() } }
+                    )
+                }
 
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: decision.compactHome) {
-                        VStack(spacing: decision.compactHome ? 0 : 6) {
+                        VStack(spacing: decision.compactHome ? 0 : 4) {
                             ForEach(store.visiblePrimaryDestinations, id: \.self) { destination in
                                 railTabButton(destination, compact: decision.compactHome)
                                     .id(destination)
                             }
 
-                            Divider()
-                                .background(theme.border)
+                            HoyiHairlineDivider()
                                 .padding(.horizontal, 8)
-                                .padding(.vertical, decision.compactHome ? 1 : 4)
+                                .padding(.vertical, decision.compactHome ? 2 : 4)
 
                             ForEach(store.visibleToolDestinations, id: \.self) { destination in
                                 railTabButton(destination, compact: decision.compactHome)
@@ -245,26 +236,42 @@ struct AdaptiveRootShell: View {
                     }
                     .scrollBounceBehavior(.basedOnSize)
                     .scrollIndicators(decision.compactHome ? .visible : .automatic)
+                    .frame(maxHeight: .infinity)
                     .accessibilityIdentifier("nav_rail_scroll")
                     .onChange(of: store.selectedDestination) { _, destination in
-                        withAnimation(.easeInOut(duration: 0.15)) {
+                        withAnimation(HoyiMotion.quickFade) {
                             proxy.scrollTo(destination, anchor: .center)
                         }
                     }
+                }
+
+                if !decision.compactHome {
+                    // Non-compact Rail bottom dock: strictly fixed heights so `preheat_rail_card.minY`
+                    // maintains a strict 0pt delta across `.standby`/`.warming`, scale updates, and tab switches.
+                    PreheatShellStatusCard(
+                        snapshot: store.preheatSnapshot,
+                        coffeeState: store.coffeeState,
+                        sleepRaw: store.sleepRaw,
+                        isBrewing: store.isNavigationLocked,
+                        variant: .rail,
+                        compact: false,
+                        onAction: { Task { await store.handleStatusCardAction() } }
+                    )
+
+                    railScaleStatusCard
                 }
             }
             .padding(.horizontal, 6)
             .padding(.vertical, decision.compactHome ? 2 : 8)
             .frame(width: CGFloat(decision.railWidthPt))
             .frame(maxHeight: .infinity)
-            .background {
-                navigationChromeBackground
-                    .ignoresSafeArea(edges: [.leading, .top, .bottom])
-            }
+            .hoyiChromeMaterial(
+                photoWallpaper: hasRenderedPhotoBackdrop,
+                backdropActive: store.pageBackgroundConfig.isBackdropActive,
+                edges: [.leading, .top, .bottom]
+            )
             .overlay(alignment: .trailing) {
-                Rectangle()
-                    .fill(theme.border)
-                    .frame(width: 1)
+                HoyiHairlineDivider(axis: .vertical)
             }
 
             VStack(spacing: 0) {
@@ -275,14 +282,62 @@ struct AdaptiveRootShell: View {
         }
     }
 
+    /// Fixed-height (`84pt`) compact scale telemetry card docked below `PreheatShellStatusCard` on wide Rail.
+    private var railScaleStatusCard: some View {
+        let connected = store.scaleState == .ready
+        let cardShape = RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
+        return Button {
+            if !store.isNavigationLocked, store.navigationVisibility.isVisible(.scale) {
+                store.selectDestination(.scale)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(connected ? theme.success : theme.muted)
+                        .frame(width: 7, height: 7)
+                    Text(strings("task_scale_studio_tab"))
+                        .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+
+                Text(connected ? store.freshWeightText : strings("scale_disconnected"))
+                    .hoyiNumericReadout(.auxiliary, weightOverride: 700, rounded: true)
+                    .foregroundStyle(connected ? theme.weight : theme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                Text(connected
+                    ? (store.latestScaleBatteryPercent.map { "\($0)%" } ?? strings("home_connected"))
+                    : strings.bi("点击连接", "Tap to link"))
+                    .hoyiTypography(.navBottomLabel, weightOverride: 400, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: Self.railScaleCardHeight, maxHeight: Self.railScaleCardHeight, alignment: .leading)
+            .background(cardShape.fill(theme.surface))
+            .overlay(cardShape.strokeBorder(theme.cardBorderStroke, lineWidth: 0.5))
+        }
+        .buttonStyle(.hoyiChrome)
+        .disabled(store.isNavigationLocked)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("nav_rail_scale_status_card")
+    }
+
     // MARK: - Portrait / Narrow Bottom-Bar Shell (iPad Portrait, Split View, iPhone 18 Pro Max Portrait)
 
-    private func bottomBarShell(decision: TaskLayoutDecision) -> some View {
+    private func bottomBarShell(decision: TaskLayoutDecision, isNarrow: Bool) -> some View {
         VStack(spacing: 0) {
             topChromeBar
             bannerStack
             tabBodyHost(decision: decision)
-            bottomTabBar
+            bottomTabBar(isNarrow: isNarrow)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -290,7 +345,7 @@ struct AdaptiveRootShell: View {
     private var topChromeBar: some View {
         HStack(spacing: 8) {
             Text(destinationLabel(store.selectedDestination, forBottomBar: true))
-                .hoyiTypography(.section, weightOverride: 500)
+                .hoyiTypography(.section, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.ink)
                 .lineLimit(1)
 
@@ -312,34 +367,33 @@ struct AdaptiveRootShell: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .frame(minHeight: 48)
-        .background {
-            navigationChromeBackground
-                .ignoresSafeArea(edges: [.top, .horizontal])
-        }
+        .hoyiChromeMaterial(
+            photoWallpaper: hasRenderedPhotoBackdrop,
+            backdropActive: store.pageBackgroundConfig.isBackdropActive,
+            edges: [.top, .horizontal]
+        )
         .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(theme.border)
-                .frame(height: 1)
+            HoyiHairlineDivider()
         }
     }
 
-    private var bottomTabBar: some View {
-        HStack(spacing: 2) {
+    private func bottomTabBar(isNarrow: Bool) -> some View {
+        HStack(spacing: isNarrow ? 2 : 6) {
             ForEach(store.visibleAllDestinations, id: \.self) { destination in
-                bottomTabButton(destination)
+                bottomTabButton(destination, isNarrow: isNarrow)
             }
         }
-        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.horizontal, isNarrow ? 4 : 16)
         .padding(.top, 4)
         .padding(.bottom, 4)
-        .background {
-            navigationChromeBackground
-                .ignoresSafeArea(edges: [.bottom, .horizontal])
-        }
+        .hoyiChromeMaterial(
+            photoWallpaper: hasRenderedPhotoBackdrop,
+            backdropActive: store.pageBackgroundConfig.isBackdropActive,
+            edges: [.bottom, .horizontal]
+        )
         .overlay(alignment: .top) {
-            Rectangle()
-                .fill(theme.border)
-                .frame(height: 1)
+            HoyiHairlineDivider()
         }
     }
 
@@ -347,74 +401,49 @@ struct AdaptiveRootShell: View {
 
     @ViewBuilder
     private var bannerStack: some View {
-        VStack(spacing: 0) {
-            if store.runtimeMode == .mock {
-                HStack(spacing: 8) {
-                    Text("MOCK")
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
-                        .foregroundStyle(theme.onPrimary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(theme.preheatAmber))
+        if let message = store.statusBannerMessage {
+            HStack(spacing: 8) {
+                Text(message)
+                    .hoyiTypography(.auxiliary)
+                    .foregroundStyle(theme.ink)
+                    .lineLimit(2)
 
-                    Text(strings("mock_runtime_sample_notice"))
-                        .hoyiTypography(.auxiliary)
+                Spacer(minLength: 8)
+
+                Button {
+                    store.dismissStatusBanner()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(theme.ink)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-
-                    Spacer(minLength: 0)
+                        .hoyiTouchTarget()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(theme.warningSurface)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(theme.warningBorder)
-                        .frame(height: 1)
-                }
+                .buttonStyle(.hoyiChrome)
+                .accessibilityLabel(strings("auto_preheat_dismiss"))
             }
-
-            if let message = store.statusBannerMessage {
-                HStack(spacing: 8) {
-                    Text(message)
-                        .hoyiTypography(.auxiliary)
-                        .foregroundStyle(theme.ink)
-                        .lineLimit(2)
-
-                    Spacer(minLength: 8)
-
-                    Button {
-                        store.dismissStatusBanner()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(theme.ink)
-                            .hoyiTouchTarget()
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(strings("auto_preheat_dismiss"))
-                }
-                .padding(.leading, 16)
-                .padding(.trailing, 4)
-                .background(theme.surface)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(theme.border)
-                        .frame(height: 1)
-                }
+            .padding(.leading, 16)
+            .padding(.trailing, 4)
+            .background(theme.surface)
+            .overlay(alignment: .bottom) {
+                HoyiHairlineDivider()
             }
         }
     }
 
     private var mockPill: some View {
-        Text("MOCK")
-            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-            .foregroundStyle(theme.ink)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(theme.warningSurface))
-            .overlay(Capsule().stroke(theme.warningBorder, lineWidth: 1))
+        HStack(spacing: 4) {
+            Circle()
+                .fill(theme.preheatAmber)
+                .frame(width: 6, height: 6)
+            Text("MOCK")
+                .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.ink)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule(style: .continuous).fill(theme.warningSurface))
+        .overlay(Capsule(style: .continuous).strokeBorder(theme.warningBorder.opacity(0.75), lineWidth: 0.5))
+        .accessibilityLabel("MOCK · \(strings("mock_runtime_sample_notice"))")
     }
 
     // MARK: - Persistent 6-Tab Host (Keep-Alive ZStack)
@@ -486,52 +515,59 @@ struct AdaptiveRootShell: View {
             store.selectDestination(destination)
         } label: {
             VStack(spacing: compact ? 1 : 4) {
-                Image(systemName: destinationIcon(destination))
-                    .font(.system(size: compact ? 15 : 20, weight: active ? .semibold : .regular))
+                Image(systemName: destinationIcon(destination, active: active))
+                    .font(.system(size: compact ? 15 : 20, weight: active ? .bold : .regular))
                 Text(label)
-                    .hoyiTypography(compact ? .navBottomLabel : .navRailCompactLabel, weightOverride: active ? 700 : 500)
+                    .hoyiTypography(compact ? .navBottomLabel : .navRailCompactLabel, weightOverride: active ? 700 : 500, singleLine: true)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.78)
+                    .allowsTightening(true)
             }
             .foregroundStyle(locked ? theme.onDisabled : (active ? theme.ink : theme.muted))
             .frame(maxWidth: .infinity)
             .frame(height: compact ? 48 : nil)
             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             .background(
-                RoundedRectangle(cornerRadius: theme.controlRadius)
+                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
                     .fill(active ? theme.selected : Color.clear)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hoyiChrome(scaleOnPress: false))
         .accessibilityLabel(locked ? strings.format("extraction_nav_locked", label) : label)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("nav_rail_\(destination.rawValue)")
     }
 
-    private func bottomTabButton(_ destination: TaskDestination) -> some View {
+    private func bottomTabButton(_ destination: TaskDestination, isNarrow: Bool) -> some View {
         let active = store.selectedDestination == destination
         let locked = store.isNavigationLocked && !active
         let label = destinationLabel(destination, forBottomBar: true)
+        let activeTint = theme.isStudio ? theme.ink : theme.primary
         return Button {
             store.selectDestination(destination)
         } label: {
             VStack(spacing: 3) {
-                Image(systemName: destinationIcon(destination))
-                    .font(.system(size: 18, weight: active ? .semibold : .regular))
+                Image(systemName: destinationIcon(destination, active: active))
+                    .font(.system(size: 18, weight: active ? .bold : .regular))
+                    .frame(height: 22)
                 Text(label)
-                    .hoyiTypography(.navBottomLabel, weightOverride: active ? 700 : 500)
+                    .hoyiTypography(.navBottomLabel, weightOverride: active ? 700 : 500, singleLine: true)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.72)
+                    .allowsTightening(true)
             }
-            .foregroundStyle(locked ? theme.onDisabled : (active ? theme.ink : theme.muted))
-            .frame(maxWidth: .infinity)
+            .foregroundStyle(locked ? theme.onDisabled : (active ? activeTint : theme.muted))
+            .padding(.horizontal, isNarrow ? 2 : 6)
+            .frame(maxWidth: isNarrow ? .infinity : 112)
             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             .background(
-                RoundedRectangle(cornerRadius: theme.controlRadius)
-                    .fill(active ? theme.selected : Color.clear)
+                Capsule(style: .continuous)
+                    .fill(active ? (theme.isStudio ? theme.selected.opacity(0.65) : theme.primary.opacity(theme.isDark ? 0.16 : 0.10)) : Color.clear)
+                    .padding(.horizontal, isNarrow ? 2 : 6)
+                    .padding(.vertical, 2)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hoyiChrome(scaleOnPress: false))
         .accessibilityLabel(locked ? strings.format("extraction_nav_locked", label) : label)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("nav_bottom_\(destination.rawValue)")
@@ -548,14 +584,14 @@ struct AdaptiveRootShell: View {
         }
     }
 
-    private func destinationIcon(_ destination: TaskDestination) -> String {
+    private func destinationIcon(_ destination: TaskDestination, active: Bool) -> String {
         switch destination {
-        case .brew: return "cup.and.saucer"
+        case .brew: return active ? "cup.and.saucer.fill" : "cup.and.saucer"
         case .curves: return "waveform.path.ecg"
         case .history: return "clock.arrow.circlepath"
-        case .beans: return "leaf"
-        case .scale: return "scalemass"
-        case .settings: return "gearshape"
+        case .beans: return active ? "leaf.fill" : "leaf"
+        case .scale: return active ? "scalemass.fill" : "scalemass"
+        case .settings: return active ? "gearshape.fill" : "gearshape"
         }
     }
 }
