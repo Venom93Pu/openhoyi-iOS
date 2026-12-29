@@ -68,6 +68,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         XCTAssertTrue(searchField.waitForExistence(timeout: 5))
         searchField.tap()
         searchField.typeText("factory-v3-014\n")
+        dismissKeyboardIfPresent()
         let row = app.buttons["curve_row_factory-v3-014"]
         XCTAssertTrue(row.waitForExistence(timeout: 5), "Expected factory-v3-014 curve row")
         if !row.isHittable {
@@ -77,7 +78,8 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         }
         row.tap()
         let selectBtn = app.buttons["curve_select_active_button"]
-        XCTAssertTrue(scrollToElement(selectBtn), "Expected curve select button")
+        let foundSelect = scrollInRightPaneToElement(selectBtn, maxSwipes: 6) || scrollToElement(selectBtn, maxSwipes: 4)
+        XCTAssertTrue(foundSelect, "Expected curve select button")
         selectBtn.tap()
         tapNav("brew")
     }
@@ -159,7 +161,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         // 5. Mock fault panel: read-only software tare banner & C11 blocking alarm.
         let mockToggle = app.buttons["extraction_mock_inject_toggle"]
         XCTAssertTrue(mockToggle.waitForExistence(timeout: 5))
-        mockToggle.tap()
+        mockToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
         let toggleReadOnly = app.buttons["mock_toggle_readonly_scale"]
         XCTAssertTrue(scrollToElement(toggleReadOnly))
@@ -181,13 +183,16 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
 
         // 6. Start extraction via 2-step confirmation, verify emergency stop size/safe-area & live plotting, then emergency stop.
         startExt.tap()
-        let confirmStart = app.sheets.buttons.firstMatch
-        let dialogStart = confirmStart.exists ? confirmStart : app.alerts.buttons.firstMatch
-        if dialogStart.waitForExistence(timeout: 3) {
-            dialogStart.tap()
+        let startPredicate = NSPredicate(format: "label CONTAINS '开始' OR label CONTAINS 'Start'")
+        let confirmSheetBtn = app.sheets.buttons.matching(startPredicate).firstMatch
+        let confirmAlertBtn = app.alerts.buttons.matching(startPredicate).firstMatch
+        if confirmSheetBtn.waitForExistence(timeout: 2) {
+            confirmSheetBtn.tap()
+        } else if confirmAlertBtn.waitForExistence(timeout: 2) {
+            confirmAlertBtn.tap()
         } else {
             // iPad confirmationDialog renders as popover button collection
-            let anyStart = app.buttons.matching(NSPredicate(format: "label CONTAINS '开始' OR label CONTAINS 'Start'")).element(boundBy: 0)
+            let anyStart = app.buttons.matching(startPredicate).element(boundBy: 0)
             XCTAssertTrue(anyStart.waitForExistence(timeout: 3))
             anyStart.tap()
         }
@@ -221,7 +226,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         }
         tapNav("history")
         let disclaimer = app.descendants(matching: .any)["history_scale_disclaimer_banner"]
-        XCTAssertTrue(scrollToElement(disclaimer), "Expected saved mock shot and scale disclaimer in History")
+        XCTAssertTrue(scrollInRightPaneToElement(disclaimer) || scrollToElement(disclaimer), "Expected saved mock shot and scale disclaimer in History")
         let sampleCountText = app.staticTexts["history_sample_count_value"]
         XCTAssertTrue(sampleCountText.waitForExistence(timeout: 4), "Expected sample count tile in History detail")
         let nonZeroSamples = NSPredicate(format: "label != '0' AND label != '…'")
@@ -506,6 +511,67 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         XCTAssertTrue(startExt.waitForExistence(timeout: 6), "Expected extraction to return idle after stop")
     }
 
+    private func setDarkMode(_ enabled: Bool) {
+        tapNav("settings")
+        let darkToggle = app.switches.matching(
+            NSPredicate(format: "label == '深色模式' OR label == 'Dark mode'")
+        ).firstMatch
+        let found = scrollInLeftPaneToElement(darkToggle, maxSwipes: 6) || scrollToElement(darkToggle, maxSwipes: 6)
+        guard found, darkToggle.exists else { return }
+        let isOn = (darkToggle.value as? String) == "1"
+        if isOn != enabled {
+            darkToggle.tap()
+            settle(0.5)
+        }
+    }
+
+    private func bindHomePresetSlotsIfEmpty() {
+        let slots: [(letter: String, slotIndex: Int, curveId: String)] = [
+            ("A", 1, "factory-v3-001"),
+            ("B", 2, "factory-v3-002"),
+            ("C", 3, "factory-v3-003"),
+            ("D", 4, "factory-v3-004"),
+        ]
+        var missing: [(slotIndex: Int, curveId: String)] = []
+        for entry in slots {
+            let btn = app.buttons["home_preset_slot_\(entry.letter)"]
+            _ = scrollCenterToElement(btn, maxSwipes: 3)
+            if btn.exists && (btn.label.contains("未绑定") || btn.label.contains("Empty")) {
+                missing.append((entry.slotIndex, entry.curveId))
+            }
+        }
+        guard !missing.isEmpty else { return }
+
+        tapNav("curves")
+        let allScopeBtn = app.buttons.matching(
+            NSPredicate(format: "label == '全部' OR label == 'All'")
+        ).firstMatch
+        if allScopeBtn.waitForExistence(timeout: 3) && allScopeBtn.isHittable {
+            allScopeBtn.tap()
+            settle(0.3)
+        }
+        for entry in missing {
+            let row = app.buttons["curve_row_\(entry.curveId)"]
+            if scrollInLeftPaneToElement(row, maxSwipes: 4) && row.isHittable {
+                row.tap()
+                settle(0.3)
+                let slotPredicate = NSPredicate(
+                    format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@ OR label == %@",
+                    "槽位 \(entry.slotIndex)",
+                    "slot \(entry.slotIndex)",
+                    "S\(entry.slotIndex)"
+                )
+                let slotBtn = app.buttons.matching(slotPredicate).firstMatch
+                if scrollInRightPaneToElement(slotBtn, maxSwipes: 4) && slotBtn.isHittable {
+                    slotBtn.tap()
+                    settle(0.3)
+                }
+            }
+        }
+        tapNav("brew")
+        settle(0.5)
+    }
+
     func testM2DailyDriverWorkflowsAcrossTabs() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
@@ -514,8 +580,8 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         let capturePortrait = !isPadDevice || isIPad11Device
         let portraitPrefix = devicePortraitPrefix
 
-        // Ensure Chinese + Medium baseline for consistent screenshots
-        tapNav("settings")
+        // Ensure Chinese + Medium + Studio Light + Solid baseline for consistent screenshots
+        setDarkMode(false)
         let langPickerInit = app.segmentedControls["settings_language_picker"]
         if scrollInRightPaneToElement(langPickerInit) {
             langPickerInit.buttons.element(boundBy: 0).tap()
@@ -534,6 +600,29 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         if scrollInLeftPaneToElement(solidInit) && solidInit.isHittable {
             solidInit.tap()
         }
+
+        // 0. M3 Home Studio Light: verify [A–D] preset strip & capture clean Solid Studio Light Home
+        tapNav("brew")
+        settle(0.6)
+        bindHomePresetSlotsIfEmpty()
+        for letter in ["A", "B", "C", "D"] {
+            let slotBtn = app.buttons["home_preset_slot_\(letter)"]
+            XCTAssertTrue(
+                scrollCenterToElement(slotBtn, maxSwipes: 4) && slotBtn.exists,
+                "Expected Home [A–D] preset slot \(letter)"
+            )
+        }
+        let slotB = app.buttons["home_preset_slot_B"]
+        if slotB.isHittable {
+            slotB.tap()
+            settle(0.4)
+        }
+        let slotA = app.buttons["home_preset_slot_A"]
+        if scrollCenterToElement(slotA, maxSwipes: 3) && slotA.isHittable {
+            slotA.tap()
+            settle(0.4)
+        }
+        attachQAScreenshot("\(landscapePrefix)_00_home_studio_light")
 
         // 1. Curves M2: create custom curve -> capture editor & library -> share poster -> import UI -> 6s undo delete
         tapNav("curves")
@@ -645,6 +734,18 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         todayMenuToggle.tap()
         settle(0.6)
         attachQAScreenshot("\(landscapePrefix)_05_beans_workbench")
+
+        // M3 Studio OLED Dark visual QA: capture Home Dark & Morandi Today Bean Menu Dark, then restore Light
+        setDarkMode(true)
+        tapNav("brew")
+        settle(0.6)
+        attachQAScreenshot("\(landscapePrefix)_00b_home_studio_dark")
+        tapNav("beans")
+        settle(0.6)
+        attachQAScreenshot("\(landscapePrefix)_05b_beans_today_menu_dark")
+        setDarkMode(false)
+        tapNav("beans")
+        settle(0.5)
 
         // Prepare dose (default 18g) and assert balance stays 250 g (delayed deduction!)
         let prepareDoseBtn = app.buttons["beans_prepare_dose_button"]
@@ -808,12 +909,17 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
             attachQAScreenshot("\(portraitPrefix)_09_settings_wallpaper_audio_backup")
         }
 
-        // Restore Wallpaper back to Solid and clear any leftover prepared dose to leave sandbox clean.
+        // Restore Wallpaper back to Solid, capture clean Portrait Studio Light Home, and clear prepared dose.
         tapNav("settings")
         let solidRestore = app.buttons["settings_wallpaper_mode_solid"]
         if scrollToElement(solidRestore, maxSwipes: 6) && solidRestore.isHittable {
             solidRestore.tap()
             settle(0.4)
+        }
+        if capturePortrait {
+            tapNav("brew")
+            settle(0.6)
+            attachQAScreenshot("\(portraitPrefix)_00_home_studio_light")
         }
         tapNav("beans")
         let clearRestore = app.buttons["beans_clear_prepared_button"]
