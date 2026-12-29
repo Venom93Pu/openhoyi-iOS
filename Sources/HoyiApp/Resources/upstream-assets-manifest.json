@@ -1,0 +1,199 @@
+{
+  "counts": {
+    "audio_files": 14,
+    "data_files": 3,
+    "en_keys": 3518,
+    "font_files": 2,
+    "golden_files": 11,
+    "zh_keys": 3519
+  },
+  "files": [
+    {
+      "destination": "Sources/HoyiApp/Resources/Localizable.xcstrings",
+      "sha256": "7f050a7728eebe191b382a45c997b630f6a4ce167181794072a428593a87fd87",
+      "sizeBytes": 1383979,
+      "source": "mobile/src/main/res/values*/*.xml"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/NotoSansSC-OFL.txt",
+      "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
+      "sizeBytes": 4388,
+      "source": "mobile/src/main/assets/licenses/NotoSansSC-OFL.txt"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/1.mp3",
+      "sha256": "c4eca09456e15250490a022b7ebb97ad6b43edec370fd8eb8ec6765aa354b9c5",
+      "sizeBytes": 99309,
+      "source": "mobile/src/main/assets/brew-feedback/1.mp3"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/2.mp3",
+      "sha256": "46501c3da9f389f3260c9b735f074abf6ad481ca8696d0593e5c2845610f4b9e",
+      "sizeBytes": 33023,
+      "source": "mobile/src/main/assets/brew-feedback/2.mp3"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_bravo_1.m4a",
+      "sha256": "0248975ee705981f80f26298a4fe7edf5be3359271dab9864dc354b023126151",
+      "sizeBytes": 15576,
+      "source": "mobile/src/main/assets/brew-feedback/en_bravo_1.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_bravo_2.m4a",
+      "sha256": "8033d59c3494b1885e300a19c4e9067fdb6d2212624e0c0c61312fa3c0444341",
+      "sizeBytes": 15178,
+      "source": "mobile/src/main/assets/brew-feedback/en_bravo_2.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_bravo_3.m4a",
+      "sha256": "33b5bb583ec844b8b9cc7930ac6536ec816a9cd8d2a716673c9b6a73a584d71b",
+      "sizeBytes": 10221,
+      "source": "mobile/src/main/assets/brew-feedback/en_bravo_3.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_bravo_4.m4a",
+      "sha256": "15edfa45ef0413f8ee5ad5b78eec52488a9a4a8578537ff3ada35dad36b9201c",
+      "sizeBytes": 11707,
+      "source": "mobile/src/main/assets/brew-feedback/en_bravo_4.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_perfect_1.m4a",
+      "sha256": "08cee447c71559029fbae49b27f39637848f8f735851d719511c4f23fc2c2cb5",
+      "sizeBytes": 15385,
+      "source": "mobile/src/main/assets/brew-feedback/en_perfect_1.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_perfect_2.m4a",
+      "sha256": "aaa5431ccfca12f725456601d7295d862c1159ffd7ccc03247ddad59e64b9fd1",
+      "sizeBytes": 19659,
+      "source": "mobile/src/main/assets/brew-feedback/en_perfect_2.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_perfect_3.m4a",
+      "sha256": "2452431c0510b822a853291682141ced15883b865162c4eba611489557be8922",
+      "sizeBytes": 15714,
+      "source": "mobile/src/main/assets/brew-feedback/en_perfect_3.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_perfect_4.m4a",
+      "sha256": "deb9416413865f7982ae796edd5dfa5cf2a04e516379f52fb8708d225a9ec2b9",
+      "sizeBytes": 10983,
+      "source": "mobile/src/main/assets/brew-feedback/en_perfect_4.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_wow_1.m4a",
+      "sha256": "183ec84b392593ef465645520cb63b5ee00d3a8f6dbc208b037fdeaa6e54653d",
+      "sizeBytes": 15159,
+      "source": "mobile/src/main/assets/brew-feedback/en_wow_1.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_wow_2.m4a",
+      "sha256": "c9f7373ae5d4650550e9f4bd8b480564c3977dce1e3f8749768eea1ecd09e6cf",
+      "sizeBytes": 13567,
+      "source": "mobile/src/main/assets/brew-feedback/en_wow_2.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_wow_3.m4a",
+      "sha256": "86114e504e6b2a80083edef6e01289fd1bc27f8a07d55cc7796adbb72bccac76",
+      "sizeBytes": 12042,
+      "source": "mobile/src/main/assets/brew-feedback/en_wow_3.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/brew-feedback/en_wow_4.m4a",
+      "sha256": "ea33a675d03555db5e2dcbb534d316f2c211f8aa130be40ba5101c71c846763f",
+      "sizeBytes": 11511,
+      "source": "mobile/src/main/assets/brew-feedback/en_wow_4.m4a"
+    },
+    {
+      "destination": "Sources/HoyiApp/Resources/noto_sans_sc_variable.ttf",
+      "sha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+      "sizeBytes": 17772300,
+      "source": "mobile/src/main/res/font/noto_sans_sc_variable.ttf"
+    },
+    {
+      "destination": "Sources/HoyiData/Resources/factory_curves_v3.tsv",
+      "sha256": "3efdc607c801a8d693a5e3541faa803d83e0e23298a1590d218eeb19e6c4fcef",
+      "sizeBytes": 98807,
+      "source": "mobile/src/main/assets/factory_curves_v3.tsv"
+    },
+    {
+      "destination": "Sources/HoyiData/Resources/factory_slot_wire_v1.tsv",
+      "sha256": "31184ab880d31b131b9b6673d76492525f5781f97fabc0c91c96154955043eb9",
+      "sizeBytes": 49602,
+      "source": "mobile/src/main/assets/factory_slot_wire_v1.tsv"
+    },
+    {
+      "destination": "Sources/HoyiData/Resources/factory_wire_v1.tsv",
+      "sha256": "a1c373d577367a1d232f32265259677530cc2fc20babdc28e53a13a28f871c46",
+      "sizeBytes": 9797,
+      "source": "mobile/src/main/assets/factory_wire_v1.tsv"
+    },
+    {
+      "destination": "Tests/HoyiProtocolTests/Fixtures/brew_wait_wire.tsv",
+      "sha256": "4560fdb2d0e5de84dc846e40903194c6b68b41b3893c227c38163ed55b05fbc5",
+      "sizeBytes": 552,
+      "source": "protocol-core/src/test/resources/brew_wait_wire.tsv"
+    },
+    {
+      "destination": "Tests/HoyiProtocolTests/Fixtures/cup_reset_wire.tsv",
+      "sha256": "b09950bd272cb9c84dfc3b3298fd1a266fbfaa58f1d9e8f1ca4fb29f0152dab2",
+      "sizeBytes": 110,
+      "source": "protocol-core/src/test/resources/cup_reset_wire.tsv"
+    },
+    {
+      "destination": "Tests/HoyiProtocolTests/Fixtures/factory_curves_v3.tsv",
+      "sha256": "3efdc607c801a8d693a5e3541faa803d83e0e23298a1590d218eeb19e6c4fcef",
+      "sizeBytes": 98807,
+      "source": "mobile/src/main/assets/factory_curves_v3.tsv"
+    },
+    {
+      "destination": "Tests/HoyiProtocolTests/Fixtures/factory_slot_wire_v1.tsv",
+      "sha256": "31184ab880d31b131b9b6673d76492525f5781f97fabc0c91c96154955043eb9",
+      "sizeBytes": 49602,
+      "source": "mobile/src/main/assets/factory_slot_wire_v1.tsv"
+    },
+    {
+      "destination": "Tests/HoyiProtocolTests/Fixtures/factory_wire_v1.tsv",
+      "sha256": "a1c373d577367a1d232f32265259677530cc2fc20babdc28e53a13a28f871c46",
+      "sizeBytes": 9797,
+      "source": "mobile/src/main/assets/factory_wire_v1.tsv"
+    },
+    {
+      "destination": "Tests/HoyiProtocolTests/Fixtures/golden.tsv",
+      "sha256": "2ec1f833ee5825b7b93616193d9980f8233ed4cdd12c42780d4c28d5c36d3d84",
+      "sizeBytes": 519,
+      "source": "protocol-core/src/test/resources/golden.tsv"
+    },
+    {
+      "destination": "Tests/HoyiProtocolTests/Fixtures/machine_settings_wire.tsv",
+      "sha256": "335bc16518e5651f0b57097ebfa956e84ef0fbcada6252b6b44e33d250da9763",
+      "sizeBytes": 13546,
+      "source": "protocol-core/src/test/resources/machine_settings_wire.tsv"
+    },
+    {
+      "destination": "Tests/HoyiProtocolTests/Fixtures/notifications.tsv",
+      "sha256": "3fe3ede375a0210fd3ae0a75a5835f0b6e16463a20f8aa8a4c75efdf1459eb22",
+      "sizeBytes": 2315477,
+      "source": "protocol-core/src/test/resources/notifications.tsv"
+    },
+    {
+      "destination": "Tests/HoyiProtocolTests/Fixtures/provenance.json",
+      "sha256": "2b773dfc3968409b389928117a69208ed3dcac3587de8020719f5bf2da9c6843",
+      "sizeBytes": 2865,
+      "source": "protocol-core/src/test/resources/provenance.json"
+    },
+    {
+      "destination": "Tests/HoyiProtocolTests/Fixtures/sleep_schedule_wire.tsv",
+      "sha256": "9d50ac99cd673f1e9bd969fbaeecbe42f737a7389f9651a567c691dd5863b89c",
+      "sizeBytes": 653,
+      "source": "protocol-core/src/test/resources/sleep_schedule_wire.tsv"
+    },
+    {
+      "destination": "Tests/HoyiSessionTests/Fixtures/shots.tsv",
+      "sha256": "75e7d08a79c21b9754148a5ae68813e7c23a5397f4884087ff6146d612eeb5ce",
+      "sizeBytes": 133801,
+      "source": "device-session/src/test/resources/shots.tsv"
+    }
+  ],
+  "schemaVersion": 1
+}

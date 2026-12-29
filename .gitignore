@@ -1,0 +1,22 @@
+# SwiftPM & Xcode build outputs
+.build/
+.swiftpm/
+DerivedData/
+build/
+*.xcuserdata
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcarchive
+*.ipa
+
+# Local signing credentials (NEVER commit)
+Config/LocalSigning.xcconfig
+*.mobileprovision
+*.p12
+*.cer
+
+# macOS & tooling artifacts
+.DS_Store
+.superpowers/
+__pycache__/
+*.pyc
