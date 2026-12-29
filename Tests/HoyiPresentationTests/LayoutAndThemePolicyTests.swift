@@ -195,6 +195,50 @@ struct LayoutAndThemePolicyTests {
         #expect(narrowTitle.sizePt == 20 && narrowTitle.lineHeightPt == 28)
         let landscapeTitle = HoyiFontPolicy.resolvePortraitSpec(HoyiTextRole.title.spec, portrait: false, narrow: true)
         #expect(landscapeTitle.sizePt == 24 && landscapeTitle.lineHeightPt == 36)
+
+        // M3 UI Polish roles: caption (12/17) and metricHero (28/34 -> portrait 26/32, narrow 24/30)
+        #expect(HoyiTextRole.caption.spec == HoyiTextSpec(sizePt: 12, weight: 400, lineHeightPt: 17))
+        #expect(HoyiTextRole.metricHero.spec == HoyiTextSpec(sizePt: 28, weight: 700, lineHeightPt: 34))
+        #expect(HoyiTextRole.metricHero.prefersRoundedDesign == true)
+        #expect(HoyiTextRole.action.prefersSingleLine == true)
+        #expect(HoyiTextRole.body.prefersSingleLine == false)
+
+        let narrowMetricHero = HoyiFontPolicy.resolvePortraitSpec(
+            HoyiTextRole.metricHero.spec,
+            portrait: true,
+            narrow: true
+        )
+        #expect(narrowMetricHero == HoyiTextSpec(sizePt: 24, weight: 700, lineHeightPt: 30))
+        let portraitMetricHero = HoyiFontPolicy.resolvePortraitSpec(
+            HoyiTextRole.metricHero.spec,
+            portrait: true,
+            narrow: false
+        )
+        #expect(portraitMetricHero == HoyiTextSpec(sizePt: 26, weight: 700, lineHeightPt: 32))
+        let landscapeMetricHero = HoyiFontPolicy.resolvePortraitSpec(
+            HoyiTextRole.metricHero.spec,
+            portrait: false,
+            narrow: true
+        )
+        #expect(landscapeMetricHero == HoyiTextSpec(sizePt: 28, weight: 700, lineHeightPt: 34))
+
+        // Deterministic narrow viewport threshold (`fullWindowWidth < 500`)
+        #expect(HoyiFontPolicy.isNarrowViewport(windowWidth: 440) == true)
+        #expect(HoyiFontPolicy.isNarrowViewport(windowWidth: 499) == true)
+        #expect(HoyiFontPolicy.isNarrowViewport(windowWidth: 500) == false)
+        #expect(HoyiFontPolicy.isNarrowViewport(windowWidth: 834) == false)
+
+        // Upstream font asset resource constants remain intact for asset sync script compatibility.
+        #expect(HoyiFontPolicy.fontResourceName == "noto_sans_sc_variable")
+        #expect(HoyiFontPolicy.fontResourceExtension == "ttf")
+        #expect(HoyiFontPolicy.fontSha256 == "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da")
+
+        // M3 additive design metrics preserve legacy constants while exposing native iOS geometry tokens.
+        #expect(HoyiDesignMetrics.cardRadiusPt == 16)
+        #expect(HoyiDesignMetrics.groupedCardRadiusPt == 18)
+        #expect(HoyiDesignMetrics.innerCellRadiusPt == 12)
+        #expect(HoyiDesignMetrics.readableColumnMaxWidthPt == 720)
+        #expect(HoyiDesignMetrics.masterPaneWidthPt == 360)
     }
 
     // MARK: - Navigation Visibility & Extraction Lock

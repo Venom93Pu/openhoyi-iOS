@@ -35,16 +35,26 @@ public struct HoyiColorHex: Equatable, Hashable, Sendable {
     }
 }
 
-/// Shared spacing/radius/target tokens mirroring upstream `TaskVisualTokens.kt`.
+/// Shared spacing/radius/target tokens mirroring upstream `TaskVisualTokens.kt` plus
+/// native iOS / iPadOS concentric geometry & readable column metrics.
 public enum HoyiDesignMetrics {
+    public static let microGapPt: Double = 4
     public static let relatedGapPt: Double = 8
+    public static let compactGroupGapPt: Double = 12
     public static let groupGapPt: Double = 16
+    public static let sectionGapPt: Double = 24
     public static let cardPaddingPt: Double = 16
     public static let cardRadiusPt: Double = 16
+    public static let groupedCardRadiusPt: Double = 18
+    public static let innerCellRadiusPt: Double = 12
     public static let controlRadiusPt: Double = 12
     public static let studioControlRadiusPt: Double = 14
+    public static let primaryActionRadiusPt: Double = 14
     public static let touchTargetPt: Double = 48
     public static let primaryTargetPt: Double = 56
+    public static let readableColumnMaxWidthPt: Double = 720
+    public static let masterPaneWidthPt: Double = 360
+    public static let compactMasterPaneWidthPt: Double = 304
 }
 
 /// Resolved light/dark × interfaceStyle (`studio` default / `classic`) × 4-palette theme tokens.

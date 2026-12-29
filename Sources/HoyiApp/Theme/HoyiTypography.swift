@@ -1,5 +1,3 @@
-import CoreGraphics
-import CoreText
 import HoyiData
 import HoyiPresentation
 import SwiftUI
@@ -15,6 +13,14 @@ private struct HoyiFontScaleKey: EnvironmentKey {
     static let defaultValue: Double = HoyiFontPolicy.scale(for: .medium)
 }
 
+private struct HoyiIsPortraitKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+private struct HoyiIsNarrowKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
 extension EnvironmentValues {
     var hoyiFontSize: AppFontSize {
         get { self[HoyiFontSizeKey.self] }
@@ -25,79 +31,87 @@ extension EnvironmentValues {
         get { self[HoyiFontScaleKey.self] }
         set { self[HoyiFontScaleKey.self] = newValue }
     }
+
+    var hoyiIsPortrait: Bool {
+        get { self[HoyiIsPortraitKey.self] }
+        set { self[HoyiIsPortraitKey.self] = newValue }
+    }
+
+    var hoyiIsNarrow: Bool {
+        get { self[HoyiIsNarrowKey.self] }
+        set { self[HoyiIsNarrowKey.self] = newValue }
+    }
 }
 
-/// Resolves allowed Noto Sans SC variable weights (`300/400/500/550/700`) for Chinese UI text
-/// while keeping native system sans-serif for English, mirroring upstream `TaskTypography.kt`.
+/// Resolves native Apple system typography (`PingFang SC` for Simplified Chinese, `SF Pro` for
+/// Latin, and `SF Pro Rounded` when `rounded: true`) using the validated logical weight whitelist
+/// (`300/400/500/550/700`) mapped to standard Apple named weights.
 enum HoyiTypography {
-    private static let weightAxisRawTag: Int32 = 0x77676874 // 'wght'
-
     #if canImport(UIKit)
-    @MainActor
-    private static var cachedChineseCGFont: CGFont?
-
-    @MainActor
-    private static func resolveChineseCGFont() -> CGFont? {
-        if let cached = cachedChineseCGFont {
-            return cached
+    private static func uiFontWeight(for logicalWeight: Int) -> UIFont.Weight {
+        switch logicalWeight {
+        case 300: return .light
+        case 400: return .regular
+        case 500: return .medium
+        case 550: return .semibold
+        case 700: return .bold
+        default: return .regular
         }
-        guard let url = Bundle.main.url(
-            forResource: HoyiFontPolicy.fontResourceName,
-            withExtension: HoyiFontPolicy.fontResourceExtension
-        ),
-        let provider = CGDataProvider(url: url as CFURL),
-        let cgFont = CGFont(provider) else {
-            return nil
-        }
-        // Anchor directly on the raw variable TrueType font (single cached CGFont buffer),
-        // bypassing named-instance descriptor lists that often default to Thin.
-        cachedChineseCGFont = cgFont
-        return cgFont
     }
 
+    /// Backward-compatible font factory (also consumed directly by `PosterCardRenderer`).
     @MainActor
-    static func uiFont(size: Double, weight: Int, language: AppLanguage) -> UIFont {
+    static func uiFont(
+        size: Double,
+        weight: Int,
+        language: AppLanguage,
+        rounded: Bool = false
+    ) -> UIFont {
+        _ = language
         let safeWeight = HoyiFontPolicy.validatedWeight(weight) ?? 400
         let cgSize = CGFloat(size)
-
-        if language == .chinese, let cgFont = resolveChineseCGFont() {
-            let baseCTFont = CTFontCreateWithGraphicsFont(cgFont, cgSize, nil, nil)
-            let variationAttrs: [CFString: Any] = [
-                kCTFontVariationAttribute: [
-                    NSNumber(value: weightAxisRawTag): NSNumber(value: safeWeight),
-                ],
-            ]
-            let variationDescriptor = CTFontDescriptorCreateWithAttributes(variationAttrs as CFDictionary)
-            let variedCTFont = CTFontCreateCopyWithAttributes(baseCTFont, cgSize, nil, variationDescriptor)
-            return variedCTFont as UIFont
+        let base = UIFont.systemFont(ofSize: cgSize, weight: uiFontWeight(for: safeWeight))
+        guard rounded, let roundedDescriptor = base.fontDescriptor.withDesign(.rounded) else {
+            return base
         }
-
-        let uiWeight: UIFont.Weight
-        switch safeWeight {
-        case 300: uiWeight = .light
-        case 500, 550: uiWeight = .medium
-        case 700: uiWeight = .bold
-        default: uiWeight = .regular
-        }
-        return UIFont.systemFont(ofSize: cgSize, weight: uiWeight)
+        return UIFont(descriptor: roundedDescriptor, size: cgSize)
     }
 
     @MainActor
-    static func font(size: Double, weight: Int, language: AppLanguage) -> Font {
-        Font(uiFont(size: size, weight: weight, language: language))
+    static func font(
+        size: Double,
+        weight: Int,
+        language: AppLanguage,
+        rounded: Bool = false
+    ) -> Font {
+        Font(uiFont(size: size, weight: weight, language: language, rounded: rounded))
     }
     #else
-    @MainActor
-    static func font(size: Double, weight: Int, language: AppLanguage) -> Font {
-        let safeWeight = HoyiFontPolicy.validatedWeight(weight) ?? 400
-        let swiftWeight: Font.Weight
-        switch safeWeight {
-        case 300: swiftWeight = .light
-        case 500, 550: swiftWeight = .medium
-        case 700: swiftWeight = .bold
-        default: swiftWeight = .regular
+    private static func swiftUIWeight(for logicalWeight: Int) -> Font.Weight {
+        switch logicalWeight {
+        case 300: return .light
+        case 400: return .regular
+        case 500: return .medium
+        case 550: return .semibold
+        case 700: return .bold
+        default: return .regular
         }
-        return .system(size: CGFloat(size), weight: swiftWeight)
+    }
+
+    @MainActor
+    static func font(
+        size: Double,
+        weight: Int,
+        language: AppLanguage,
+        rounded: Bool = false
+    ) -> Font {
+        _ = language
+        let safeWeight = HoyiFontPolicy.validatedWeight(weight) ?? 400
+        return .system(
+            size: CGFloat(size),
+            weight: swiftUIWeight(for: safeWeight),
+            design: rounded ? .rounded : .default
+        )
     }
     #endif
 }
@@ -105,24 +119,44 @@ enum HoyiTypography {
 private struct HoyiTypographyModifier: ViewModifier {
     let role: HoyiTextRole
     let weightOverride: Int?
+    let rounded: Bool?
+    let singleLine: Bool?
 
     @Environment(\.hoyiFontScale) private var fontScale
     @Environment(\.hoyiLanguage) private var language
+    @Environment(\.hoyiIsPortrait) private var isPortrait
+    @Environment(\.hoyiIsNarrow) private var isNarrow
 
     func body(content: Content) -> some View {
-        let spec = role.spec
-        let effectiveWeight = weightOverride.flatMap { HoyiFontPolicy.validatedWeight($0) } ?? spec.weight
-        let scaledSize = HoyiFontPolicy.scaledPointSize(base: spec.sizePt, scale: fontScale)
-        let scaledLine = HoyiFontPolicy.scaledPointSize(base: spec.lineHeightPt, scale: fontScale)
+        let resolvedSpec = HoyiFontPolicy.resolvePortraitSpec(
+            role.spec,
+            portrait: isPortrait,
+            narrow: isNarrow
+        )
+        let effectiveWeight = weightOverride.flatMap { HoyiFontPolicy.validatedWeight($0) } ?? resolvedSpec.weight
+        let effectiveRounded = rounded ?? role.prefersRoundedDesign
+        let isSingleLine = singleLine ?? role.prefersSingleLine
+        let scaledSize = HoyiFontPolicy.scaledPointSize(base: resolvedSpec.sizePt, scale: fontScale)
+        let scaledLine = HoyiFontPolicy.scaledPointSize(base: resolvedSpec.lineHeightPt, scale: fontScale)
         #if canImport(UIKit)
-        let resolvedFont = HoyiTypography.uiFont(size: scaledSize, weight: effectiveWeight, language: language)
-        let extraLineSpacing = max(0, scaledLine - Double(resolvedFont.lineHeight))
+        let resolvedFont = HoyiTypography.uiFont(
+            size: scaledSize,
+            weight: effectiveWeight,
+            language: language,
+            rounded: effectiveRounded
+        )
+        let extraLineSpacing = isSingleLine ? 0 : max(0, scaledLine - Double(resolvedFont.lineHeight))
         content
             .font(Font(resolvedFont))
             .lineSpacing(CGFloat(extraLineSpacing))
         #else
         content
-            .font(HoyiTypography.font(size: scaledSize, weight: effectiveWeight, language: language))
+            .font(HoyiTypography.font(
+                size: scaledSize,
+                weight: effectiveWeight,
+                language: language,
+                rounded: effectiveRounded
+            ))
             .lineSpacing(0)
         #endif
     }
@@ -141,8 +175,30 @@ private struct HoyiFontRootModifier: ViewModifier {
 }
 
 extension View {
-    func hoyiTypography(_ role: HoyiTextRole, weightOverride: Int? = nil) -> some View {
-        modifier(HoyiTypographyModifier(role: role, weightOverride: weightOverride))
+    func hoyiTypography(
+        _ role: HoyiTextRole,
+        weightOverride: Int? = nil,
+        rounded: Bool? = nil,
+        singleLine: Bool? = nil
+    ) -> some View {
+        modifier(HoyiTypographyModifier(
+            role: role,
+            weightOverride: weightOverride,
+            rounded: rounded,
+            singleLine: singleLine
+        ))
+    }
+
+    /// Applies rounded tabular numeric styling with native iOS 17 numeric transitions for
+    /// dials, live telemetry, weights, timers, and KPI statistics.
+    func hoyiNumericReadout(
+        _ role: HoyiTextRole,
+        weightOverride: Int? = nil,
+        rounded: Bool = true
+    ) -> some View {
+        hoyiTypography(role, weightOverride: weightOverride, rounded: rounded, singleLine: true)
+            .monospacedDigit()
+            .contentTransition(.numericText())
     }
 
     func hoyiFontRoot(size: AppFontSize) -> some View {

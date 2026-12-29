@@ -69,6 +69,38 @@ struct HoyiTheme: Equatable, Sendable {
     }
 
     var cardRadius: CGFloat { CGFloat(HoyiDesignMetrics.cardRadiusPt) }
+    var groupedCardRadius: CGFloat { CGFloat(HoyiDesignMetrics.groupedCardRadiusPt) }
+    var innerCellRadius: CGFloat { CGFloat(HoyiDesignMetrics.innerCellRadiusPt) }
+    var primaryActionRadius: CGFloat { CGFloat(HoyiDesignMetrics.primaryActionRadiusPt) }
+
+    // Derived native iOS / iPadOS tonal surface & separator roles
+    var innerCellFill: Color {
+        isDark ? Color.white.opacity(0.06) : page
+    }
+
+    var hairlineColor: Color {
+        border.opacity(isDark ? 0.85 : 0.65)
+    }
+
+    var cardBorderStroke: Color {
+        isDark ? Color.white.opacity(0.08) : border.opacity(0.45)
+    }
+
+    var inputBorderStroke: Color {
+        isDark ? Color.white.opacity(0.12) : border.opacity(0.55)
+    }
+
+    var cardShadowColor: Color {
+        isDark ? .clear : Color.black.opacity(0.045)
+    }
+
+    var rowPressHighlight: Color {
+        ink.opacity(isDark ? 0.08 : 0.05)
+    }
+
+    var destructiveTintedFill: Color {
+        alarm.opacity(isDark ? 0.22 : 0.11)
+    }
 }
 
 /// Runtime bilingual lookup supporting instant `zh-Hans` / `en` switching independent of iOS
