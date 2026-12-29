@@ -1199,6 +1199,20 @@ final class AppShellStore {
         } else {
             discoveredDevices.append(device)
         }
+        if device.candidateRole == .coffee {
+            refreshSavedPasswordPresence(for: device.id.uuidString)
+        }
+    }
+
+    private func refreshSavedPasswordPresence(for address: String?) {
+        guard let address, !address.isEmpty else { return }
+        let normalized = address.lowercased()
+        let exists = ((try? credentialVault.read(key: "coffee_password_\(normalized)")) ?? nil) != nil
+        if exists {
+            savedCoffeePasswordAddresses.insert(normalized)
+        } else {
+            savedCoffeePasswordAddresses.remove(normalized)
+        }
     }
 
     func saveCoffeePassword(_ password: String, for address: String) -> Bool {
@@ -1224,13 +1238,7 @@ final class AppShellStore {
     }
 
     func hasSavedPassword(for address: String) -> Bool {
-        let normalized = address.lowercased()
-        if savedCoffeePasswordAddresses.contains(normalized) { return true }
-        let exists = ((try? credentialVault.read(key: "coffee_password_\(normalized)")) ?? nil) != nil
-        if exists {
-            savedCoffeePasswordAddresses.insert(normalized)
-        }
-        return exists
+        savedCoffeePasswordAddresses.contains(address.lowercased())
     }
 
     func clearSavedCoffeePassword(for address: String) {
@@ -1284,6 +1292,7 @@ final class AppShellStore {
             guard ownsLiveBridge(bridge) else { return nil }
             liveSnapshotEpoch &+= 1
             coffeeDeviceAddress = address
+            refreshSavedPasswordPresence(for: address)
             coffeeAuthFailureAddress = nil
             if let newlyProvidedPassword {
                 // Defer Keychain persistence until coffeeSession actually reaches `.ready` (0x05 auth succeeded).
@@ -1791,6 +1800,9 @@ final class AppShellStore {
         lastObservedMonotonicMs = snap.nowMs
         coffeeState = snap.coffeeState
         coffeeDeviceAddress = snap.coffeeAddress
+        if snap.coffeeAddress != previousCoffeeAddress {
+            refreshSavedPasswordPresence(for: snap.coffeeAddress)
+        }
         scaleState = snap.scaleState
         scaleDeviceAddress = snap.scaleAddress
         latestScaleProtocolId = snap.scaleProtocolId

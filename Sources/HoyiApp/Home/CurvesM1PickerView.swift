@@ -93,6 +93,8 @@ struct CurvesM1PickerView: View {
                     .foregroundStyle(theme.ink)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .accessibilityIdentifier("curve_search_field")
                 if !searchQuery.isEmpty {
                     Button {
                         searchQuery = ""
@@ -195,6 +197,7 @@ struct CurvesM1PickerView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("curve_row_\(curve.id)")
             }
         }
     }
@@ -286,6 +289,7 @@ struct CurvesM1PickerView: View {
                             .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(isActive ? theme.selected : theme.primary))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("curve_select_active_button")
 
                     // Quick Slots 1–5 assignment
                     VStack(alignment: .leading, spacing: 8) {

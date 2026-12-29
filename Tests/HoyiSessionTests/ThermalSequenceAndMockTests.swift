@@ -508,6 +508,8 @@ struct ThermalSequenceAndMockTests {
         await runtime.setScaleBatteryPercent(82)
         let batterySnap = await runtime.sample()
         #expect(batterySnap.scaleCapabilities?.battery == true)
+        #expect(batterySnap.scaleCapabilities?.tare == true)
+        #expect(batterySnap.scaleCapabilities?.eligibleForTargetWeight == true)
         #expect(batterySnap.scaleObservation?.batteryPercent == 82)
         await runtime.setScaleWeight(hundredthsGram: 4_560, flowHundredthsPerSec: 120)
         let injectedScale = await runtime.sample()

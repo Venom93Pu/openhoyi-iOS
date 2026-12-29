@@ -17,6 +17,7 @@ struct LayoutAndThemePolicyTests {
         #expect(narrowSplit.twoPaneAllowed == false)
         #expect(narrowSplit.toolsInTopBar == true)
         #expect(narrowSplit.chartAxisMode == .focusedScale)
+        #expect(narrowSplit.fullWidthChartAxisMode == .focusedScale)
 
         // 390×844 standard iPhone portrait -> bottomBar, single pane, allScales
         let iphonePortrait = TaskLayoutMetrics.decide(windowWidth: 390, availableHeight: 844, portrait: true)
@@ -55,6 +56,7 @@ struct LayoutAndThemePolicyTests {
         #expect(proMaxLandscapeSafeArea.railWidthPt == 104)
         #expect(proMaxLandscapeSafeArea.twoPaneAllowed == true)
         #expect(proMaxLandscapeSafeArea.chartAxisMode == .focusedScale)
+        #expect(proMaxLandscapeSafeArea.fullWidthChartAxisMode == .allScales)
 
         // Extreme horizontal safe-area insets (200pt) narrow content below 656pt -> single pane, full-width allScales.
         let proMaxNarrowSafe = TaskLayoutMetrics.resolve(

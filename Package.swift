@@ -29,7 +29,7 @@ let package = Package(
         .target(
             name: "HoyiData",
             dependencies: ["HoyiProtocol", "HoyiSession"],
-            resources: [.copy("Resources")]
+            resources: [.process("Resources")]
         ),
         .target(
             name: "HoyiPresentation",

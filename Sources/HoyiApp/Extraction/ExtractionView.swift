@@ -21,6 +21,7 @@ struct ExtractionView: View {
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var currentFrame: ExtractionTelemetry? {
         guard let frame = store.latestCoffeeFrame,
@@ -68,6 +69,8 @@ struct ExtractionView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .padding(.vertical, 6)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("extraction_dynamic_island")
             }
 
             ScrollView {
@@ -85,10 +88,10 @@ struct ExtractionView: View {
                     // 4-metric live telemetry strip ("—" when stale)
                     liveMetricsGrid
 
-                    // 60fps Canvas 4-metric chart
+                    // 60fps Canvas 4-metric chart (ExtractionView spans full content width, never split two-pane).
                     LiveExtractionCanvasChart(
                         points: store.liveShotPoints,
-                        axisMode: decision.chartAxisMode,
+                        axisMode: decision.fullWidthChartAxisMode,
                         height: decision.compactLandscapeExtraction ? 170 : (decision.twoPaneAllowed ? 280 : 230)
                     )
 
@@ -165,6 +168,7 @@ struct ExtractionView: View {
             .buttonStyle(.plain)
             .disabled(store.isNavigationLocked)
             .accessibilityLabel(strings("task_home_tab"))
+            .accessibilityIdentifier("extraction_back_button")
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(strings("extraction_live_data"))
@@ -192,6 +196,7 @@ struct ExtractionView: View {
                         .overlay(Capsule().stroke(theme.warningBorder, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("extraction_mock_inject_toggle")
             }
         }
     }
@@ -210,6 +215,8 @@ struct ExtractionView: View {
         .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
         .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("extraction_readonly_tare_banner")
     }
 
     private var activeCurveStrip: some View {
@@ -252,8 +259,10 @@ struct ExtractionView: View {
     }
 
     private var liveMetricsGrid: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: decision.compactLandscapeExtraction ? 120 : 140), spacing: 8)],
+        let columnCount = (horizontalSizeClass == .regular || decision.navigation == .rail) ? 4 : 2
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: columnCount)
+        return LazyVGrid(
+            columns: columns,
             spacing: 8
         ) {
             metricCard(label: strings("task_chart_pressure"), value: pressureText, color: theme.pressure)
@@ -296,6 +305,7 @@ struct ExtractionView: View {
                         mockChipLabel(strings.bi("注入 UNKNOWN", "Inject UNKNOWN"))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("mock_inject_unknown")
 
                     Button {
                         Task { await store.injectMockAlarm(bits: 0x0400) }
@@ -303,6 +313,7 @@ struct ExtractionView: View {
                         mockChipLabel(strings.bi("注入 C11 缺水告警", "Inject C11 Tank Alarm"))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("mock_inject_c11")
 
                     Button {
                         Task { await store.injectMockAlarm(bits: 0) }
@@ -310,6 +321,7 @@ struct ExtractionView: View {
                         mockChipLabel(strings.bi("清除模拟告警", "Clear Mock Alarm"))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("mock_clear_alarm")
 
                     Button {
                         store.setMockReadOnlySoftwareTareScale(!store.mockReadOnlyScaleMode)
@@ -319,6 +331,7 @@ struct ExtractionView: View {
                             : strings.bi("切换只读软去皮秤", "Read-Only Software Tare"))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("mock_toggle_readonly_scale")
                 }
             }
             .padding(12)
@@ -346,12 +359,15 @@ struct ExtractionView: View {
                     Button {
                         Task { await store.stopExtraction(reason: strings("extraction_stop_manual")) }
                     } label: {
-                        Text(strings("extraction_stop"))
-                            .hoyiTypography(.action, weightOverride: 700)
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .hoyiPrimaryTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.stop))
+                        HStack(spacing: 8) {
+                            Image(systemName: "stop.fill")
+                            Text(strings("extraction_stop"))
+                                .hoyiTypography(.action, weightOverride: 700)
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .hoyiPrimaryTouchTarget()
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.stop))
                     }
                     .buttonStyle(.plain)
 
@@ -367,6 +383,7 @@ struct ExtractionView: View {
                             .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1.5))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("extraction_acknowledge_unknown")
                 }
             } else if isStopDockVisible {
                 Button {
@@ -383,6 +400,7 @@ struct ExtractionView: View {
                     .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.stop))
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("extraction_emergency_stop")
             } else {
                 let blockedReason = store.startBlockReason
                 let buttonTitle: String = {
@@ -410,6 +428,7 @@ struct ExtractionView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(blockedReason != nil || store.isStartingOrStopping)
+                .accessibilityIdentifier("extraction_start_button")
             }
         }
         .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))

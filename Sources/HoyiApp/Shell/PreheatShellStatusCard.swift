@@ -92,6 +92,8 @@ struct PreheatShellStatusCard: View {
                     .hoyiTypography(.auxiliary, weightOverride: 500)
                     .foregroundStyle(theme.ink)
                     .lineLimit(2)
+                    .minimumScaleFactor(0.78)
+                    .allowsTightening(true)
             }
 
             Button(action: onAction) {
@@ -110,6 +112,7 @@ struct PreheatShellStatusCard: View {
             .buttonStyle(.plain)
             .disabled(actionDisabled)
             .accessibilityLabel(actionLabel)
+            .accessibilityIdentifier("preheat_rail_action")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 8)
@@ -122,6 +125,8 @@ struct PreheatShellStatusCard: View {
             RoundedRectangle(cornerRadius: theme.cardRadius)
                 .stroke(theme.border, lineWidth: 1)
         )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("preheat_rail_card")
     }
 
     @ViewBuilder
@@ -155,6 +160,7 @@ struct PreheatShellStatusCard: View {
             }
             .buttonStyle(.plain)
             .disabled(!snapshot.canCancel)
+            .accessibilityIdentifier("preheat_compact_chip")
         }
     }
 }

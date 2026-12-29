@@ -34,7 +34,7 @@ struct HomeView: View {
                 }
 
                 if decision.twoPaneAllowed {
-                    HStack(alignment: .top, spacing: CGFloat(HoyiDesignMetrics.paneGapPt)) {
+                    HStack(alignment: .top, spacing: CGFloat(TaskLayoutMetrics.paneGapPt)) {
                         leftPane(readings: readings)
                             .frame(maxWidth: .infinity)
                         rightPane(readings: readings)
@@ -130,11 +130,11 @@ struct HomeView: View {
             )
 
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
+                HStack(spacing: decision.twoPaneAllowed ? 20 : 14) {
                     brewDial
                     steamDial
                 }
-                VStack(spacing: 12) {
+                VStack(spacing: 14) {
                     brewDial
                     steamDial
                 }
@@ -255,6 +255,7 @@ struct HomeView: View {
                 .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("home_open_extraction")
 
             // Coffee & Scale Connection Status
             cardContainer {
@@ -318,6 +319,7 @@ struct HomeView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!canHardwareTare)
+                        .accessibilityIdentifier("home_tare_button")
 
                         Button {
                             if store.isNavigationLocked {
@@ -384,6 +386,7 @@ struct HomeView: View {
                                     .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("home_cancel_preheat_button")
                         } else {
                             let targetC = store.activeCurve?.temperatureC ?? 93
                             Button {
@@ -398,6 +401,7 @@ struct HomeView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(store.coffeeState != .ready || store.sleepRaw == 1 || store.isShotActiveOrUnsettled || store.isUnknownOutcomeActive || store.hasBlockingAlarm)
+                            .accessibilityIdentifier("home_start_preheat_button")
                         }
 
                         Button {

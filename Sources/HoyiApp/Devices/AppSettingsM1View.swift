@@ -140,6 +140,7 @@ struct AppSettingsM1View: View {
                 Text(strings("font_size_large")).tag(AppFontSize.large)
             }
             .pickerStyle(.segmented)
+            .accessibilityIdentifier("settings_font_picker")
 
             // Live non-persisted preview sample
             VStack(alignment: .leading, spacing: 4) {
@@ -185,6 +186,7 @@ struct AppSettingsM1View: View {
                             .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings_font_apply")
                 }
             }
         }
@@ -200,6 +202,7 @@ struct AppSettingsM1View: View {
                 Text("English").tag(AppLanguage.english)
             }
             .pickerStyle(.segmented)
+            .accessibilityIdentifier("settings_language_picker")
         }
     }
 
@@ -257,6 +260,7 @@ struct AppSettingsM1View: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(store.isExportingDiagnostics)
+                .accessibilityIdentifier("settings_export_diagnostics")
 
                 Button {
                     Task {
@@ -284,6 +288,7 @@ struct AppSettingsM1View: View {
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                         .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.selected))
                 }
+                .accessibilityIdentifier("settings_diagnostics_share_link")
             }
 
             if let diagnosticsNotice {

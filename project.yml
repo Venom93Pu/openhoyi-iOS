@@ -30,8 +30,6 @@ targets:
       - path: Sources/HoyiApp
         excludes:
           - "**/*.md"
-    info:
-      path: Config/Info.plist
     dependencies:
       - package: OpenHoyiIpad
         product: HoyiProtocol
@@ -70,6 +68,23 @@ targets:
         Release:
           SWIFT_OPTIMIZATION_LEVEL: -O
 
+  HoyiAppUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: UITests/HoyiAppUITests
+    dependencies:
+      - target: HoyiApp
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+
 schemes:
   HoyiApp:
     build:
@@ -88,8 +103,13 @@ schemes:
     build:
       targets:
         HoyiApp: all
+        HoyiAppUITests: [test]
     run:
       config: Mock
+    test:
+      config: Mock
+      targets:
+        - HoyiAppUITests
     profile:
       config: Mock
     analyze:

@@ -18,6 +18,7 @@ public struct TaskLayoutDecision: Equatable, Sendable {
     public let twoPaneAllowed: Bool
     public let toolsInTopBar: Bool
     public let chartAxisMode: TaskChartAxisMode
+    public let fullWidthChartAxisMode: TaskChartAxisMode
     public let compactHome: Bool
     public let compactLandscapeExtraction: Bool
     public let isPhoneLandscape: Bool
@@ -28,6 +29,7 @@ public struct TaskLayoutDecision: Equatable, Sendable {
         twoPaneAllowed: Bool,
         toolsInTopBar: Bool,
         chartAxisMode: TaskChartAxisMode,
+        fullWidthChartAxisMode: TaskChartAxisMode? = nil,
         compactHome: Bool,
         compactLandscapeExtraction: Bool,
         isPhoneLandscape: Bool
@@ -37,6 +39,7 @@ public struct TaskLayoutDecision: Equatable, Sendable {
         self.twoPaneAllowed = twoPaneAllowed
         self.toolsInTopBar = toolsInTopBar
         self.chartAxisMode = chartAxisMode
+        self.fullWidthChartAxisMode = fullWidthChartAxisMode ?? chartAxisMode
         self.compactHome = compactHome
         self.compactLandscapeExtraction = compactLandscapeExtraction
         self.isPhoneLandscape = isPhoneLandscape
@@ -174,12 +177,15 @@ public enum TaskLayoutMetrics {
             primaryChartWidth = contentWidth
         }
 
+        let fullWidthChartWidth = max(contentWidth - contentHorizontalPaddingPt, 0)
+
         return TaskLayoutDecision(
             navigation: navigation,
             railWidthPt: navigation == .rail ? railWidth : 0,
             twoPaneAllowed: twoPaneAllowed,
             toolsInTopBar: navigation == .bottomBar || safeHeight < twoPaneMinimumHeightPt,
             chartAxisMode: chartAxes(availableWidth: primaryChartWidth, measuredAxisGutters: measuredAxisGutters),
+            fullWidthChartAxisMode: chartAxes(availableWidth: fullWidthChartWidth, measuredAxisGutters: measuredAxisGutters),
             compactHome: compactHome(availableHeight: safeHeight, portrait: portrait),
             compactLandscapeExtraction: compactLandscapeExtraction(availableHeight: safeHeight, portrait: portrait),
             isPhoneLandscape: isPhoneLandscape(

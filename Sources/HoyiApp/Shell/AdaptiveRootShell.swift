@@ -2,6 +2,9 @@ import HoyiData
 import HoyiPresentation
 import HoyiSession
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Universal adaptive shell supporting iPad Split View / landscape / portrait and iPhone
 /// (including iPhone 18 Pro Max `440×956pt` portrait and `956×440pt` landscape).
@@ -20,13 +23,15 @@ struct AdaptiveRootShell: View {
             let topInset = Double(geometry.safeAreaInsets.top)
             let bottomInset = Double(geometry.safeAreaInsets.bottom)
             // Resolve navigation/two-pane from the full logical window dimensions (matching Android
-            // `windowWidthDp`), while deducting horizontal safe-area insets + rail for chart width.
+            // `windowWidthDp` / `windowHeightDp` and preserving two-pane layout while the soft keyboard
+            // is visible so iPhone landscape text fields never tear down and lose focus), while deducting
+            // horizontal safe-area insets + rail for chart width.
             let fullWindowWidth = Double(geometry.size.width) + leadingInset + trailingInset
             let fullWindowHeight = Double(geometry.size.height) + topInset + bottomInset
             let isPortrait = fullWindowHeight >= fullWindowWidth
             let decision = TaskLayoutMetrics.resolve(
                 windowWidth: fullWindowWidth,
-                availableHeight: Double(geometry.size.height),
+                availableHeight: fullWindowHeight,
                 portrait: isPortrait,
                 smallestScreenWidth: min(fullWindowWidth, fullWindowHeight),
                 horizontalSafeAreaInsets: leadingInset + trailingInset
@@ -48,7 +53,19 @@ struct AdaptiveRootShell: View {
                     showingExtraction = true
                 }
             }
+            .onChange(of: store.selectedDestination) { _, _ in
+                dismissKeyboard()
+            }
+            .onChange(of: showingExtraction) { _, _ in
+                dismissKeyboard()
+            }
         }
+    }
+
+    private func dismissKeyboard() {
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
     }
 
     // MARK: - Landscape Rail Shell (iPad Landscape & iPhone 18 Pro Max Landscape)
@@ -70,23 +87,33 @@ struct AdaptiveRootShell: View {
                     onAction: { Task { await store.handleStatusCardAction() } }
                 )
 
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: decision.compactHome ? 2 : 6) {
-                        ForEach(store.visiblePrimaryDestinations, id: \.self) { destination in
-                            railTabButton(destination, compact: decision.compactHome)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: decision.compactHome) {
+                        VStack(spacing: decision.compactHome ? 2 : 6) {
+                            ForEach(store.visiblePrimaryDestinations, id: \.self) { destination in
+                                railTabButton(destination, compact: decision.compactHome)
+                                    .id(destination)
+                            }
+
+                            Divider()
+                                .background(theme.border)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, decision.compactHome ? 2 : 4)
+
+                            ForEach(store.visibleToolDestinations, id: \.self) { destination in
+                                railTabButton(destination, compact: decision.compactHome)
+                                    .id(destination)
+                            }
                         }
-
-                        Divider()
-                            .background(theme.border)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, decision.compactHome ? 2 : 4)
-
-                        ForEach(store.visibleToolDestinations, id: \.self) { destination in
-                            railTabButton(destination, compact: decision.compactHome)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .accessibilityIdentifier("nav_rail_scroll")
+                    .onChange(of: store.selectedDestination) { _, destination in
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            proxy.scrollTo(destination, anchor: .center)
                         }
                     }
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
             .padding(.horizontal, 6)
             .padding(.vertical, decision.compactHome ? 4 : 8)
@@ -333,6 +360,7 @@ struct AdaptiveRootShell: View {
         .buttonStyle(.plain)
         .accessibilityLabel(locked ? strings.format("extraction_nav_locked", label) : label)
         .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("nav_rail_\(destination.rawValue)")
     }
 
     private func bottomTabButton(_ destination: TaskDestination) -> some View {
@@ -361,6 +389,7 @@ struct AdaptiveRootShell: View {
         .buttonStyle(.plain)
         .accessibilityLabel(locked ? strings.format("extraction_nav_locked", label) : label)
         .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("nav_bottom_\(destination.rawValue)")
     }
 
     private func destinationLabel(_ destination: TaskDestination, forBottomBar: Bool) -> String {

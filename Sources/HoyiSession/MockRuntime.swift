@@ -197,7 +197,14 @@ public actor MockDeviceRuntime {
     }
 
     private func mockScaleCapabilities() -> ScaleCapabilities {
-        ScaleCapabilities(weight: true, deviceFlow: true, battery: scaleBatteryPercent != nil)
+        ScaleCapabilities(
+            weight: true,
+            tare: true,
+            deviceFlow: true,
+            battery: scaleBatteryPercent != nil,
+            validatedWeightControl: true,
+            automaticTare: true
+        )
     }
 
     public func start(now: Int64? = nil, slot: Int = 1, parameters: StartParameters? = nil) throws {

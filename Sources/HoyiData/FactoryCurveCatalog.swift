@@ -98,7 +98,8 @@ public struct BundledFactoryCurveCatalog: Sendable {
     }
 
     private static func loadResourceData(name: String, ext: String) throws -> Data {
-        guard let url = Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Resources") else {
+        guard let url = Bundle.module.url(forResource: name, withExtension: ext)
+            ?? Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Resources") else {
             throw BundledFactoryCurveCatalogError.missingResource("\(name).\(ext)")
         }
         return try Data(contentsOf: url)

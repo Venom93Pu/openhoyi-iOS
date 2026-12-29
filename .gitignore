@@ -3,6 +3,7 @@
 .swiftpm/
 DerivedData/
 build/
+OpenHOYI.xcodeproj/
 *.xcuserdata
 *.xcworkspace/xcuserdata/
 *.xcodeproj/xcuserdata/

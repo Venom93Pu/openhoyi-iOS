@@ -132,6 +132,7 @@ struct BoilerTemperatureDialView: View {
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
+                        .accessibilityIdentifier(steam ? "steam_dial_target_text" : "brew_dial_target_text")
 
                     Text(pressureText)
                         .hoyiTypography(.navBottomLabel, weightOverride: 500)
@@ -144,6 +145,8 @@ struct BoilerTemperatureDialView: View {
                 .padding(.vertical, innerCirclePadding)
             }
             .frame(width: diameter, height: diameter)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(steam ? "steam_dial_face" : "brew_dial_face")
 
             // Compact external control cluster (all hit targets >= 48×48pt, zero reserved feedback row).
             HStack(spacing: 8) {
@@ -160,6 +163,7 @@ struct BoilerTemperatureDialView: View {
                 .buttonStyle(.plain)
                 .disabled(!canDecrease)
                 .accessibilityLabel(strings.format("home_boiler_target_decrease", title))
+                .accessibilityIdentifier(steam ? "steam_dial_minus" : "brew_dial_minus")
 
                 Button {
                     onToggleHeating(!heatingEnabled)
@@ -181,6 +185,7 @@ struct BoilerTemperatureDialView: View {
                 .buttonStyle(.plain)
                 .disabled(!controlsEnabled)
                 .accessibilityLabel(strings(steam ? "machine_settings_steam_heating_toggle" : "machine_settings_brew_heating_toggle"))
+                .accessibilityIdentifier(steam ? "steam_dial_heating_toggle" : "brew_dial_heating_toggle")
 
                 Button {
                     guard let target = targetTemperatureC else { return }
@@ -195,6 +200,7 @@ struct BoilerTemperatureDialView: View {
                 .buttonStyle(.plain)
                 .disabled(!canIncrease)
                 .accessibilityLabel(strings.format("home_boiler_target_increase", title))
+                .accessibilityIdentifier(steam ? "steam_dial_plus" : "brew_dial_plus")
             }
         }
         .accessibilityElement(children: .contain)

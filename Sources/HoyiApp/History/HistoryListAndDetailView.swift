@@ -19,6 +19,11 @@ struct HistoryListAndDetailView: View {
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
+    private var sampleReloadKey: String {
+        guard let entry = selectedEntry else { return "none" }
+        return "\(entry.id)|\(entry.status.rawValue)|\(entry.endedAtMs ?? 0)|\(store.selectedDestination == .history)"
+    }
+
     private var selectedEntry: ShotHistoryEntry? {
         guard let id = store.selectedHistoryId else { return store.historyEntries.first }
         return store.historyEntries.first(where: { $0.id == id }) ?? store.historyEntries.first
@@ -29,13 +34,13 @@ struct HistoryListAndDetailView: View {
             if store.historyEntries.isEmpty {
                 emptyState
             } else if decision.twoPaneAllowed {
-                HStack(alignment: .top, spacing: 16) {
+                HStack(alignment: .top, spacing: decision.compactHome ? 12 : 16) {
                     listPane
-                        .frame(maxWidth: 360)
+                        .frame(maxWidth: decision.compactHome ? 240 : 360)
                     detailPane
                         .frame(maxWidth: .infinity)
                 }
-                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .padding(CGFloat(decision.compactHome ? 12 : HoyiDesignMetrics.cardPaddingPt))
             } else if showingNarrowDetail, selectedEntry != nil {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -67,7 +72,7 @@ struct HistoryListAndDetailView: View {
             }
         }
         .background(theme.page)
-        .task(id: selectedEntry?.id) {
+        .task(id: sampleReloadKey) {
             await loadSamplesForSelected()
         }
         .confirmationDialog(
@@ -182,6 +187,7 @@ struct HistoryListAndDetailView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("history_row_\(entry.id)")
             }
         }
     }
@@ -191,14 +197,15 @@ struct HistoryListAndDetailView: View {
         if let entry = selectedEntry {
             let curveName = store.factoryCurveCatalog?.curve(id: entry.curveId)?.name ?? entry.curveId
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: decision.compactLandscapeExtraction ? 10 : 14) {
                     HStack(alignment: .top, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(curveName)
-                                .hoyiTypography(.title)
+                                .hoyiTypography(decision.compactLandscapeExtraction ? .section : .title)
                                 .foregroundStyle(theme.ink)
+                                .lineLimit(1)
                             Text(formattedTimestamp(entry.startedAtMs))
-                                .hoyiTypography(.auxiliary)
+                                .hoyiTypography(decision.compactLandscapeExtraction ? .navBottomLabel : .auxiliary)
                                 .foregroundStyle(theme.muted)
                         }
                         Spacer(minLength: 8)
@@ -221,8 +228,11 @@ struct HistoryListAndDetailView: View {
                         .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
                     }
 
-                    // Summary stats
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
+                    // Summary stats (4 compact inline columns on compact landscape so the replay chart stays above the fold)
+                    let statColumns: [GridItem] = decision.compactLandscapeExtraction
+                        ? Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
+                        : [GridItem(.adaptive(minimum: 120), spacing: 8)]
+                    LazyVGrid(columns: statColumns, spacing: decision.compactLandscapeExtraction ? 6 : 8) {
                         statTile(
                             label: strings("history_duration"),
                             value: entry.elapsedMs.map { String(format: "%.1f s", Double($0) / 1_000.0) } ?? "—"
@@ -237,15 +247,16 @@ struct HistoryListAndDetailView: View {
                         )
                         statTile(
                             label: strings.bi("采样点数", "Samples"),
-                            value: loadedShotId == entry.id ? "\(loadedSamples.count)" : "…"
+                            value: loadedShotId == entry.id ? "\(loadedSamples.count)" : "…",
+                            valueIdentifier: "history_sample_count_value"
                         )
                     }
 
                     // Saved TSV sample curve replay
                     LiveExtractionCanvasChart(
                         points: loadedShotId == entry.id ? loadedSamples : [],
-                        axisMode: decision.chartAxisMode,
-                        height: 220
+                        axisMode: decision.compactHome ? decision.fullWidthChartAxisMode : decision.chartAxisMode,
+                        height: decision.compactLandscapeExtraction ? 168 : 220
                     )
 
                     // Mandatory persistent uncalibrated scale weight notice
@@ -261,6 +272,8 @@ struct HistoryListAndDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
                     .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("history_scale_disclaimer_banner")
 
                     if let reason = entry.reason, !reason.isEmpty {
                         Text(reason)
@@ -307,13 +320,15 @@ struct HistoryListAndDetailView: View {
         return Text(text)
             .hoyiTypography(.navBottomLabel, weightOverride: 700)
             .foregroundStyle(tint)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(Capsule().fill(tint.opacity(theme.isDark ? 0.20 : 0.12)))
             .overlay(Capsule().stroke(tint.opacity(0.5), lineWidth: 1))
     }
 
-    private func statTile(label: String, value: String) -> some View {
+    private func statTile(label: String, value: String, valueIdentifier: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .hoyiTypography(.navBottomLabel)
@@ -323,7 +338,8 @@ struct HistoryListAndDetailView: View {
                 .foregroundStyle(theme.ink)
                 .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(0.6)
+                .accessibilityIdentifier(valueIdentifier ?? "")
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
