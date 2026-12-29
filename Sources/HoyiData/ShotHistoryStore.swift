@@ -361,27 +361,37 @@ public actor ShotHistoryStore {
     }
 
     public func importBackupTSV(_ snapshot: BackupTSVSnapshot) throws {
+        try importBackupTSV(
+            snapshot,
+            writeFile: { data, url in DurableFileStore.writeAtomicDurable(data: data, to: url) },
+            removeFile: { url in DurableFileStore.removeDurable(at: url) }
+        )
+    }
+
+    internal func importBackupTSV(
+        _ snapshot: BackupTSVSnapshot,
+        writeFile: (Data, URL) -> Bool,
+        removeFile: (URL) -> Bool
+    ) throws {
         let decodedHistory = Self.decodeEntries(snapshot.entriesTSV)
         guard !decodedHistory.hadUnrecognizedRows else {
             throw ShotHistoryError.unrecognizedHistoryRows
+        }
+        var seenIds = Set<String>()
+        var loadedRecords = decodedHistory.entries
+        seenIds.reserveCapacity(loadedRecords.count)
+        for entry in loadedRecords {
+            guard Self.isValidShotId(entry.id) else {
+                throw ShotHistoryError.invalidShotId(entry.id)
+            }
+            guard seenIds.insert(entry.id).inserted else {
+                throw ShotHistoryError.invalidSampleData("duplicate shot id: \(entry.id)")
+            }
         }
         var loadedTiming: [TimingIdentity: TimingRow] = [:]
         if let rawTiming = snapshot.timingEvidenceTSV {
             loadedTiming = try Self.decodeTimingSidecar(rawTiming)
         }
-        if let rawTiming = snapshot.timingEvidenceTSV {
-            guard DurableFileStore.writeAtomicDurable(data: Data(rawTiming.utf8), to: timingURL) else {
-                throw ShotHistoryError.persistenceFailed("failed to write timing sidecar")
-            }
-        } else if FileManager.default.fileExists(atPath: timingURL.path) {
-            guard DurableFileStore.removeDurable(at: timingURL) else {
-                throw ShotHistoryError.persistenceFailed("failed to remove timing sidecar")
-            }
-        }
-        guard DurableFileStore.writeAtomicDurable(data: Data(snapshot.entriesTSV.utf8), to: historyURL) else {
-            throw ShotHistoryError.persistenceFailed("failed to write shot history")
-        }
-        var loadedRecords = decodedHistory.entries
         for index in loadedRecords.indices {
             let entry = loadedRecords[index]
             let key = TimingIdentity(id: entry.id, curveId: entry.curveId, startedAtMs: entry.startedAtMs)
@@ -393,6 +403,53 @@ public actor ShotHistoryStore {
                 loadedRecords[index].machineTimingInterrupted = false
             }
         }
+
+        // Mirror cold-restart recovery semantics: backups may never leave an unsettled active shot.
+        var downgradedUnsettled = false
+        for index in loadedRecords.indices where loadedRecords[index].status.isUnsettled {
+            loadedRecords[index].status = .unknown
+            loadedRecords[index].reason = "进程中断"
+            loadedRecords[index].machineTimingInterrupted = true
+            downgradedUnsettled = true
+        }
+
+        let targetTimingData: Data?
+        let targetHistoryData: Data
+        if downgradedUnsettled {
+            loadedTiming = Self.mergeTiming(existing: loadedTiming, from: loadedRecords)
+            targetTimingData = Data(Self.encodeTimingSidecar(loadedTiming).utf8)
+            let body = loadedRecords.map(Self.encodeEntry).joined(separator: "\n")
+            targetHistoryData = Data((loadedRecords.isEmpty ? "" : body + "\n").utf8)
+        } else {
+            targetTimingData = snapshot.timingEvidenceTSV.map { Data($0.utf8) }
+            targetHistoryData = Data(snapshot.entriesTSV.utf8)
+        }
+
+        let previousTimingData = try DurableFileStore.readData(at: timingURL)
+        var timingMutated = false
+        if let targetTimingData {
+            guard writeFile(targetTimingData, timingURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to write timing sidecar")
+            }
+            timingMutated = true
+        } else if previousTimingData != nil {
+            guard removeFile(timingURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to remove timing sidecar")
+            }
+            timingMutated = true
+        }
+
+        guard writeFile(targetHistoryData, historyURL) else {
+            if timingMutated {
+                if let previousTimingData {
+                    _ = writeFile(previousTimingData, timingURL)
+                } else {
+                    _ = removeFile(timingURL)
+                }
+            }
+            throw ShotHistoryError.persistenceFailed("failed to write shot history")
+        }
+
         records = loadedRecords
         timingRows = loadedTiming
         timingReadable = true

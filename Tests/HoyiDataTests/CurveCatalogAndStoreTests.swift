@@ -159,6 +159,30 @@ struct CurveCatalogAndStoreTests {
                 == "e61d268ab4f5a0fd58ec625faa95cf29f9fdb9d3e359fa9c2db8469600569b13"
         )
 
+        // Regression: Darwin __NSCFNumber from JSONSerialization must NOT bridge 0/1/1.0/-0.0 to Bool or truncate 1.0 to Int
+        let mixedJSON = Data(#"{"b":1,"z":0,"t":true,"f":false,"d":1.0,"neg":-0.0}"#.utf8)
+        let mixedParsed = try JSONSerialization.jsonObject(with: mixedJSON, options: [])
+        #expect(
+            try CanonicalJSONChecksum.canonical(mixedParsed)
+                == "{s1:bn1;s1:dn1.0;s1:ffs3:negn-0.0;s1:tts1:zn0;}"
+        )
+        #expect(
+            try CanonicalJSONChecksum.sha256Hex(mixedParsed)
+                == "6c977e71356769999a30ff6b362f302cb5835e3e10864352fe9bf9e4d9888d5d"
+        )
+        // Explicit NSNumber & Decimal / NSDecimalNumber checks
+        #expect(try CanonicalJSONChecksum.canonical(NSNumber(value: 0)) == "n0;")
+        #expect(try CanonicalJSONChecksum.canonical(NSNumber(value: 1)) == "n1;")
+        #expect(try CanonicalJSONChecksum.canonical(NSNumber(value: 1.0)) == "n1.0;")
+        #expect(try CanonicalJSONChecksum.canonical(NSNumber(value: -0.0)) == "n-0.0;")
+        #expect(try CanonicalJSONChecksum.canonical(NSNumber(value: true)) == "t")
+        #expect(try CanonicalJSONChecksum.canonical(NSNumber(value: false)) == "f")
+        #expect(try CanonicalJSONChecksum.canonical(NSDecimalNumber(string: "12.5")) == "n12.5;")
+        #expect(try CanonicalJSONChecksum.canonical(Decimal(string: "3.25")!) == "n3.25;")
+        #expect(throws: CanonicalJSONChecksumError.nonFiniteNumber) {
+            _ = try CanonicalJSONChecksum.canonical(NSDecimalNumber.notANumber)
+        }
+
         // Rejects non-finite float numbers
         #expect(throws: CanonicalJSONChecksumError.self) {
             _ = try CanonicalJSONChecksum.canonical(Double.nan)
@@ -449,5 +473,117 @@ struct CurveCatalogAndStoreTests {
         let restoredEntries = await restoredStore.entries()
         #expect(restoredEntries == originalEntries)
         #expect(try await restoredStore.exportBackupTSV() == exported)
+    }
+
+    @Test("shotHistoryImportBackupTSVRollsBackTimingAndEnforcesIdAndRecoveryInvariants")
+    func shotHistoryImportBackupTSVRollsBackTimingAndEnforcesIdAndRecoveryInvariants() async throws {
+        func b64url(_ s: String) -> String {
+            Data(s.utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+        }
+        func makeRow(id: String, curveId: String = "factory-v3-001", startedAtMs: Int64 = 1_760_000_000_000, status: String = "ENDED", slot: Int = 7) -> String {
+            [b64url(id), b64url(curveId), String(startedAtMs), status == "ENDED" ? String(startedAtMs + 25_000) : "", status == "ENDED" ? "25000" : "", status, b64url(""), "", String(slot), "false", "", "1", ""].joined(separator: "\t")
+        }
+
+        let base = try makeTempDir(prefix: "hoyi-history-rollback")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+        let target = try ShotHistoryStore(sandbox: sandbox, nowMs: { 1_760_000_050_000 }, idGenerator: { "orig-shot-1" })
+        _ = try await target.begin(curveId: "factory-v3-001", atMs: 1_760_000_000_000, slot: 7)
+        try await target.transition(
+            status: .ended,
+            reason: "完成",
+            atMs: 1_760_000_025_000,
+            timing: ShotTimingEvidence(shotId: "orig-shot-1", seconds: 25, sampleCoverageMs: 25_000, interrupted: false)
+        )
+        let originalSnapshot = try await target.exportBackupTSV()
+        let originalEntries = await target.entries()
+        #expect(originalSnapshot.timingEvidenceTSV != nil)
+
+        // 1. Invalid shot ID in TSV rejected without altering disk or memory
+        let invalidIdSnapshot = ShotHistoryStore.BackupTSVSnapshot(
+            entriesTSV: makeRow(id: "../bad") + "\n",
+            timingEvidenceTSV: nil
+        )
+        await #expect(throws: ShotHistoryError.invalidShotId("../bad")) {
+            try await target.importBackupTSV(invalidIdSnapshot)
+        }
+        #expect(await target.entries() == originalEntries)
+        #expect(try await target.exportBackupTSV() == originalSnapshot)
+
+        // 2. Duplicate shot IDs rejected without altering disk or memory
+        let dupSnapshot = ShotHistoryStore.BackupTSVSnapshot(
+            entriesTSV: makeRow(id: "dup-shot") + "\n" + makeRow(id: "dup-shot", startedAtMs: 1_760_000_010_000) + "\n",
+            timingEvidenceTSV: nil
+        )
+        await #expect(throws: ShotHistoryError.invalidSampleData("duplicate shot id: dup-shot")) {
+            try await target.importBackupTSV(dupSnapshot)
+        }
+        #expect(await target.entries() == originalEntries)
+        #expect(try await target.exportBackupTSV() == originalSnapshot)
+
+        // 3. Failure writing entries_v1.tsv rolls back overwritten timing sidecar AND nil-removal sidecar
+        let replacementSnapshot = ShotHistoryStore.BackupTSVSnapshot(
+            entriesTSV: makeRow(id: "new-shot-2", startedAtMs: 1_760_000_030_000) + "\n",
+            timingEvidenceTSV: nil
+        )
+        await #expect(throws: ShotHistoryError.persistenceFailed("failed to write shot history")) {
+            try await target.importBackupTSV(
+                replacementSnapshot,
+                writeFile: { data, url in
+                    if url.lastPathComponent == "entries_v1.tsv" { return false }
+                    return DurableFileStore.writeAtomicDurable(data: data, to: url)
+                },
+                removeFile: { url in DurableFileStore.removeDurable(at: url) }
+            )
+        }
+        #expect(await target.entries() == originalEntries)
+        #expect(try await target.exportBackupTSV() == originalSnapshot)
+
+        // 3b. Also test overwrite-then-rollback when incoming snapshot carries a new timing sidecar
+        let srcBase = try makeTempDir(prefix: "hoyi-history-src")
+        defer { try? FileManager.default.removeItem(at: srcBase) }
+        let srcSandbox = StorageSandbox(mode: .mock, baseDirectory: srcBase)
+        try srcSandbox.prepareDirectories()
+        let src = try ShotHistoryStore(sandbox: srcSandbox, nowMs: { 1_760_000_060_000 }, idGenerator: { "new-shot-3" })
+        _ = try await src.begin(curveId: "factory-v3-002", atMs: 1_760_000_030_000, slot: 7)
+        try await src.transition(
+            status: .ended,
+            reason: "完成",
+            atMs: 1_760_000_055_000,
+            timing: ShotTimingEvidence(shotId: "new-shot-3", seconds: 25, sampleCoverageMs: 25_000, interrupted: false)
+        )
+        let incomingWithTiming = try await src.exportBackupTSV()
+        await #expect(throws: ShotHistoryError.persistenceFailed("failed to write shot history")) {
+            try await target.importBackupTSV(
+                incomingWithTiming,
+                writeFile: { data, url in
+                    if url.lastPathComponent == "entries_v1.tsv" { return false }
+                    return DurableFileStore.writeAtomicDurable(data: data, to: url)
+                },
+                removeFile: { url in DurableFileStore.removeDurable(at: url) }
+            )
+        }
+        #expect(await target.entries() == originalEntries)
+        #expect(try await target.exportBackupTSV() == originalSnapshot)
+
+        // 4. Unsettled RUNNING shot in backup is downgraded to UNKNOWN with interrupted timing evidence on disk & memory
+        let unsettledSnapshot = ShotHistoryStore.BackupTSVSnapshot(
+            entriesTSV: makeRow(id: "unsettled-shot", startedAtMs: 1_760_000_040_000, status: "RUNNING") + "\n",
+            timingEvidenceTSV: nil
+        )
+        try await target.importBackupTSV(unsettledSnapshot)
+        let downgraded = await target.entries()
+        #expect(downgraded.count == 1)
+        #expect(downgraded[0].id == "unsettled-shot")
+        #expect(downgraded[0].status == .unknown)
+        #expect(downgraded[0].reason == "进程中断")
+        #expect(downgraded[0].machineTimingInterrupted == true)
+        let persistedAfterDowngrade = try await target.exportBackupTSV()
+        #expect(persistedAfterDowngrade.timingEvidenceTSV != nil)
+        #expect(persistedAfterDowngrade.entriesTSV.contains("\tUNKNOWN\t"))
     }
 }

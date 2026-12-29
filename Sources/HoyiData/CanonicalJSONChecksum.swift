@@ -45,41 +45,82 @@ public enum CanonicalJSONChecksum {
             out.append("z")
             return
         }
-        if let flag = raw as? Bool {
+
+        // Check exact Swift dynamic types before NSNumber/NSString bridging because on Darwin
+        // `NSNumber` (e.g. from `JSONSerialization`) bridges to `Bool` (for 0/1/1.0/-0.0) and
+        // `Int` (truncating float `1.0` to `1`).
+        let dynamicType = type(of: raw)
+        if dynamicType == Bool.self, let flag = raw as? Bool {
             out.append(flag ? "t" : "f")
             return
         }
-        if let string = raw as? String {
-            out.append("s")
-            out.append(String(string.utf16.count))
-            out.append(":")
-            out.append(string)
+        if dynamicType == String.self, let string = raw as? String {
+            appendString(string, to: &out)
             return
         }
-        if let int = raw as? Int {
-            out.append("n\(int);")
+        if dynamicType == Int.self, let value = raw as? Int {
+            out.append("n\(value);")
             return
         }
-        if let int64 = raw as? Int64 {
-            out.append("n\(int64);")
+        if dynamicType == Int64.self, let value = raw as? Int64 {
+            out.append("n\(value);")
             return
         }
-        if let int32 = raw as? Int32 {
-            out.append("n\(int32);")
+        if dynamicType == Int32.self, let value = raw as? Int32 {
+            out.append("n\(value);")
             return
         }
-        if let uint64 = raw as? UInt64 {
-            out.append("n\(uint64);")
+        if dynamicType == Int16.self, let value = raw as? Int16 {
+            out.append("n\(value);")
             return
         }
-        if let double = raw as? Double {
+        if dynamicType == Int8.self, let value = raw as? Int8 {
+            out.append("n\(value);")
+            return
+        }
+        if dynamicType == UInt.self, let value = raw as? UInt {
+            out.append("n\(value);")
+            return
+        }
+        if dynamicType == UInt64.self, let value = raw as? UInt64 {
+            out.append("n\(value);")
+            return
+        }
+        if dynamicType == UInt32.self, let value = raw as? UInt32 {
+            out.append("n\(value);")
+            return
+        }
+        if dynamicType == UInt16.self, let value = raw as? UInt16 {
+            out.append("n\(value);")
+            return
+        }
+        if dynamicType == UInt8.self, let value = raw as? UInt8 {
+            out.append("n\(value);")
+            return
+        }
+        if dynamicType == Double.self, let double = raw as? Double {
             guard double.isFinite else { throw CanonicalJSONChecksumError.nonFiniteNumber }
             out.append("n\(double);")
             return
         }
-        if let float = raw as? Float {
+        if dynamicType == Float.self, let float = raw as? Float {
             guard float.isFinite else { throw CanonicalJSONChecksumError.nonFiniteNumber }
             out.append("n\(float);")
+            return
+        }
+        if dynamicType == Decimal.self, let decimal = raw as? Decimal {
+            guard !decimal.isNaN else { throw CanonicalJSONChecksumError.nonFiniteNumber }
+            let formatted = NSDecimalNumber(decimal: decimal)
+                .description(withLocale: Locale(identifier: "en_US_POSIX"))
+            out.append("n\(formatted);")
+            return
+        }
+        if let decimalNumber = raw as? NSDecimalNumber {
+            guard decimalNumber != NSDecimalNumber.notANumber else {
+                throw CanonicalJSONChecksumError.nonFiniteNumber
+            }
+            let formatted = decimalNumber.description(withLocale: Locale(identifier: "en_US_POSIX"))
+            out.append("n\(formatted);")
             return
         }
         if let number = raw as? NSNumber {
@@ -89,9 +130,15 @@ public enum CanonicalJSONChecksum {
                 let doubleValue = number.doubleValue
                 guard doubleValue.isFinite else { throw CanonicalJSONChecksumError.nonFiniteNumber }
                 out.append("n\(doubleValue);")
+            } else if number.objCType.pointee == 0x51 /* 'Q' unsigned long long */ {
+                out.append("n\(number.uint64Value);")
             } else {
                 out.append("n\(number.int64Value);")
             }
+            return
+        }
+        if let nsString = raw as? NSString {
+            appendString(nsString as String, to: &out)
             return
         }
         if let dict = raw as? [String: Any] {
@@ -140,5 +187,12 @@ public enum CanonicalJSONChecksum {
         }
 
         throw CanonicalJSONChecksumError.unsupportedType(String(describing: type(of: raw)))
+    }
+
+    private static func appendString(_ string: String, to out: inout String) {
+        out.append("s")
+        out.append(String(string.utf16.count))
+        out.append(":")
+        out.append(string)
     }
 }
