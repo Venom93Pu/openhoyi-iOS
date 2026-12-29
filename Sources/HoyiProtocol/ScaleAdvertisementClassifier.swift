@@ -162,15 +162,9 @@ public enum ScaleAdvertisementClassifier {
         }
     }
 
-    /// Matches full 128-bit UUID case-insensitively and 16-bit SIG shorthand (e.g. CoreBluetooth `"FFF0"`).
+    /// Matches 16-bit, 32-bit, or 128-bit UUIDs via shared canonical Bluetooth UUID normalization.
     private static func matchesServiceUUID(_ candidate: String, canonical: String) -> Bool {
-        let lower = candidate.lowercased()
-        if lower == canonical { return true }
-        if lower.count == 4 && canonical.hasPrefix("0000") && canonical.hasSuffix("-0000-1000-8000-00805f9b34fb") {
-            let short = canonical.dropFirst(4).prefix(4)
-            return lower == short
-        }
-        return false
+        ScaleBluetoothUUID.canonical(candidate) == canonical
     }
 
     private static func normalizeName(_ name: String) -> String {

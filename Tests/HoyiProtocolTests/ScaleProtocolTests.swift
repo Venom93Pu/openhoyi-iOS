@@ -704,4 +704,79 @@ struct ScaleProtocolTests {
             ))
         }
     }
+
+    @Test("Canonical Bluetooth UUID normalization covers 16-bit, 32-bit, 128-bit, bindings, writes, and duplicates")
+    func bluetoothUUIDNormalizationAndDuplicates() {
+        // Canonical normalizer: 16-bit, 32-bit, 128-bit, and invalid rejections.
+        #expect(ScaleBluetoothUUID.canonical("1820") == "00001820-0000-1000-8000-00805f9b34fb")
+        #expect(ScaleBluetoothUUID.canonical("FFF0") == "0000fff0-0000-1000-8000-00805f9b34fb")
+        #expect(ScaleBluetoothUUID.canonical("00EE") == "000000ee-0000-1000-8000-00805f9b34fb")
+        #expect(ScaleBluetoothUUID.canonical("0000FFF0") == "0000fff0-0000-1000-8000-00805f9b34fb")
+        #expect(ScaleBluetoothUUID.canonical("000000DD") == "000000dd-0000-1000-8000-00805f9b34fb")
+        #expect(ScaleBluetoothUUID.canonical("49535343-FE7D-4AE5-8FA9-9FAFD205E455") == "49535343-fe7d-4ae5-8fa9-9fafd205e455")
+        for invalid in ["", "18", "GGGG", "123456", "1234567890", " 1820", "1820 ", "0000182000001000800000805f9b34fb", "00001820-0000-1000-8000_00805f9b34fb"] {
+            #expect(ScaleBluetoothUUID.canonical(invalid) == nil)
+        }
+
+        // Classifier matches 16-bit, 32-bit, and 128-bit FFF0 and rejects malformed UUIDs.
+        #expect(ScaleAdvertisementClassifier.protocolId(name: "Renamed", serviceUUIDs: ["FFF0"], timemoreManufacturerData: [0x01, 0x01]) == "timemore-dot")
+        #expect(ScaleAdvertisementClassifier.protocolId(name: "Renamed", serviceUUIDs: ["0000FFF0"], timemoreManufacturerData: [0x01, 0x02]) == "timemore-basic-link")
+        #expect(ScaleAdvertisementClassifier.protocolId(name: "Renamed", serviceUUIDs: ["0000FFF0-0000-1000-8000-00805F9B34FB"], timemoreManufacturerData: [0x01, 0x03]) == "timemore-esp")
+        #expect(ScaleAdvertisementClassifier.protocolId(name: "Renamed", serviceUUIDs: ["ZZZ0"], timemoreManufacturerData: [0x01, 0x01]) == nil)
+
+        // AcaiaGattBinding resolves 16-bit/32-bit shorthand and rejects short+full duplicate conflicts or malformed char UUIDs.
+        #expect(AcaiaGattBinding.resolve([
+            ScaleCharacteristicInfo(serviceUUID: "1820", characteristicUUID: "2A80", write: true, writeWithoutResponse: false, notify: true, indicate: false),
+        ])?.id == "acaia-a-legacy")
+        #expect(AcaiaGattBinding.resolve([
+            ScaleCharacteristicInfo(serviceUUID: "00001820", characteristicUUID: "00002A80", write: true, writeWithoutResponse: false, notify: true, indicate: false),
+        ])?.id == "acaia-a-legacy")
+        #expect(AcaiaGattBinding.resolve([
+            ScaleCharacteristicInfo(serviceUUID: "1820", characteristicUUID: "2A80", write: true, writeWithoutResponse: false, notify: true, indicate: false),
+            ScaleCharacteristicInfo(serviceUUID: "00001820-0000-1000-8000-00805f9b34fb", characteristicUUID: "00002a80-0000-1000-8000-00805f9b34fb", write: true, writeWithoutResponse: false, notify: true, indicate: false),
+        ]) == nil)
+        #expect(AcaiaGattBinding.resolve([
+            ScaleCharacteristicInfo(serviceUUID: "1820", characteristicUUID: "2A80", write: true, writeWithoutResponse: false, notify: true, indicate: false),
+            ScaleCharacteristicInfo(serviceUUID: "1820", characteristicUUID: "INVALID", write: false, writeWithoutResponse: false, notify: false, indicate: false),
+        ]) == nil)
+
+        // DiFluidGattBinding resolves 16-bit/32-bit shorthand, canonicalizes stored binding UUIDs, and rejects short+full duplicates.
+        let resolvedShort = DiFluidGattBinding.resolve(adapter: DiFluidScaleProtocolAdapter, discovered: [
+            ScaleCharacteristicInfo(serviceUUID: "00DD", characteristicUUID: "AA01", write: true, writeWithoutResponse: false, notify: true, indicate: false),
+        ])
+        #expect(resolvedShort?.binding?.serviceUUID == "000000dd-0000-1000-8000-00805f9b34fb")
+        #expect(resolvedShort?.binding?.writeUUID == "0000aa01-0000-1000-8000-00805f9b34fb")
+        #expect(resolvedShort?.binding?.notifyUUID == "0000aa01-0000-1000-8000-00805f9b34fb")
+        #expect(resolvedShort?.permitsWrite(serviceUUID: "00DD", characteristicUUID: "AA01", bytes: DiFluidCodec.tare().frame.bytes, withResponse: true) == true)
+        #expect(resolvedShort?.permitsWrite(serviceUUID: "000000DD", characteristicUUID: "0000AA01", bytes: DiFluidCodec.tare().frame.bytes, withResponse: true) == true)
+        #expect(resolvedShort?.permitsWrite(serviceUUID: "00DD", characteristicUUID: "AA02", bytes: DiFluidCodec.tare().frame.bytes, withResponse: true) == false)
+
+        #expect(DiFluidGattBinding.resolve(adapter: DiFluidScaleProtocolAdapter, discovered: [
+            ScaleCharacteristicInfo(serviceUUID: "00DD", characteristicUUID: "AA01", write: true, writeWithoutResponse: false, notify: true, indicate: false),
+            ScaleCharacteristicInfo(serviceUUID: "000000dd-0000-1000-8000-00805f9b34fb", characteristicUUID: "0000aa01-0000-1000-8000-00805f9b34fb", write: true, writeWithoutResponse: false, notify: true, indicate: false),
+        ]) == nil)
+        #expect(DiFluidGattBinding.resolve(adapter: DiFluidScaleProtocolAdapter, discovered: [
+            ScaleCharacteristicInfo(serviceUUID: "00EE", characteristicUUID: "AA01", write: true, writeWithoutResponse: false, notify: true, indicate: false),
+            ScaleCharacteristicInfo(serviceUUID: "00EE", characteristicUUID: "BAD!", write: false, writeWithoutResponse: false, notify: false, indicate: false),
+        ]) == nil)
+
+        // All 10 writable live adapters accept CoreBluetooth 16-bit/32-bit/uppercase UUIDs in permitsWrite.
+        let cases: [(any ScaleProtocolAdapter, String, String, Bool)] = [
+            (BookooScaleProtocolAdapter, "0FFE", "FF12", false),
+            (BookooUltraLegacyScaleProtocolAdapter, "00000FFE", "0000FF12", true),
+            (FelicitaScaleProtocolAdapter, "FFE0", "FFE1", false),
+            (TimemoreDotScaleProtocolAdapter, "FFF0", "FFF2", false),
+            (TimemoreBasicLinkScaleProtocolAdapter, "0000FFF0", "0000FFF2", false),
+            (TimemoreEspScaleProtocolAdapter, "FFF0", "FFF2", false),
+            (AcaiaLegacyScaleProtocolAdapter, "1820", "2A80", true),
+            (AcaiaPearlScaleProtocolAdapter, "49535343-FE7D-4AE5-8FA9-9FAFD205E455", "49535343-8841-43F4-A8D4-ECBE34729BB3", false),
+            (DiFluidScaleProtocolAdapter, "00EE", "AA02", true),
+            (DiFluidTiScaleProtocolAdapter, "000000DD", "0000AA02", true),
+        ]
+        for (adapter, service, characteristic, withResponse) in cases {
+            let tareBytes = adapter.tareCommand!.frame.bytes
+            #expect(adapter.permitsWrite(serviceUUID: service, characteristicUUID: characteristic, bytes: tareBytes, withResponse: withResponse))
+            #expect(!adapter.permitsWrite(serviceUUID: "BAD", characteristicUUID: characteristic, bytes: tareBytes, withResponse: withResponse))
+        }
+    }
 }
