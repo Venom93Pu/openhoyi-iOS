@@ -330,16 +330,30 @@ struct CustomCurveEditorView: View {
             }
             if let profile = CustomCurveAdapter.profile(doc, scaleConnected: false, slot: 7) {
                 if !CustomCurveStartPolicy.permits(profile.parameters) {
-                    issues.append(strings.bi(
-                        "参数不符合 CustomCurveStartPolicy 槽位 7 限制（至少 2 段、水流范围 1.0–10.0 ml/s）",
-                        "Parameters violate CustomCurveStartPolicy slot-7 limits (2..4 stages, flow 1.0–10.0 ml/s)"
-                    ))
+                    if mode == .flow {
+                        issues.append(strings.bi(
+                            "参数不符合 CustomCurveStartPolicy 槽位 7 限制（2–4 段、流速 1.0–10.0 ml/s、首段压力 0.5–10.0 bar、每段水量 ≤ 999 ml）",
+                            "Parameters violate CustomCurveStartPolicy slot-7 limits (2–4 stages, flow 1.0–10.0 ml/s, stage-1 pressure 0.5–10.0 bar, water <= 999 ml)"
+                        ))
+                    } else {
+                        issues.append(strings.bi(
+                            "参数不符合 CustomCurveStartPolicy 槽位 7 限制（2–4 段、首段压力 0.5–12.0 bar、后续段 1.0–12.0 bar、每段水量 1–999 ml）",
+                            "Parameters violate CustomCurveStartPolicy slot-7 limits (2–4 stages, stage-1 0.5–12.0 bar, later stages 1.0–12.0 bar, water 1–999 ml)"
+                        ))
+                    }
                 }
             } else {
-                issues.append(strings.bi(
-                    "当前参数未通过 Schema 3 曲线校验，无法在槽位 7 启动",
-                    "Parameters fail schema-3 adapter checks for slot 7"
-                ))
+                issues.append(
+                    mode == .flow
+                        ? strings.bi(
+                            "当前流量参数未通过 Schema 3 校验，无法在槽位 7 启动（需 2–4 段、流速 1.0–10.0 ml/s、首段压力 0.5–10.0 bar、后续段水量 > 0 且 ≤ 999 ml）",
+                            "Flow parameters fail schema-3 checks for slot 7 (2–4 stages, flow 1.0–10.0 ml/s, stage-1 pressure 0.5–10.0 bar, later stages 1–999 ml)"
+                        )
+                        : strings.bi(
+                            "当前压力进阶参数未通过 Schema 3 校验，无法在槽位 7 启动（需 2–4 段、首段 0.5–12.0 bar、后续段 1.0–12.0 bar、每段水量 1–999 ml）",
+                            "Advanced pressure parameters fail schema-3 checks for slot 7 (2–4 stages, stage-1 0.5–12.0 bar, later stages 1.0–12.0 bar, water 1–999 ml)"
+                        )
+                )
             }
         } else {
             if let profile = CustomPressureCurveAdapter.profile(doc, scaleConnected: false, slot: 7) {
@@ -591,7 +605,7 @@ struct CustomCurveEditorView: View {
                     mode == .flow
                         ? strings.bi("Schema 3 流量模式需 2–4 段，固定使用槽位 7 启动。", "Schema-3 flow curves require 2–4 stages and run on slot 7.")
                         : (mode == .pressureAdvanced
-                            ? strings.bi("Schema 3 压力进阶支持预浸泡、首段时长与停秤补偿。", "Schema-3 pressure supports preinfusion, first-stage duration, and compensation.")
+                            ? strings.bi("Schema 3 压力进阶需 2–4 段（首段 0.5–12.0 bar，后续段 1.0–12.0 bar，每段 1–999 ml），支持预浸泡、首段时长与停秤补偿，固定槽位 7。", "Schema-3 pressure requires 2–4 stages (stage 1: 0.5–12.0 bar, later: 1.0–12.0 bar, 1–999 ml each) on slot 7.")
                             : strings.bi("Schema 1/2 纯压力曲线支持 1–4 段，兼容槽位 1–5 与 7。", "Schema-1/2 pressure curves support 1–4 stages on slots 1–5 & 7."))
                 )
                 .hoyiTypography(.auxiliary)
@@ -601,7 +615,7 @@ struct CustomCurveEditorView: View {
     }
 
     private var stagesCard: some View {
-        let minStages = mode == .flow ? 2 : 1
+        let minStages = (mode == .pressureLegacy) ? 1 : 2
         return cardContainer {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -625,13 +639,20 @@ struct CustomCurveEditorView: View {
                     }
                 }
 
-                ForEach(Array(stages.enumerated()), id: \.element.id) { index, stage in
+                ForEach($stages) { $stage in
+                    let stageId = stage.id
+                    let index = stages.firstIndex(where: { $0.id == stageId }) ?? 0
                     let isFlow = isFlowStage(index)
-                    let targetRange: ClosedRange<Int> = isFlow ? 10...100 : (mode == .flow ? 5...100 : 0...120)
+                    let targetRange: ClosedRange<Int> = {
+                        if isFlow { return 10...100 }
+                        if mode == .flow { return 5...100 }
+                        if mode == .pressureAdvanced { return index == 0 ? 5...120 : 10...120 }
+                        return 0...120
+                    }()
                     let unit = isFlow ? "ml/s" : "bar"
                     let stageColor = theme.stageColors[index % theme.stageColors.count]
-                    let waterMin = (mode == .pressureLegacy) ? 1 : 0
-                    let waterMax = (mode == .flow) ? 999 : 2000
+                    let waterMin = (mode == .flow) ? 0 : 1
+                    let waterMax = (mode == .pressureLegacy) ? 2000 : 999
 
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -642,7 +663,8 @@ struct CustomCurveEditorView: View {
                             Spacer()
                             if stages.count > minStages {
                                 Button {
-                                    stages.remove(at: index)
+                                    guard let idx = stages.firstIndex(where: { $0.id == stageId }), stages.count > minStages else { return }
+                                    stages.remove(at: idx)
                                 } label: {
                                     Image(systemName: "trash")
                                         .foregroundStyle(theme.alarm)
@@ -656,7 +678,7 @@ struct CustomCurveEditorView: View {
                         stepperRow(
                             title: isFlow ? strings.bi("目标流速", "Target Flow") : strings.bi("目标压力", "Target Pressure"),
                             valueText: String(format: "%.1f %@", Double(stage.target) / 10.0, unit),
-                            value: $stages[index].target,
+                            value: $stage.target,
                             range: targetRange,
                             step: 1,
                             accent: isFlow ? theme.flow : theme.pressure
@@ -665,7 +687,7 @@ struct CustomCurveEditorView: View {
                         stepperRow(
                             title: strings.bi("阶段水量", "Stage Water"),
                             valueText: "\(stage.waterMl) ml",
-                            value: $stages[index].waterMl,
+                            value: $stage.waterMl,
                             range: waterMin...waterMax,
                             step: 5,
                             accent: theme.water
@@ -902,14 +924,21 @@ struct CustomCurveEditorView: View {
                 stages[0].waterMl = 30
             }
             firstDurationSeconds = min(firstDurationSeconds, 254)
-        } else {
+        } else if next == .pressureAdvanced {
             firstSegmentFlowMode = false
-            if next == .pressureLegacy {
-                for idx in stages.indices {
-                    stages[idx].waterMl = max(stages[idx].waterMl, 1)
-                }
+            if stages.count < 2 {
+                stages.append(EditableStage(target: 60, waterMl: 30))
             }
             for idx in stages.indices {
+                let minTarget = idx == 0 ? 5 : 10
+                stages[idx].target = min(max(stages[idx].target, minTarget), 120)
+                stages[idx].waterMl = min(max(stages[idx].waterMl, 1), 999)
+            }
+            firstDurationSeconds = min(firstDurationSeconds, 254)
+        } else {
+            firstSegmentFlowMode = false
+            for idx in stages.indices {
+                stages[idx].waterMl = max(stages[idx].waterMl, 1)
                 stages[idx].target = min(max(stages[idx].target, 0), 120)
             }
         }

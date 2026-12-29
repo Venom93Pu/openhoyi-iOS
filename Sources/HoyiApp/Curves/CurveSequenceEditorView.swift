@@ -656,10 +656,15 @@ struct CurveSequenceEditorView: View {
                     accent: theme.primary
                 )
 
-                ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                ForEach($steps) { $step in
+                    let stepId = step.id
+                    let currentIndex = steps.firstIndex(where: { $0.id == stepId })
+                    let canMoveUp = (currentIndex ?? 0) > 0
+                    let canMoveDown = currentIndex.map { $0 < steps.count - 1 } ?? false
+
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
-                            TextField(strings.bi("步骤名", "Step Name"), text: $steps[index].stepName)
+                            TextField(strings.bi("步骤名", "Step Name"), text: $step.stepName)
                                 .hoyiTypography(.action, weightOverride: 500)
                                 .foregroundStyle(theme.ink)
                                 .padding(.horizontal, 10)
@@ -667,9 +672,10 @@ struct CurveSequenceEditorView: View {
                                 .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
                                 .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
 
-                            if index > 0 {
+                            if canMoveUp {
                                 Button {
-                                    steps.swapAt(index, index - 1)
+                                    guard let idx = steps.firstIndex(where: { $0.id == stepId }), idx > 0 else { return }
+                                    steps.swapAt(idx, idx - 1)
                                 } label: {
                                     Image(systemName: "arrow.up")
                                         .foregroundStyle(theme.ink)
@@ -677,9 +683,10 @@ struct CurveSequenceEditorView: View {
                                 }
                                 .buttonStyle(.plain)
                             }
-                            if index < steps.count - 1 {
+                            if canMoveDown {
                                 Button {
-                                    steps.swapAt(index, index + 1)
+                                    guard let idx = steps.firstIndex(where: { $0.id == stepId }), idx < steps.count - 1 else { return }
+                                    steps.swapAt(idx, idx + 1)
                                 } label: {
                                     Image(systemName: "arrow.down")
                                         .foregroundStyle(theme.ink)
@@ -689,7 +696,8 @@ struct CurveSequenceEditorView: View {
                             }
                             if steps.count > 1 {
                                 Button {
-                                    steps.remove(at: index)
+                                    guard let idx = steps.firstIndex(where: { $0.id == stepId }), steps.count > 1 else { return }
+                                    steps.remove(at: idx)
                                 } label: {
                                     Image(systemName: "trash")
                                         .foregroundStyle(theme.alarm)
@@ -709,7 +717,7 @@ struct CurveSequenceEditorView: View {
                             }
                             Spacer()
                             Button {
-                                editingStepId = step.id
+                                editingStepId = stepId
                             } label: {
                                 Text(strings.bi("编辑曲线", "Edit Curve"))
                                     .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
@@ -725,7 +733,7 @@ struct CurveSequenceEditorView: View {
                         stepperRow(
                             title: strings.bi("步骤重复", "Repeat"),
                             valueText: "×\(step.repeatCount)",
-                            value: $steps[index].repeatCount,
+                            value: $step.repeatCount,
                             range: 1...10,
                             step: 1,
                             accent: theme.ink
@@ -734,7 +742,7 @@ struct CurveSequenceEditorView: View {
                         stepperRow(
                             title: strings.bi("段后静置（4–180s）", "Rest After (4–180s)"),
                             valueText: "\(step.restAfterSeconds) s",
-                            value: $steps[index].restAfterSeconds,
+                            value: $step.restAfterSeconds,
                             range: CurveSequenceDocument.minSettleSeconds...180,
                             step: 1,
                             accent: theme.flow
@@ -770,11 +778,24 @@ struct CurveSequenceEditorView: View {
                     .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                     .onChange(of: brewNote) { _, newValue in
                         if newValue.utf16.count > CurveSequenceDocument.maxBrewNoteChars {
-                            brewNote = String(newValue.prefix(CurveSequenceDocument.maxBrewNoteChars))
+                            brewNote = Self.truncateUTF16(newValue, maxUnits: CurveSequenceDocument.maxBrewNoteChars)
                         }
                     }
             }
         }
+    }
+
+    private static func truncateUTF16(_ value: String, maxUnits: Int) -> String {
+        guard value.utf16.count > maxUnits else { return value }
+        var used = 0
+        var end = value.startIndex
+        for character in value {
+            let cost = character.utf16.count
+            if used + cost > maxUnits { break }
+            used += cost
+            end = value.index(after: end)
+        }
+        return String(value[..<end])
     }
 
     private func runBreakdownCard(runs: [CurveSequenceDocument.PlannedRun]) -> some View {

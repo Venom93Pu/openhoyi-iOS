@@ -57,6 +57,7 @@ struct CurvesM1PickerView: View {
     @State private var sequenceEditorRequest: SequenceEditorRequest?
     @State private var showImportSheet: Bool = false
     @State private var shareSheetRequest: ShareSheetRequest?
+    @State private var pendingShareItem: CurveLibraryItem?
     @State private var pendingDeleteItem: CurveLibraryItem?
 
     @Environment(\.hoyiTheme) private var theme
@@ -237,7 +238,12 @@ struct CurvesM1PickerView: View {
                 }
             )
         }
-        .sheet(item: $sequenceEditorRequest) { req in
+        .sheet(item: $sequenceEditorRequest, onDismiss: {
+            if let pending = pendingShareItem {
+                pendingShareItem = nil
+                shareSheetRequest = ShareSheetRequest(item: pending)
+            }
+        }) { req in
             SequenceEditorSheetHost(
                 store: store,
                 original: req.original,
@@ -248,8 +254,7 @@ struct CurvesM1PickerView: View {
                     inspectedItemId = store.activeCurveId
                 },
                 onShare: { seq in
-                    sequenceEditorRequest = nil
-                    let item = CurveLibraryItem(
+                    pendingShareItem = CurveLibraryItem(
                         id: seq.id,
                         name: seq.name,
                         category: CurveSequenceStore.categoryKey,
@@ -257,7 +262,7 @@ struct CurvesM1PickerView: View {
                         controlProfile: nil,
                         sequenceDocument: seq
                     )
-                    shareSheetRequest = ShareSheetRequest(item: item)
+                    sequenceEditorRequest = nil
                 }
             )
         }
@@ -572,66 +577,74 @@ struct CurvesM1PickerView: View {
     @ViewBuilder
     private var detailPane: some View {
         if let item = inspectedItem {
-            let isActive = store.activeCurveId == item.id
-            let stats = store.curveUsageStatsById[item.id]
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let factory = item.factoryCurve {
-                        factoryDetailSection(factory, item: item, isActive: isActive, stats: stats)
-                    } else if let custom = item.customDocument {
-                        customDetailSection(custom, item: item, isActive: isActive, stats: stats)
-                    } else if let sequence = item.sequenceDocument {
-                        sequenceDetailSection(sequence, item: item, isActive: isActive, stats: stats)
-                    }
-
-                    // Primary Select Active Curve / Sequence action
-                    Button {
-                        Task { await store.selectCurve(id: item.id) }
-                    } label: {
-                        Text(isActive ? strings.bi("已设为当前冲煮方案", "Selected as Active") : strings("home_curve_select"))
-                            .hoyiTypography(.action, weightOverride: 700)
-                            .foregroundStyle(isActive ? theme.ink : theme.onPrimary)
-                            .frame(maxWidth: .infinity)
-                            .hoyiPrimaryTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(isActive ? theme.selected : theme.primary))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("curve_select_active_button")
-
-                    // Quick Slots 1–4 binding (PresetSlots.userFacingSlots)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(strings("curve_assign_slot"))
-                            .hoyiTypography(.auxiliary, weightOverride: 500)
-                            .foregroundStyle(theme.muted)
-
-                        HStack(spacing: 8) {
-                            ForEach(Array(PresetSlots.userFacingSlots), id: \.self) { slot in
-                                let assignedHere = store.quickSlotCurveIds[slot] == item.id
-                                Button {
-                                    Task {
-                                        await store.bindQuickSlot(slot, toCurveId: assignedHere ? nil : item.id)
-                                    }
-                                } label: {
-                                    Text("S\(slot)")
-                                        .hoyiTypography(.action, weightOverride: assignedHere ? 700 : 500)
-                                        .foregroundStyle(assignedHere ? theme.onPrimary : theme.ink)
-                                        .frame(maxWidth: .infinity)
-                                        .hoyiTouchTarget()
-                                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(assignedHere ? theme.primary : theme.page))
-                                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(assignedHere ? theme.primary : theme.border, lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(strings("curve_choose_slot")) \(slot)")
-                            }
-                        }
-                    }
+            if decision.twoPaneAllowed {
+                ScrollView {
+                    detailCardContent(for: item)
                 }
-                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-                .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+            } else {
+                detailCardContent(for: item)
             }
         }
+    }
+
+    private func detailCardContent(for item: CurveLibraryItem) -> some View {
+        let isActive = store.activeCurveId == item.id
+        let stats = store.curveUsageStatsById[item.id]
+
+        return VStack(alignment: .leading, spacing: 14) {
+            if let factory = item.factoryCurve {
+                factoryDetailSection(factory, item: item, isActive: isActive, stats: stats)
+            } else if let custom = item.customDocument {
+                customDetailSection(custom, item: item, isActive: isActive, stats: stats)
+            } else if let sequence = item.sequenceDocument {
+                sequenceDetailSection(sequence, item: item, isActive: isActive, stats: stats)
+            }
+
+            // Primary Select Active Curve / Sequence action
+            Button {
+                Task { await store.selectCurve(id: item.id) }
+            } label: {
+                Text(isActive ? strings.bi("已设为当前冲煮方案", "Selected as Active") : strings("home_curve_select"))
+                    .hoyiTypography(.action, weightOverride: 700)
+                    .foregroundStyle(isActive ? theme.ink : theme.onPrimary)
+                    .frame(maxWidth: .infinity)
+                    .hoyiPrimaryTouchTarget()
+                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(isActive ? theme.selected : theme.primary))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("curve_select_active_button")
+
+            // Quick Slots 1–4 binding (PresetSlots.userFacingSlots)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(strings("curve_assign_slot"))
+                    .hoyiTypography(.auxiliary, weightOverride: 500)
+                    .foregroundStyle(theme.muted)
+
+                HStack(spacing: 8) {
+                    ForEach(Array(PresetSlots.userFacingSlots), id: \.self) { slot in
+                        let assignedHere = store.quickSlotCurveIds[slot] == item.id
+                        Button {
+                            Task {
+                                await store.bindQuickSlot(slot, toCurveId: assignedHere ? nil : item.id)
+                            }
+                        } label: {
+                            Text("S\(slot)")
+                                .hoyiTypography(.action, weightOverride: assignedHere ? 700 : 500)
+                                .foregroundStyle(assignedHere ? theme.onPrimary : theme.ink)
+                                .frame(maxWidth: .infinity)
+                                .hoyiTouchTarget()
+                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(assignedHere ? theme.primary : theme.page))
+                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(assignedHere ? theme.primary : theme.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(strings("curve_choose_slot")) \(slot)")
+                    }
+                }
+            }
+        }
+        .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 
     private func factoryDetailSection(

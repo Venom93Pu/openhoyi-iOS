@@ -41,6 +41,7 @@ struct CurveShareWorkbenchView: View {
     @State private var deepLinkString: String?
     @State private var encodeWarning: String?
     @State private var copiedLabel: String?
+    @State private var brewNoteDebounceTask: Task<Void, Never>?
 
     init(store: AppShellStore, item: CurveLibraryItem) {
         self.store = store
@@ -110,17 +111,26 @@ struct CurveShareWorkbenchView: View {
                 prepareEncodedLinks()
                 rerenderPoster()
             }
+            .onDisappear {
+                brewNoteDebounceTask?.cancel()
+                brewNoteDebounceTask = nil
+            }
             .onChange(of: selectedTheme) { _, _ in
+                brewNoteDebounceTask?.cancel()
+                brewNoteDebounceTask = nil
                 persistAndRerender()
             }
             .onChange(of: includeQR) { _, _ in
+                brewNoteDebounceTask?.cancel()
+                brewNoteDebounceTask = nil
                 persistAndRerender()
             }
             .onChange(of: brewNote) { _, newValue in
                 if newValue.count > CurveShareRenderInput.maxBrewNoteLength {
                     brewNote = String(newValue.prefix(CurveShareRenderInput.maxBrewNoteLength))
+                    return
                 }
-                persistAndRerender()
+                scheduleDebouncedPersistAndRerender()
             }
         }
     }
@@ -310,6 +320,15 @@ struct CurveShareWorkbenchView: View {
                 "分享编码超出二维码上限或校验失败，已切换为仅海报展示模式（\(error.localizedDescription)）。",
                 "Payload could not be encoded for QR sharing; rendering poster without QR (\(error.localizedDescription))."
             )
+        }
+    }
+
+    private func scheduleDebouncedPersistAndRerender() {
+        brewNoteDebounceTask?.cancel()
+        brewNoteDebounceTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            persistAndRerender()
         }
     }
 

@@ -47,6 +47,8 @@ struct CurveImportWorkbenchView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var cameraPermissionState: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var didConsumeInitialInput: Bool = false
+    @State private var consumedIncomingURL: String?
+    @State private var programmaticInputPending: String?
     @State private var statusMessage: String?
 
     private var isPhotoWallpaper: Bool {
@@ -110,7 +112,7 @@ struct CurveImportWorkbenchView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(strings.bi("关闭", "Close")) {
-                        store.clearPendingIncomingCurveImport()
+                        clearConsumedIncomingIfUnchanged()
                         dismiss()
                     }
                     .hoyiTouchTarget()
@@ -120,16 +122,19 @@ struct CurveImportWorkbenchView: View {
                 cameraPermissionState = AVCaptureDevice.authorizationStatus(for: .video)
                 if !didConsumeInitialInput {
                     didConsumeInitialInput = true
-                    let incoming = initialInput ?? store.pendingIncomingCurveImport
-                    if let incoming, !incoming.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        rawInput = incoming
-                        store.clearPendingIncomingCurveImport()
-                        Task { await decodeCurrentInput() }
+                    if let incoming = initialInput ?? store.pendingIncomingCurveImport {
+                        consumeIncomingImport(incoming, isFromStore: initialInput == nil)
                     }
+                } else if let pending = store.pendingIncomingCurveImport {
+                    consumeIncomingImport(pending, isFromStore: true)
                 }
             }
+            .onChange(of: store.pendingIncomingCurveImport) { _, next in
+                guard let next else { return }
+                consumeIncomingImport(next, isFromStore: true)
+            }
             .onDisappear {
-                store.clearPendingIncomingCurveImport()
+                clearConsumedIncomingIfUnchanged()
             }
             .onChange(of: selectedPhotoItem) { _, item in
                 guard let item else { return }
@@ -193,6 +198,16 @@ struct CurveImportWorkbenchView: View {
                 .submitLabel(.go)
                 .onSubmit {
                     Task { await decodeCurrentInput() }
+                }
+                .onChange(of: rawInput) { _, newValue in
+                    if newValue == programmaticInputPending {
+                        programmaticInputPending = nil
+                        return
+                    }
+                    decodedShare = nil
+                    xBloomMeta = nil
+                    errorMessage = nil
+                    statusMessage = nil
                 }
                 .padding(12)
                 .frame(minHeight: 72, alignment: .topLeading)
@@ -278,7 +293,7 @@ struct CurveImportWorkbenchView: View {
                     QRScannerCameraView { payload in
                         Task { @MainActor in
                             guard activeTab == .cameraQR else { return }
-                            rawInput = payload
+                            setRawInputProgrammatically(payload)
                             activeTab = .paste
                             await decodeCurrentInput()
                         }
@@ -566,6 +581,38 @@ struct CurveImportWorkbenchView: View {
         }
     }
 
+    private func setRawInputProgrammatically(_ value: String) {
+        if rawInput != value {
+            programmaticInputPending = value
+            rawInput = value
+        }
+    }
+
+    private func consumeIncomingImport(_ incoming: String, isFromStore: Bool) {
+        let trimmed = incoming.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            if isFromStore && store.pendingIncomingCurveImport == incoming {
+                store.clearPendingIncomingCurveImport()
+            }
+            return
+        }
+        consumedIncomingURL = incoming
+        if isFromStore && store.pendingIncomingCurveImport == incoming {
+            store.clearPendingIncomingCurveImport()
+        }
+        activeTab = .paste
+        setRawInputProgrammatically(incoming)
+        Task { await decodeCurrentInput() }
+    }
+
+    private func clearConsumedIncomingIfUnchanged() {
+        guard let consumed = consumedIncomingURL else { return }
+        if store.pendingIncomingCurveImport == consumed {
+            store.clearPendingIncomingCurveImport()
+        }
+        consumedIncomingURL = nil
+    }
+
     private func decodeCurrentInput() async {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -580,17 +627,22 @@ struct CurveImportWorkbenchView: View {
             let route = try store.importCurveText(trimmed)
             switch route {
             case .share(let share):
+                guard rawInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
                 decodedShare = share
             case .xBloom:
                 let mapped = try await store.importXBloomLink(trimmed)
+                guard rawInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
                 xBloomMeta = mapped
                 decodedShare = mapped.share
             }
         } catch let error as CurveShareError {
+            guard rawInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
             errorMessage = error.description
         } catch let error as XBloomImportError {
+            guard rawInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
             errorMessage = error.description
         } catch {
+            guard rawInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -616,7 +668,7 @@ struct CurveImportWorkbenchView: View {
                 errorMessage = strings.bi("未在图片中识别到二维码", "No QR code detected in the selected photo")
                 return
             }
-            rawInput = payload
+            setRawInputProgrammatically(payload)
             activeTab = .paste
             await decodeCurrentInput()
         } catch {
@@ -652,7 +704,7 @@ struct CurveImportWorkbenchView: View {
         defer { isSaving = false }
         do {
             let saved = try await store.saveImportedCurveShare(share, asCopy: asCopy)
-            store.clearPendingIncomingCurveImport()
+            clearConsumedIncomingIfUnchanged()
             onSaved?(saved)
             dismiss()
         } catch {
@@ -701,6 +753,7 @@ private struct QRScannerCameraView: UIViewRepresentable {
 
     func updateUIView(_ uiView: ScannerPreviewContainer, context: Context) {
         uiView.previewLayer.frame = uiView.bounds
+        uiView.updateVideoOrientation()
     }
 
     static func dismantleUIView(_ uiView: ScannerPreviewContainer, coordinator: Coordinator) {
@@ -712,6 +765,40 @@ private struct QRScannerCameraView: UIViewRepresentable {
         var previewLayer: AVCaptureVideoPreviewLayer {
             // Safe because layerClass is explicitly AVCaptureVideoPreviewLayer.
             layer as! AVCaptureVideoPreviewLayer
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            previewLayer.frame = bounds
+            updateVideoOrientation()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updateVideoOrientation()
+        }
+
+        func updateVideoOrientation() {
+            guard let connection = previewLayer.connection,
+                  let orientation = window?.windowScene?.interfaceOrientation else {
+                return
+            }
+            let angle: CGFloat
+            switch orientation {
+            case .landscapeRight:
+                angle = 0
+            case .portrait:
+                angle = 90
+            case .landscapeLeft:
+                angle = 180
+            case .portraitUpsideDown:
+                angle = 270
+            default:
+                return
+            }
+            if connection.isVideoRotationAngleSupported(angle) {
+                connection.videoRotationAngle = angle
+            }
         }
     }
 
@@ -732,6 +819,7 @@ private struct QRScannerCameraView: UIViewRepresentable {
         func start(in container: ScannerPreviewContainer) {
             container.previewLayer.session = captureSession
             container.previewLayer.videoGravity = .resizeAspectFill
+            container.updateVideoOrientation()
             sessionQueue.async { [weak self] in
                 self?.configureAndStart()
             }
