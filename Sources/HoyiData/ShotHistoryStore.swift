@@ -1,0 +1,1097 @@
+import CryptoKit
+import Foundation
+import HoyiProtocol
+import HoyiSession
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+public enum ShotStatus: String, Codable, Equatable, Sendable {
+    case starting = "STARTING"
+    case running = "RUNNING"
+    case stopRequested = "STOP_REQUESTED"
+    case ended = "ENDED"
+    case unknown = "UNKNOWN"
+    case notStarted = "NOT_STARTED"
+
+    public var isTerminal: Bool {
+        self == .ended || self == .notStarted
+    }
+
+    public var isUnsettled: Bool {
+        self == .starting || self == .running || self == .stopRequested
+    }
+}
+
+public enum BeverageWeightSource: String, Codable, Equatable, Sendable {
+    case confirmed = "CONFIRMED"
+    case estimated = "ESTIMATED"
+}
+
+public struct ShotHistoryEntry: Codable, Equatable, Sendable {
+    public let id: String
+    public let curveId: String
+    public let startedAtMs: Int64
+    public var endedAtMs: Int64?
+    public var elapsedMs: Int64?
+    public var status: ShotStatus
+    public var reason: String?
+    public var weightHundredthsGram: Int?
+    public var slot: Int?
+    public var observedRunning: Bool
+    public var observedMachineElapsedSeconds: Int?
+    public var timingEvidenceVersion: Int
+    public var observedSampleCoverageMs: Int64?
+    public var machineTimingInterrupted: Bool?
+
+    public init(
+        id: String,
+        curveId: String,
+        startedAtMs: Int64,
+        endedAtMs: Int64? = nil,
+        elapsedMs: Int64? = nil,
+        status: ShotStatus,
+        reason: String? = nil,
+        weightHundredthsGram: Int? = nil,
+        slot: Int? = nil,
+        observedRunning: Bool = false,
+        observedMachineElapsedSeconds: Int? = nil,
+        timingEvidenceVersion: Int = 0,
+        observedSampleCoverageMs: Int64? = nil,
+        machineTimingInterrupted: Bool? = nil
+    ) {
+        self.id = id
+        self.curveId = curveId
+        self.startedAtMs = startedAtMs
+        self.endedAtMs = endedAtMs
+        self.elapsedMs = elapsedMs
+        self.status = status
+        self.reason = reason
+        self.weightHundredthsGram = weightHundredthsGram
+        self.slot = slot
+        self.observedRunning = observedRunning
+        self.observedMachineElapsedSeconds = observedMachineElapsedSeconds
+        self.timingEvidenceVersion = timingEvidenceVersion
+        self.observedSampleCoverageMs = observedSampleCoverageMs
+        self.machineTimingInterrupted = machineTimingInterrupted
+    }
+}
+
+public struct ShotTimingEvidence: Equatable, Sendable {
+    public let shotId: String
+    public let seconds: Int?
+    public let sampleCoverageMs: Int64?
+    public let interrupted: Bool
+
+    public init(shotId: String, seconds: Int?, sampleCoverageMs: Int64?, interrupted: Bool) {
+        precondition(!shotId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        precondition(seconds == nil || (0...65_535).contains(seconds!))
+        precondition(sampleCoverageMs == nil || sampleCoverageMs! > 0)
+        self.shotId = shotId
+        self.seconds = seconds
+        self.sampleCoverageMs = sampleCoverageMs
+        self.interrupted = interrupted
+    }
+}
+
+public struct ShotPoint: Equatable, Sendable {
+    public let elapsedMs: Int64
+    public let pressureTenthsBar: Int
+    public let machineFlowTenthsMlPerSecond: Int
+    public let waterTenthsMl: Int
+    public let temperatureHundredthsC: Int
+    public let weightHundredthsGram: Int?
+    public let scaleFlowHundredths: Int?
+    public let brewing: Bool?
+    public let statusBits: Int?
+    public let beverageHundredthsGram: Int?
+    public let beverageSource: BeverageWeightSource?
+    public let beverageSegmentId: Int?
+    public let brewCompensationTenthsC: Int?
+
+    public init(
+        elapsedMs: Int64,
+        pressureTenthsBar: Int,
+        machineFlowTenthsMlPerSecond: Int,
+        waterTenthsMl: Int,
+        temperatureHundredthsC: Int,
+        weightHundredthsGram: Int?,
+        scaleFlowHundredths: Int? = nil,
+        brewing: Bool? = nil,
+        statusBits: Int? = nil,
+        beverageHundredthsGram: Int? = nil,
+        beverageSource: BeverageWeightSource? = nil,
+        beverageSegmentId: Int? = nil,
+        brewCompensationTenthsC: Int? = nil
+    ) {
+        self.elapsedMs = elapsedMs
+        self.pressureTenthsBar = pressureTenthsBar
+        self.machineFlowTenthsMlPerSecond = machineFlowTenthsMlPerSecond
+        self.waterTenthsMl = waterTenthsMl
+        self.temperatureHundredthsC = temperatureHundredthsC
+        self.weightHundredthsGram = weightHundredthsGram
+        self.scaleFlowHundredths = scaleFlowHundredths
+        self.brewing = brewing
+        self.statusBits = statusBits
+        self.beverageHundredthsGram = beverageHundredthsGram
+        self.beverageSource = beverageSource
+        self.beverageSegmentId = beverageSegmentId
+        self.brewCompensationTenthsC = brewCompensationTenthsC
+    }
+}
+
+public enum ShotHistoryError: Error, Equatable, Sendable {
+    case activeShotExists
+    case invalidCurveId(String)
+    case invalidSlot(Int)
+    case invalidShotId(String)
+    case unreadableTimingEvidence
+    case unrecognizedHistoryRows
+    case invalidSampleData(String)
+    case persistenceFailed(String)
+}
+
+/// Product shot history and sample store with 500-entry / 30-day bounds, cold-restart downgrade
+/// of unsettled shots to `UNKNOWN`, atomic `F_FULLFSYNC` writes, 6–9 column sample TSV roundtrip,
+/// and SHA-256 bound beverage & temperature-compensation sidecars.
+public actor ShotHistoryStore {
+    public static let maxEntries = 500
+    public static let retentionWindowMs: Int64 = 30 * 24 * 60 * 60 * 1_000
+    public static let maxPoints = 2_000
+    public static let maxSampleFileBytes = 512 * 1_024
+    public static let manualCurveId = "manual"
+    public static let leverAutoCurveId = "lever-auto"
+    public static let rightLeverSlot = 9
+
+    private static let historyFileName = "entries_v1.tsv"
+    private static let timingSidecarFileName = "machine_timing_evidence_v1.tsv"
+
+    private static let headerV1 = "# openhoyi-shot-points-v1"
+    private static let headerV2 = "# openhoyi-shot-points-v2"
+    private static let headerV3 = "# openhoyi-shot-points-v3"
+    private static let headerV4 = "# openhoyi-shot-points-v4"
+    private static let beverageHeader = "# openhoyi-shot-beverage-v1"
+    private static let beverageSource = "# source=app-shot-baseline-v1"
+    private static let compensationHeader = "# openhoyi-shot-temp-compensation-v1"
+    private static let compensationSource = "# source=app-shot-settings-v1"
+    private static let compensationPrefix = "brewCompensationTenthsC="
+    private static let minCompensationTenthsC = -500
+    private static let maxCompensationTenthsC = 500
+
+    private static let shotIdRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9-]{1,64}$"#)
+    private static let factoryIdRegex = try! NSRegularExpression(pattern: #"^factory-v3-(00[1-9]|0[1-9][0-9]|100)$"#)
+    private static let rawSampleFileRegex = try! NSRegularExpression(pattern: #"^samples-[A-Za-z0-9-]{1,64}\.tsv$"#)
+    private static let beverageFileRegex = try! NSRegularExpression(pattern: #"^beverage-samples-[A-Za-z0-9-]{1,64}\.tsv$"#)
+    private static let compensationFileRegex = try! NSRegularExpression(pattern: #"^compensation-samples-[A-Za-z0-9-]{1,64}\.tsv$"#)
+
+    private struct TimingIdentity: Hashable, Sendable {
+        let id: String
+        let curveId: String
+        let startedAtMs: Int64
+    }
+
+    private struct TimingRow: Equatable, Sendable {
+        let interrupted: Bool
+        let seconds: Int?
+    }
+
+    public let historyDirectory: URL
+    public let samplesDirectory: URL
+
+    private let nowMs: @Sendable () -> Int64
+    private let idGenerator: @Sendable () -> String
+    private var records: [ShotHistoryEntry]
+    private var timingRows: [TimingIdentity: TimingRow]
+    private var timingReadable: Bool
+    private var unrecognizedRows: Bool
+    private var activeId: String?
+
+    private var historyURL: URL { historyDirectory.appendingPathComponent(Self.historyFileName) }
+    private var timingURL: URL { historyDirectory.appendingPathComponent(Self.timingSidecarFileName) }
+
+    public init(
+        sandbox: StorageSandbox,
+        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
+        idGenerator: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }
+    ) throws {
+        try self.init(
+            historyDirectory: sandbox.historyDirectory,
+            samplesDirectory: sandbox.samplesDirectory,
+            nowMs: nowMs,
+            idGenerator: idGenerator
+        )
+    }
+
+    public init(
+        historyDirectory: URL,
+        samplesDirectory: URL,
+        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
+        idGenerator: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }
+    ) throws {
+        self.historyDirectory = historyDirectory.standardizedFileURL
+        self.samplesDirectory = samplesDirectory.standardizedFileURL
+        self.nowMs = nowMs
+        self.idGenerator = idGenerator
+
+        let histURL = self.historyDirectory.appendingPathComponent(Self.historyFileName)
+        let sidecarURL = self.historyDirectory.appendingPathComponent(Self.timingSidecarFileName)
+
+        let rawHistory = try DurableFileStore.readData(at: histURL).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        let decodedHistory = Self.decodeEntries(rawHistory)
+        var loadedRecords = decodedHistory.entries
+        self.unrecognizedRows = decodedHistory.hadUnrecognizedRows
+
+        let rawSidecar = try DurableFileStore.readData(at: sidecarURL).map { String(decoding: $0, as: UTF8.self) }
+        var readable = true
+        var loadedTiming: [TimingIdentity: TimingRow] = [:]
+        if let rawSidecar {
+            do {
+                loadedTiming = try Self.decodeTimingSidecar(rawSidecar)
+            } catch {
+                readable = false
+            }
+        }
+        self.timingReadable = readable
+
+        let needsInlineMigration = loadedRecords.contains { $0.machineTimingInterrupted != nil }
+        for index in loadedRecords.indices {
+            let entry = loadedRecords[index]
+            let key = TimingIdentity(id: entry.id, curveId: entry.curveId, startedAtMs: entry.startedAtMs)
+            guard let evidence = loadedTiming[key] else { continue }
+            if evidence.interrupted {
+                loadedRecords[index].machineTimingInterrupted = true
+                loadedRecords[index].observedMachineElapsedSeconds = evidence.seconds
+            } else if entry.machineTimingInterrupted != true {
+                loadedRecords[index].machineTimingInterrupted = false
+            }
+        }
+
+        // Cold restart recovery: downgrade any unsettled shot to UNKNOWN.
+        var changed = false
+        if readable {
+            for index in loadedRecords.indices where loadedRecords[index].status.isUnsettled {
+                loadedRecords[index].status = .unknown
+                loadedRecords[index].reason = "进程中断"
+                loadedRecords[index].machineTimingInterrupted = true
+                changed = true
+            }
+            let evidenceSnapshot = loadedRecords
+            let trimmed = Self.trimEntries(&loadedRecords, nowMs: nowMs())
+            if trimmed || changed || needsInlineMigration {
+                let nextTiming = Self.mergeTiming(existing: loadedTiming, from: evidenceSnapshot)
+                try Self.persist(
+                    entries: loadedRecords,
+                    timing: nextTiming,
+                    previousTiming: loadedTiming,
+                    historyURL: histURL,
+                    timingURL: sidecarURL
+                )
+                loadedTiming = nextTiming
+            }
+        }
+
+        self.records = loadedRecords
+        self.timingRows = loadedTiming
+        self.activeId = nil
+    }
+
+    public func entries() -> [ShotHistoryEntry] {
+        records.sorted { $0.startedAtMs > $1.startedAtMs }
+    }
+
+    public func retainedSampleIds() -> Set<String> {
+        Set(records.map(\.id))
+    }
+
+    public func begin(curveId: String, atMs: Int64? = nil, slot: Int = 7) throws -> String {
+        guard activeId == nil else {
+            throw ShotHistoryError.activeShotExists
+        }
+        guard timingReadable else {
+            throw ShotHistoryError.unreadableTimingEvidence
+        }
+        let isPassive = curveId == Self.manualCurveId || curveId == Self.leverAutoCurveId
+        let isFactory = Self.matches(Self.factoryIdRegex, value: curveId)
+        let isCustomDraft = Self.isCanonicalDraftId(curveId)
+        let isSequence = CurveSequenceDocument.isSequenceId(curveId)
+        guard isPassive || isFactory || isCustomDraft || isSequence else {
+            throw ShotHistoryError.invalidCurveId(curveId)
+        }
+        let validSlot: Bool
+        if curveId == Self.manualCurveId {
+            validSlot = slot == 6
+        } else if curveId == Self.leverAutoCurveId {
+            validSlot = slot == Self.rightLeverSlot
+        } else if isSequence {
+            validSlot = slot == 7
+        } else if isCustomDraft {
+            validSlot = slot == 7 || slot == Self.rightLeverSlot
+        } else {
+            validSlot = (1...5).contains(slot) || slot == 7 || slot == Self.rightLeverSlot
+        }
+        guard validSlot else {
+            throw ShotHistoryError.invalidSlot(slot)
+        }
+
+        let id = idGenerator()
+        guard Self.matches(Self.shotIdRegex, value: id), !records.contains(where: { $0.id == id }) else {
+            throw ShotHistoryError.invalidShotId(id)
+        }
+        let timestamp = atMs ?? nowMs()
+        var next = records
+        next.append(ShotHistoryEntry(
+            id: id,
+            curveId: curveId,
+            startedAtMs: timestamp,
+            status: .starting,
+            slot: slot,
+            timingEvidenceVersion: 1
+        ))
+        Self.trimEntries(&next, nowMs: nowMs())
+        let nextTiming = Self.mergeTiming(existing: timingRows, from: next)
+        try Self.persist(
+            entries: next,
+            timing: nextTiming,
+            previousTiming: timingRows,
+            historyURL: historyURL,
+            timingURL: timingURL
+        )
+        records = next
+        timingRows = nextTiming
+        activeId = id
+        return id
+    }
+
+    public func transition(
+        status: ShotStatus,
+        reason: String? = nil,
+        weightHundredthsGram: Int? = nil,
+        atMs: Int64? = nil,
+        timing: ShotTimingEvidence? = nil
+    ) throws {
+        guard let id = activeId else { return }
+        if let timing, timing.shotId != id { return }
+        guard let index = records.firstIndex(where: { $0.id == id }) else {
+            activeId = nil
+            return
+        }
+        guard timingReadable else {
+            throw ShotHistoryError.unreadableTimingEvidence
+        }
+
+        var updated = records[index]
+        let timestamp = atMs ?? nowMs()
+        let terminal = status.isTerminal
+        let partial = status == .unknown || timing?.interrupted == true
+        updated.endedAtMs = terminal ? timestamp : nil
+        updated.elapsedMs = terminal ? max(0, timestamp - updated.startedAtMs) : nil
+        updated.status = status
+        updated.reason = reason ?? updated.reason
+        updated.weightHundredthsGram = status == .ended ? weightHundredthsGram : nil
+        if updated.machineTimingInterrupted != true, let timing {
+            updated.observedMachineElapsedSeconds = timing.seconds
+        }
+        if let coverage = timing?.sampleCoverageMs {
+            updated.observedSampleCoverageMs = coverage
+        }
+        if updated.machineTimingInterrupted == true || partial {
+            updated.machineTimingInterrupted = true
+        } else if terminal && timing != nil {
+            updated.machineTimingInterrupted = false
+        }
+
+        if updated != records[index] {
+            var next = records
+            next[index] = updated
+            Self.trimEntries(&next, nowMs: nowMs())
+            let nextTiming = Self.mergeTiming(existing: timingRows, from: next + [updated])
+            try Self.persist(
+                entries: next,
+                timing: nextTiming,
+                previousTiming: timingRows,
+                historyURL: historyURL,
+                timingURL: timingURL
+            )
+            records = next
+            timingRows = nextTiming
+        }
+        if terminal {
+            activeId = nil
+        }
+    }
+
+    public func observeRunning() throws -> String? {
+        guard let index = records.firstIndex(where: { $0.id == activeId }) else { return nil }
+        let entry = records[index]
+        if entry.curveId == Self.manualCurveId || entry.curveId == Self.leverAutoCurveId || entry.slot == Self.rightLeverSlot {
+            return nil
+        }
+        if !entry.observedRunning {
+            guard timingReadable else { throw ShotHistoryError.unreadableTimingEvidence }
+            var next = records
+            next[index].observedRunning = true
+            Self.trimEntries(&next, nowMs: nowMs())
+            let nextTiming = Self.mergeTiming(existing: timingRows, from: next)
+            try Self.persist(
+                entries: next,
+                timing: nextTiming,
+                previousTiming: timingRows,
+                historyURL: historyURL,
+                timingURL: timingURL
+            )
+            records = next
+            timingRows = nextTiming
+        }
+        return records[index].id
+    }
+
+    public func abandon(id: String, reason: String, atMs: Int64? = nil, timing: ShotTimingEvidence? = nil) throws {
+        guard activeId == id else { return }
+        if let timing, timing.shotId != id { return }
+        try transition(status: .unknown, reason: reason, weightHundredthsGram: nil, atMs: atMs, timing: timing)
+        activeId = nil
+    }
+
+    public func delete(id: String) throws -> Bool {
+        if activeId == id { return false }
+        guard timingReadable else { throw ShotHistoryError.unreadableTimingEvidence }
+        guard !unrecognizedRows else { throw ShotHistoryError.unrecognizedHistoryRows }
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
+        var next = records
+        next.remove(at: index)
+        let nextTiming = Self.mergeTiming(existing: timingRows, from: next)
+        try Self.persist(
+            entries: next,
+            timing: nextTiming,
+            previousTiming: timingRows,
+            historyURL: historyURL,
+            timingURL: timingURL
+        )
+        records = next
+        timingRows = nextTiming
+        return true
+    }
+
+    // MARK: - Shot Samples TSV + SHA-256 Bound Sidecars
+
+    public func saveSamples(id: String, points: [ShotPoint]) throws {
+        let targetURL = try sampleURL(for: id)
+        guard points.count <= Self.maxPoints else {
+            throw ShotHistoryError.invalidSampleData("point count exceeds \(Self.maxPoints)")
+        }
+        for point in points {
+            guard point.elapsedMs >= 0 else {
+                throw ShotHistoryError.invalidSampleData("negative elapsedMs")
+            }
+            if let statusBits = point.statusBits, !(0...255).contains(statusBits) {
+                throw ShotHistoryError.invalidSampleData("statusBits out of range")
+            }
+            let hasBev = point.beverageHundredthsGram != nil
+            guard hasBev == (point.beverageSource != nil),
+                  hasBev == (point.beverageSegmentId != nil) else {
+                throw ShotHistoryError.invalidSampleData("incomplete beverage metadata")
+            }
+            if let bev = point.beverageHundredthsGram,
+               let seg = point.beverageSegmentId {
+                guard bev >= 0, seg >= 0, point.weightHundredthsGram != nil else {
+                    throw ShotHistoryError.invalidSampleData("invalid beverage point")
+                }
+            }
+        }
+        for idx in 1..<points.count where points[idx - 1].elapsedMs >= points[idx].elapsedMs {
+            throw ShotHistoryError.invalidSampleData("elapsedMs must be strictly increasing")
+        }
+        let compensations = Set(points.map(\.brewCompensationTenthsC))
+        guard compensations.count <= 1 else {
+            throw ShotHistoryError.invalidSampleData("brewCompensationTenthsC must be uniform")
+        }
+        let compensation = compensations.first ?? nil
+        if let compensation, !(Self.minCompensationTenthsC...Self.maxCompensationTenthsC).contains(compensation) {
+            throw ShotHistoryError.invalidSampleData("brewCompensationTenthsC out of range")
+        }
+
+        let withStatus = points.contains { $0.statusBits != nil }
+        var lines: [String] = [withStatus ? Self.headerV4 : Self.headerV3]
+        lines.reserveCapacity(points.count + 1)
+        for p in points {
+            var cols: [String] = [
+                String(p.elapsedMs),
+                String(p.pressureTenthsBar),
+                String(p.machineFlowTenthsMlPerSecond),
+                String(p.waterTenthsMl),
+                String(p.temperatureHundredthsC),
+                p.weightHundredthsGram.map(String.init) ?? "",
+                p.scaleFlowHundredths.map(String.init) ?? "",
+                p.brewing.map { $0 ? "true" : "false" } ?? "",
+            ]
+            if withStatus {
+                cols.append(p.statusBits.map(String.init) ?? "")
+            }
+            lines.append(cols.joined(separator: "\t"))
+        }
+        let rawData = Data((lines.joined(separator: "\n") + "\n").utf8)
+        guard rawData.count <= Self.maxSampleFileBytes else {
+            throw ShotHistoryError.invalidSampleData("sample TSV exceeds \(Self.maxSampleFileBytes) bytes")
+        }
+        let digest = Self.sha256Hex(rawData)
+
+        // Invalidate existing owned sidecars before replacing raw TSV so a crash cannot resurrect stale bindings.
+        let bevURL = try beverageURL(for: id)
+        let canWriteBev = !FileManager.default.fileExists(atPath: bevURL.path) || isOwnedBeverageFile(bevURL)
+        if FileManager.default.fileExists(atPath: bevURL.path) && canWriteBev {
+            _ = DurableFileStore.removeDurable(at: bevURL)
+        }
+        let compURL = try compensationURL(for: id)
+        let canWriteComp = !FileManager.default.fileExists(atPath: compURL.path) || isOwnedCompensationFile(compURL)
+        if FileManager.default.fileExists(atPath: compURL.path) && canWriteComp {
+            _ = DurableFileStore.removeDurable(at: compURL)
+        }
+
+        guard DurableFileStore.writeAtomicDurable(data: rawData, to: targetURL) else {
+            throw ShotHistoryError.persistenceFailed("failed to persist \(targetURL.lastPathComponent)")
+        }
+
+        if canWriteBev && points.contains(where: { $0.beverageHundredthsGram != nil }) {
+            var bevLines = [Self.beverageHeader, Self.beverageSource, "# raw-sha256=\(digest)"]
+            for p in points {
+                bevLines.append([
+                    String(p.elapsedMs),
+                    p.beverageHundredthsGram.map(String.init) ?? "",
+                    p.beverageSource?.rawValue ?? "",
+                    p.beverageSegmentId.map(String.init) ?? "",
+                ].joined(separator: "\t"))
+            }
+            let bevData = Data((bevLines.joined(separator: "\n") + "\n").utf8)
+            _ = DurableFileStore.writeAtomicDurable(data: bevData, to: bevURL)
+        }
+
+        if canWriteComp, let compensation {
+            let compText = [
+                Self.compensationHeader,
+                Self.compensationSource,
+                "# raw-sha256=\(digest)",
+                "\(Self.compensationPrefix)\(compensation)",
+            ].joined(separator: "\n") + "\n"
+            _ = DurableFileStore.writeAtomicDurable(data: Data(compText.utf8), to: compURL)
+        }
+    }
+
+    public func loadSamples(id: String) throws -> [ShotPoint] {
+        let sourceURL = try sampleURL(for: id)
+        guard let rawData = try DurableFileStore.readData(at: sourceURL) else {
+            return []
+        }
+        guard rawData.count <= Self.maxSampleFileBytes else {
+            throw ShotHistoryError.invalidSampleData("sample TSV exceeds max size")
+        }
+        let lines = Self.splitLines(String(decoding: rawData, as: UTF8.self))
+        let fieldCount: Int
+        switch lines.first {
+        case Self.headerV1: fieldCount = 6
+        case Self.headerV2: fieldCount = 7
+        case Self.headerV3: fieldCount = 8
+        case Self.headerV4: fieldCount = 9
+        default: throw ShotHistoryError.invalidSampleData("invalid sample header")
+        }
+        guard lines.count <= Self.maxPoints + 1 else {
+            throw ShotHistoryError.invalidSampleData("too many sample rows")
+        }
+
+        var points: [ShotPoint] = []
+        points.reserveCapacity(max(0, lines.count - 1))
+        for line in lines.dropFirst() {
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count == fieldCount else {
+                throw ShotHistoryError.invalidSampleData("invalid sample column count")
+            }
+            guard let elapsed = Int64(fields[0]),
+                  let pressure = Int(fields[1]),
+                  let flow = Int(fields[2]),
+                  let water = Int(fields[3]),
+                  let temp = Int(fields[4]) else {
+                throw ShotHistoryError.invalidSampleData("invalid numeric sample field")
+            }
+            let weight = try Self.parseOptionalInt(fields[5], name: "weight")
+            let scaleFlow = fieldCount >= 7 ? try Self.parseOptionalInt(fields[6], name: "scaleFlow") : nil
+            let brewing: Bool?
+            if fieldCount >= 8 {
+                switch fields[7] {
+                case "": brewing = nil
+                case "true": brewing = true
+                case "false": brewing = false
+                default: throw ShotHistoryError.invalidSampleData("invalid brewing field")
+                }
+            } else {
+                brewing = nil
+            }
+            let statusBits: Int?
+            if fieldCount >= 9 && !fields[8].isEmpty {
+                guard let parsed = Int(fields[8]), (0...255).contains(parsed) else {
+                    throw ShotHistoryError.invalidSampleData("invalid statusBits")
+                }
+                statusBits = parsed
+            } else {
+                statusBits = nil
+            }
+            points.append(ShotPoint(
+                elapsedMs: elapsed,
+                pressureTenthsBar: pressure,
+                machineFlowTenthsMlPerSecond: flow,
+                waterTenthsMl: water,
+                temperatureHundredthsC: temp,
+                weightHundredthsGram: weight,
+                scaleFlowHundredths: scaleFlow,
+                brewing: brewing,
+                statusBits: statusBits
+            ))
+        }
+        for point in points where point.elapsedMs < 0 {
+            throw ShotHistoryError.invalidSampleData("negative elapsedMs")
+        }
+        for idx in 1..<points.count where points[idx - 1].elapsedMs >= points[idx].elapsedMs {
+            throw ShotHistoryError.invalidSampleData("non-monotonic elapsedMs")
+        }
+
+        let digest = Self.sha256Hex(rawData)
+        let withBev = applyBeverageSidecar(id: id, expectedDigest: digest, to: points)
+        return applyCompensationSidecar(id: id, expectedDigest: digest, to: withBev)
+    }
+
+    public func deleteSamples(id: String) throws {
+        guard let raw = try? sampleURL(for: id) else { return }
+        _ = DurableFileStore.removeDurable(at: raw)
+        if let bev = try? beverageURL(for: id), isOwnedBeverageFile(bev) {
+            _ = DurableFileStore.removeDurable(at: bev)
+        }
+        if let comp = try? compensationURL(for: id), isOwnedCompensationFile(comp) {
+            _ = DurableFileStore.removeDurable(at: comp)
+        }
+    }
+
+    public func pruneSamples() {
+        let retained = retainedSampleIds()
+        let cutoffMs = nowMs() - Self.retentionWindowMs
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: samplesDirectory, includingPropertiesForKeys: [.contentModificationDateKey]) else {
+            return
+        }
+        for url in urls {
+            let name = url.lastPathComponent
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                .map { Int64($0.timeIntervalSince1970 * 1_000) } ?? 0
+            if Self.matches(Self.rawSampleFileRegex, value: name) {
+                let id = String(name.dropFirst("samples-".count).dropLast(".tsv".count))
+                if !retained.contains(id) && mtime > 0 && mtime <= cutoffMs {
+                    try? deleteSamples(id: id)
+                }
+            } else if Self.matches(Self.beverageFileRegex, value: name) {
+                let id = String(name.dropFirst("beverage-samples-".count).dropLast(".tsv".count))
+                let rawExists = (try? FileManager.default.fileExists(atPath: sampleURL(for: id).path)) ?? true
+                if !retained.contains(id) && !rawExists && mtime > 0 && mtime <= cutoffMs && isOwnedBeverageFile(url) {
+                    _ = DurableFileStore.removeDurable(at: url)
+                }
+            } else if Self.matches(Self.compensationFileRegex, value: name) {
+                let id = String(name.dropFirst("compensation-samples-".count).dropLast(".tsv".count))
+                let rawExists = (try? FileManager.default.fileExists(atPath: sampleURL(for: id).path)) ?? true
+                if !retained.contains(id) && !rawExists && mtime > 0 && mtime <= cutoffMs && isOwnedCompensationFile(url) {
+                    _ = DurableFileStore.removeDurable(at: url)
+                }
+            }
+        }
+    }
+
+    // MARK: - Sidecar Helpers
+
+    private func applyBeverageSidecar(id: String, expectedDigest: String, to points: [ShotPoint]) -> [ShotPoint] {
+        guard let url = try? beverageURL(for: id),
+              let data = try? DurableFileStore.readData(at: url),
+              data.count <= Self.maxSampleFileBytes else {
+            return points
+        }
+        let lines = Self.splitLines(String(decoding: data, as: UTF8.self))
+        guard lines.count == points.count + 3,
+              lines.count <= Self.maxPoints + 3,
+              lines[0] == Self.beverageHeader,
+              lines[1] == Self.beverageSource,
+              lines[2] == "# raw-sha256=\(expectedDigest)" else {
+            return points
+        }
+        var updated: [ShotPoint] = []
+        updated.reserveCapacity(points.count)
+        for (index, line) in lines.dropFirst(3).enumerated() {
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count == 4, Int64(fields[0]) == points[index].elapsedMs else {
+                return points
+            }
+            let value = fields[1].isEmpty ? nil : Int(fields[1])
+            if !fields[1].isEmpty && value == nil { return points }
+            let source = fields[2].isEmpty ? nil : BeverageWeightSource(rawValue: fields[2])
+            if !fields[2].isEmpty && source == nil { return points }
+            let segment = fields[3].isEmpty ? nil : Int(fields[3])
+            if !fields[3].isEmpty && segment == nil { return points }
+            guard (value == nil) == (source == nil),
+                  (value == nil) == (segment == nil) else {
+                return points
+            }
+            if let value, let segment {
+                guard value >= 0, segment >= 0, points[index].weightHundredthsGram != nil else {
+                    return points
+                }
+            }
+            let p = points[index]
+            updated.append(ShotPoint(
+                elapsedMs: p.elapsedMs,
+                pressureTenthsBar: p.pressureTenthsBar,
+                machineFlowTenthsMlPerSecond: p.machineFlowTenthsMlPerSecond,
+                waterTenthsMl: p.waterTenthsMl,
+                temperatureHundredthsC: p.temperatureHundredthsC,
+                weightHundredthsGram: p.weightHundredthsGram,
+                scaleFlowHundredths: p.scaleFlowHundredths,
+                brewing: p.brewing,
+                statusBits: p.statusBits,
+                beverageHundredthsGram: value,
+                beverageSource: source,
+                beverageSegmentId: segment,
+                brewCompensationTenthsC: p.brewCompensationTenthsC
+            ))
+        }
+        return updated
+    }
+
+    private func applyCompensationSidecar(id: String, expectedDigest: String, to points: [ShotPoint]) -> [ShotPoint] {
+        guard !points.isEmpty,
+              let url = try? compensationURL(for: id),
+              let data = try? DurableFileStore.readData(at: url),
+              data.count <= Self.maxSampleFileBytes else {
+            return points
+        }
+        let lines = Self.splitLines(String(decoding: data, as: UTF8.self))
+        guard lines.count == 4,
+              lines[0] == Self.compensationHeader,
+              lines[1] == Self.compensationSource,
+              lines[2] == "# raw-sha256=\(expectedDigest)",
+              lines[3].hasPrefix(Self.compensationPrefix),
+              let value = Int(lines[3].dropFirst(Self.compensationPrefix.count)),
+              (Self.minCompensationTenthsC...Self.maxCompensationTenthsC).contains(value) else {
+            return points
+        }
+        return points.map { p in
+            ShotPoint(
+                elapsedMs: p.elapsedMs,
+                pressureTenthsBar: p.pressureTenthsBar,
+                machineFlowTenthsMlPerSecond: p.machineFlowTenthsMlPerSecond,
+                waterTenthsMl: p.waterTenthsMl,
+                temperatureHundredthsC: p.temperatureHundredthsC,
+                weightHundredthsGram: p.weightHundredthsGram,
+                scaleFlowHundredths: p.scaleFlowHundredths,
+                brewing: p.brewing,
+                statusBits: p.statusBits,
+                beverageHundredthsGram: p.beverageHundredthsGram,
+                beverageSource: p.beverageSource,
+                beverageSegmentId: p.beverageSegmentId,
+                brewCompensationTenthsC: value
+            )
+        }
+    }
+
+    private func isOwnedBeverageFile(_ url: URL) -> Bool {
+        guard let data = try? DurableFileStore.readData(at: url), data.count <= Self.maxSampleFileBytes else {
+            return false
+        }
+        let lines = Self.splitLines(String(decoding: data, as: UTF8.self))
+        return lines.count >= 2 && lines[0] == Self.beverageHeader && lines[1] == Self.beverageSource
+    }
+
+    private func isOwnedCompensationFile(_ url: URL) -> Bool {
+        guard let data = try? DurableFileStore.readData(at: url), data.count <= Self.maxSampleFileBytes else {
+            return false
+        }
+        let lines = Self.splitLines(String(decoding: data, as: UTF8.self))
+        return lines.count >= 2 && lines[0] == Self.compensationHeader && lines[1] == Self.compensationSource
+    }
+
+    private func sampleURL(for id: String) throws -> URL {
+        guard Self.matches(Self.shotIdRegex, value: id) else { throw ShotHistoryError.invalidShotId(id) }
+        return samplesDirectory.appendingPathComponent("samples-\(id).tsv")
+    }
+
+    private func beverageURL(for id: String) throws -> URL {
+        guard Self.matches(Self.shotIdRegex, value: id) else { throw ShotHistoryError.invalidShotId(id) }
+        return samplesDirectory.appendingPathComponent("beverage-samples-\(id).tsv")
+    }
+
+    private func compensationURL(for id: String) throws -> URL {
+        guard Self.matches(Self.shotIdRegex, value: id) else { throw ShotHistoryError.invalidShotId(id) }
+        return samplesDirectory.appendingPathComponent("compensation-samples-\(id).tsv")
+    }
+
+    // MARK: - Persistence & Codec
+
+    @discardableResult
+    private static func trimEntries(_ entries: inout [ShotHistoryEntry], nowMs: Int64) -> Bool {
+        let before = entries.count
+        let cutoff = nowMs - retentionWindowMs
+        entries.removeAll { $0.startedAtMs < cutoff }
+        if entries.count > maxEntries {
+            let oldestIds = Set(entries.sorted { $0.startedAtMs < $1.startedAtMs }.prefix(entries.count - maxEntries).map(\.id))
+            entries.removeAll { oldestIds.contains($0.id) }
+        }
+        return entries.count != before
+    }
+
+    private static func mergeTiming(
+        existing: [TimingIdentity: TimingRow],
+        from entries: [ShotHistoryEntry]
+    ) -> [TimingIdentity: TimingRow] {
+        var next = existing
+        for entry in entries {
+            guard let interrupted = entry.machineTimingInterrupted else { continue }
+            let key = TimingIdentity(id: entry.id, curveId: entry.curveId, startedAtMs: entry.startedAtMs)
+            if next[key]?.interrupted == true { continue }
+            next[key] = TimingRow(
+                interrupted: interrupted,
+                seconds: interrupted ? entry.observedMachineElapsedSeconds : nil
+            )
+        }
+        return next
+    }
+
+    private static func persist(
+        entries: [ShotHistoryEntry],
+        timing: [TimingIdentity: TimingRow],
+        previousTiming: [TimingIdentity: TimingRow],
+        historyURL: URL,
+        timingURL: URL
+    ) throws {
+        if timing != previousTiming {
+            let timingEncoded = Data(encodeTimingSidecar(timing).utf8)
+            guard DurableFileStore.writeAtomicDurable(data: timingEncoded, to: timingURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to write timing sidecar")
+            }
+        }
+        let body = entries.map(encodeEntry).joined(separator: "\n")
+        let encoded = Data((entries.isEmpty ? "" : body + "\n").utf8)
+        guard DurableFileStore.writeAtomicDurable(data: encoded, to: historyURL) else {
+            throw ShotHistoryError.persistenceFailed("failed to write shot history")
+        }
+    }
+
+    private static func encodeEntry(_ value: ShotHistoryEntry) -> String {
+        [
+            base64UrlEncode(value.id),
+            base64UrlEncode(value.curveId),
+            String(value.startedAtMs),
+            value.endedAtMs.map(String.init) ?? "",
+            value.elapsedMs.map(String.init) ?? "",
+            value.status.rawValue,
+            base64UrlEncode(value.reason ?? ""),
+            value.weightHundredthsGram.map(String.init) ?? "",
+            value.slot.map(String.init) ?? "",
+            value.observedRunning ? "true" : "false",
+            (value.machineTimingInterrupted == true ? nil : value.observedMachineElapsedSeconds).map(String.init) ?? "",
+            String(value.timingEvidenceVersion),
+            value.observedSampleCoverageMs.map(String.init) ?? "",
+        ].joined(separator: "\t")
+    }
+
+    private static func decodeEntries(_ text: String) -> (entries: [ShotHistoryEntry], hadUnrecognizedRows: Bool) {
+        var entries: [ShotHistoryEntry] = []
+        var unrecognized = false
+        for line in splitLines(text) {
+            if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            guard let entry = decodeRow(line) else {
+                unrecognized = true
+                continue
+            }
+            entries.append(entry)
+        }
+        return (entries, unrecognized)
+    }
+
+    private static func decodeRow(_ line: String) -> ShotHistoryEntry? {
+        let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        guard (8...14).contains(fields.count),
+              let id = base64UrlDecode(fields[0]), !id.isEmpty,
+              let curveId = base64UrlDecode(fields[1]), !curveId.isEmpty,
+              let startedAtMs = Int64(fields[2]), startedAtMs >= 0,
+              let status = ShotStatus(rawValue: fields[5]),
+              let reasonRaw = base64UrlDecode(fields[6]) else {
+            return nil
+        }
+        let endedAtMs = fields[3].isEmpty ? nil : Int64(fields[3])
+        if !fields[3].isEmpty && endedAtMs == nil { return nil }
+        let elapsedMs = fields[4].isEmpty ? nil : Int64(fields[4])
+        if !fields[4].isEmpty && elapsedMs == nil { return nil }
+        let weight = fields[7].isEmpty ? nil : Int(fields[7])
+        if !fields[7].isEmpty && weight == nil { return nil }
+        let slot = (fields.count > 8 && !fields[8].isEmpty) ? Int(fields[8]) : nil
+        if fields.count > 8 && !fields[8].isEmpty && slot == nil { return nil }
+        let observedRunning: Bool
+        if fields.count > 9 {
+            switch fields[9] {
+            case "true": observedRunning = true
+            case "false": observedRunning = false
+            default: return nil
+            }
+        } else {
+            observedRunning = false
+        }
+        let machineSeconds = (fields.count > 10 && !fields[10].isEmpty) ? Int(fields[10]) : nil
+        if let machineSeconds, !(0...65_535).contains(machineSeconds) { return nil }
+        let evidenceVersion = (fields.count > 11 && !fields[11].isEmpty) ? Int(fields[11]) : 0
+        guard let evidenceVersion, (0...1).contains(evidenceVersion) else { return nil }
+        let sampleCoverage = (fields.count > 12 && !fields[12].isEmpty) ? Int64(fields[12]) : nil
+        if let sampleCoverage, sampleCoverage <= 0 { return nil }
+        let interrupted: Bool?
+        if fields.count > 13 && !fields[13].isEmpty {
+            switch fields[13] {
+            case "true": interrupted = true
+            case "false": interrupted = false
+            default: return nil
+            }
+        } else {
+            interrupted = nil
+        }
+        if let slot {
+            let validSlot: Bool
+            if curveId == manualCurveId { validSlot = slot == 6 }
+            else if curveId == leverAutoCurveId { validSlot = slot == rightLeverSlot }
+            else { validSlot = (1...5).contains(slot) || slot == 7 || slot == rightLeverSlot }
+            guard validSlot else { return nil }
+        }
+        return ShotHistoryEntry(
+            id: id,
+            curveId: curveId,
+            startedAtMs: startedAtMs,
+            endedAtMs: endedAtMs,
+            elapsedMs: elapsedMs,
+            status: status,
+            reason: reasonRaw.isEmpty ? nil : reasonRaw,
+            weightHundredthsGram: weight,
+            slot: slot,
+            observedRunning: observedRunning,
+            observedMachineElapsedSeconds: machineSeconds,
+            timingEvidenceVersion: evidenceVersion,
+            observedSampleCoverageMs: sampleCoverage,
+            machineTimingInterrupted: interrupted
+        )
+    }
+
+    private static func encodeTimingSidecar(_ rows: [TimingIdentity: TimingRow]) -> String {
+        let sorted = rows.sorted {
+            if $0.key.startedAtMs != $1.key.startedAtMs { return $0.key.startedAtMs < $1.key.startedAtMs }
+            if $0.key.id != $1.key.id { return $0.key.id < $1.key.id }
+            return $0.key.curveId < $1.key.curveId
+        }
+        let body = sorted.map { identity, evidence in
+            [
+                base64UrlEncode(identity.id),
+                base64UrlEncode(identity.curveId),
+                String(identity.startedAtMs),
+                evidence.interrupted ? "true" : "false",
+                evidence.seconds.map(String.init) ?? "",
+            ].joined(separator: "\t")
+        }.joined(separator: "\n")
+        return "1\t\(base64UrlSha256(body))\n\(body)"
+    }
+
+    private static func decodeTimingSidecar(_ raw: String) throws -> [TimingIdentity: TimingRow] {
+        guard let newline = raw.firstIndex(of: "\n") else {
+            throw ShotHistoryError.unreadableTimingEvidence
+        }
+        let header = String(raw[..<newline])
+        let body = String(raw[raw.index(after: newline)...])
+        guard header == "1\t\(base64UrlSha256(body))" else {
+            throw ShotHistoryError.unreadableTimingEvidence
+        }
+        var result: [TimingIdentity: TimingRow] = [:]
+        if !body.isEmpty {
+            for line in splitLines(body) {
+                let cols = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                guard cols.count == 5,
+                      let id = base64UrlDecode(cols[0]), !id.isEmpty,
+                      let curveId = base64UrlDecode(cols[1]), !curveId.isEmpty,
+                      let startedAtMs = Int64(cols[2]), startedAtMs >= 0 else {
+                    throw ShotHistoryError.unreadableTimingEvidence
+                }
+                let interrupted: Bool
+                switch cols[3] {
+                case "true": interrupted = true
+                case "false": interrupted = false
+                default: throw ShotHistoryError.unreadableTimingEvidence
+                }
+                let seconds = cols[4].isEmpty ? nil : Int(cols[4])
+                if !cols[4].isEmpty && seconds == nil { throw ShotHistoryError.unreadableTimingEvidence }
+                if let seconds, !(interrupted && (0...65_535).contains(seconds)) {
+                    throw ShotHistoryError.unreadableTimingEvidence
+                }
+                let key = TimingIdentity(id: id, curveId: curveId, startedAtMs: startedAtMs)
+                guard result[key] == nil else { throw ShotHistoryError.unreadableTimingEvidence }
+                result[key] = TimingRow(interrupted: interrupted, seconds: seconds)
+            }
+        }
+        return result
+    }
+
+    private static func parseOptionalInt(_ text: String, name: String) throws -> Int? {
+        if text.isEmpty { return nil }
+        guard let value = Int(text) else {
+            throw ShotHistoryError.invalidSampleData("invalid \(name)")
+        }
+        return value
+    }
+
+    private static func isCanonicalDraftId(_ value: String) -> Bool {
+        guard value.hasPrefix("draft-") else { return false }
+        let suffix = String(value.dropFirst("draft-".count))
+        guard suffix.count == 36, let parsed = UUID(uuidString: suffix) else { return false }
+        return parsed.uuidString.lowercased() == suffix
+    }
+
+    private static func matches(_ regex: NSRegularExpression, value: String) -> Bool {
+        let range = NSRange(value.startIndex..<value.endIndex, in: value)
+        return regex.firstMatch(in: value, options: [], range: range) != nil
+    }
+
+    private static func splitLines(_ text: String) -> [String] {
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+            line.hasSuffix("\r") ? String(line.dropLast()) : String(line)
+        }
+        if lines.last == "" {
+            lines.removeLast()
+        }
+        return lines
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func base64UrlSha256(_ body: String) -> String {
+        let digest = Data(SHA256.hash(data: Data(body.utf8)))
+        return digest.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func base64UrlEncode(_ text: String) -> String {
+        Data(text.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func base64UrlDecode(_ text: String) -> String? {
+        var base64 = text
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = base64.count % 4
+        if remainder > 0 {
+            base64 += String(repeating: "=", count: 4 - remainder)
+        }
+        guard let data = Data(base64Encoded: base64) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
