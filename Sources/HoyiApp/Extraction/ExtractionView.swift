@@ -17,6 +17,7 @@ struct ExtractionView: View {
 
     @State private var showStartConfirmation: Bool = false
     @State private var showMockDebugPanel: Bool = false
+    @State private var showReconnectSheet: Bool = false
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -57,16 +58,21 @@ struct ExtractionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // 7-tier Dynamic Island pinned above ScrollView (strictly 0pt height when idle; never scrolls off-screen).
+            if store.islandState.isVisible {
+                ExtractionDynamicIslandView(
+                    store: store,
+                    compact: decision.navigation == .bottomBar || decision.compactLandscapeExtraction,
+                    onRequestReconnect: handleReconnectRequest
+                )
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .padding(.vertical, 6)
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: decision.compactLandscapeExtraction ? 8 : 12) {
                     headerBar
-
-                    // 7-tier Dynamic Island (0pt height when idle!)
-                    ExtractionDynamicIslandView(
-                        store: store,
-                        compact: decision.navigation == .bottomBar || decision.compactLandscapeExtraction
-                    )
-                    .frame(maxWidth: .infinity, alignment: .center)
 
                     // Persistent read-only software-tare hint (never Toast!)
                     if store.isReadOnlySoftwareTareScale {
@@ -117,6 +123,30 @@ struct ExtractionView: View {
             Button(strings("curve_back"), role: .cancel) {}
         } message: {
             Text(startConfirmationSummary)
+        }
+        .sheet(isPresented: $showReconnectSheet) {
+            NavigationStack {
+                DeviceConnectionView(store: store, decision: decision)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(strings("island_pop_close")) {
+                                showReconnectSheet = false
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    private func handleReconnectRequest() {
+        if store.isNavigationLocked {
+            store.statusBannerMessage = strings("extraction_nav_locked_toast")
+            return
+        }
+        if store.navigationVisibility.isVisible(.scale) {
+            store.selectDestination(.scale)
+        } else {
+            showReconnectSheet = true
         }
     }
 
@@ -356,6 +386,9 @@ struct ExtractionView: View {
             } else {
                 let blockedReason = store.startBlockReason
                 let buttonTitle: String = {
+                    if store.isUnknownOutcomeActive {
+                        return strings("island_unknown_pop_title")
+                    }
                     if store.hasBlockingAlarm {
                         return strings("extraction_start_blocked_alarm")
                     }

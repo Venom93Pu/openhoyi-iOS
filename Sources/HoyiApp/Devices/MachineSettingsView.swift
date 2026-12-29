@@ -32,7 +32,12 @@ struct MachineSettingsView: View {
     @Environment(\.hoyiStrings) private var strings
 
     private var canWrite: Bool {
-        store.coffeeState == .ready && store.sleepRaw != 1 && !store.isShotActiveOrUnsettled && !store.preheatSnapshot.isWarming
+        store.coffeeState == .ready
+            && store.sleepRaw != 1
+            && !store.isShotActiveOrUnsettled
+            && !store.preheatSnapshot.isWarming
+            && !store.isUnknownOutcomeActive
+            && !store.hasBlockingAlarm
     }
 
     private let dayNamesZh = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]

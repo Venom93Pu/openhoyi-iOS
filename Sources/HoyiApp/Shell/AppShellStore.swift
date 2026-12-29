@@ -13,7 +13,8 @@ import UIKit
 /// Single `@MainActor` root shell store coordinating runtime mode switching (`.live` / `.mock`),
 /// isolated `StorageSandbox` instances, preferences, navigation lock, preheat shell projection,
 /// active curve/quick slots, live extraction samples, 7-tier Dynamic Island state, shot history,
-/// BLE device discovery/Keychain credentials, machine settings, and diagnostic ZIP exports.
+/// BLE device discovery/Keychain credentials, `LiveRuntimeBridge` (on `@HoyiSessionActor`),
+/// machine settings, and diagnostic ZIP exports.
 @MainActor
 @Observable
 final class AppShellStore {
@@ -30,6 +31,7 @@ final class AppShellStore {
     private(set) var traceStore: TraceStore?
     private(set) var crashReportStore: CrashReportStore?
     private(set) var bluetoothCoordinator: CentralManagerCoordinator?
+    private(set) var liveBridge: LiveRuntimeBridge?
     private(set) var mockRuntime: MockDeviceRuntime?
     private(set) var mockSnapshot: MockSnapshot?
 
@@ -68,7 +70,7 @@ final class AppShellStore {
     private(set) var latestScaleProtocolId: String?
     private(set) var latestScaleBatteryPercent: Int?
     private(set) var scaleTareStatusKey: String = "home_tare_idle"
-    private(set) var lastObservedNowMs: Int64 = 0
+    private(set) var lastObservedMonotonicMs: Int64 = 0
 
     // Dynamic Island & fault/recovery state
     private(set) var controlUnresponsive: Bool = false
@@ -76,6 +78,7 @@ final class AppShellStore {
     private(set) var reconnectedNotice: Bool = false
     private(set) var unknownWriteKind: ExtractionIslandUnknownWriteKind?
     private(set) var unknownWriteDetail: String?
+    private(set) var liveShotRecoveryPending: Bool = false
     private(set) var injectedUnknownActive: Bool = false
     private var islandController = ExtractionIslandController()
     private(set) var islandState = ExtractionIslandController.State(items: [], collapsed: false, popoverOpen: false)
@@ -83,7 +86,8 @@ final class AppShellStore {
     // Live extraction chart & shot persistence
     private(set) var liveShotPoints: [ShotPoint] = []
     private(set) var activeShotId: String?
-    private(set) var activeShotStartMs: Int64?
+    private(set) var activeShotStartWallMs: Int64?
+    private(set) var activeShotStartMonotonicMs: Int64?
     private(set) var activeShotElapsedMs: Int64 = 0
     private(set) var lastStopReasonText: String?
     private(set) var isStartingOrStopping: Bool = false
@@ -115,6 +119,7 @@ final class AppShellStore {
     private(set) var strings: HoyiStrings
 
     private var mockPollingTask: Task<Void, Never>?
+    private var livePollingTask: Task<Void, Never>?
     private var appInForeground: Bool = true
     private let baseDirectoryOverride: URL?
     private var cachedTraceStores: [AppRuntimeMode: TraceStore] = [:]
@@ -142,7 +147,7 @@ final class AppShellStore {
     }
 
     var isUnknownOutcomeActive: Bool {
-        shotState == .outcomeUnknown || unknownWriteKind != nil
+        shotState == .outcomeUnknown || unknownWriteKind != nil || liveShotRecoveryPending
     }
 
     var preheatSnapshot: PreheatShellSnapshot {
@@ -175,7 +180,7 @@ final class AppShellStore {
         MachineHomeReadings.from(
             frame: latestCoffeeFrame,
             receivedAtMs: latestCoffeeAtMs,
-            nowMs: currentEvaluationNowMs,
+            nowMs: currentMonotonicNowMs,
             brewCompensationTenthsC: latestSettings?.brewCompensationTenthsC
         )
     }
@@ -184,7 +189,7 @@ final class AppShellStore {
         MachineHomeReadings.formattedWeight(
             hundredthsGram: latestScaleObservation?.hundredthsGram,
             receivedAtMs: latestScaleObservation?.receivedAtMs,
-            nowMs: currentEvaluationNowMs
+            nowMs: currentMonotonicNowMs
         )
     }
 
@@ -192,7 +197,7 @@ final class AppShellStore {
         MachineHomeReadings.formattedFlow(
             hundredthsPerSec: latestScaleObservation?.hundredthsGramPerSecond,
             receivedAtMs: latestScaleObservation?.receivedAtMs,
-            nowMs: currentEvaluationNowMs
+            nowMs: currentMonotonicNowMs
         )
     }
 
@@ -203,7 +208,7 @@ final class AppShellStore {
 
     var activeAlarms: [CoffeeAlarm] {
         guard let bits = latestAlarmBits,
-              TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentEvaluationNowMs) else {
+              TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentMonotonicNowMs) else {
             return []
         }
         return CoffeeAlarmCatalog.decode(bits)
@@ -211,7 +216,7 @@ final class AppShellStore {
 
     var primaryBlockingAlarm: CoffeeAlarm? {
         guard let bits = latestAlarmBits,
-              TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentEvaluationNowMs) else {
+              TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentMonotonicNowMs) else {
             return nil
         }
         return CoffeeAlarmPolicy.firstBlockingAlarm(for: bits)
@@ -223,7 +228,7 @@ final class AppShellStore {
 
     var extractionIslandFacts: ExtractionIslandFacts {
         let freshAlarmBits: UInt16?
-        if TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentEvaluationNowMs) {
+        if TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentMonotonicNowMs) {
             freshAlarmBits = latestAlarmBits
         } else {
             freshAlarmBits = nil
@@ -233,7 +238,7 @@ final class AppShellStore {
         let studio = latestSettings?.studioMode ?? false
         let targetTemp = preheatTargetC ?? activeCurve?.temperatureC ?? latestSettings?.brewTemperatureC
         let preheatUnknown = unknownWriteKind == .preheat
-        let genericUnknown = unknownWriteKind != nil && unknownWriteKind != .preheat
+        let genericUnknown = (unknownWriteKind != nil && unknownWriteKind != .preheat) || liveShotRecoveryPending
 
         return ExtractionIslandFacts(
             extracting: isShotActiveOrUnsettled,
@@ -245,7 +250,7 @@ final class AppShellStore {
             preheatRecoveryUnknown: preheatUnknown,
             genericWriteUnknown: genericUnknown || shotState == .outcomeUnknown,
             unknownDetail: unknownWriteDetail,
-            unknownKind: unknownWriteKind ?? (shotState == .outcomeUnknown ? .generic : nil),
+            unknownKind: unknownWriteKind ?? (isUnknownOutcomeActive ? .generic : nil),
             unconfirmedDoseBeanName: nil,
             unconfirmedDoseAmountMg: nil,
             studio: studio,
@@ -273,8 +278,8 @@ final class AppShellStore {
         TaskNavigationModel.visibleAll(in: navigationVisibility)
     }
 
-    private var currentEvaluationNowMs: Int64 {
-        max(lastObservedNowMs, Self.nowMs())
+    private var currentMonotonicNowMs: Int64 {
+        max(lastObservedMonotonicMs, Self.monotonicNowMs())
     }
 
     init(
@@ -327,7 +332,12 @@ final class AppShellStore {
         }
 
         if targetMode == .mock {
+            stopLivePolling()
             var faultMessage: String?
+            if let bridge = liveBridge {
+                await bridge.shutdown()
+                liveBridge = nil
+            }
             if let coordinator = bluetoothCoordinator {
                 do {
                     try await coordinator.setRuntimeMode(.mock)
@@ -338,6 +348,7 @@ final class AppShellStore {
                         let actualMode = await coordinator.runtimeMode
                         statusBannerMessage = error.localizedDescription
                         if actualMode == .mock {
+                            resetTransientFaultState()
                             runtimeMode = .mock
                             await activateSandbox(for: .mock)
                         }
@@ -347,14 +358,16 @@ final class AppShellStore {
                     let actualMode = await coordinator.runtimeMode
                     statusBannerMessage = error.localizedDescription
                     if actualMode == .mock {
+                        resetTransientFaultState()
                         runtimeMode = .mock
                         await activateSandbox(for: .mock)
                     }
                     return
                 }
             }
+            bluetoothCoordinator = nil
+            resetTransientFaultState()
             runtimeMode = .mock
-            statusBannerMessage = nil
             await activateSandbox(for: .mock)
             if let faultMessage {
                 statusBannerMessage = faultMessage
@@ -373,7 +386,6 @@ final class AppShellStore {
                     faultMessage = error.localizedDescription
                 }
             }
-            statusBannerMessage = nil
             await activateSandbox(for: .live)
             if let faultMessage {
                 statusBannerMessage = faultMessage
@@ -536,6 +548,11 @@ final class AppShellStore {
 
     func dismissReconnectedNotice() {
         reconnectedNotice = false
+        if runtimeMode == .live, let bridge = liveBridge {
+            Task {
+                await bridge.dismissReconnectedNotice()
+            }
+        }
         syncIslandState()
     }
 
@@ -556,6 +573,7 @@ final class AppShellStore {
     func injectMockAlarm(bits: UInt16) async {
         guard runtimeMode == .mock, let mock = mockRuntime else { return }
         await mock.setAlarmBits(bits)
+        guard ownsMockRuntime(mock) else { return }
         await refreshMockSnapshot()
     }
 
@@ -582,15 +600,28 @@ final class AppShellStore {
     }
 
     func acknowledgeUnknownOutcome() async {
+        if runtimeMode == .live, let bridge = liveBridge {
+            if let error = await bridge.acknowledgeUnknownOutcome() {
+                statusBannerMessage = error
+                return
+            }
+            guard ownsLiveBridge(bridge) else { return }
+            statusBannerMessage = nil
+            await refreshLiveSnapshot()
+            return
+        }
+
         injectedUnknownActive = false
         unknownWriteKind = nil
         unknownWriteDetail = nil
+        liveShotRecoveryPending = false
         if shotState == .outcomeUnknown {
             shotState = .idle
         }
         statusBannerMessage = nil
-        if runtimeMode == .mock {
+        if runtimeMode == .mock, let mock = mockRuntime {
             await refreshMockSnapshot()
+            guard ownsMockRuntime(mock) else { return }
         }
         syncIslandState()
     }
@@ -616,8 +647,12 @@ final class AppShellStore {
 
     func startPreheat(targetC: Int, curveName: String? = nil) async {
         guard (75...105).contains(targetC) else { return }
+        guard !isUnknownOutcomeActive && !hasBlockingAlarm else {
+            statusBannerMessage = startBlockReason ?? strings("island_unknown_pop_title")
+            return
+        }
         if runtimeMode == .mock, let mock = mockRuntime {
-            let snapshot = await mock.sample(now: Self.nowMs())
+            let snapshot = await mock.sample(now: Self.monotonicNowMs())
             guard ownsMockRuntime(mock) else { return }
             if let settings = snapshot.settings, (settings.flags & 0x04) == 0 {
                 let modeErr = await mock.changeSetting(.runMode(studio: true))
@@ -627,7 +662,7 @@ final class AppShellStore {
                     return
                 }
             }
-            let err = await mock.beginPreheat(targetC: targetC, now: Self.nowMs())
+            let err = await mock.beginPreheat(targetC: targetC, now: Self.monotonicNowMs())
             guard ownsMockRuntime(mock) else { return }
             if let err {
                 statusBannerMessage = err.rawValue
@@ -642,15 +677,23 @@ final class AppShellStore {
             syncIdleTimer()
             return
         }
-        statusBannerMessage = strings.bi(
-            "请先连接咖啡机并确认处于 Studio 待机模式",
-            "Connect a coffee machine in Studio standby mode first."
-        )
+        if runtimeMode == .live, let bridge = liveBridge {
+            let profileId = activeCurveId ?? "studio-preheat"
+            if let err = await bridge.startPreheat(targetC: targetC, profileId: profileId) {
+                statusBannerMessage = err
+            } else {
+                preheatCurveName = curveName ?? activeCurve?.name ?? "Studio"
+            }
+            guard ownsLiveBridge(bridge) else { return }
+            await refreshLiveSnapshot()
+            return
+        }
+        statusBannerMessage = strings("task_shell_machine_unavailable")
     }
 
     func cancelPreheat() async {
         if runtimeMode == .mock, let mock = mockRuntime {
-            let err = await mock.cancelPreheat(now: Self.nowMs())
+            let err = await mock.cancelPreheat(now: Self.monotonicNowMs())
             guard ownsMockRuntime(mock) else { return }
             if let err {
                 statusBannerMessage = err.rawValue
@@ -666,14 +709,26 @@ final class AppShellStore {
             syncIdleTimer()
             return
         }
+        if runtimeMode == .live, let bridge = liveBridge {
+            if let err = await bridge.cancelPreheat() {
+                statusBannerMessage = err
+            }
+            guard ownsLiveBridge(bridge) else { return }
+            await refreshLiveSnapshot()
+            return
+        }
         statusBannerMessage = strings("service_shot_cancel_queued")
     }
 
     private func performSleepAction(for snapshot: PreheatShellSnapshot) async {
+        guard !isUnknownOutcomeActive && !hasBlockingAlarm else {
+            statusBannerMessage = startBlockReason ?? strings("island_unknown_pop_title")
+            return
+        }
         let plan = PreheatShellPolicy.sleepActionPlan(for: snapshot)
         if runtimeMode == .mock, let mock = mockRuntime {
             if plan == .chainCancelPreheatThenSleep {
-                let cancelErr = await mock.cancelPreheat(now: Self.nowMs())
+                let cancelErr = await mock.cancelPreheat(now: Self.monotonicNowMs())
                 guard ownsMockRuntime(mock) else { return }
                 if let cancelErr {
                     statusBannerMessage = cancelErr.rawValue
@@ -693,6 +748,14 @@ final class AppShellStore {
             guard ownsMockRuntime(mock) else { return }
             syncIslandState()
             syncIdleTimer()
+            return
+        }
+        if runtimeMode == .live, let bridge = liveBridge {
+            if let err = await bridge.enterSleep(cancelPreheatFirst: plan == .chainCancelPreheatThenSleep) {
+                statusBannerMessage = err
+            }
+            guard ownsLiveBridge(bridge) else { return }
+            await refreshLiveSnapshot()
             return
         }
         statusBannerMessage = strings("home_sleep_writing_suffix")
@@ -745,33 +808,108 @@ final class AppShellStore {
         }
 
         if runtimeMode == .mock, let mock = mockRuntime {
-            let startMs = Self.nowMs()
+            let startWallMs = Self.wallNowMs()
+            let startMonoMs = Self.monotonicNowMs()
+            var createdShotId: String?
+
+            // Persist history entry first so mock.start() cannot leave an untracked running shot.
+            if let history = shotHistoryStore {
+                do {
+                    createdShotId = try await history.begin(curveId: curve.id, atMs: startWallMs, slot: 7)
+                } catch {
+                    statusBannerMessage = error.localizedDescription
+                    return
+                }
+                guard ownsMockRuntime(mock) else {
+                    if let createdShotId {
+                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                    }
+                    return
+                }
+            }
+
             do {
-                try await mock.start(now: startMs, slot: 7, parameters: profile.parameters)
+                try await mock.start(now: startMonoMs, slot: 7, parameters: profile.parameters)
+                guard ownsMockRuntime(mock) else {
+                    await mock.stop()
+                    if let history = shotHistoryStore, let createdShotId {
+                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                    }
+                    return
+                }
+                if let history = shotHistoryStore, createdShotId != nil {
+                    _ = try await history.observeRunning()
+                    guard ownsMockRuntime(mock) else {
+                        await mock.stop()
+                        if let createdShotId {
+                            try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                        }
+                        return
+                    }
+                }
                 liveShotPoints.removeAll(keepingCapacity: true)
-                activeShotStartMs = startMs
+                activeShotId = createdShotId
+                activeShotStartWallMs = startWallMs
+                activeShotStartMonotonicMs = startMonoMs
                 activeShotElapsedMs = 0
                 lastStopReasonText = nil
                 reconnectedNotice = false
                 shotState = .running
-                if let history = shotHistoryStore {
-                    let shotId = try await history.begin(curveId: curve.id, atMs: startMs, slot: 7)
-                    _ = try await history.observeRunning()
-                    activeShotId = shotId
-                    await refreshHistory()
-                }
+                await refreshHistory()
+                guard ownsMockRuntime(mock) else { return }
                 traceStore?.record(kind: "mock.extraction.start", fields: ["curveId": curve.id])
                 await refreshMockSnapshot()
             } catch {
+                await mock.stop()
+                if let history = shotHistoryStore, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: error.localizedDescription, atMs: Self.wallNowMs())
+                    await refreshHistory()
+                }
+                activeShotId = nil
+                activeShotStartWallMs = nil
+                activeShotStartMonotonicMs = nil
+                shotState = .idle
                 statusBannerMessage = error.localizedDescription
             }
             return
         }
 
-        statusBannerMessage = strings.bi(
-            "请先连接并验证真实咖啡机后再发起萃取",
-            "Connect and authenticate a real coffee machine before starting extraction."
-        )
+        if runtimeMode == .live, let bridge = liveBridge {
+            let startWallMs = Self.wallNowMs()
+            let startMonoMs = Self.monotonicNowMs()
+            var createdShotId: String?
+            if let history = shotHistoryStore {
+                do {
+                    createdShotId = try await history.begin(curveId: curve.id, atMs: startWallMs, slot: 7)
+                } catch {
+                    statusBannerMessage = error.localizedDescription
+                    return
+                }
+            }
+            if let err = await bridge.startExtraction(profile: profile) {
+                if let history = shotHistoryStore, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: err, atMs: Self.wallNowMs())
+                }
+                statusBannerMessage = err
+                await refreshLiveSnapshot()
+                return
+            }
+            guard ownsLiveBridge(bridge) else { return }
+            liveShotPoints.removeAll(keepingCapacity: true)
+            activeShotId = createdShotId
+            activeShotStartWallMs = startWallMs
+            activeShotStartMonotonicMs = startMonoMs
+            activeShotElapsedMs = 0
+            lastStopReasonText = nil
+            if let history = shotHistoryStore, createdShotId != nil {
+                _ = try? await history.observeRunning()
+                await refreshHistory()
+            }
+            await refreshLiveSnapshot()
+            return
+        }
+
+        statusBannerMessage = strings("task_shell_machine_unavailable")
     }
 
     func stopExtraction(reason: String? = nil) async {
@@ -786,26 +924,36 @@ final class AppShellStore {
         if runtimeMode == .mock, let mock = mockRuntime {
             shotState = .stopRequested
             await mock.stop()
+            guard ownsMockRuntime(mock) else { return }
             let stopReason = reason ?? strings("extraction_stop_manual")
             lastStopReasonText = stopReason
             await finalizeActiveShotIfNeeded(status: .ended, reason: stopReason)
+            guard ownsMockRuntime(mock) else { return }
             await refreshMockSnapshot()
             return
         }
 
-        statusBannerMessage = strings.bi(
-            "已记录停止请求；未连接真实咖啡机",
-            "Stop requested; no real coffee machine is connected."
-        )
+        if runtimeMode == .live, let bridge = liveBridge {
+            shotState = .stopRequested
+            let stopReason = reason ?? strings("extraction_stop_manual")
+            lastStopReasonText = stopReason
+            await bridge.stopExtraction()
+            guard ownsLiveBridge(bridge) else { return }
+            await refreshLiveSnapshot()
+            return
+        }
+
+        statusBannerMessage = strings("task_shell_machine_unavailable")
     }
 
     private func finalizeActiveShotIfNeeded(status: ShotStatus, reason: String?) async {
         guard let shotId = activeShotId, let history = shotHistoryStore else {
             activeShotId = nil
-            activeShotStartMs = nil
+            activeShotStartWallMs = nil
+            activeShotStartMonotonicMs = nil
             return
         }
-        let endMs = Self.nowMs()
+        let endWallMs = Self.wallNowMs()
         let finalWeight = liveShotPoints.last?.weightHundredthsGram
         let elapsedSeconds = activeShotElapsedMs > 0 ? Int(activeShotElapsedMs / 1_000) : nil
         let timing = elapsedSeconds.map { secs in
@@ -824,7 +972,7 @@ final class AppShellStore {
                 status: status,
                 reason: reason,
                 weightHundredthsGram: status == .ended ? finalWeight : nil,
-                atMs: endMs,
+                atMs: endWallMs,
                 timing: timing
             )
             traceStore?.record(kind: "shot.finalized", fields: [
@@ -835,7 +983,8 @@ final class AppShellStore {
             statusBannerMessage = error.localizedDescription
         }
         activeShotId = nil
-        activeShotStartMs = nil
+        activeShotStartWallMs = nil
+        activeShotStartMonotonicMs = nil
         await refreshHistory()
     }
 
@@ -881,13 +1030,10 @@ final class AppShellStore {
             bleScanMessage = strings("extraction_nav_locked_toast")
             return
         }
-        if bluetoothCoordinator == nil {
-            bluetoothCoordinator = CentralManagerCoordinator(
-                backend: CoreBluetoothCentralBackend(),
-                traceStore: traceStore
-            )
+        guard let coordinator = bluetoothCoordinator else {
+            bleScanMessage = strings("task_shell_machine_unavailable")
+            return
         }
-        guard let coordinator = bluetoothCoordinator else { return }
         discoveredDevices.removeAll()
         isScanningBLE = true
         bleScanMessage = nil
@@ -935,10 +1081,6 @@ final class AppShellStore {
     func saveCoffeePassword(_ password: String, for address: String) -> Bool {
         let digits = Array(password.utf8)
         guard digits.count == 6, digits.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else {
-            statusBannerMessage = strings.bi(
-                "咖啡机密码必须为 6 位数字",
-                "Coffee machine password must be exactly 6 digits."
-            )
             return false
         }
         let key = "coffee_password_\(address.lowercased())"
@@ -953,6 +1095,11 @@ final class AppShellStore {
         }
     }
 
+    func loadCoffeePassword(for address: String) -> String? {
+        let key = "coffee_password_\(address.lowercased())"
+        return (try? credentialVault.readString(key: key)) ?? nil
+    }
+
     func hasSavedPassword(for address: String) -> Bool {
         let normalized = address.lowercased()
         if savedCoffeePasswordAddresses.contains(normalized) { return true }
@@ -963,21 +1110,42 @@ final class AppShellStore {
         return exists
     }
 
-    func connectCoffeeDevice(address: String, password: String?) async {
+    /// Returns `nil` on success, or a persistent error string on failure (without clearing saved draft).
+    func connectCoffeeDevice(address: String, password: String?) async -> String? {
+        let effectivePassword: String
         if let password, !password.isEmpty {
-            guard saveCoffeePassword(password, for: address) else { return }
+            let digits = Array(password.utf8)
+            guard digits.count == 6, digits.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else {
+                return strings.bi("咖啡机密码必须为 6 位数字", "Coffee machine password must be exactly 6 digits.")
+            }
+            guard saveCoffeePassword(password, for: address) else {
+                return strings.bi("无法保存密码至 Keychain", "Unable to save password to Keychain.")
+            }
+            effectivePassword = password
+        } else if let saved = loadCoffeePassword(for: address) {
+            effectivePassword = saved
+        } else {
+            return strings.bi("请先输入 6 位数字密码", "Enter the 6-digit password first.")
         }
+
         guard runtimeMode == .live else {
             coffeeDeviceAddress = address
             statusBannerMessage = strings("machine_settings_mock_connection")
-            return
+            return nil
         }
-        guard let coordinator = bluetoothCoordinator else { return }
+        guard let bridge = liveBridge else {
+            return strings("task_shell_machine_unavailable")
+        }
         do {
-            try await coordinator.connectCoffee(address: address, generation: 1, token: 1)
+            try await bridge.connectCoffee(address: address, password: effectivePassword)
+            guard ownsLiveBridge(bridge) else { return nil }
             coffeeDeviceAddress = address
+            await refreshLiveSnapshot()
+            return nil
         } catch {
-            statusBannerMessage = String(describing: error)
+            let msg = String(describing: error)
+            statusBannerMessage = msg
+            return msg
         }
     }
 
@@ -988,16 +1156,16 @@ final class AppShellStore {
             latestScaleProtocolId = protocolId
             return
         }
-        guard let coordinator = bluetoothCoordinator else { return }
+        guard let bridge = liveBridge else {
+            statusBannerMessage = strings("task_shell_machine_unavailable")
+            return
+        }
         do {
-            try await coordinator.connectScale(
-                address: device.id.uuidString,
-                protocolId: protocolId,
-                generation: 1,
-                token: 1
-            )
+            try await bridge.connectScale(address: device.id.uuidString, protocolId: protocolId)
+            guard ownsLiveBridge(bridge) else { return }
             scaleDeviceAddress = device.id.uuidString
             latestScaleProtocolId = protocolId
+            await refreshLiveSnapshot()
         } catch {
             statusBannerMessage = String(describing: error)
         }
@@ -1009,23 +1177,30 @@ final class AppShellStore {
             statusBannerMessage = strings("machine_settings_mock_connection")
             return
         }
+        guard let bridge = liveBridge else { return }
         do {
-            try await bluetoothCoordinator?.disconnectCoffee()
+            try await bridge.disconnectCoffee()
+            guard ownsLiveBridge(bridge) else { return }
             coffeeDeviceAddress = nil
+            await refreshLiveSnapshot()
         } catch {
             statusBannerMessage = String(describing: error)
         }
     }
 
     func disconnectScaleDevice() async {
-        if runtimeMode == .mock {
-            await mockRuntime?.setScaleConnected(false)
+        if runtimeMode == .mock, let mock = mockRuntime {
+            await mock.setScaleConnected(false)
+            guard ownsMockRuntime(mock) else { return }
             await refreshMockSnapshot()
             return
         }
+        guard let bridge = liveBridge else { return }
         do {
-            try await bluetoothCoordinator?.disconnectScale()
+            try await bridge.disconnectScale()
+            guard ownsLiveBridge(bridge) else { return }
             scaleDeviceAddress = nil
+            await refreshLiveSnapshot()
         } catch {
             statusBannerMessage = String(describing: error)
         }
@@ -1035,6 +1210,7 @@ final class AppShellStore {
         if runtimeMode == .mock, let mock = mockRuntime {
             scaleTareStatusKey = "home_tare_writing"
             let err = await mock.tare()
+            guard ownsMockRuntime(mock) else { return }
             if let err {
                 scaleTareStatusKey = "home_tare_unknown"
                 statusBannerMessage = err.rawValue
@@ -1042,6 +1218,16 @@ final class AppShellStore {
                 scaleTareStatusKey = "home_tare_confirmed"
             }
             await refreshMockSnapshot()
+            return
+        }
+        if runtimeMode == .live, let bridge = liveBridge {
+            scaleTareStatusKey = "home_tare_writing"
+            if let err = await bridge.tareScale() {
+                scaleTareStatusKey = "home_tare_unknown"
+                statusBannerMessage = err
+            }
+            guard ownsLiveBridge(bridge) else { return }
+            await refreshLiveSnapshot()
             return
         }
         statusBannerMessage = strings("scale_tare_disconnected_hint")
@@ -1054,12 +1240,22 @@ final class AppShellStore {
             return error.localizedDescription
         }
         if runtimeMode == .mock, let mock = mockRuntime {
+            guard !isUnknownOutcomeActive && !hasBlockingAlarm else {
+                return startBlockReason ?? strings("island_unknown_pop_title")
+            }
             let err = await mock.changeSetting(change)
+            guard ownsMockRuntime(mock) else { return nil }
             await refreshMockSnapshot()
             syncIslandState()
             return err?.rawValue
         }
-        return strings.bi("请先连接真实咖啡机", "Connect a real coffee machine first.")
+        if runtimeMode == .live, let bridge = liveBridge {
+            let err = await bridge.writeSetting(change)
+            guard ownsLiveBridge(bridge) else { return nil }
+            await refreshLiveSnapshot()
+            return err
+        }
+        return strings("task_shell_machine_unavailable")
     }
 
     func updateWeeklySleepSchedule(
@@ -1068,19 +1264,34 @@ final class AppShellStore {
         allDays: Bool
     ) async -> String? {
         if runtimeMode == .mock, let mock = mockRuntime {
+            guard !isUnknownOutcomeActive && !hasBlockingAlarm else {
+                return startBlockReason ?? strings("island_unknown_pop_title")
+            }
             let err = await mock.changeSchedule(expected: expected, target: target, allDays: allDays)
+            guard ownsMockRuntime(mock) else { return nil }
             await refreshMockSnapshot()
             return err?.rawValue
         }
-        return strings.bi("请先连接真实咖啡机", "Connect a real coffee machine first.")
+        if runtimeMode == .live, let bridge = liveBridge {
+            let err = await bridge.writeWeeklySleepSchedule(expected: expected, target: target)
+            guard ownsLiveBridge(bridge) else { return nil }
+            await refreshLiveSnapshot()
+            return err
+        }
+        return strings("task_shell_machine_unavailable")
     }
 
     func resetCupCount(expected: Int) async -> String? {
         if runtimeMode == .mock {
             return strings("machine_settings_mock_cup_unavailable")
         }
-        _ = expected
-        return strings.bi("请先连接真实咖啡机", "Connect a real coffee machine first.")
+        if runtimeMode == .live, let bridge = liveBridge {
+            let err = await bridge.resetCupCount(expected: expected)
+            guard ownsLiveBridge(bridge) else { return nil }
+            await refreshLiveSnapshot()
+            return err
+        }
+        return strings("task_shell_machine_unavailable")
     }
 
     // MARK: - Diagnostics Storage & ZIP Export
@@ -1114,7 +1325,7 @@ final class AppShellStore {
         isExportingDiagnostics = true
         defer { isExportingDiagnostics = false }
 
-        let exportsDir = sandbox.rootDirectory.appendingPathComponent("exports", isDirectory: true)
+        let exportsDir = sandbox.exportsDirectory
         let timestamp = Int64(Date().timeIntervalSince1970)
         let zipURL = exportsDir.appendingPathComponent("openhoyi-diagnostics-\(runtimeMode.rawValue)-\(timestamp).zip")
         do {
@@ -1148,6 +1359,48 @@ final class AppShellStore {
     // MARK: - Sandbox Activation
 
     private func activateSandbox(for mode: AppRuntimeMode) async {
+        stopMockPolling()
+        stopLivePolling()
+
+        // Strictly reset in-memory sandbox-scoped state before loading target sandbox.
+        activeCurveId = nil
+        quickSlotCurveIds = [:]
+        keepScreenAwakeEnabled = true
+        selectedHistoryId = nil
+        historyEntries = []
+        lastExportedZipURL = nil
+        diagnosticsStorageBytes = 0
+        diagnosticsStorageFiles = 0
+        discoveredDevices = []
+        isScanningBLE = false
+        bleScanMessage = nil
+        scaleTareStatusKey = "home_tare_idle"
+        lastStopReasonText = nil
+        statusBannerMessage = nil
+        savedCoffeePasswordAddresses = []
+        coffeeDeviceAddress = nil
+        scaleDeviceAddress = nil
+        latestCoffeeFrame = nil
+        latestCoffeeAtMs = nil
+        latestSettings = nil
+        latestSettingsAtMs = nil
+        latestSleepSchedule = nil
+        latestAlarmBits = nil
+        latestAlarmAtMs = nil
+        latestScaleObservation = nil
+        latestScaleCapabilities = nil
+        latestScaleProtocolId = nil
+        latestScaleBatteryPercent = nil
+        coffeeState = .disconnected
+        scaleState = .disconnected
+        shotState = .idle
+        brewPreparationState = .idle
+        preheatTargetC = nil
+        preheatCurveName = nil
+        correctedTempHundredthsC = nil
+        sleepRaw = nil
+        resetTransientFaultState()
+
         let nextSandbox = Self.makeSandbox(mode: mode, baseDirectory: baseDirectoryOverride)
         do {
             try nextSandbox.prepareDirectories()
@@ -1173,7 +1426,7 @@ final class AppShellStore {
 
         if mode == .mock {
             let mock = MockDeviceRuntime(
-                clock: { Self.nowMs() },
+                clock: { Self.monotonicNowMs() },
                 noticeMessage: "MOCK"
             )
             mockRuntime = mock
@@ -1185,35 +1438,27 @@ final class AppShellStore {
             guard ownsMockRuntime(mock) else { return }
             startMockPolling()
         } else {
-            stopMockPolling()
             mockRuntime = nil
             mockSnapshot = nil
-            coffeeDeviceAddress = nil
-            scaleDeviceAddress = nil
-            latestCoffeeFrame = nil
-            latestCoffeeAtMs = nil
-            latestSettings = nil
-            latestSettingsAtMs = nil
-            latestSleepSchedule = nil
-            latestAlarmBits = nil
-            latestAlarmAtMs = nil
-            latestScaleObservation = nil
-            latestScaleCapabilities = nil
-            latestScaleProtocolId = nil
-            latestScaleBatteryPercent = nil
-            coffeeState = .disconnected
-            scaleState = .disconnected
-            shotState = .idle
-            brewPreparationState = .idle
-            preheatTargetC = nil
-            preheatCurveName = nil
-            correctedTempHundredthsC = nil
-            sleepRaw = nil
-            if bluetoothCoordinator == nil {
-                bluetoothCoordinator = CentralManagerCoordinator(
-                    backend: CoreBluetoothCentralBackend(),
-                    traceStore: traceStore
+            let allowedFrames = factoryCurveCatalog?.wireProof.allowedFrames() ?? []
+            do {
+                let bridge = try await LiveRuntimeBridge(
+                    recoveryDirectory: nextSandbox.recoveryDirectory,
+                    traceStore: traceStore,
+                    allowedStartFrames: allowedFrames,
+                    clock: { Self.monotonicNowMs() }
                 )
+                guard runtimeMode == .live else {
+                    await bridge.shutdown()
+                    return
+                }
+                liveBridge = bridge
+                bluetoothCoordinator = bridge.coordinator
+                await refreshLiveSnapshot()
+                guard ownsLiveBridge(bridge) else { return }
+                startLivePolling()
+            } catch {
+                statusBannerMessage = error.localizedDescription
             }
         }
         syncIslandState()
@@ -1265,12 +1510,15 @@ final class AppShellStore {
         reconnectedNotice = false
         unknownWriteKind = nil
         unknownWriteDetail = nil
+        liveShotRecoveryPending = false
         activeShotId = nil
-        activeShotStartMs = nil
+        activeShotStartWallMs = nil
+        activeShotStartMonotonicMs = nil
         activeShotElapsedMs = 0
         liveShotPoints.removeAll()
         mockReadOnlyScaleMode = false
         islandController.reset()
+        islandState = ExtractionIslandController.State(items: [], collapsed: false, popoverOpen: false)
     }
 
     private func startMockPolling() {
@@ -1289,8 +1537,28 @@ final class AppShellStore {
         mockPollingTask = nil
     }
 
+    private func startLivePolling() {
+        stopLivePolling()
+        livePollingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, let self else { break }
+                await self.refreshLiveSnapshot()
+            }
+        }
+    }
+
+    private func stopLivePolling() {
+        livePollingTask?.cancel()
+        livePollingTask = nil
+    }
+
     private func ownsMockRuntime(_ mock: MockDeviceRuntime) -> Bool {
         !Task.isCancelled && runtimeMode == .mock && mockRuntime === mock
+    }
+
+    private func ownsLiveBridge(_ bridge: LiveRuntimeBridge) -> Bool {
+        !Task.isCancelled && runtimeMode == .live && liveBridge === bridge
     }
 
     private func cachedOrMakeTraceStore(for mode: AppRuntimeMode, sandbox: StorageSandbox) -> TraceStore {
@@ -1314,16 +1582,94 @@ final class AppShellStore {
         return store
     }
 
+    private func refreshLiveSnapshot() async {
+        guard let bridge = liveBridge else { return }
+        let snap = await bridge.tick()
+        guard ownsLiveBridge(bridge) else { return }
+
+        lastObservedMonotonicMs = snap.nowMs
+        coffeeState = snap.coffeeState
+        coffeeDeviceAddress = snap.coffeeAddress
+        scaleState = snap.scaleState
+        scaleDeviceAddress = snap.scaleAddress
+        latestScaleProtocolId = snap.scaleProtocolId
+        latestScaleCapabilities = snap.scaleCapabilities
+        latestScaleObservation = snap.scaleObservation
+        latestScaleBatteryPercent = snap.scaleObservation?.batteryPercent
+        latestCoffeeFrame = snap.coffeeFrame
+        latestCoffeeAtMs = snap.coffeeAtMs
+        latestAlarmBits = snap.alarmBits
+        latestAlarmAtMs = snap.alarmAtMs
+        latestSettings = snap.settings
+        latestSettingsAtMs = snap.settingsAtMs
+        latestSleepSchedule = snap.sleepSchedule
+        sleepRaw = snap.sleepRaw
+        correctedTempHundredthsC = snap.correctedTempHundredthsC
+        brewPreparationState = snap.brewPreparationState
+        preheatTargetC = snap.preheatTargetC
+        controlUnresponsive = snap.downlinkUnresponsive
+        startUnresponsive = snap.startUnresponsive
+        reconnectedNotice = snap.reconnectedNotice
+        liveShotRecoveryPending = snap.shotRecoveryPending
+
+        if snap.preheatRecoveryUnknown {
+            unknownWriteKind = .preheat
+        } else if let kind = snap.machineWriteRecoveryKind {
+            switch kind {
+            case .brewWait: unknownWriteKind = .preheat
+            case .sleepNow, .sleepSchedule: unknownWriteKind = .sleep
+            case .setting, .cupReset: unknownWriteKind = .setting
+            case .unknown: unknownWriteKind = .generic
+            }
+        } else {
+            unknownWriteKind = nil
+        }
+
+        switch snap.tareStatus {
+        case .idle: scaleTareStatusKey = "home_tare_idle"
+        case .writing: scaleTareStatusKey = "home_tare_writing"
+        case .waitingZero: scaleTareStatusKey = "home_tare_waiting"
+        case .confirmed: scaleTareStatusKey = "home_tare_confirmed"
+        case .failed, .unknown: scaleTareStatusKey = "home_tare_unknown"
+        }
+
+        if let frame = snap.coffeeFrame, case .extraction(let ext) = frame {
+            appendLiveShotPointIfNeeded(
+                ext: ext,
+                observation: snap.scaleObservation,
+                nowMonoMs: snap.nowMs,
+                compensationTenths: snap.settings?.brewCompensationTenthsC ?? 0
+            )
+        }
+
+        let previousShot = shotState
+        shotState = snap.shotState
+        if previousShot != .endedObserved && snap.shotState == .endedObserved && activeShotId != nil {
+            let reason = snap.lastStopReason?.rawValue ?? strings("history_status_ended")
+            lastStopReasonText = reason
+            await finalizeActiveShotIfNeeded(status: .ended, reason: reason)
+        } else if previousShot != .outcomeUnknown && snap.shotState == .outcomeUnknown && activeShotId != nil {
+            await finalizeActiveShotIfNeeded(status: .unknown, reason: strings("history_unknown_warning"))
+        }
+
+        if let msg = snap.lastMessage, !msg.isEmpty {
+            statusBannerMessage = msg
+        }
+
+        syncIslandState()
+        syncIdleTimer()
+    }
+
     private func refreshMockSnapshot() async {
         guard let mock = mockRuntime else { return }
-        let now = Self.nowMs()
+        let now = Self.monotonicNowMs()
         let snapshot = await mock.sample(now: now)
         let isPreheatActive = await mock.preheatActive
         let isSleeping = await mock.isSleeping
         let currentShotState = await mock.shotState
         guard ownsMockRuntime(mock) else { return }
 
-        lastObservedNowMs = now
+        lastObservedMonotonicMs = now
         mockSnapshot = snapshot
         coffeeState = snapshot.coffeeState
         scaleState = snapshot.scaleState
@@ -1364,7 +1710,12 @@ final class AppShellStore {
                 rawHundredths = idle.brewTemperatureHundredthsC
             case .extraction(let ext):
                 rawHundredths = ext.brewTemperatureHundredthsC
-                appendLiveShotPointIfNeeded(ext: ext, observation: snapshot.scaleObservation, nowMs: now, compensationTenths: compensationTenths)
+                appendLiveShotPointIfNeeded(
+                    ext: ext,
+                    observation: snapshot.scaleObservation,
+                    nowMonoMs: now,
+                    compensationTenths: compensationTenths
+                )
             default:
                 rawHundredths = correctedTempHundredthsC ?? 0
             }
@@ -1402,12 +1753,12 @@ final class AppShellStore {
     private func appendLiveShotPointIfNeeded(
         ext: ExtractionTelemetry,
         observation: ScaleObservation?,
-        nowMs: Int64,
+        nowMonoMs: Int64,
         compensationTenths: Int
     ) {
         guard liveShotPoints.count < Self.maxLivePoints else { return }
-        let start = activeShotStartMs ?? nowMs
-        let rawElapsed = max(0, nowMs - start)
+        let start = activeShotStartMonotonicMs ?? nowMonoMs
+        let rawElapsed = max(0, nowMonoMs - start)
         let lastElapsed = liveShotPoints.last?.elapsedMs ?? -1
         let elapsed = max(rawElapsed, lastElapsed + 1)
         activeShotElapsedMs = elapsed
@@ -1451,7 +1802,11 @@ final class AppShellStore {
         )
     }
 
-    private nonisolated static func nowMs() -> Int64 {
+    private nonisolated static func monotonicNowMs() -> Int64 {
+        Int64(ProcessInfo.processInfo.systemUptime * 1_000)
+    }
+
+    private nonisolated static func wallNowMs() -> Int64 {
         Int64(Date().timeIntervalSince1970 * 1_000)
     }
 }

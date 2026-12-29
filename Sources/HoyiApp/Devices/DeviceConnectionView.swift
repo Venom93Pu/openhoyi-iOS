@@ -15,6 +15,8 @@ struct DeviceConnectionView: View {
     @State private var selectedSection: Int = 0 // 0 = Connections, 1 = Machine Settings
     @State private var passwordPromptTarget: PasswordPromptTarget?
     @State private var passwordDraft: String = ""
+    @State private var passwordErrorMessage: String?
+    @State private var isConnectingCoffee: Bool = false
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -268,8 +270,14 @@ struct DeviceConnectionView: View {
             Button {
                 if device.candidateRole == .coffee {
                     if store.hasSavedPassword(for: device.id.uuidString) {
-                        Task { await store.connectCoffeeDevice(address: device.id.uuidString, password: nil) }
+                        Task {
+                            if let error = await store.connectCoffeeDevice(address: device.id.uuidString, password: nil) {
+                                passwordErrorMessage = error
+                                passwordPromptTarget = PasswordPromptTarget(device: device)
+                            }
+                        }
                     } else {
+                        passwordErrorMessage = nil
                         passwordPromptTarget = PasswordPromptTarget(device: device)
                     }
                 } else {
@@ -306,7 +314,26 @@ struct DeviceConnectionView: View {
                 .hoyiTypography(.body)
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(passwordErrorMessage == nil ? theme.border : theme.alarm, lineWidth: 1))
+                .onChange(of: passwordDraft) { _, newValue in
+                    let filtered = String(newValue.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                    if filtered != newValue {
+                        passwordDraft = filtered
+                    }
+                    if passwordErrorMessage != nil {
+                        passwordErrorMessage = nil
+                    }
+                }
+
+            if let passwordErrorMessage {
+                Text(passwordErrorMessage)
+                    .hoyiTypography(.auxiliary, weightOverride: 500)
+                    .foregroundStyle(theme.alarm)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.alarm.opacity(theme.isDark ? 0.18 : 0.09)))
+                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.alarm, lineWidth: 1))
+            }
 
             Text(strings.bi("密码仅存于本机 Keychain，不写入日志或 iCloud 同步。", "Password is stored only in this device's Keychain (never logged or synced)."))
                 .hoyiTypography(.navBottomLabel)
@@ -314,6 +341,7 @@ struct DeviceConnectionView: View {
 
             HStack(spacing: 12) {
                 Button {
+                    passwordErrorMessage = nil
                     passwordPromptTarget = nil
                 } label: {
                     Text(strings("curve_back"))
@@ -325,25 +353,34 @@ struct DeviceConnectionView: View {
                         .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+                .disabled(isConnectingCoffee)
 
                 Button {
                     let entered = passwordDraft
                     let addr = device.id.uuidString
+                    isConnectingCoffee = true
                     Task {
-                        await store.connectCoffeeDevice(address: addr, password: entered)
-                        passwordDraft = ""
-                        passwordPromptTarget = nil
+                        let error = await store.connectCoffeeDevice(address: addr, password: entered)
+                        isConnectingCoffee = false
+                        if let error {
+                            // Keep sheet open and draft intact on failure.
+                            passwordErrorMessage = error
+                        } else {
+                            passwordDraft = ""
+                            passwordErrorMessage = nil
+                            passwordPromptTarget = nil
+                        }
                     }
                 } label: {
-                    Text(strings("home_connect_with_password"))
+                    Text(isConnectingCoffee ? strings.bi("正在连接…", "Connecting…") : strings("home_connect_with_password"))
                         .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(passwordDraft.count == 6 ? theme.onPrimary : theme.onDisabled)
+                        .foregroundStyle(passwordDraft.count == 6 && !isConnectingCoffee ? theme.onPrimary : theme.onDisabled)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(passwordDraft.count == 6 ? theme.primary : theme.disabled))
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(passwordDraft.count == 6 && !isConnectingCoffee ? theme.primary : theme.disabled))
                 }
                 .buttonStyle(.plain)
-                .disabled(passwordDraft.count != 6)
+                .disabled(passwordDraft.count != 6 || isConnectingCoffee)
             }
             Spacer(minLength: 0)
         }

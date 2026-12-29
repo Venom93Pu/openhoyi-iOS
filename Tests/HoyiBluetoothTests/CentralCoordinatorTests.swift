@@ -1094,4 +1094,60 @@ struct CentralCoordinatorTests {
         #expect(backend.startScanCount == 2)
         #expect(await coordinator.isConnectFallbackScanActive == true)
     }
+
+    @Test
+    func monotonicGattDriverBridgeRemapsGenerationsAndAttachesWithoutDoubleConnect() async throws {
+        let backend = MockBLECentralBackend()
+        backend.register(MockPeripheralBackend(identifier: coffeeID))
+        backend.register(MockPeripheralBackend(identifier: scale1ID))
+        let coordinator = CentralManagerCoordinator(backend: backend)
+
+        let bridge = MonotonicGattDriverBridge { events in
+            CoreBluetoothGattDriver(
+                role: .scale,
+                backend: backend,
+                scaleAdapter: BookooScaleProtocolAdapter,
+                managesCentralScanning: false,
+                events: events
+            )
+        }
+
+        final class CallbackRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var completions: [(UInt64, UInt64, GattOperationResult)] = []
+            func record(_ gen: UInt64, _ token: UInt64, _ result: GattOperationResult) {
+                lock.withLock { completions.append((gen, token, result)) }
+            }
+        }
+        let recorder = CallbackRecorder()
+
+        // Session #1 connects with session-local generation=1, token=1 -> driverGen=1, driverToken=1
+        let d1 = bridge.rebind(
+            onComplete: { gen, token, result in recorder.record(gen, token, result) },
+            onDisconnected: { _, _ in },
+            onNotification: { _, _, _, _ in }
+        )
+        #expect(try bridge.connect(generation: 1, token: 1, address: scale1ID.uuidString) == .accepted)
+        #expect(bridge.highestIssuedGeneration == 1)
+        #expect(bridge.highestIssuedToken == 1)
+        try await coordinator.attachScaleDriver(d1, address: scale1ID.uuidString, protocolId: BookooScaleProtocolAdapter.id, generation: 1)
+        backend.emitConnect(scale1ID)
+        await coordinator.drainPendingBackendEvents()
+        #expect(recorder.completions.contains { $0.0 == 1 && $0.1 == 1 && $0.2 == .succeeded(characteristics: []) })
+
+        // Session #2 (e.g. adapter switch) resets session-local generation=1, token=1 -> MUST map to driverGen=2, driverToken=2!
+        let d2 = bridge.rebind(
+            onComplete: { gen, token, result in recorder.record(gen, token, result) },
+            onDisconnected: { _, _ in },
+            onNotification: { _, _, _, _ in }
+        )
+        #expect(try bridge.connect(generation: 1, token: 1, address: scale1ID.uuidString) == .accepted)
+        #expect(bridge.highestIssuedGeneration == 2)
+        #expect(bridge.highestIssuedToken == 2)
+        try await coordinator.attachScaleDriver(d2, address: scale1ID.uuidString, protocolId: BookooScaleProtocolAdapter.id, generation: 2)
+        backend.emitConnect(scale1ID)
+        await coordinator.drainPendingBackendEvents()
+        #expect(recorder.completions.filter { $0.0 == 1 && $0.1 == 1 && $0.2 == .succeeded(characteristics: []) }.count == 2)
+        try bridge.close(generation: 1)
+    }
 }

@@ -398,6 +398,91 @@ public actor CentralManagerCoordinator {
 
     // MARK: - Single Coffee & Single Scale Owner Connections
 
+    /// Registers a `DeviceSession`-owned coffee driver with the coordinator for backend event routing
+    /// and single-owner enforcement, WITHOUT calling `driver.connect` a second time.
+    public func attachCoffeeDriver(
+        _ driver: any GattTransportDriver,
+        address: String,
+        generation: UInt64
+    ) throws {
+        try requireLiveAndOpen()
+        guard let identity = DeviceIdentity(parsing: address), identity.isUUID else {
+            throw BluetoothCoordinatorError.invalidDeviceIdentity("Invalid CoreBluetooth UUID")
+        }
+        guard DeviceConnectionGate.mayConnectCoffee(
+            state: extractionState,
+            originalAddress: extractionCoffeeAddress,
+            requestedAddress: identity.canonical
+        ) else {
+            throw BluetoothCoordinatorError.extractionInProgress(extractionState)
+        }
+
+        if let existing = coffeeOwner, (existing.driver as AnyObject) !== (driver as AnyObject) {
+            coffeeOwner = nil
+            do {
+                try existing.driver.close(generation: existing.generation)
+            } catch {
+                traceStore?.record(kind: "ble.close_error", fields: ["role": "coffee", "detail": "replace_close_failed"])
+                throw BluetoothCoordinatorError.transportCloseFailed(error.localizedDescription)
+            }
+        }
+        coffeeOwner = CoffeeOwner(address: identity.canonical, generation: generation, driver: driver)
+        if let cbDriver = driver as? CoreBluetoothGattDriver, cbDriver.isWaitingForConnectScan {
+            startConnectFallbackScanIfNeeded()
+        }
+    }
+
+    /// Registers a `DeviceSession`-owned scale driver with the coordinator for backend event routing
+    /// and single-slot enforcement, WITHOUT calling `driver.connect` a second time.
+    public func attachScaleDriver(
+        _ driver: any GattTransportDriver,
+        address: String,
+        protocolId: String,
+        generation: UInt64
+    ) throws {
+        try requireLiveAndOpen()
+        guard DeviceConnectionGate.mayChangeScale(state: extractionState) else {
+            throw BluetoothCoordinatorError.extractionInProgress(extractionState)
+        }
+        guard let identity = DeviceIdentity(parsing: address), identity.isUUID else {
+            throw BluetoothCoordinatorError.invalidDeviceIdentity("Invalid CoreBluetooth UUID")
+        }
+        guard ScaleAdapterRegistry.adapter(id: protocolId) != nil else {
+            throw BluetoothCoordinatorError.unknownScaleProtocol(protocolId)
+        }
+        guard !scaleSlot.blocked else {
+            throw BluetoothCoordinatorError.scaleSlotBlocked
+        }
+
+        let selection = ScaleDeviceSelection(address: identity.canonical, protocolId: protocolId)
+        if let existing = scaleSlot.current, (existing.driver as AnyObject) === (driver as AnyObject) {
+            scaleSlot.current = SingleScaleSlot.Lease(
+                selection: selection,
+                ticket: existing.ticket,
+                generation: generation,
+                driver: driver
+            )
+        } else {
+            do {
+                _ = try scaleSlot.replace(selection: selection, generation: generation) { driver }
+            } catch let error as BluetoothCoordinatorError {
+                throw error
+            } catch {
+                traceStore?.record(kind: "ble.close_error", fields: ["role": "scale", "detail": "replace_close_failed"])
+                throw BluetoothCoordinatorError.transportCloseFailed(error.localizedDescription)
+            }
+        }
+        if let cbDriver = driver as? CoreBluetoothGattDriver, cbDriver.isWaitingForConnectScan {
+            startConnectFallbackScanIfNeeded()
+        }
+    }
+
+    /// Starts the coordinator's fallback discovery scan if either attached driver entered `live_scan`.
+    public func notifyDriverWaitingForScanIfNeeded() {
+        guard runtimeMode == .live, !closed, hasWaitingConnectScan else { return }
+        startConnectFallbackScanIfNeeded()
+    }
+
     public func connectCoffee(
         address: String,
         generation: UInt64,

@@ -55,8 +55,13 @@ struct HomeView: View {
             // Dual Boiler Dials (in-place readback, zero confirmation row or layout shift).
             // ViewThatFits keeps side-by-side layout when room allows and stacks cleanly on narrow Split View.
             let settings = store.latestSettings
-            let controlsEnabled = store.coffeeState == .ready && store.sleepRaw != 1 && !store.isShotActiveOrUnsettled && !store.preheatSnapshot.isWarming
-            let dialDiameter: CGFloat = decision.compactHome ? 176 : (decision.twoPaneAllowed ? 210 : 188)
+            let controlsEnabled = store.coffeeState == .ready
+                && store.sleepRaw != 1
+                && !store.isShotActiveOrUnsettled
+                && !store.preheatSnapshot.isWarming
+                && !store.isUnknownOutcomeActive
+                && !store.hasBlockingAlarm
+            let dialDiameter: CGFloat = decision.compactHome ? 164 : (decision.twoPaneAllowed ? 204 : 176)
 
             let brewDial = BoilerTemperatureDialView(
                 title: strings("home_brew_boiler"),
@@ -349,7 +354,7 @@ struct HomeView: View {
                                     .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.selected))
                             }
                             .buttonStyle(.plain)
-                            .disabled(store.coffeeState != .ready || store.sleepRaw == 1 || store.isShotActiveOrUnsettled)
+                            .disabled(store.coffeeState != .ready || store.sleepRaw == 1 || store.isShotActiveOrUnsettled || store.isUnknownOutcomeActive || store.hasBlockingAlarm)
                         }
 
                         Button {
@@ -364,7 +369,7 @@ struct HomeView: View {
                                 .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-                        .disabled(store.coffeeState != .ready || store.sleepRaw == 1 || store.isShotActiveOrUnsettled)
+                        .disabled(store.coffeeState != .ready || store.sleepRaw == 1 || store.isShotActiveOrUnsettled || store.isUnknownOutcomeActive || store.hasBlockingAlarm)
                     }
 
                     if !readings.isFresh {

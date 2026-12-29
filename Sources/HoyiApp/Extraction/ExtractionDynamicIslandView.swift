@@ -15,6 +15,7 @@ private extension ExtractionIslandColorToken {
 struct ExtractionDynamicIslandView: View {
     @Bindable var store: AppShellStore
     let compact: Bool
+    var onRequestReconnect: () -> Void = {}
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -307,7 +308,7 @@ struct ExtractionDynamicIslandView: View {
         case .controlUnresponsive, .startUnresponsive:
             return (strings("island_downlink_action_reconnect"), {
                 store.closeIslandPopover()
-                store.selectDestination(.scale)
+                onRequestReconnect()
             })
         case .coolingGuide:
             return (strings("island_cooling_pop_action"), {
