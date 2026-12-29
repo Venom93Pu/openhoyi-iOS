@@ -6,7 +6,7 @@
 - [x] **Task 2 (as-built):** 实现 `HoyiProtocol` 咖啡机编解码、`1.1.3..1.1.6` 固件白名单、`0xBFFF` 告警表、`OutboundWritePolicy`、`CurveShareCodec` 与黄金向量 0 字节差异对拍（commits `463f02e..23617df`，9/9 测试通过，已评审通过）。
 - [x] **Task 3:** 实现 `HoyiProtocol` 全部 12 类实时蓝牙秤 + 3 类离线解码器、`ScaleAdvertisementClassifier` 与 `ScaleReadingPolicy`（commits `d71d7b2..b5b10a0`，16/16 测试通过，已评审通过）。
 - [x] **Task 4:** 实现 `HoyiSession` `DeviceIdentity`（UUID + 旧 MAC 只读）、`GattQueue`、`GuardedGattDriver`、`DeviceSession` 与 `F_FULLFSYNC` 两阶段持久化屏障及 `Ownership` 令牌（commits `7dfe07a..38e6671`，24/24 测试通过，已评审通过）。
-- [ ] **Task 5:** 实现 `HoyiSession` 萃取、预热、被动/右拨杆、下行自愈、四类写追踪器与 `shots.tsv` 回放安全门禁测试（`swift test --filter ExtractionAndSafetyGateTests`）。
+- [x] **Task 5:** 实现 `HoyiSession` 萃取、预热、被动/右拨杆、下行自愈、四类写追踪器与 `shots.tsv` 回放安全门禁测试（commits `4963d79..f10674e`，36/36 全量测试通过，已评审通过）。
 - [ ] **Task 6:** 实现 `HoyiSession` `ThermalCommandGovernor`（固件 PI + 0.2s RK2 卡尔曼观测器）、`SequenceExecutionController` 与物理隔离 `MockDeviceRuntime` / `MockExtractionScenario`（`swift test --filter ThermalSequenceAndMockTests`）。
 - [ ] **Task 7:** 实现 `HoyiDiagnostics`（JSONL/gzip/6 规则脱敏/诊断 ZIP）与 `HoyiData` M1 基础存储（`live/` 与 `mock-sandbox/` 隔离、100 条原厂曲线、基础历史 TSV、类型化偏好、Keychain）（`swift test` 全量 M1-A 通过）。
 
