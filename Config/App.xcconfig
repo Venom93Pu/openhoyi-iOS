@@ -1,4 +1,8 @@
 // Base build configuration for the single-target Universal OpenHOYI app.
-// Copy Config/LocalSigning.xcconfig.example to Config/LocalSigning.xcconfig (gitignored)
-// to supply your personal Apple Developer team and bundle identifier without committing secrets.
+// Defaults sit before the optional include so personal overrides in
+// Config/LocalSigning.xcconfig (gitignored; copy from LocalSigning.xcconfig.example)
+// always take precedence over defaults.
+PRODUCT_BUNDLE_IDENTIFIER = com.example.openhoyi.ipad
+CODE_SIGN_STYLE = Automatic
+
 #include? "LocalSigning.xcconfig"

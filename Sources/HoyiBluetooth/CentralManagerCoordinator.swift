@@ -196,6 +196,7 @@ public actor CentralManagerCoordinator {
 
     private var coffeeOwner: CoffeeOwner?
     private let scaleSlot = SingleScaleSlot()
+    private var disconnectTracker = PeripheralDisconnectTracker()
 
     private var scanOwner: ScanLeaseOwner?
     private var externalLeaseActive: Bool = false
@@ -287,6 +288,9 @@ public actor CentralManagerCoordinator {
 
             if let coffee = coffeeOwner {
                 coffeeOwner = nil
+                if let coffeeID = UUID(uuidString: coffee.address) {
+                    disconnectTracker.recordLocalDisconnect(for: coffeeID)
+                }
                 do {
                     try coffee.driver.close(generation: coffee.generation)
                 } catch {
@@ -294,6 +298,9 @@ public actor CentralManagerCoordinator {
                 }
             }
 
+            if let lease = scaleSlot.current, let scaleID = UUID(uuidString: lease.selection.address) {
+                disconnectTracker.recordLocalDisconnect(for: scaleID)
+            }
             do {
                 try scaleSlot.closeCurrent()
             } catch {
@@ -335,6 +342,9 @@ public actor CentralManagerCoordinator {
         guard externalLeaseActive, scanOwner == owner else { return }
         externalLeaseActive = false
         scanOwner = nil
+        if runtimeMode == .live && !closed && hasWaitingConnectScan {
+            startConnectFallbackScanIfNeeded()
+        }
     }
 
     public func startScan(
@@ -382,8 +392,7 @@ public actor CentralManagerCoordinator {
     public func cancelScan(owner: ScanLeaseOwner) {
         guard scanOwner == owner else { return }
         if externalLeaseActive {
-            externalLeaseActive = false
-            scanOwner = nil
+            releaseExternalScanLease(owner: owner)
             return
         }
         stopActiveScan(reason: "scan cancelled")
@@ -410,18 +419,36 @@ public actor CentralManagerCoordinator {
 
         if let existing = coffeeOwner {
             coffeeOwner = nil
-            try existing.driver.close(generation: existing.generation)
+            if let oldID = UUID(uuidString: existing.address) {
+                disconnectTracker.recordLocalDisconnect(for: oldID)
+            }
+            do {
+                try existing.driver.close(generation: existing.generation)
+            } catch {
+                traceStore?.record(kind: "ble.close_error", fields: ["role": "coffee", "detail": "replace_close_failed"])
+                throw BluetoothCoordinatorError.transportCloseFailed(error.localizedDescription)
+            }
         }
 
         let driver = driverFactory(.coffee, backend, BookooScaleProtocolAdapter, coffeeEvents)
         let owner = CoffeeOwner(address: identity.canonical, generation: generation, driver: driver)
         coffeeOwner = owner
+        if let coffeeUUID = UUID(uuidString: identity.canonical) {
+            disconnectTracker.recordConnectAttempt(for: coffeeUUID)
+        }
 
         do {
             let submission = try driver.connect(generation: generation, token: token, address: identity.canonical)
             if case .rejected(let reason) = submission {
                 coffeeOwner = nil
-                try? driver.close(generation: generation)
+                do {
+                    try driver.close(generation: generation)
+                } catch {
+                    traceStore?.record(kind: "ble.close_error", fields: ["role": "coffee", "detail": "reject_cleanup_failed"])
+                    throw BluetoothCoordinatorError.transportCloseFailed(
+                        "connect rejected (\(reason)); close failed: \(error.localizedDescription)"
+                    )
+                }
                 throw BluetoothCoordinatorError.connectionRejected(reason)
             }
             if let cbDriver = driver as? CoreBluetoothGattDriver, cbDriver.isWaitingForConnectScan {
@@ -431,7 +458,14 @@ public actor CentralManagerCoordinator {
             throw error
         } catch {
             coffeeOwner = nil
-            try? driver.close(generation: generation)
+            do {
+                try driver.close(generation: generation)
+            } catch let closeError {
+                traceStore?.record(kind: "ble.close_error", fields: ["role": "coffee", "detail": "connect_cleanup_failed"])
+                throw BluetoothCoordinatorError.transportCloseFailed(
+                    "connect failed (\(error.localizedDescription)); close failed: \(closeError.localizedDescription)"
+                )
+            }
             throw BluetoothCoordinatorError.connectionRejected(error.localizedDescription)
         }
     }
@@ -457,6 +491,9 @@ public actor CentralManagerCoordinator {
         }
 
         let selection = ScaleDeviceSelection(address: identity.canonical, protocolId: protocolId)
+        if let oldLease = scaleSlot.current, let oldID = UUID(uuidString: oldLease.selection.address) {
+            disconnectTracker.recordLocalDisconnect(for: oldID)
+        }
         let lease: SingleScaleSlot.Lease
         do {
             lease = try scaleSlot.replace(selection: selection, generation: generation) {
@@ -465,13 +502,24 @@ public actor CentralManagerCoordinator {
         } catch let error as BluetoothCoordinatorError {
             throw error
         } catch {
+            traceStore?.record(kind: "ble.close_error", fields: ["role": "scale", "detail": "replace_close_failed"])
             throw BluetoothCoordinatorError.transportCloseFailed(error.localizedDescription)
         }
 
+        if let scaleUUID = UUID(uuidString: identity.canonical) {
+            disconnectTracker.recordConnectAttempt(for: scaleUUID)
+        }
         do {
             let submission = try lease.driver.connect(generation: generation, token: token, address: identity.canonical)
             if case .rejected(let reason) = submission {
-                try? scaleSlot.closeCurrent()
+                do {
+                    try scaleSlot.closeCurrent()
+                } catch {
+                    traceStore?.record(kind: "ble.close_error", fields: ["role": "scale", "detail": "reject_cleanup_failed"])
+                    throw BluetoothCoordinatorError.transportCloseFailed(
+                        "connect rejected (\(reason)); close failed: \(error.localizedDescription)"
+                    )
+                }
                 throw BluetoothCoordinatorError.connectionRejected(reason)
             }
             if let cbDriver = lease.driver as? CoreBluetoothGattDriver, cbDriver.isWaitingForConnectScan {
@@ -480,7 +528,14 @@ public actor CentralManagerCoordinator {
         } catch let error as BluetoothCoordinatorError {
             throw error
         } catch {
-            try? scaleSlot.closeCurrent()
+            do {
+                try scaleSlot.closeCurrent()
+            } catch let closeError {
+                traceStore?.record(kind: "ble.close_error", fields: ["role": "scale", "detail": "connect_cleanup_failed"])
+                throw BluetoothCoordinatorError.transportCloseFailed(
+                    "connect failed (\(error.localizedDescription)); close failed: \(closeError.localizedDescription)"
+                )
+            }
             throw BluetoothCoordinatorError.connectionRejected(error.localizedDescription)
         }
     }
@@ -492,6 +547,9 @@ public actor CentralManagerCoordinator {
         }
         guard let owner = coffeeOwner else { return }
         coffeeOwner = nil
+        if let coffeeID = UUID(uuidString: owner.address) {
+            disconnectTracker.recordLocalDisconnect(for: coffeeID)
+        }
         owner.driver.disconnect(generation: owner.generation)
         stopConnectFallbackScanIfIdle()
     }
@@ -501,9 +559,17 @@ public actor CentralManagerCoordinator {
         guard DeviceConnectionGate.mayDisconnect(state: extractionState) else {
             throw BluetoothCoordinatorError.extractionInProgress(extractionState)
         }
-        guard let lease = scaleSlot.current else { return }
-        scaleSlot.current = nil
-        lease.driver.disconnect(generation: lease.generation)
+        if let lease = scaleSlot.current, let scaleID = UUID(uuidString: lease.selection.address) {
+            disconnectTracker.recordLocalDisconnect(for: scaleID)
+        }
+        do {
+            try scaleSlot.closeCurrent()
+        } catch let error as BluetoothCoordinatorError {
+            throw error
+        } catch {
+            traceStore?.record(kind: "ble.close_error", fields: ["role": "scale", "detail": "disconnect_close_failed"])
+            throw BluetoothCoordinatorError.transportCloseFailed(error.localizedDescription)
+        }
         stopConnectFallbackScanIfIdle()
     }
 
@@ -541,8 +607,14 @@ public actor CentralManagerCoordinator {
         switch event {
         case .stateUpdated(let state):
             adapterState = state
-            if state != .poweredOn && scanOwner != nil && !externalLeaseActive {
-                stopActiveScan(reason: "Bluetooth unavailable")
+            if state != .poweredOn {
+                if scanOwner != nil && !externalLeaseActive {
+                    stopActiveScan(reason: "Bluetooth unavailable")
+                }
+                if connectFallbackScanActive {
+                    connectFallbackScanActive = false
+                    backend.stopScan()
+                }
             }
 
         case .discovered(let advertisement):
@@ -551,6 +623,7 @@ public actor CentralManagerCoordinator {
             routeDiscoveryAdvertisement(advertisement)
 
         case .connected(let peripheralID):
+            disconnectTracker.recordDidConnect(for: peripheralID)
             if let coffee = coffeeOwner, let driver = coffee.driver as? CoreBluetoothGattDriver,
                driver.currentPeripheralID == peripheralID {
                 driver.handleDidConnect(generation: coffee.generation, peripheralID: peripheralID)
@@ -562,6 +635,7 @@ public actor CentralManagerCoordinator {
             }
 
         case .failedToConnect(let peripheralID, let reason):
+            _ = disconnectTracker.recordDidFailToConnect(for: peripheralID)
             if let coffee = coffeeOwner, let driver = coffee.driver as? CoreBluetoothGattDriver,
                driver.currentPeripheralID == peripheralID {
                 driver.handleDidFailToConnect(generation: coffee.generation, peripheralID: peripheralID, reason: reason)
@@ -571,6 +645,11 @@ public actor CentralManagerCoordinator {
             }
 
         case .disconnected(let peripheralID, let reason):
+            let decision = disconnectTracker.handleDidDisconnect(for: peripheralID)
+            guard decision.shouldForward else {
+                traceStore?.record(kind: "ble.callback_dropped", fields: ["op": "didDisconnect", "detail": "stale_reconnect_epoch"])
+                return
+            }
             if let coffee = coffeeOwner, let driver = coffee.driver as? CoreBluetoothGattDriver,
                driver.currentPeripheralID == peripheralID {
                 driver.handleDidDisconnect(generation: coffee.generation, peripheralID: peripheralID, reason: reason)
@@ -656,6 +735,12 @@ public actor CentralManagerCoordinator {
         )
     }
 
+    private var hasWaitingConnectScan: Bool {
+        let coffeeWaiting = (coffeeOwner?.driver as? CoreBluetoothGattDriver)?.isWaitingForConnectScan == true
+        let scaleWaiting = (scaleSlot.current?.driver as? CoreBluetoothGattDriver)?.isWaitingForConnectScan == true
+        return coffeeWaiting || scaleWaiting
+    }
+
     private func startConnectFallbackScanIfNeeded() {
         guard scanOwner == nil, !externalLeaseActive, !connectFallbackScanActive, backend.state == .poweredOn else { return }
         connectFallbackScanActive = true
@@ -670,9 +755,7 @@ public actor CentralManagerCoordinator {
 
     private func stopConnectFallbackScanIfIdle() {
         guard scanOwner == nil, !externalLeaseActive, connectFallbackScanActive else { return }
-        let coffeeWaiting = (coffeeOwner?.driver as? CoreBluetoothGattDriver)?.isWaitingForConnectScan == true
-        let scaleWaiting = (scaleSlot.current?.driver as? CoreBluetoothGattDriver)?.isWaitingForConnectScan == true
-        if !coffeeWaiting && !scaleWaiting {
+        if !hasWaitingConnectScan {
             connectFallbackScanActive = false
             backend.stopScan()
         }
@@ -696,8 +779,12 @@ public actor CentralManagerCoordinator {
             scanOwner = nil
         }
         if hadScan {
-            connectFallbackScanActive = false
-            backend.stopScan()
+            if runtimeMode == .live && !closed && !externalLeaseActive && backend.state == .poweredOn && hasWaitingConnectScan {
+                connectFallbackScanActive = true
+            } else {
+                connectFallbackScanActive = false
+                backend.stopScan()
+            }
             finished?(reason)
         }
     }

@@ -1,3 +1,4 @@
+import CoreBluetooth
 import Foundation
 import HoyiDiagnostics
 import HoyiProtocol
@@ -156,6 +157,14 @@ private final class MockBLECentralBackend: BLECentralBackend, @unchecked Sendabl
     func emitState(_ state: BLEAdapterState) {
         lock.withLock { _state = state }
         delegate?.centralBackend(self, didUpdateState: state)
+    }
+
+    func emitConnect(_ id: UUID) {
+        delegate?.centralBackend(self, didConnect: id)
+    }
+
+    func emitDisconnect(_ id: UUID, reason: String = "remote disconnect") {
+        delegate?.centralBackend(self, didDisconnect: id, reason: reason)
     }
 }
 
@@ -698,5 +707,282 @@ struct CentralCoordinatorTests {
 
         try await coordinator.setRuntimeMode(.mock)
         #expect(backend.stopScanCount == 1)
+    }
+
+    @Test
+    func sameUuidReconnectSuppressesDelayedDisconnectAndPreservesRetention() async throws {
+        // Unit check on backend disconnect-epoch tracker.
+        var tracker = PeripheralDisconnectTracker()
+        tracker.recordConnectAttempt(for: coffeeID)
+        tracker.recordLocalDisconnect(for: coffeeID)
+        // Case A: no reconnect -> real teardown and forward.
+        let standalone = tracker.handleDidDisconnect(for: coffeeID)
+        #expect(standalone.shouldRemoveRetained == true)
+        #expect(standalone.shouldForward == true)
+
+        // Case B: local disconnect + immediate reconnect -> late disconnect suppressed and retained kept.
+        tracker.recordConnectAttempt(for: coffeeID)
+        tracker.recordLocalDisconnect(for: coffeeID)
+        tracker.recordConnectAttempt(for: coffeeID)
+        let stale = tracker.handleDidDisconnect(for: coffeeID)
+        #expect(stale.shouldRemoveRetained == false)
+        #expect(stale.shouldForward == false)
+
+        // Case C: coalesced cancel skipped stale disconnect -> didConnect clears suppression so later drop forwards.
+        tracker.recordLocalDisconnect(for: coffeeID)
+        tracker.recordConnectAttempt(for: coffeeID)
+        tracker.recordDidConnect(for: coffeeID)
+        let realDrop = tracker.handleDidDisconnect(for: coffeeID)
+        #expect(realDrop.shouldRemoveRetained == true)
+        #expect(realDrop.shouldForward == true)
+
+        // End-to-end check on CentralManagerCoordinator with real CoreBluetoothGattDriver.
+        let backend = MockBLECentralBackend()
+        let peripheral = MockPeripheralBackend(identifier: coffeeID)
+        backend.register(peripheral)
+        let box = CompletionBox()
+        let coordinator = CentralManagerCoordinator(backend: backend, coffeeEvents: box.makeEvents())
+
+        try await coordinator.connectCoffee(address: coffeeID.uuidString, generation: 1, token: 1)
+        // Immediate same-UUID reconnect (e.g., .outcomeUnknown recovery) closes g1 and opens g2.
+        try await coordinator.connectCoffee(address: coffeeID.uuidString, generation: 2, token: 2)
+
+        // Late g1 disconnect arrives before g2 finishes connecting: must NOT kill g2.
+        backend.emitDisconnect(coffeeID, reason: "stale g1 disconnect")
+        await coordinator.drainPendingBackendEvents()
+        #expect(box.disconnects.isEmpty)
+
+        // g2 connects; subsequent disconnect belongs to g2 and MUST be forwarded.
+        backend.emitConnect(coffeeID)
+        await coordinator.drainPendingBackendEvents()
+        #expect(box.results.contains { $0.generation == 2 && $0.token == 2 && $0.result == .succeeded(characteristics: []) })
+
+        backend.emitDisconnect(coffeeID, reason: "genuine g2 drop")
+        await coordinator.drainPendingBackendEvents()
+        #expect(box.disconnects.count == 1)
+        #expect(box.disconnects[0].generation == 2)
+    }
+
+    @Test
+    func extractTimemoreManufacturerDataParsesLittleEndianFFFFPayload() {
+        let validAdv: [String: Any] = [
+            CBAdvertisementDataManufacturerDataKey: Data([0xFF, 0xFF, 0x01, 0x03])
+        ]
+        let payload = BLEAdvertisement.extractTimemoreManufacturerData(from: validAdv)
+        #expect(payload == [0x01, 0x03])
+        #expect(
+            ScaleAdvertisementClassifier.protocolId(
+                name: "TIMEMORE",
+                serviceUUIDs: ["FFF0"],
+                timemoreManufacturerData: payload
+            ) == TimemoreEspScaleProtocolAdapter.id
+        )
+
+        let appleAdv: [String: Any] = [
+            CBAdvertisementDataManufacturerDataKey: Data([0x4C, 0x00, 0x01, 0x03])
+        ]
+        #expect(BLEAdvertisement.extractTimemoreManufacturerData(from: appleAdv) == nil)
+
+        let shortAdv: [String: Any] = [
+            CBAdvertisementDataManufacturerDataKey: Data([0xFF])
+        ]
+        #expect(BLEAdvertisement.extractTimemoreManufacturerData(from: shortAdv) == nil)
+    }
+
+    @Test
+    func duplicateCharacteristicsAndAmbiguousAcaiaDiFluidBindingsFailDiscovery() throws {
+        // 1. Duplicate characteristic UUID inside a single matching service.
+        do {
+            let backend = MockBLECentralBackend()
+            backend.register(MockPeripheralBackend(identifier: scale1ID))
+            let box = CompletionBox()
+            let driver = CoreBluetoothGattDriver(
+                role: .scale,
+                backend: backend,
+                scaleAdapter: FelicitaScaleProtocolAdapter,
+                events: box.makeEvents()
+            )
+            #expect(try driver.connect(generation: 1, token: 1, address: scale1ID.uuidString) == .accepted)
+            driver.handleDidConnect(generation: 1, peripheralID: scale1ID)
+            #expect(try driver.discover(generation: 1, token: 2) == .accepted)
+            driver.handleDidDiscoverServicesAndCharacteristics(
+                generation: 1,
+                peripheralID: scale1ID,
+                services: [
+                    DiscoveredGattService(
+                        uuid: "FFE0",
+                        characteristics: [
+                            DiscoveredGattCharacteristic(uuid: "FFE1", write: true, notify: true),
+                            DiscoveredGattCharacteristic(uuid: "0000ffe1-0000-1000-8000-00805f9b34fb", write: true, notify: true),
+                        ]
+                    )
+                ]
+            )
+            let result = try #require(box.results.last)
+            if case .failed(let reason) = result.result {
+                #expect(reason.lowercased().contains("duplicate"))
+            } else {
+                Issue.record("Expected .failed for duplicate characteristics, got \(result.result)")
+            }
+        }
+
+        // 2. Ambiguous Acaia (both legacy 1820/2A80 and AP 49535343 present).
+        do {
+            let backend = MockBLECentralBackend()
+            backend.register(MockPeripheralBackend(identifier: scale1ID))
+            let box = CompletionBox()
+            let driver = CoreBluetoothGattDriver(
+                role: .scale,
+                backend: backend,
+                scaleAdapter: AcaiaLegacyScaleProtocolAdapter,
+                events: box.makeEvents()
+            )
+            #expect(try driver.connect(generation: 1, token: 1, address: scale1ID.uuidString) == .accepted)
+            driver.handleDidConnect(generation: 1, peripheralID: scale1ID)
+            #expect(try driver.discover(generation: 1, token: 2) == .accepted)
+            driver.handleDidDiscoverServicesAndCharacteristics(
+                generation: 1,
+                peripheralID: scale1ID,
+                services: [
+                    DiscoveredGattService(
+                        uuid: "1820",
+                        characteristics: [
+                            DiscoveredGattCharacteristic(uuid: "2A80", write: true, notify: true)
+                        ]
+                    ),
+                    DiscoveredGattService(
+                        uuid: "49535343-fe7d-4ae5-8fa9-9fafd205e455",
+                        characteristics: [
+                            DiscoveredGattCharacteristic(uuid: "49535343-8841-43f4-a8d4-ecbe34729bb3", write: true),
+                            DiscoveredGattCharacteristic(uuid: "49535343-1e4d-4bd9-ba61-23c647249616", notify: true),
+                        ]
+                    ),
+                ]
+            )
+            let result = try #require(box.results.last)
+            if case .failed(let reason) = result.result {
+                #expect(reason.lowercased().contains("ambiguous"))
+            } else {
+                Issue.record("Expected .failed for ambiguous Acaia binding, got \(result.result)")
+            }
+        }
+
+        // 3. Ambiguous DiFluid (both 00EE and 00DD present).
+        do {
+            let backend = MockBLECentralBackend()
+            backend.register(MockPeripheralBackend(identifier: scale1ID))
+            let box = CompletionBox()
+            let driver = CoreBluetoothGattDriver(
+                role: .scale,
+                backend: backend,
+                scaleAdapter: DiFluidScaleProtocolAdapter,
+                events: box.makeEvents()
+            )
+            #expect(try driver.connect(generation: 1, token: 1, address: scale1ID.uuidString) == .accepted)
+            driver.handleDidConnect(generation: 1, peripheralID: scale1ID)
+            #expect(try driver.discover(generation: 1, token: 2) == .accepted)
+            driver.handleDidDiscoverServicesAndCharacteristics(
+                generation: 1,
+                peripheralID: scale1ID,
+                services: [
+                    DiscoveredGattService(
+                        uuid: "00EE",
+                        characteristics: [
+                            DiscoveredGattCharacteristic(uuid: "AA01", notify: true),
+                            DiscoveredGattCharacteristic(uuid: "AA02", write: true),
+                        ]
+                    ),
+                    DiscoveredGattService(
+                        uuid: "00DD",
+                        characteristics: [
+                            DiscoveredGattCharacteristic(uuid: "AA01", notify: true),
+                            DiscoveredGattCharacteristic(uuid: "AA02", write: true),
+                        ]
+                    ),
+                ]
+            )
+            let result = try #require(box.results.last)
+            if case .failed(let reason) = result.result {
+                #expect(reason.lowercased().contains("ambiguous"))
+            } else {
+                Issue.record("Expected .failed for ambiguous DiFluid binding, got \(result.result)")
+            }
+        }
+    }
+
+    @Test
+    func connectFallbackScanSurvivesManualEndPrinterReleaseAndDisconnectGates() async throws {
+        // 1. Manual scan cancelled while connect-fallback waiter exists must keep scanning until matched.
+        let backend = MockBLECentralBackend()
+        let coordinator = CentralManagerCoordinator(backend: backend)
+
+        try await coordinator.startScan(owner: .manual, durationMs: 5_000, onDevice: { _ in }, onFinished: { _ in })
+        #expect(backend.startScanCount == 1)
+
+        // Uncached peripheral waits on scan.
+        try await coordinator.connectCoffee(address: coffeeID.uuidString, generation: 1, token: 1)
+        await coordinator.cancelScan(owner: .manual)
+        #expect(backend.stopScanCount == 0)
+
+        // Advertisement arrives -> registers peripheral, connects, and stops fallback scan.
+        let discoveredPeripheral = MockPeripheralBackend(identifier: coffeeID)
+        backend.register(discoveredPeripheral)
+        backend.emitDiscover(BLEAdvertisement(peripheralID: coffeeID, deviceName: "HOYI", localName: "HOYI", rssi: -45))
+        await coordinator.drainPendingBackendEvents()
+        #expect(backend.connectCalls == [coffeeID])
+        #expect(backend.stopScanCount == 1)
+
+        // 2. Printer lease blocks fallback scan; releasing lease starts fallback scan for waiting scale.
+        #expect(try await coordinator.acquireExternalScanLease(owner: .printer) == true)
+        try await coordinator.connectScale(
+            address: scale1ID.uuidString,
+            protocolId: BookooScaleProtocolAdapter.id,
+            generation: 2,
+            token: 1
+        )
+        #expect(backend.startScanCount == 1)
+        await coordinator.releaseExternalScanLease(owner: .printer)
+        #expect(backend.startScanCount == 2)
+
+        // 3. Bluetooth power-off resets connect-fallback scan state and stops scan.
+        backend.emitState(.poweredOff)
+        await coordinator.drainPendingBackendEvents()
+        #expect(backend.stopScanCount == 2)
+
+        // 4. disconnectCoffee / disconnectScale respect unsettled extraction and mock mode.
+        await coordinator.updateExtractionState(.running, coffeeAddress: coffeeID.uuidString)
+        await #expect(throws: BluetoothCoordinatorError.extractionInProgress(.running)) {
+            try await coordinator.disconnectCoffee()
+        }
+        await #expect(throws: BluetoothCoordinatorError.extractionInProgress(.running)) {
+            try await coordinator.disconnectScale()
+        }
+        try await coordinator.setRuntimeMode(.mock)
+        await coordinator.updateExtractionState(.idle, coffeeAddress: nil)
+        await #expect(throws: BluetoothCoordinatorError.mockModeActive) {
+            try await coordinator.disconnectCoffee()
+        }
+        await #expect(throws: BluetoothCoordinatorError.mockModeActive) {
+            try await coordinator.disconnectScale()
+        }
+
+        // 5. disconnectScale routes through SingleScaleSlot.closeCurrent() and blocks slot on close throw.
+        let log = EventLog()
+        let scaleBackend = MockBLECentralBackend(eventLog: log)
+        let failingScale = SpyTransportDriver(label: "scale", log: log, closeError: TestCloseError())
+        let scaleCoordinator = CentralManagerCoordinator(
+            backend: scaleBackend,
+            driverFactory: { _, _, _, _ in failingScale }
+        )
+        try await scaleCoordinator.connectScale(
+            address: scale1ID.uuidString,
+            protocolId: BookooScaleProtocolAdapter.id,
+            generation: 1,
+            token: 1
+        )
+        await #expect(throws: BluetoothCoordinatorError.self) {
+            try await scaleCoordinator.disconnectScale()
+        }
+        #expect(await scaleCoordinator.scaleSlotBlocked == true)
     }
 }
