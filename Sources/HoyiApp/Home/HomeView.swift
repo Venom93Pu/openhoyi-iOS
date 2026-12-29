@@ -1,3 +1,4 @@
+import HoyiData
 import HoyiPresentation
 import HoyiProtocol
 import HoyiSession
@@ -178,7 +179,9 @@ struct HomeView: View {
                         .buttonStyle(.plain)
                     }
 
-                    if let curve = store.activeCurve {
+                    if let activeItem = store.activeCurveItem {
+                        activeCurveSummaryRow(for: activeItem)
+                    } else if let curve = store.activeCurve {
                         HStack(spacing: 12) {
                             FactoryCurveSparklineView(curve: curve)
                                 .frame(width: 76, height: 44)
@@ -199,15 +202,18 @@ struct HomeView: View {
                             .foregroundStyle(theme.muted)
                     }
 
-                    // Quick Slots 1–5 selector strip
+                    // Quick Slots 1–4 selector strip (PresetSlots.userFacingSlots)
                     HStack(spacing: 8) {
-                        ForEach(1...5, id: \.self) { slot in
+                        ForEach(Array(PresetSlots.userFacingSlots), id: \.self) { slot in
                             let assignedId = store.quickSlotCurveIds[slot]
-                            let assignedCurve = assignedId.flatMap { store.factoryCurveCatalog?.curve(id: $0) }
+                            let assignedName = assignedId.flatMap { id -> String? in
+                                store.allCurveLibraryItems.first(where: { $0.id == id })?.name
+                                    ?? store.factoryCurveCatalog?.curve(id: id)?.name
+                            }
                             let isSelected = assignedId != nil && assignedId == store.activeCurveId
                             Button {
                                 if let assignedId {
-                                    Task { await store.selectActiveCurve(assignedId) }
+                                    Task { await store.selectCurve(id: assignedId) }
                                 } else {
                                     store.selectDestination(.curves)
                                 }
@@ -215,11 +221,11 @@ struct HomeView: View {
                                 VStack(spacing: 2) {
                                     Text("S\(slot)")
                                         .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                                    Text(assignedCurve.map { String($0.name.prefix(4)) } ?? "—")
+                                    Text(assignedName.map { String($0.prefix(4)) } ?? "—")
                                         .hoyiTypography(.navBottomLabel)
                                         .lineLimit(1)
                                 }
-                                .foregroundStyle(isSelected ? theme.onPrimary : (assignedCurve == nil ? theme.muted : theme.ink))
+                                .foregroundStyle(isSelected ? theme.onPrimary : (assignedName == nil ? theme.muted : theme.ink))
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                                 .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(isSelected ? theme.primary : theme.page))
@@ -388,9 +394,9 @@ struct HomeView: View {
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("home_cancel_preheat_button")
                         } else {
-                            let targetC = store.activeCurve?.temperatureC ?? 93
+                            let targetC = store.activeCurveTemperatureC ?? 93
                             Button {
-                                Task { await store.startPreheat(targetC: targetC, curveName: store.activeCurve?.name) }
+                                Task { await store.startPreheat(targetC: targetC, curveName: store.activeCurveDisplayName) }
                             } label: {
                                 Text("\(strings("extraction_notice_cta_preheat")) \(targetC)°C")
                                     .hoyiTypography(.action, weightOverride: 500)
@@ -509,6 +515,82 @@ struct HomeView: View {
         .padding(.vertical, 5)
         .background(Capsule().fill(theme.page))
         .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func activeCurveSummaryRow(for item: CurveLibraryItem) -> some View {
+        if let factory = item.factoryCurve {
+            HStack(spacing: 12) {
+                FactoryCurveSparklineView(curve: factory)
+                    .frame(width: 76, height: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(factory.name)
+                        .hoyiTypography(.section, weightOverride: 500)
+                        .foregroundStyle(theme.ink)
+                        .lineLimit(1)
+                    Text("\(factory.temperatureC)°C · \(factory.flowMl) ml · \(factory.segmentCount)\(strings.bi("段", " stg"))")
+                        .hoyiTypography(.auxiliary)
+                        .foregroundStyle(theme.muted)
+                }
+                Spacer(minLength: 0)
+            }
+        } else if let custom = item.customDocument {
+            HStack(spacing: 12) {
+                CustomCurveSparklineView(document: custom)
+                    .frame(width: 76, height: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(custom.name)
+                            .hoyiTypography(.section, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .lineLimit(1)
+                        Text(strings.bi("自建", "Custom"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(theme.selected))
+                    }
+                    Text("\(custom.temperatureC)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))")
+                        .hoyiTypography(.auxiliary)
+                        .foregroundStyle(theme.muted)
+                }
+                Spacer(minLength: 0)
+            }
+        } else if let seq = item.sequenceDocument {
+            let runs = seq.buildRuns()
+            let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }
+            let highPressure = SequenceSafetyInspector.hasHighPressureChannelingRisk(seq)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    SequenceTimelinePreviewView(document: seq)
+                        .frame(width: 76, height: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(seq.name)
+                                .hoyiTypography(.section, weightOverride: 500)
+                                .foregroundStyle(theme.ink)
+                                .lineLimit(1)
+                            Text(seq.isPreset ? strings.bi("预设序列", "Preset Seq") : strings.bi("序列", "Sequence"))
+                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                .foregroundStyle(theme.ink)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(theme.selected))
+                        }
+                        Text("\(runs.count)\(strings.bi("轮", " runs")) · \(totalMl) ml")
+                            .hoyiTypography(.auxiliary)
+                            .foregroundStyle(theme.muted)
+                    }
+                    Spacer(minLength: 0)
+                }
+                if highPressure {
+                    Text(strings.bi("含 > 2.0 bar 压力段，请注意通道效应风险", "Contains > 2.0 bar pressure stage; watch for channeling"))
+                        .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                        .foregroundStyle(theme.alarm)
+                }
+            }
+        }
     }
 
     private func cardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
