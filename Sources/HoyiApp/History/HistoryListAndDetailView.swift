@@ -206,6 +206,10 @@ struct HistoryListAndDetailView: View {
 
     // MARK: - List Pane
 
+    private var historyListThemeIdentity: String {
+        "history|\(theme.isDark)|\(theme.isStudio)|\(theme.appearance.palette.rawValue)|\(store.language.rawValue)|\(store.fontSize.rawValue)"
+    }
+
     private var listPane: some View {
         VStack(alignment: .leading, spacing: 10) {
             if decision.navigation == .rail {
@@ -225,6 +229,7 @@ struct HistoryListAndDetailView: View {
                 ScrollView {
                     historyRows
                 }
+                .id(historyListThemeIdentity)
             } else {
                 historyRows
             }
@@ -306,6 +311,7 @@ struct HistoryListAndDetailView: View {
                 .accessibilityIdentifier("history_row_\(entry.id)")
             }
         }
+        .id(historyListThemeIdentity)
     }
 
     // MARK: - Detail Pane

@@ -145,7 +145,13 @@ struct AdaptiveRootShell: View {
             }
             .onChange(of: store.shotState) { _, newState in
                 if newState == .starting || newState == .running || newState == .stopRequested || newState == .outcomeUnknown {
+                    showingScaleConnectionSheet = false
                     showingExtraction = true
+                }
+            }
+            .onChange(of: store.isShotActiveOrUnsettled) { _, active in
+                if active {
+                    showingScaleConnectionSheet = false
                 }
             }
             .onChange(of: store.selectedDestination) { _, _ in

@@ -557,7 +557,7 @@ struct ExtractionView: View {
         .hoyiChromeMaterial(
             photoWallpaper: isPhotoWallpaper,
             backdropActive: store.pageBackgroundConfig.isBackdropActive,
-            edges: .bottom
+            edges: [.bottom, .horizontal]
         )
         .overlay(alignment: .top) {
             HoyiHairlineDivider()

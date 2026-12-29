@@ -691,12 +691,17 @@ struct BeansWorkbenchView: View {
 
     // MARK: - List Pane
 
+    private var listAppearanceIdentity: String {
+        "beans|\(todayMenuMode)|\(theme.isDark)|\(theme.isStudio)|\(theme.appearance.palette.rawValue)|\(store.language.rawValue)|\(store.fontSize.rawValue)"
+    }
+
     private var listPane: some View {
         VStack(alignment: .leading, spacing: 10) {
             if layout.twoPaneAllowed {
                 ScrollView {
                     listRows
                 }
+                .id(listAppearanceIdentity)
             } else {
                 listRows
             }
@@ -704,7 +709,7 @@ struct BeansWorkbenchView: View {
     }
 
     private var listRows: some View {
-        LazyVStack(spacing: 8) {
+        VStack(spacing: todayMenuMode ? 10 : 8) {
             if visibleBalances.isEmpty {
                 VStack(spacing: 8) {
                     Text(todayMenuMode ? strings("today_menu_empty_title") : strings("beans_empty"))
@@ -723,20 +728,23 @@ struct BeansWorkbenchView: View {
             }
 
             if todayMenuMode {
+                let menuEntries = Array(visibleBalances.enumerated()).map { (index: $0.offset, balance: $0.element, key: "menu-\($0.element.batch.id)-\(listAppearanceIdentity)") }
                 if layout.twoPaneAllowed {
-                    ForEach(Array(visibleBalances.enumerated()), id: \.element.batch.id) { index, balance in
-                        todayMenuBeanCard(balance, index: index)
+                    ForEach(menuEntries, id: \.key) { entry in
+                        todayMenuBeanCard(entry.balance, index: entry.index)
                     }
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12)], spacing: 12) {
-                        ForEach(Array(visibleBalances.enumerated()), id: \.element.batch.id) { index, balance in
-                            todayMenuBeanCard(balance, index: index)
+                        ForEach(menuEntries, id: \.key) { entry in
+                            todayMenuBeanCard(entry.balance, index: entry.index)
                         }
                     }
+                    .id("menu-grid-\(listAppearanceIdentity)")
                 }
             } else {
-                ForEach(visibleBalances, id: \.batch.id) { balance in
-                    batchRowCard(balance)
+                let listEntries = visibleBalances.map { (balance: $0, key: "list-\($0.batch.id)-\(listAppearanceIdentity)") }
+                ForEach(listEntries, id: \.key) { entry in
+                    batchRowCard(entry.balance)
                 }
             }
 
@@ -758,6 +766,7 @@ struct BeansWorkbenchView: View {
                 .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
             }
         }
+        .id(listAppearanceIdentity)
     }
 
     private func batchRowCard(_ balance: BatchBalance) -> some View {

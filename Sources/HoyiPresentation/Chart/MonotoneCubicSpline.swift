@@ -81,7 +81,8 @@ public enum MonotoneCubicSpline {
         var slopes = [Double](repeating: 0.0, count: count - 1)
         for i in 0..<(count - 1) {
             let dx = cleaned[i + 1].x - cleaned[i].x
-            slopes[i] = (cleaned[i + 1].y - cleaned[i].y) / dx
+            let rawSlope = (cleaned[i + 1].y - cleaned[i].y) / dx
+            slopes[i] = rawSlope.isFinite ? rawSlope : 0.0
         }
 
         var tangents = [Double](repeating: 0.0, count: count)
@@ -100,7 +101,7 @@ public enum MonotoneCubicSpline {
         // Fritsch–Carlson monotonicity constraint (radius <= 3 preserves monotonicity on every span).
         for i in 0..<(count - 1) {
             let slope = slopes[i]
-            if slope == 0.0 {
+            guard slope.isFinite, slope != 0.0 else {
                 tangents[i] = 0.0
                 tangents[i + 1] = 0.0
                 continue
@@ -108,7 +109,10 @@ public enum MonotoneCubicSpline {
             let a = tangents[i] / slope
             let b = tangents[i + 1] / slope
             let radius = hypot(a, b)
-            if radius > 3.0 {
+            if !radius.isFinite {
+                tangents[i] = 0.0
+                tangents[i + 1] = 0.0
+            } else if radius > 3.0 {
                 let scale = 3.0 / radius
                 tangents[i] = scale * a * slope
                 tangents[i + 1] = scale * b * slope

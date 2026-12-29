@@ -241,12 +241,14 @@ struct CurvesM1PickerView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        Color.clear
-                            .frame(height: 0)
-                            .id("curves_list_top")
-                        listPane
-                            .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-                            .hoyiReadableContentWidth(enabled: true)
+                        VStack(spacing: 0) {
+                            Color.clear
+                                .frame(height: 0)
+                                .id("curves_list_top")
+                            listPane
+                                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                                .hoyiReadableContentWidth(enabled: true)
+                        }
                     }
                     .onChange(of: selectedScope) { _, _ in
                         proxy.scrollTo("curves_list_top", anchor: .top)
@@ -561,12 +563,14 @@ struct CurvesM1PickerView: View {
             if decision.twoPaneAllowed {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        Color.clear
-                            .frame(height: 0)
-                            .id("curves_list_top")
-                        curveListRows
+                        VStack(spacing: 0) {
+                            Color.clear
+                                .frame(height: 0)
+                                .id("curves_list_top")
+                            curveListRows
+                        }
                     }
-                    .id("\(selectedScope.rawValue)|\(selectedCategory)|\(sortOrder.rawValue)")
+                    .id("\(selectedScope.rawValue)|\(selectedCategory)|\(sortOrder.rawValue)|\(listThemeIdentity)")
                     .onChange(of: searchQuery) { _, _ in
                         proxy.scrollTo("curves_list_top", anchor: .top)
                     }
@@ -575,6 +579,10 @@ struct CurvesM1PickerView: View {
                 curveListRows
             }
         }
+    }
+
+    private var listThemeIdentity: String {
+        "\(theme.isDark)|\(theme.isStudio)|\(theme.appearance.palette.rawValue)|\(store.language.rawValue)|\(store.fontSize.rawValue)"
     }
 
     private var curveListRows: some View {
@@ -657,6 +665,7 @@ struct CurvesM1PickerView: View {
                 .accessibilityIdentifier("curve_row_\(item.id)")
             }
         }
+        .id("curves_rows|\(listThemeIdentity)")
     }
 
     // MARK: - Detail Pane
