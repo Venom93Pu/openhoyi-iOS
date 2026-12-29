@@ -53,7 +53,7 @@ struct DeviceConnectionView: View {
                 MachineSettingsView(store: store, decision: decision)
             }
         }
-        .background(theme.page)
+        .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .sheet(item: $passwordPromptTarget) { target in
             passwordPromptSheet(for: target.device)
         }

@@ -95,7 +95,7 @@ struct MachineSettingsView: View {
             }
             .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
         }
-        .background(theme.page)
+        .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .onAppear { syncDraftsFromMachineIfEmpty() }
         .confirmationDialog(
             strings("machine_settings_cup_confirm_title"),

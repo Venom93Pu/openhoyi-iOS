@@ -43,6 +43,8 @@ struct ShotShareWorkbenchView: View {
     @State private var samples: [ShotPoint]
     @State private var options: ShotShareOptions
     @State private var shopSignature: String
+    @State private var lastSavedShopSignature: String
+    @State private var didEditShopSignature: Bool = false
     @State private var renderedImage: UIImage?
     @State private var renderedPngURL: URL?
     @State private var renderGeneration: Int = 0
@@ -67,7 +69,9 @@ struct ShotShareWorkbenchView: View {
         let defaultSig = store.todayMenuSnapshot.sharedShopSignature
             ?? store.todayMenuSnapshot.customBarSignature
             ?? ""
-        _shopSignature = State(initialValue: String(defaultSig.prefix(ShotShareRenderInput.maxShopSignatureLength)))
+        let initialSig = String(defaultSig.prefix(ShotShareRenderInput.maxShopSignatureLength))
+        _shopSignature = State(initialValue: initialSig)
+        _lastSavedShopSignature = State(initialValue: initialSig)
     }
 
     private var isPhotoWallpaper: Bool {
@@ -160,6 +164,13 @@ struct ShotShareWorkbenchView: View {
                 if renderedImage != nil {
                     try? await Task.sleep(for: .milliseconds(200))
                     guard !Task.isCancelled else { return }
+                }
+                if didEditShopSignature && shopSignature != lastSavedShopSignature {
+                    let signatureToPersist = shopSignature
+                    await store.updateShotPrintShopSignature(signatureToPersist)
+                    guard !Task.isCancelled else { return }
+                    lastSavedShopSignature = signatureToPersist
+                    didEditShopSignature = false
                 }
                 renderPosterOffscreen()
             }
@@ -340,6 +351,7 @@ struct ShotShareWorkbenchView: View {
                         if newValue.count > ShotShareRenderInput.maxShopSignatureLength {
                             shopSignature = String(newValue.prefix(ShotShareRenderInput.maxShopSignatureLength))
                         }
+                        didEditShopSignature = true
                     }
             }
 

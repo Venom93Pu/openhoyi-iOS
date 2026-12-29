@@ -48,7 +48,7 @@ struct HomeView: View {
             }
             .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
         }
-        .background(theme.homePage)
+        .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.homePage)
         .sheet(isPresented: $showConnectionSheet) {
             NavigationStack {
                 DeviceConnectionView(store: store, decision: decision)

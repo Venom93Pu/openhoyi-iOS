@@ -1410,6 +1410,22 @@ extension AppShellStore {
         }
     }
 
+    func updateShotPrintShopSignature(_ signature: String) async {
+        let cleaned = TodayBeanMenuStore.cleanOptionalSignature(
+            String(signature.prefix(ShotShareRenderInput.maxShopSignatureLength))
+        )
+        do {
+            var entries = (try? await preferencesStore.readEntries(group: .shotPrintPreferences)) ?? [:]
+            entries[TodayBeanMenuStore.keySharedShopSignature] = .string(cleaned ?? "")
+            try await preferencesStore.writeEntries(entries, group: .shotPrintPreferences)
+            if let menu = todayBeanMenuStore, let snap = try? await menu.snapshot() {
+                todayMenuSnapshot = snap
+            }
+        } catch {
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
     func updateCurveShareOptions(_ options: CurveShareOptions) async {
         let previous = curveShareOptions
         curveShareOptions = options
@@ -1454,7 +1470,7 @@ extension AppShellStore {
         defer { isBackupOperationInFlight = false }
         let manifest = try await engine.restoreBackup(
             from: archiveURL,
-            isDeviceOperationActive: isNavigationLocked || isUnknownOutcomeActive
+            isDeviceOperationActive: isNavigationLocked || isUnknownOutcomeActive || isShotActiveOrUnsettled || isStartingOrStopping
         )
         lastBackupManifest = manifest
         await reloadAllM2StoresAfterRestore()

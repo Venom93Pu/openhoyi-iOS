@@ -27,7 +27,7 @@ struct ExtractionDynamicIslandView: View {
                 tone: primary.tone,
                 studio: theme.isStudio,
                 dark: theme.isDark,
-                photoWallpaper: false
+                photoWallpaper: store.pageBackgroundConfig.isPhoto
             )
 
             Group {
@@ -165,7 +165,7 @@ struct ExtractionDynamicIslandView: View {
             tone: item.tone,
             studio: theme.isStudio,
             dark: theme.isDark,
-            photoWallpaper: false
+            photoWallpaper: store.pageBackgroundConfig.isPhoto
         )
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {

@@ -114,7 +114,7 @@ struct ExtractionView: View {
             // Fixed bottom action dock (strictly inside safe areas for iPhone 18 Pro Max & iPad)
             bottomActionDock
         }
-        .background(theme.page)
+        .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .confirmationDialog(
             strings("extraction_start"),
             isPresented: $showStartConfirmation,

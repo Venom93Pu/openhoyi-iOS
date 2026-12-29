@@ -215,6 +215,7 @@ struct CurvesM1PickerView: View {
                 }
             }
         }
+        .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .onAppear {
             if store.pendingIncomingCurveImport != nil {
                 showImportSheet = true

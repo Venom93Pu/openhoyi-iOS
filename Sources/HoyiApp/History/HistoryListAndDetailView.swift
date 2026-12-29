@@ -112,7 +112,7 @@ struct HistoryListAndDetailView: View {
                 }
             }
         }
-        .background(isPhotoWallpaper ? Color.clear : theme.page)
+        .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .onChange(of: selectedEntry?.id) { _, _ in
             syncReviewDraftIfNeeded(force: false)
         }

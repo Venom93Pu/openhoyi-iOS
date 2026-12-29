@@ -87,8 +87,12 @@ struct AdaptiveRootShell: View {
         return "\(store.sandbox.rootDirectory.path)|\(photoId)"
     }
 
+    private var activeWallpaperImage: UIImage? {
+        loadedWallpaperCacheKey == wallpaperLoadKey ? loadedWallpaperImage : nil
+    }
+
     private var hasRenderedPhotoBackdrop: Bool {
-        store.pageBackgroundConfig.isPhoto && loadedWallpaperImage != nil
+        store.pageBackgroundConfig.isPhoto && activeWallpaperImage != nil
     }
 
     var body: some View {
@@ -123,7 +127,7 @@ struct AdaptiveRootShell: View {
             .background(alignment: .topLeading) {
                 WallpaperBackdropLayer(
                     config: store.pageBackgroundConfig,
-                    loadedPhoto: loadedWallpaperImage,
+                    loadedPhoto: activeWallpaperImage,
                     windowSize: CGSize(
                         width: max(1, CGFloat(fullWindowWidth)),
                         height: max(1, CGFloat(fullWindowHeight))
@@ -162,6 +166,11 @@ struct AdaptiveRootShell: View {
             wallpaperPhotoUnavailable = false
             return
         }
+
+        // Clear any previous sandbox/photo immediately before async decode so it never flashes across switches.
+        loadedWallpaperImage = nil
+        loadedWallpaperCacheKey = nil
+        wallpaperPhotoUnavailable = false
 
         let loaded = await Task.detached(priority: .userInitiated) {
             WallpaperImageNormalizer.loadImage(id: photoId, in: targetSandbox)
@@ -450,11 +459,7 @@ struct AdaptiveRootShell: View {
         case .history:
             HistoryListAndDetailView(store: store, decision: decision)
         case .beans:
-            GenericTabPlaceholderView(
-                title: strings("ui_beans"),
-                subtitle: strings.bi("豆子档案与今日菜单将在 M2 开放", "Bean archive and daily menu arrive in M2"),
-                iconName: "leaf"
-            )
+            BeansWorkbenchView(store: store, layout: decision)
         case .scale:
             DeviceConnectionView(store: store, decision: decision)
         case .settings:
@@ -463,7 +468,7 @@ struct AdaptiveRootShell: View {
                 decision: decision,
                 audioPlayer: audioPlayer,
                 backupCoordinator: backupCoordinator,
-                loadedWallpaperImage: loadedWallpaperImage,
+                loadedWallpaperImage: activeWallpaperImage,
                 wallpaperPhotoUnavailable: wallpaperPhotoUnavailable
             )
         }
@@ -549,32 +554,5 @@ struct AdaptiveRootShell: View {
         case .scale: return "scalemass"
         case .settings: return "gearshape"
         }
-    }
-}
-
-// MARK: - M2 Milestone Placeholder
-
-private struct GenericTabPlaceholderView: View {
-    let title: String
-    let subtitle: String
-    let iconName: String
-
-    @Environment(\.hoyiTheme) private var theme
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: iconName)
-                .font(.system(size: 32, weight: .regular))
-                .foregroundStyle(theme.muted)
-            Text(title)
-                .hoyiTypography(.title)
-                .foregroundStyle(theme.ink)
-            Text(subtitle)
-                .hoyiTypography(.auxiliary)
-                .foregroundStyle(theme.muted)
-                .multilineTextAlignment(.center)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

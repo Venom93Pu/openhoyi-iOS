@@ -323,4 +323,470 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - M2 Daily Driver Cross-Tab E2E & Visual QA Capture
+
+    private var deviceLandscapePrefix: String {
+        if !isPadDevice { return "iphone_landscape" }
+        let frame = app.windows.firstMatch.frame
+        return max(frame.width, frame.height) > 1250 ? "ipad" : "ipad11"
+    }
+
+    private var isIPad11Device: Bool {
+        isPadDevice && deviceLandscapePrefix == "ipad11"
+    }
+
+    private var devicePortraitPrefix: String {
+        isPadDevice ? "ipad11_portrait" : "iphone_portrait"
+    }
+
+    private var isPadDevice: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    private func settle(_ seconds: TimeInterval = 0.8) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private func attachQAScreenshot(_ name: String) {
+        settle(0.8)
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func dismissKeyboardIfPresent() {
+        if app.keyboards.count > 0 {
+            let dismissKey = app.keyboards.buttons.matching(
+                NSPredicate(format: "label IN {'Done', 'Return', '完成', '搜索', 'Search', 'Go', 'Hide keyboard'}")
+            ).firstMatch
+            if dismissKey.exists && dismissKey.isHittable {
+                dismissKey.tap()
+                settle(0.4)
+                return
+            }
+            let navTitle = app.navigationBars.firstMatch
+            if navTitle.exists && navTitle.isHittable {
+                navTitle.tap()
+                settle(0.4)
+            }
+        }
+    }
+
+    private func closeTopModalSheet() {
+        let closeBtn = app.navigationBars.buttons.matching(
+            NSPredicate(format: "label IN {'关闭', 'Close', '取消', 'Cancel'}")
+        ).firstMatch
+        if closeBtn.waitForExistence(timeout: 3) && closeBtn.isHittable {
+            closeBtn.tap()
+            settle(0.6)
+            return
+        }
+        let firstNavBtn = app.navigationBars.buttons.element(boundBy: 0)
+        if firstNavBtn.exists && firstNavBtn.isHittable {
+            firstNavBtn.tap()
+            settle(0.6)
+            return
+        }
+        app.swipeDown()
+        settle(0.6)
+    }
+
+    private func scrollInRightPaneToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
+        if element.exists && element.isHittable {
+            return true
+        }
+        let win = app.windows.firstMatch
+        let start = win.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.72))
+        let end = win.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.25))
+        for _ in 0..<maxSwipes {
+            start.press(forDuration: 0.05, thenDragTo: end)
+            settle(0.3)
+            if element.exists && element.isHittable {
+                return true
+            }
+        }
+        for _ in 0..<maxSwipes {
+            end.press(forDuration: 0.05, thenDragTo: start)
+            settle(0.3)
+            if element.exists && element.isHittable {
+                return true
+            }
+        }
+        return element.exists
+    }
+
+    private func scrollInLeftPaneToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
+        if element.exists && element.isHittable {
+            return true
+        }
+        let win = app.windows.firstMatch
+        let start = win.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.72))
+        let end = win.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.25))
+        for _ in 0..<maxSwipes {
+            start.press(forDuration: 0.05, thenDragTo: end)
+            settle(0.3)
+            if element.exists && element.isHittable {
+                return true
+            }
+        }
+        for _ in 0..<maxSwipes {
+            end.press(forDuration: 0.05, thenDragTo: start)
+            settle(0.3)
+            if element.exists && element.isHittable {
+                return true
+            }
+        }
+        return element.exists
+    }
+
+    private func scrollCenterToElement(_ element: XCUIElement, maxSwipes: Int = 8) -> Bool {
+        if element.exists && element.isHittable {
+            return true
+        }
+        let win = app.windows.firstMatch
+        let start = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.70))
+        let end = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        for _ in 0..<maxSwipes {
+            start.press(forDuration: 0.05, thenDragTo: end)
+            settle(0.3)
+            if element.exists && element.isHittable {
+                return true
+            }
+        }
+        for _ in 0..<maxSwipes {
+            end.press(forDuration: 0.05, thenDragTo: start)
+            settle(0.3)
+            if element.exists && element.isHittable {
+                return true
+            }
+        }
+        return element.exists
+    }
+
+    private func runQuickMockExtraction(durationSeconds: TimeInterval = 2.0) {
+        let openExt = app.buttons["home_open_extraction"]
+        if openExt.exists && openExt.isHittable {
+            openExt.tap()
+        } else if scrollToElement(openExt) {
+            openExt.tap()
+        }
+        let startExt = app.buttons["extraction_start_button"]
+        XCTAssertTrue(startExt.waitForExistence(timeout: 5), "Expected extraction start button")
+        if !startExt.isEnabled {
+            // Ensure clean state before starting mock extraction.
+            let backBtn = app.buttons["extraction_back_button"]
+            if backBtn.exists && backBtn.isHittable { backBtn.tap() }
+            return
+        }
+        startExt.tap()
+        let confirmSheetBtn = app.sheets.buttons.matching(
+            NSPredicate(format: "label CONTAINS '开始' OR label CONTAINS 'Start'")
+        ).firstMatch
+        let confirmAlertBtn = app.alerts.buttons.matching(
+            NSPredicate(format: "label CONTAINS '开始' OR label CONTAINS 'Start'")
+        ).firstMatch
+        if confirmSheetBtn.waitForExistence(timeout: 2) {
+            confirmSheetBtn.tap()
+        } else if confirmAlertBtn.waitForExistence(timeout: 2) {
+            confirmAlertBtn.tap()
+        } else {
+            let popoverBtn = app.buttons.matching(
+                NSPredicate(format: "label CONTAINS '开始' OR label CONTAINS 'Start'")
+            ).element(boundBy: 0)
+            XCTAssertTrue(popoverBtn.waitForExistence(timeout: 3), "Expected start confirmation button")
+            popoverBtn.tap()
+        }
+
+        let stopBtn = app.buttons["extraction_emergency_stop"]
+        XCTAssertTrue(stopBtn.waitForExistence(timeout: 5), "Expected emergency stop during mock extraction")
+        settle(durationSeconds)
+        stopBtn.tap()
+        XCTAssertTrue(startExt.waitForExistence(timeout: 6), "Expected extraction to return idle after stop")
+    }
+
+    func testM2DailyDriverWorkflowsAcrossTabs() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        settle(1.0)
+        let landscapePrefix = deviceLandscapePrefix
+        let capturePortrait = !isPadDevice || isIPad11Device
+        let portraitPrefix = devicePortraitPrefix
+
+        // Ensure Chinese + Medium baseline for consistent screenshots
+        tapNav("settings")
+        let langPickerInit = app.segmentedControls["settings_language_picker"]
+        if scrollInRightPaneToElement(langPickerInit) {
+            langPickerInit.buttons.element(boundBy: 0).tap()
+        }
+        let fontPickerInit = app.segmentedControls["settings_font_picker"]
+        if scrollInLeftPaneToElement(fontPickerInit) {
+            if !fontPickerInit.buttons.element(boundBy: 1).isSelected {
+                fontPickerInit.buttons.element(boundBy: 1).tap()
+                let applyBtn = app.buttons["settings_font_apply"]
+                if applyBtn.waitForExistence(timeout: 2) && applyBtn.isHittable {
+                    applyBtn.tap()
+                }
+            }
+        }
+        let solidInit = app.buttons["settings_wallpaper_mode_solid"]
+        if scrollInLeftPaneToElement(solidInit) && solidInit.isHittable {
+            solidInit.tap()
+        }
+
+        // 1. Curves M2: create custom curve -> capture editor & library -> share poster -> import UI -> 6s undo delete
+        tapNav("curves")
+        let newCustomBtn = app.buttons["curves_new_custom_button"]
+        XCTAssertTrue(newCustomBtn.waitForExistence(timeout: 5), "Expected New Custom Curve button")
+        newCustomBtn.tap()
+
+        let saveCustomBtn = app.buttons["custom_curve_save_button"]
+        XCTAssertTrue(saveCustomBtn.waitForExistence(timeout: 5), "Expected Custom Curve editor save button")
+        attachQAScreenshot("\(landscapePrefix)_03_custom_curve_editor")
+
+        XCTAssertTrue(scrollCenterToElement(saveCustomBtn, maxSwipes: 10), "Expected Save button reachable in Custom Curve editor")
+        saveCustomBtn.tap()
+        settle(0.6)
+
+        // Filter to Custom scope so the newly saved draft-* row is at index 0 (not below 100 lazy factory rows).
+        let customScopeBtn = app.buttons.matching(
+            NSPredicate(format: "label == '自建' OR label == 'Custom'")
+        ).firstMatch
+        XCTAssertTrue(customScopeBtn.waitForExistence(timeout: 5), "Expected Custom scope filter button")
+        customScopeBtn.tap()
+        settle(0.5)
+
+        let customRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'curve_row_draft-'")).firstMatch
+        XCTAssertTrue(customRow.waitForExistence(timeout: 6), "Saved custom curve must appear in library")
+        customRow.tap()
+        settle(0.5)
+        attachQAScreenshot("\(landscapePrefix)_02_curves_library")
+
+        // Open CurveShare poster workbench on the custom curve
+        let curveShareBtn = app.buttons["curves_share_button"]
+        if scrollInRightPaneToElement(curveShareBtn) {
+            curveShareBtn.tap()
+            let themePicker = app.segmentedControls["curve_share_theme_picker"]
+            XCTAssertTrue(themePicker.waitForExistence(timeout: 5), "Expected CurveShare theme picker")
+            settle(1.2)
+            attachQAScreenshot("\(landscapePrefix)_04_curve_share_poster")
+            closeTopModalSheet()
+        }
+
+        // Verify Curve Import UI opens cleanly with paste/decode controls
+        let importBtn = app.buttons["curves_import_button"]
+        XCTAssertTrue(importBtn.waitForExistence(timeout: 5), "Expected Curve Import button")
+        importBtn.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["curve_import_text_field"].waitForExistence(timeout: 5), "Expected Curve Import paste field")
+        XCTAssertTrue(app.buttons["curve_import_decode_button"].waitForExistence(timeout: 3), "Expected Curve Import decode button")
+        closeTopModalSheet()
+
+        // Verify 6s undo delete flow restores soft-deleted custom curve
+        customRow.tap()
+        let deleteCustomBtn = app.buttons.matching(
+            NSPredicate(format: "label == '删除自定义曲线' OR label == 'Delete Custom Curve'")
+        ).firstMatch
+        XCTAssertTrue(scrollInRightPaneToElement(deleteCustomBtn), "Expected delete button for custom curve")
+        deleteCustomBtn.tap()
+        let confirmDelete = app.sheets.buttons.matching(
+            NSPredicate(format: "label CONTAINS '删除' OR label CONTAINS 'Delete'")
+        ).firstMatch
+        let popoverDelete = app.buttons.matching(
+            NSPredicate(format: "(label CONTAINS '6秒' OR label CONTAINS '6s' OR label == '删除' OR label == 'Delete')")
+        ).firstMatch
+        if confirmDelete.waitForExistence(timeout: 3) {
+            confirmDelete.tap()
+        } else if popoverDelete.waitForExistence(timeout: 3) {
+            popoverDelete.tap()
+        }
+        let undoBtn = app.buttons["curves_undo_delete_button"]
+        XCTAssertTrue(undoBtn.waitForExistence(timeout: 4), "Expected 6s persistent undo delete banner")
+        undoBtn.tap()
+        XCTAssertTrue(customRow.waitForExistence(timeout: 5), "Undo must restore the soft-deleted custom curve")
+
+        // 2. Beans M2: add batch (250g) -> Today Menu -> prepare dose -> confirm NO immediate deduction
+        tapNav("beans")
+        let addBatchBtn = app.buttons["beans_add_batch_button"]
+        XCTAssertTrue(addBatchBtn.waitForExistence(timeout: 5), "Expected Beans Add Batch button")
+        addBatchBtn.tap()
+
+        let batchNameField = app.textFields["beans_batch_name_field"]
+        XCTAssertTrue(batchNameField.waitForExistence(timeout: 5), "Expected Bean Name field")
+        batchNameField.tap()
+        batchNameField.typeText("Ethiopia QA")
+
+        let batchWeightField = app.textFields["beans_batch_weight_field"]
+        XCTAssertTrue(batchWeightField.exists, "Expected Bean Weight field")
+        batchWeightField.tap()
+        if let currentVal = batchWeightField.value as? String, currentVal.isEmpty {
+            batchWeightField.typeText("250")
+        }
+        dismissKeyboardIfPresent()
+
+        let saveBatchBtn = app.buttons["beans_batch_save_button"]
+        XCTAssertTrue(saveBatchBtn.waitForExistence(timeout: 4), "Expected Save Bean Batch button")
+        saveBatchBtn.tap()
+
+        let beanRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'beans_row_'")).firstMatch
+        XCTAssertTrue(beanRow.waitForExistence(timeout: 6), "Expected newly saved bean batch row")
+        beanRow.tap()
+
+        let todayMenuToggle = app.buttons["beans_today_menu_toggle"]
+        XCTAssertTrue(todayMenuToggle.waitForExistence(timeout: 4), "Expected Today Menu toggle")
+        todayMenuToggle.tap()
+        settle(0.6)
+        attachQAScreenshot("\(landscapePrefix)_05_beans_workbench")
+
+        // Prepare dose (default 18g) and assert balance stays 250 g (delayed deduction!)
+        let prepareDoseBtn = app.buttons["beans_prepare_dose_button"]
+        XCTAssertTrue(scrollInRightPaneToElement(prepareDoseBtn), "Expected Prepare Dose button")
+        prepareDoseBtn.tap()
+        let clearPreparedBtn = app.buttons["beans_clear_prepared_button"]
+        XCTAssertTrue(clearPreparedBtn.waitForExistence(timeout: 5), "Expected prepared dose banner after Prepare Dose")
+        let rowTextBeforeBrew = beanRow.label
+        XCTAssertFalse(rowTextBeforeBrew.contains("232"), "Stock must NOT be deducted immediately on Prepare Dose (got \(rowTextBeforeBrew))")
+        XCTAssertTrue(
+            rowTextBeforeBrew.contains("250") || app.staticTexts.matching(NSPredicate(format: "label CONTAINS '250'")).firstMatch.exists,
+            "Stock balance must remain 250 g before real extraction completes"
+        )
+
+        // 3. Mock Extractions -> History + Brew Journal + 5-Metric Comparison + ShotShare/CSV
+        tapNav("brew")
+        runQuickMockExtraction(durationSeconds: 2.0)
+        let backAfterFirst = app.buttons["extraction_back_button"]
+        if backAfterFirst.exists && backAfterFirst.isHittable { backAfterFirst.tap() }
+        settle(0.5)
+        runQuickMockExtraction(durationSeconds: 2.0)
+        let backAfterSecond = app.buttons["extraction_back_button"]
+        if backAfterSecond.exists && backAfterSecond.isHittable { backAfterSecond.tap() }
+
+        tapNav("history")
+        let disclaimer = app.descendants(matching: .any)["history_scale_disclaimer_banner"]
+        XCTAssertTrue(scrollInRightPaneToElement(disclaimer), "Expected history scale disclaimer banner")
+        let sampleCountText = app.staticTexts["history_sample_count_value"]
+        XCTAssertTrue(sampleCountText.waitForExistence(timeout: 5), "Expected sample count tile")
+        let nonZeroSamples = NSPredicate(format: "label != '0' AND label != '…'")
+        expectation(for: nonZeroSamples, evaluatedWith: sampleCountText)
+        waitForExpectations(timeout: 6)
+        attachQAScreenshot("\(landscapePrefix)_06_history_journal")
+
+        // Open DualShotComparison & verify strictly 5 metrics (zero FLOW)
+        let compareBtn = app.buttons["history_compare_button"]
+        XCTAssertTrue(scrollInRightPaneToElement(compareBtn), "Expected History Compare button")
+        compareBtn.tap()
+        let metricsContainer = app.descendants(matching: .any)["comparison_5_metrics_container"]
+        XCTAssertTrue(scrollToElement(metricsContainer, maxSwipes: 6), "Expected 5-metric comparison container")
+        let forbiddenFlowLabels = metricsContainer.staticTexts.matching(
+            NSPredicate(format: "label == 'FLOW' OR label CONTAINS[c] '流速' OR label CONTAINS[c] 'ml/s'")
+        )
+        XCTAssertEqual(forbiddenFlowLabels.count, 0, "DualShotComparison must strictly exclude FLOW metric")
+        attachQAScreenshot("\(landscapePrefix)_07_dual_shot_comparison_5metrics")
+        closeTopModalSheet()
+
+        // Open ShotShareWorkbench & verify copy note + CSV controls
+        let shareBtn = app.buttons["history_share_button"]
+        XCTAssertTrue(scrollInRightPaneToElement(shareBtn), "Expected History Share button")
+        shareBtn.tap()
+        let copyNoteBtn = app.buttons["shot_share_copy_note_button"]
+        XCTAssertTrue(scrollToElement(copyNoteBtn, maxSwipes: 5), "Expected ShotShare copy note button")
+        let csvBtn = app.buttons["shot_share_csv_button"]
+        XCTAssertTrue(scrollToElement(csvBtn, maxSwipes: 5), "Expected ShotShare CSV export button")
+        settle(1.4)
+        attachQAScreenshot("\(landscapePrefix)_08_shot_share_poster")
+        closeTopModalSheet()
+
+        // 4. Settings M2: Mist wallpaper + mask slider + 14-clip audio preview + backup controls
+        tapNav("settings")
+        let mistBtn = app.buttons["settings_wallpaper_mode_mist"]
+        XCTAssertTrue(scrollInLeftPaneToElement(mistBtn), "Expected Mist wallpaper button")
+        mistBtn.tap()
+        settle(0.5)
+
+        let maskSlider = app.sliders["settings_wallpaper_mask_slider"]
+        XCTAssertTrue(scrollInLeftPaneToElement(maskSlider), "Expected wallpaper mask slider")
+        maskSlider.adjust(toNormalizedSliderPosition: 0.5)
+        settle(0.4)
+
+        let feedbackToggle = app.switches["settings_brew_feedback_toggle"]
+        XCTAssertTrue(scrollInRightPaneToElement(feedbackToggle), "Expected brew feedback toggle")
+        if let rawVal = feedbackToggle.value as? String, rawVal == "0" {
+            feedbackToggle.tap()
+            settle(0.3)
+        }
+        let previewBravoBtn = app.buttons["settings_brew_feedback_preview_button"]
+        XCTAssertTrue(scrollInRightPaneToElement(previewBravoBtn), "Expected Preview Bravo button")
+        previewBravoBtn.tap()
+        settle(0.4)
+
+        XCTAssertTrue(scrollInRightPaneToElement(app.buttons["settings_backup_export_button"]), "Expected Backup Export button")
+        XCTAssertTrue(scrollInRightPaneToElement(app.buttons["settings_backup_restore_button"]), "Expected Backup Restore button")
+        XCTAssertTrue(scrollInRightPaneToElement(app.buttons["settings_backup_select_folder_button"]), "Expected Backup Folder button")
+        attachQAScreenshot("\(landscapePrefix)_09_settings_wallpaper_audio_backup")
+
+        // Home with Mist wallpaper active (seamless cross-pane backdrop!)
+        tapNav("brew")
+        settle(0.6)
+        attachQAScreenshot("\(landscapePrefix)_01_home_mist_wallpaper")
+
+        // 5. On iPhone 18 Pro Max and iPad Pro 11-inch, also capture Portrait M2 visual QA set
+        // (verifying iPad 11-inch portrait 834pt < 840pt threshold transitions cleanly to bottom bar + single pane).
+        if capturePortrait {
+            XCUIDevice.shared.orientation = .portrait
+            settle(1.0)
+            XCTAssertTrue(app.buttons["nav_bottom_brew"].waitForExistence(timeout: 4), "Portrait layout (<840pt / portrait) must use bottom bar shell")
+            attachQAScreenshot("\(portraitPrefix)_01_home_mist_wallpaper")
+
+            tapNav("curves")
+            attachQAScreenshot("\(portraitPrefix)_02_curves_library")
+
+            tapNav("beans")
+            attachQAScreenshot("\(portraitPrefix)_05_beans_workbench")
+
+            tapNav("history")
+            if !app.buttons["history_compare_button"].exists {
+                let firstHistRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'history_row_'")).firstMatch
+                if firstHistRow.waitForExistence(timeout: 3) && firstHistRow.isHittable {
+                    firstHistRow.tap()
+                    settle(0.5)
+                }
+            }
+            attachQAScreenshot("\(portraitPrefix)_06_history_journal")
+
+            let pCompareBtn = app.buttons["history_compare_button"]
+            if scrollToElement(pCompareBtn, maxSwipes: 5) {
+                pCompareBtn.tap()
+                let pMetrics = app.descendants(matching: .any)["comparison_5_metrics_container"]
+                _ = scrollToElement(pMetrics, maxSwipes: 5)
+                attachQAScreenshot("\(portraitPrefix)_07_dual_shot_comparison_5metrics")
+                closeTopModalSheet()
+            }
+
+            let pShareBtn = app.buttons["history_share_button"]
+            if scrollToElement(pShareBtn, maxSwipes: 5) {
+                pShareBtn.tap()
+                settle(1.4)
+                attachQAScreenshot("\(portraitPrefix)_08_shot_share_poster")
+                closeTopModalSheet()
+            }
+
+            tapNav("settings")
+            _ = scrollToElement(app.buttons["settings_wallpaper_mode_mist"], maxSwipes: 5)
+            attachQAScreenshot("\(portraitPrefix)_09_settings_wallpaper_audio_backup")
+        }
+
+        // Restore Wallpaper back to Solid and clear any leftover prepared dose to leave sandbox clean.
+        tapNav("settings")
+        let solidRestore = app.buttons["settings_wallpaper_mode_solid"]
+        if scrollToElement(solidRestore, maxSwipes: 6) && solidRestore.isHittable {
+            solidRestore.tap()
+            settle(0.4)
+        }
+        tapNav("beans")
+        let clearRestore = app.buttons["beans_clear_prepared_button"]
+        if clearRestore.exists && clearRestore.isHittable {
+            clearRestore.tap()
+            settle(0.4)
+        }
+    }
 }

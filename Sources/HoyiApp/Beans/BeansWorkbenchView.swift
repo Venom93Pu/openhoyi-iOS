@@ -136,7 +136,7 @@ struct BeansWorkbenchView: View {
 
             contentArea
         }
-        .background(isPhotoWallpaper ? Color.clear : theme.page)
+        .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .task(id: selectedBalance?.batch.id) {
             syncDoseDraftIfNeeded()
         }
