@@ -493,6 +493,34 @@ struct CoffeeProtocolGoldenTests {
             scaleMode: tampered.scaleMode
         )
         #expect(!proof.validated(badProfile))
+
+        // FactoryCurveCatalog must reject negative/canceling and overflowing segment flows without trapping.
+        func mutateRow1(flowMl: String? = nil, seg1: String? = nil, seg2: String? = nil, seg3: String? = nil) -> String {
+            var lines = curvesTsv.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            var fields = lines[1].split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            if let flowMl { fields[5] = flowMl }
+            if let seg1 { fields[14] = seg1 }
+            if let seg2 { fields[17] = seg2 }
+            if let seg3 { fields[19] = seg3 }
+            lines[1] = fields.joined(separator: "\t")
+            return lines.joined(separator: "\n")
+        }
+        // Row 1 (factory-v3-001) has segmentCount=2, flowMl=70; -10 + 80 == 70 must still be rejected.
+        #expect(throws: ProtocolError.self) {
+            _ = try FactoryCurveCatalog.load(tsv: mutateRow1(flowMl: "70", seg1: "-10", seg2: "80"))
+        }
+        // Inactive segment out of 0...65535 must also be rejected.
+        #expect(throws: ProtocolError.self) {
+            _ = try FactoryCurveCatalog.load(tsv: mutateRow1(seg3: "-1"))
+        }
+        #expect(throws: ProtocolError.self) {
+            _ = try FactoryCurveCatalog.load(tsv: mutateRow1(seg3: "65536"))
+        }
+        // Huge segment values must throw ProtocolError instead of crashing with integer overflow.
+        let huge = String(Int.max)
+        #expect(throws: ProtocolError.self) {
+            _ = try FactoryCurveCatalog.load(tsv: mutateRow1(flowMl: "70", seg1: huge, seg2: huge))
+        }
     }
 
     @Test("Exhaustive 65,536 alarm bitmasks prove only 0x0000 and 0x4000 (C16) are non-blocking")
@@ -568,6 +596,17 @@ struct CoffeeProtocolGoldenTests {
             "02175B006C", // malformed start length
             "08825C0046031E5A0000009608019000000000D9", // bad XOR on 0x08
             "08925C0046031E5A0000009608019000000000C8", // reserved bits set in 0x08
+            "090C" + String(repeating: "00", count: 16) + "00", // 0x09 19B with b[1]=0x0C != count-3
+            "0910" + String(repeating: "00", count: 16) + "01", // 0x09 19B non-zero trailing byte
+            "090C" + String(repeating: "00", count: 12) + "01", // 0x09 15B non-zero trailing byte
+            "09109800071E00000000000000000000000000", // 0x09 sleepHour=24 (with enabled bit 0x80)
+            "0910003C071E00000000000000000000000000", // 0x09 sleepMinute=60
+            "09100000180000000000000000000000000000", // 0x09 wakeHour=24
+            "09100000073C00000000000000000000000000", // 0x09 wakeMinute=60
+            "0910183C183C00000000000000000000000000", // 0x09 24:60
+            "090B" + String(repeating: "00", count: 11) + "00", // 0x09 wrong length (14B)
+            "090D" + String(repeating: "00", count: 13) + "00", // 0x09 wrong length (16B)
+            "0911" + String(repeating: "00", count: 17) + "00", // 0x09 wrong length (20B)
         ]
         for hex in rejectedHexes {
             let frame = mustHex(hex)
@@ -623,6 +662,207 @@ struct CoffeeProtocolGoldenTests {
         }))
         for sf in sleepFrames {
             #expect(OutboundWritePolicy.authorizeCoffeeWrite(sf.frame) == .allowed(sensitive: false))
+        }
+
+        // Positive authorization across all 0x03..0x15 setting commands
+        var validSettings: [MachineSettingChange] = [
+            .leverMode(pressure: false, flow: false),
+            .leverMode(pressure: true, flow: false),
+            .leverMode(pressure: false, flow: true),
+            .leverMode(pressure: true, flow: true),
+            .brewTemperature(celsius: 75),
+            .brewTemperature(celsius: 92),
+            .brewTemperature(celsius: 105),
+            .brewCompensation(celsius: 0),
+            .brewCompensation(celsius: 5),
+            .steamTemperature(celsius: 110),
+            .steamTemperature(celsius: 125),
+            .steamTemperature(celsius: 145),
+            .brewHeating(false),
+            .brewHeating(true),
+            .steamHeating(false),
+            .steamHeating(true),
+            .light(false),
+            .light(true),
+            .runMode(studio: false),
+            .runMode(studio: true),
+            .waterSupply(piped: false),
+            .waterSupply(piped: true),
+            .sleepScheduleEnabled(false),
+            .sleepScheduleEnabled(true),
+        ]
+        for minutes in MachineSettingChange.standbyDelays {
+            validSettings.append(.standbyDelay(minutes: minutes, temperatureC: 0))
+            validSettings.append(.standbyTemperature(celsius: 100, minutes: minutes))
+        }
+        for change in validSettings {
+            let cmd = try CoffeeCommands.setting(change)
+            #expect(
+                OutboundWritePolicy.authorizeCoffeeWrite(cmd.frame) == .allowed(sensitive: false),
+                "Expected OutboundWritePolicy to allow \(change)"
+            )
+        }
+    }
+
+    @Test("Start/firmware policies, JSON codecs, and v1 schema 1/2 share roundtrips match upstream rules")
+    func policiesJsonAndLegacySchemaRoundtrips() throws {
+        // CustomCurveStartPolicy: valid variable-flow and pressure-follow recipes
+        let validFlow = StartParameters(
+            pressureLogic: false, variableFlowLogic: true, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 80, firstSegmentFlowMode: true, preinfusionSeconds: 0,
+            target1: 30, target2: 40, target3: 0, target4: 0,
+            firstFlowTenths: 400, firstDurationSeconds: 0, secondFlowTenths: 400, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        #expect(CustomCurveStartPolicy.permits(validFlow))
+
+        var badFlow = validFlow
+        badFlow.slot = 1
+        #expect(!CustomCurveStartPolicy.permits(badFlow))
+        badFlow = validFlow; badFlow.temperatureC = 74
+        #expect(!CustomCurveStartPolicy.permits(badFlow))
+        badFlow = validFlow; badFlow.segmentCount = 1
+        #expect(!CustomCurveStartPolicy.permits(badFlow))
+        badFlow = validFlow; badFlow.variableFlowLogic = false // firstSegmentFlowMode && !variableFlowLogic
+        #expect(!CustomCurveStartPolicy.permits(badFlow))
+        badFlow = validFlow; badFlow.firstDurationSeconds = 255
+        #expect(!CustomCurveStartPolicy.permits(badFlow))
+        badFlow = validFlow; badFlow.firstDurationSeconds = 0; badFlow.firstFlowTenths = 0
+        #expect(!CustomCurveStartPolicy.permits(badFlow))
+        badFlow = validFlow; badFlow.secondFlowTenths = 0
+        #expect(!CustomCurveStartPolicy.permits(badFlow))
+        badFlow = validFlow; badFlow.firstFlowTenths = 9995
+        #expect(!CustomCurveStartPolicy.permits(badFlow))
+        badFlow = validFlow; badFlow.target1 = 9
+        #expect(!CustomCurveStartPolicy.permits(badFlow))
+        badFlow = validFlow; badFlow.maximumWaterMl = 801
+        #expect(!CustomCurveStartPolicy.permits(badFlow))
+
+        let validFollow = StartParameters(
+            pressureLogic: true, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 70, firstSegmentFlowMode: false, preinfusionSeconds: 3,
+            target1: 30, target2: 90, target3: 0, target4: 0,
+            firstFlowTenths: 150, firstDurationSeconds: 8, secondFlowTenths: 400, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        #expect(CustomCurveStartPolicy.permits(validFollow))
+
+        // CustomPressureStartPolicy
+        let validPressure = StartParameters(
+            pressureLogic: false, variableFlowLogic: false, segmentCount: 2, slot: 3,
+            temperatureC: 91, maximumWaterMl: 108, firstSegmentFlowMode: false, preinfusionSeconds: 0,
+            target1: 90, target2: 65, target3: 0, target4: 0,
+            firstFlowTenths: 350, firstDurationSeconds: 0, secondFlowTenths: 170, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        #expect(CustomPressureStartPolicy.permits(validPressure))
+        var badPressure = validPressure
+        badPressure.pressureLogic = true
+        #expect(!CustomPressureStartPolicy.permits(badPressure))
+        badPressure = validPressure; badPressure.slot = 6
+        #expect(!CustomPressureStartPolicy.permits(badPressure))
+        badPressure = validPressure; badPressure.preinfusionSeconds = 1
+        #expect(!CustomPressureStartPolicy.permits(badPressure))
+        badPressure = validPressure; badPressure.target3 = 10
+        #expect(!CustomPressureStartPolicy.permits(badPressure))
+        badPressure = validPressure; badPressure.firstFlowTenths = 355
+        #expect(!CustomPressureStartPolicy.permits(badPressure))
+        badPressure = validPressure; badPressure.maximumWaterMl = 0
+        #expect(!CustomPressureStartPolicy.permits(badPressure))
+
+        // CustomCurveFirmwarePolicy & MachineModeFirmwarePolicy
+        let fw112 = CoffeeFirmware(major: 1, minor: 1, patch: 2)
+        let fw113 = CoffeeFirmware(major: 1, minor: 1, patch: 3)
+        let fw116 = CoffeeFirmware(major: 1, minor: 1, patch: 6)
+        #expect(CustomCurveFirmwarePolicy.requiresReviewedFlowProfile(validFlow))
+        #expect(!CustomCurveFirmwarePolicy.isPressureFollow(validFlow))
+        #expect(CustomCurveFirmwarePolicy.isPressureFollow(validFollow))
+        #expect(!CustomCurveFirmwarePolicy.permits(validFlow, firmware: nil))
+        #expect(!CustomCurveFirmwarePolicy.permits(validFlow, firmware: fw112))
+        #expect(CustomCurveFirmwarePolicy.permits(validFlow, firmware: fw113))
+        #expect(CustomCurveFirmwarePolicy.permits(validFollow, firmware: fw116))
+        #expect(!CustomCurveFirmwarePolicy.permits(validFollow, firmware: nil))
+        #expect(CustomCurveFirmwarePolicy.permits(validPressure, firmware: nil))
+        #expect(CustomCurveFirmwarePolicy.permitsStoredRecipe(validFollow, firmware: fw113))
+        #expect(!CustomCurveFirmwarePolicy.permitsStoredRecipe(validFollow, firmware: fw112))
+        var badFollow = validFollow; badFollow.slot = 1
+        #expect(!CustomCurveFirmwarePolicy.permitsStoredRecipe(badFollow, firmware: fw113))
+
+        #expect(MachineModeFirmwarePolicy.permits(.leverMode(pressure: false, flow: false), firmware: nil))
+        #expect(MachineModeFirmwarePolicy.permits(.leverMode(pressure: true, flow: true), firmware: nil))
+        #expect(!MachineModeFirmwarePolicy.permits(.leverMode(pressure: false, flow: true), firmware: nil))
+        #expect(!MachineModeFirmwarePolicy.permits(.leverMode(pressure: false, flow: true), firmware: fw112))
+        #expect(MachineModeFirmwarePolicy.permits(.leverMode(pressure: false, flow: true), firmware: fw113))
+        #expect(MachineModeFirmwarePolicy.permits(.leverMode(pressure: false, flow: true), firmware: fw116))
+        #expect(MachineModeFirmwarePolicy.permits(.brewTemperature(celsius: 92), firmware: nil))
+
+        // v1 schema 1 (no limit, no config) & schema 2 (with limit, flow-raw) share + JSON fallback
+        let schema1 = CustomCurveDocument(
+            id: "draft-12345678-1234-1234-1234-1234567890ab",
+            name: "Simple Pressure",
+            temperatureC: 94,
+            targetHundredthsGram: 3600,
+            controlMode: .pressure,
+            stages: [.init(target: 90, waterTenthsMl: 500)],
+            totalWaterLimitMl: nil,
+            configuration: nil
+        )
+        let decodedSchema1 = try CurveShareCodec.decodeSingle(try CurveShareCodec.encodeSingle(schema1))
+        #expect(decodedSchema1.name == schema1.name)
+        #expect(decodedSchema1.totalWaterLimitMl == nil)
+        #expect(decodedSchema1.configuration == nil)
+        #expect(decodedSchema1.stages == schema1.stages)
+        let schema1Json = try schema1.encode()
+        #expect(try CustomCurveDocument.decode(schema1Json) == schema1)
+        if case .singleCurve(let fromJson) = try CurveShareCodec.decodeAnyImportInput(schema1Json) {
+            #expect(fromJson == schema1)
+        } else {
+            Issue.record("Expected singleCurve from schema 1 JSON fallback")
+        }
+
+        let schema2Raw = CustomCurveDocument(
+            id: "draft-12345678-1234-1234-1234-1234567890ac",
+            name: "Raw Flow",
+            temperatureC: 90,
+            targetHundredthsGram: 4000,
+            controlMode: .flowRaw,
+            stages: [.init(target: 45, waterTenthsMl: 300), .init(target: 35, waterTenthsMl: 300)],
+            totalWaterLimitMl: 90,
+            configuration: nil
+        )
+        let decodedSchema2 = try CurveShareCodec.decodeSingle(try CurveShareCodec.encodeSingle(schema2Raw))
+        #expect(decodedSchema2.controlMode == .flowRaw)
+        #expect(decodedSchema2.totalWaterLimitMl == 90)
+        #expect(decodedSchema2.configuration == nil)
+        #expect(try CustomCurveDocument.decode(try schema2Raw.encode()) == schema2Raw)
+
+        // CurveSequenceDocument JSON encode/decode roundtrip + decodeAnyImportInput fallback
+        let seq = CurveSequenceDocument(
+            id: "seq-11111111-2222-3333-4444-555555555555",
+            name: "四六法 JSON",
+            targetHundredthsGram: 22500,
+            mode: .autoPour,
+            autoPour: .init(
+                pours: 5, waterPerPourMl: 45, firstPourMl: 50,
+                flowTenthsMlPerSecond: 40, cycleEverySeconds: 30, firstCycleSeconds: 40,
+                startTemperatureC: 93, laterTemperatureC: 88, changeAtPour: 4, doseTenthsGram: 150
+            ),
+            doseTenthsGram: 150,
+            brewNote: "中细研磨"
+        )
+        let seqJson = try seq.encode()
+        #expect(try CurveSequenceDocument.decode(seqJson) == seq)
+        if case .sequence(let decodedSeq) = try CurveShareCodec.decodeAnyImportInput(seqJson) {
+            #expect(decodedSeq == seq)
+        } else {
+            Issue.record("Expected sequence from JSON fallback")
+        }
+
+        // Strict JSON rejects extra keys and bool-vs-int confusion
+        let extraKeyJson = schema1Json.dropLast() + ",\"extra\":1}"
+        #expect(throws: CurveShareError.self) {
+            _ = try CustomCurveDocument.decode(String(extraKeyJson))
+        }
+        let boolAsIntJson = schema1Json.replacingOccurrences(of: "\"temperatureC\":94", with: "\"temperatureC\":true")
+        #expect(throws: CurveShareError.self) {
+            _ = try CustomCurveDocument.decode(boolAsIntJson)
         }
     }
 

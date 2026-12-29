@@ -164,6 +164,7 @@ public enum FactoryCurveCatalog {
                   (1...4).contains(curve.segmentCount),
                   (0...255).contains(curve.temperatureC),
                   (0...65535).contains(curve.flowMl),
+                  curve.segmentFlowMl.allSatisfy({ (0...65535).contains($0) }),
                   curve.segmentFlowMl.prefix(curve.segmentCount).reduce(0, +) == curve.flowMl else {
                 throw ProtocolError.invalidArgument("Invalid factory curve metadata for \(curve.id)")
             }
