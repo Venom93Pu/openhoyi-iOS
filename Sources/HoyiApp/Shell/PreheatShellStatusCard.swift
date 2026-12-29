@@ -21,7 +21,7 @@ struct PreheatShellStatusCard: View {
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
-    private static let railCardHeight: CGFloat = 112
+    private static let railCardHeight: CGFloat = 128
     private static let actionSlotHeight: CGFloat = 52
 
     private var statusDotColor: Color {
@@ -100,6 +100,7 @@ struct PreheatShellStatusCard: View {
                     .foregroundStyle(actionDisabled ? theme.onDisabled : theme.ink)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
+                    .padding(.horizontal, 4)
                     .frame(maxWidth: .infinity, minHeight: Self.actionSlotHeight, maxHeight: Self.actionSlotHeight)
                     .background(
                         RoundedRectangle(cornerRadius: theme.controlRadius)

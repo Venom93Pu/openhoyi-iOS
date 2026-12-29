@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreText
 import HoyiData
 import HoyiPresentation
@@ -33,31 +34,25 @@ enum HoyiTypography {
 
     #if canImport(UIKit)
     @MainActor
-    private static var cachedChineseBaseDescriptor: CTFontDescriptor?
+    private static var cachedChineseCGFont: CGFont?
 
     @MainActor
-    private static func resolveChineseBaseDescriptor() -> CTFontDescriptor? {
-        if let cached = cachedChineseBaseDescriptor {
+    private static func resolveChineseCGFont() -> CGFont? {
+        if let cached = cachedChineseCGFont {
             return cached
         }
         guard let url = Bundle.main.url(
             forResource: HoyiFontPolicy.fontResourceName,
             withExtension: HoyiFontPolicy.fontResourceExtension
         ),
-        let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
-        let first = descriptors.first else {
+        let provider = CGDataProvider(url: url as CFURL),
+        let cgFont = CGFont(provider) else {
             return nil
         }
-        // Build a clean base descriptor from PostScript name to avoid carrying over
-        // the first named instance's variation metadata.
-        let clean: CTFontDescriptor
-        if let name = CTFontDescriptorCopyAttribute(first, kCTFontNameAttribute) as? String {
-            clean = CTFontDescriptorCreateWithNameAndSize(name as CFString, 0)
-        } else {
-            clean = first
-        }
-        cachedChineseBaseDescriptor = clean
-        return clean
+        // Anchor directly on the raw variable TrueType font (single cached CGFont buffer),
+        // bypassing named-instance descriptor lists that often default to Thin.
+        cachedChineseCGFont = cgFont
+        return cgFont
     }
 
     @MainActor
@@ -65,14 +60,16 @@ enum HoyiTypography {
         let safeWeight = HoyiFontPolicy.validatedWeight(weight) ?? 400
         let cgSize = CGFloat(size)
 
-        if language == .chinese, let baseDescriptor = resolveChineseBaseDescriptor() {
-            let variedDescriptor = CTFontDescriptorCreateCopyWithVariation(
-                baseDescriptor,
-                NSNumber(value: weightAxisRawTag) as CFNumber,
-                CGFloat(safeWeight)
-            )
-            let ctFont = CTFontCreateWithFontDescriptor(variedDescriptor, cgSize, nil)
-            return ctFont as UIFont
+        if language == .chinese, let cgFont = resolveChineseCGFont() {
+            let baseCTFont = CTFontCreateWithGraphicsFont(cgFont, cgSize, nil, nil)
+            let variationAttrs: [CFString: Any] = [
+                kCTFontVariationAttribute: [
+                    NSNumber(value: weightAxisRawTag): NSNumber(value: safeWeight),
+                ],
+            ]
+            let variationDescriptor = CTFontDescriptorCreateWithAttributes(variationAttrs as CFDictionary)
+            let variedCTFont = CTFontCreateCopyWithAttributes(baseCTFont, cgSize, nil, variationDescriptor)
+            return variedCTFont as UIFont
         }
 
         let uiWeight: UIFont.Weight
