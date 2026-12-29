@@ -8,6 +8,7 @@ import SwiftUI
 /// Keeps all 6 root tabs alive in a `ZStack` without tearing down view state on switch.
 struct AdaptiveRootShell: View {
     @Bindable var store: AppShellStore
+    @State private var showingExtraction: Bool = false
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -40,6 +41,11 @@ struct AdaptiveRootShell: View {
                     } else {
                         bottomBarShell(decision: decision)
                     }
+                }
+            }
+            .onChange(of: store.shotState) { _, newState in
+                if newState == .starting || newState == .running || newState == .stopRequested || newState == .outcomeUnknown {
+                    showingExtraction = true
                 }
             }
         }
@@ -263,33 +269,39 @@ struct AdaptiveRootShell: View {
     private func tabPlaceholderView(for destination: TaskDestination, decision: TaskLayoutDecision) -> some View {
         switch destination {
         case .brew:
-            BrewShellPlaceholderView(store: store, decision: decision)
+            ZStack {
+                HomeView(
+                    store: store,
+                    decision: decision,
+                    onOpenExtraction: { showingExtraction = true }
+                )
+                .opacity(showingExtraction ? 0 : 1)
+                .allowsHitTesting(!showingExtraction)
+                .accessibilityHidden(showingExtraction)
+
+                ExtractionView(
+                    store: store,
+                    decision: decision,
+                    onBackToHome: { showingExtraction = false }
+                )
+                .opacity(showingExtraction ? 1 : 0)
+                .allowsHitTesting(showingExtraction)
+                .accessibilityHidden(!showingExtraction)
+            }
         case .curves:
-            GenericTabPlaceholderView(
-                title: strings("ui_curves"),
-                subtitle: "\(store.factoryCurveCatalog?.curves.count ?? 0) factory curves",
-                iconName: "waveform.path.ecg"
-            )
+            CurvesM1PickerView(store: store, decision: decision)
         case .history:
-            GenericTabPlaceholderView(
-                title: strings("ui_history"),
-                subtitle: store.sandbox.rootDirectory.lastPathComponent,
-                iconName: "clock.arrow.circlepath"
-            )
+            HistoryListAndDetailView(store: store, decision: decision)
         case .beans:
             GenericTabPlaceholderView(
                 title: strings("ui_beans"),
-                subtitle: strings("task_brew_dose_entry"),
+                subtitle: strings.bi("豆子档案与今日菜单将在 M2 开放", "Bean archive and daily menu arrive in M2"),
                 iconName: "leaf"
             )
         case .scale:
-            GenericTabPlaceholderView(
-                title: strings("scale_title"),
-                subtitle: store.scaleState.rawValue,
-                iconName: "scalemass"
-            )
+            DeviceConnectionView(store: store, decision: decision)
         case .settings:
-            SettingsShellPlaceholderView(store: store)
+            AppSettingsM1View(store: store, decision: decision)
         }
     }
 
@@ -374,75 +386,7 @@ struct AdaptiveRootShell: View {
     }
 }
 
-// MARK: - Task 10 Replacement Placeholders
-
-private struct BrewShellPlaceholderView: View {
-    let store: AppShellStore
-    let decision: TaskLayoutDecision
-
-    @Environment(\.hoyiTheme) private var theme
-    @Environment(\.hoyiStrings) private var strings
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: CGFloat(HoyiDesignMetrics.groupGapPt)) {
-                Text(strings("task_brew_title"))
-                    .hoyiTypography(.title)
-                    .foregroundStyle(theme.ink)
-
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 130), spacing: 12)],
-                    spacing: 12
-                ) {
-                    metricChip(label: "Pressure", value: "0.0 bar", color: theme.pressure)
-                    metricChip(label: "Flow", value: "0.0 ml/s", color: theme.flow)
-                    metricChip(
-                        label: "Temp",
-                        value: "\(store.preheatSnapshot.formattedTemp()) °C",
-                        color: theme.temperature
-                    )
-                    metricChip(label: "Weight", value: "0.0 g", color: theme.weight)
-                }
-
-                Text("Mode: \(store.runtimeMode.rawValue) · Two-pane: \(decision.twoPaneAllowed ? "ON" : "OFF") · Chart: \(decision.chartAxisMode.rawValue)")
-                    .hoyiTypography(.auxiliary)
-                    .foregroundStyle(theme.muted)
-
-                if store.runtimeMode == .mock {
-                    Button {
-                        Task { await store.startMockPreheatPreview() }
-                    } label: {
-                        Text(strings("extraction_notice_cta_preheat"))
-                            .hoyiTypography(.action)
-                            .foregroundStyle(theme.onPrimary)
-                            .frame(maxWidth: .infinity)
-                            .hoyiPrimaryTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-        }
-    }
-
-    private func metricChip(label: String, value: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .hoyiTypography(.navBottomLabel)
-                .foregroundStyle(color)
-            Text(value)
-                .hoyiTypography(.compactMetric)
-                .foregroundStyle(theme.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
-    }
-}
+// MARK: - M2 Milestone Placeholder
 
 private struct GenericTabPlaceholderView: View {
     let title: String
@@ -462,133 +406,9 @@ private struct GenericTabPlaceholderView: View {
             Text(subtitle)
                 .hoyiTypography(.auxiliary)
                 .foregroundStyle(theme.muted)
+                .multilineTextAlignment(.center)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-private struct SettingsShellPlaceholderView: View {
-    @Bindable var store: AppShellStore
-
-    @Environment(\.hoyiTheme) private var theme
-    @Environment(\.hoyiStrings) private var strings
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(strings("settings_appearance_language"))
-                    .hoyiTypography(.settingsChapter)
-                    .foregroundStyle(theme.ink)
-
-                // Runtime Sandbox Switch (.live <-> .mock)
-                sectionCard(title: "Runtime Sandbox") {
-                    Picker("Mode", selection: Binding(
-                        get: { store.runtimeMode },
-                        set: { mode in Task { await store.switchRuntimeMode(to: mode) } }
-                    )) {
-                        Text("Live BLE").tag(AppRuntimeMode.live)
-                        Text("Mock Sandbox").tag(AppRuntimeMode.mock)
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(store.isSwitchingMode || store.isNavigationLocked)
-                }
-
-                // Interface Style, Dark Mode & 4 Palettes
-                sectionCard(title: strings("theme_palette_title")) {
-                    Toggle(strings("theme_dark_mode"), isOn: Binding(
-                        get: { store.appearance.dark },
-                        set: { dark in
-                            var next = store.appearance
-                            next.dark = dark
-                            Task { await store.updateAppearance(next) }
-                        }
-                    ))
-                    .hoyiTouchTarget()
-
-                    Picker(strings("settings_interface_style_title"), selection: Binding(
-                        get: { store.appearance.interfaceStyle },
-                        set: { style in
-                            var next = store.appearance
-                            next.interfaceStyle = style
-                            Task { await store.updateAppearance(next) }
-                        }
-                    )) {
-                        Text(strings("settings_interface_style_studio")).tag(AppInterfaceStyle.studio)
-                        Text(strings("settings_interface_style_classic")).tag(AppInterfaceStyle.classic)
-                    }
-                    .pickerStyle(.segmented)
-
-                    Picker(strings("theme_palette_title"), selection: Binding(
-                        get: { store.appearance.palette },
-                        set: { palette in
-                            var next = store.appearance
-                            next.palette = palette
-                            Task { await store.updateAppearance(next) }
-                        }
-                    )) {
-                        Text(strings("theme_palette_classic")).tag(AppThemePalette.classic)
-                        Text(strings("theme_palette_sea_salt")).tag(AppThemePalette.seaSalt)
-                        Text(strings("theme_palette_coffee")).tag(AppThemePalette.coffee)
-                        Text(strings("theme_palette_graphite")).tag(AppThemePalette.graphite)
-                    }
-                    .pickerStyle(.menu)
-                }
-
-                // Independent 3-tier Font Size
-                sectionCard(title: strings("font_size_title")) {
-                    Picker(strings("font_size_title"), selection: Binding(
-                        get: { store.fontSize },
-                        set: { size in Task { await store.updateFontSize(size) } }
-                    )) {
-                        Text(strings("font_size_small")).tag(AppFontSize.small)
-                        Text(strings("font_size_medium")).tag(AppFontSize.medium)
-                        Text(strings("font_size_large")).tag(AppFontSize.large)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                // Instant Bilingual Switching
-                sectionCard(title: strings("language_title")) {
-                    Picker(strings("language_title"), selection: Binding(
-                        get: { store.language },
-                        set: { lang in Task { await store.updateLanguage(lang) } }
-                    )) {
-                        Text("简体中文").tag(AppLanguage.chinese)
-                        Text("English").tag(AppLanguage.english)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                // Optional Navigation Visibility (beans / scale only)
-                sectionCard(title: strings("settings_nav_visibility_title")) {
-                    Toggle(strings("settings_nav_show_beans"), isOn: Binding(
-                        get: { store.navigationVisibility.showBeans },
-                        set: { show in Task { _ = await store.setDestinationVisible(show, for: .beans) } }
-                    ))
-                    .hoyiTouchTarget()
-
-                    Toggle(strings("settings_nav_show_scale"), isOn: Binding(
-                        get: { store.navigationVisibility.showScale },
-                        set: { show in Task { _ = await store.setDestinationVisible(show, for: .scale) } }
-                    ))
-                    .hoyiTouchTarget()
-                }
-            }
-            .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-        }
-    }
-
-    private func sectionCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .hoyiTypography(.action)
-                .foregroundStyle(theme.ink)
-            content()
-        }
-        .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 }

@@ -12,10 +12,15 @@ import UIKit
 
 /// Single `@MainActor` root shell store coordinating runtime mode switching (`.live` / `.mock`),
 /// isolated `StorageSandbox` instances, preferences, navigation lock, preheat shell projection,
-/// bilingual strings, and screen idle-timer management.
+/// active curve/quick slots, live extraction samples, 7-tier Dynamic Island state, shot history,
+/// BLE device discovery/Keychain credentials, machine settings, and diagnostic ZIP exports.
 @MainActor
 @Observable
 final class AppShellStore {
+    private static let presetsGroup = PreferenceGroup.presets
+    private static let idleTimerGroupName = "app_idle_timer"
+    private static let maxLivePoints = ShotHistoryStore.maxPoints
+
     private(set) var runtimeMode: AppRuntimeMode
     private(set) var sandbox: StorageSandbox
     private(set) var preferencesStore: PreferencesStore
@@ -33,8 +38,13 @@ final class AppShellStore {
     private(set) var fontSize: AppFontSize = .medium
     private(set) var language: AppLanguage = .chinese
     private(set) var navigationVisibility: NavigationVisibility = NavigationVisibility()
+    private(set) var keepScreenAwakeEnabled: Bool = true
 
-    // Live / mock hardware telemetry projections driving shell status & locks
+    // Active curve & quick slots (1...5)
+    private(set) var activeCurveId: String?
+    private(set) var quickSlotCurveIds: [Int: String] = [:]
+
+    // Live / mock hardware telemetry projections driving shell status, Home, Extraction & locks
     private(set) var shotState: ExtractionState = .idle
     private(set) var manualShotActive: Bool = false
     private(set) var scalePreflight: Bool = false
@@ -45,6 +55,59 @@ final class AppShellStore {
     private(set) var coffeeState: DeviceState = .disconnected
     private(set) var scaleState: DeviceState = .disconnected
     private(set) var sleepRaw: Int?
+
+    private(set) var latestCoffeeFrame: HoyiMessage?
+    private(set) var latestCoffeeAtMs: Int64?
+    private(set) var latestSettings: CoffeeSettings?
+    private(set) var latestSettingsAtMs: Int64?
+    private(set) var latestSleepSchedule: WeeklySleepSchedule?
+    private(set) var latestAlarmBits: UInt16?
+    private(set) var latestAlarmAtMs: Int64?
+    private(set) var latestScaleObservation: ScaleObservation?
+    private(set) var latestScaleCapabilities: ScaleCapabilities?
+    private(set) var latestScaleProtocolId: String?
+    private(set) var latestScaleBatteryPercent: Int?
+    private(set) var scaleTareStatusKey: String = "home_tare_idle"
+    private(set) var lastObservedNowMs: Int64 = 0
+
+    // Dynamic Island & fault/recovery state
+    private(set) var controlUnresponsive: Bool = false
+    private(set) var startUnresponsive: Bool = false
+    private(set) var reconnectedNotice: Bool = false
+    private(set) var unknownWriteKind: ExtractionIslandUnknownWriteKind?
+    private(set) var unknownWriteDetail: String?
+    private(set) var injectedUnknownActive: Bool = false
+    private var islandController = ExtractionIslandController()
+    private(set) var islandState = ExtractionIslandController.State(items: [], collapsed: false, popoverOpen: false)
+
+    // Live extraction chart & shot persistence
+    private(set) var liveShotPoints: [ShotPoint] = []
+    private(set) var activeShotId: String?
+    private(set) var activeShotStartMs: Int64?
+    private(set) var activeShotElapsedMs: Int64 = 0
+    private(set) var lastStopReasonText: String?
+    private(set) var isStartingOrStopping: Bool = false
+
+    // History list & selection
+    private(set) var historyEntries: [ShotHistoryEntry] = []
+    var selectedHistoryId: String?
+
+    // Devices & BLE scanning
+    private(set) var discoveredDevices: [DiscoveredBluetoothDevice] = []
+    private(set) var isScanningBLE: Bool = false
+    private(set) var coffeeDeviceAddress: String?
+    private(set) var scaleDeviceAddress: String?
+    private(set) var savedCoffeePasswordAddresses: Set<String> = []
+    private(set) var bleScanMessage: String?
+
+    // Diagnostics storage & ZIP export
+    private(set) var diagnosticsStorageBytes: Int64 = 0
+    private(set) var diagnosticsStorageFiles: Int = 0
+    private(set) var lastExportedZipURL: URL?
+    private(set) var isExportingDiagnostics: Bool = false
+
+    // Mock-only UI simulation toggles
+    private(set) var mockReadOnlyScaleMode: Bool = false
 
     var statusBannerMessage: String?
     private(set) var isSwitchingMode: Bool = false
@@ -61,12 +124,25 @@ final class AppShellStore {
         HoyiTheme(appearance: appearance)
     }
 
+    var activeCurve: FactoryCurve? {
+        guard let activeCurveId else { return nil }
+        return factoryCurveCatalog?.curve(id: activeCurveId)
+    }
+
     var isNavigationLocked: Bool {
         ExtractionNavigationLock.isLocked(
             shotState: shotState,
             manualShotActive: manualShotActive,
             scalePreflight: scalePreflight
         )
+    }
+
+    var isShotActiveOrUnsettled: Bool {
+        shotState == .starting || shotState == .running || shotState == .stopRequested
+    }
+
+    var isUnknownOutcomeActive: Bool {
+        shotState == .outcomeUnknown || unknownWriteKind != nil
     }
 
     var preheatSnapshot: PreheatShellSnapshot {
@@ -84,6 +160,7 @@ final class AppShellStore {
     }
 
     var shouldDisableIdleTimer: Bool {
+        guard keepScreenAwakeEnabled else { return false }
         let machineAwake = coffeeState == .ready && sleepRaw != 1
         let deviceConnected = coffeeState == .ready || scaleState == .ready
         return IdleTimerPolicy.shouldDisableIdleTimer(
@@ -92,6 +169,96 @@ final class AppShellStore {
             isBrewing: isNavigationLocked,
             isPreheating: preheatSnapshot.isWarming
         )
+    }
+
+    var machineHomeReadings: MachineHomeReadings {
+        MachineHomeReadings.from(
+            frame: latestCoffeeFrame,
+            receivedAtMs: latestCoffeeAtMs,
+            nowMs: currentEvaluationNowMs,
+            brewCompensationTenthsC: latestSettings?.brewCompensationTenthsC
+        )
+    }
+
+    var freshWeightText: String {
+        MachineHomeReadings.formattedWeight(
+            hundredthsGram: latestScaleObservation?.hundredthsGram,
+            receivedAtMs: latestScaleObservation?.receivedAtMs,
+            nowMs: currentEvaluationNowMs
+        )
+    }
+
+    var freshScaleFlowText: String {
+        MachineHomeReadings.formattedFlow(
+            hundredthsPerSec: latestScaleObservation?.hundredthsGramPerSecond,
+            receivedAtMs: latestScaleObservation?.receivedAtMs,
+            nowMs: currentEvaluationNowMs
+        )
+    }
+
+    var isReadOnlySoftwareTareScale: Bool {
+        guard scaleState == .ready, let caps = latestScaleCapabilities else { return false }
+        return caps.readOnlyTransport && !caps.tare && caps.softwareTare
+    }
+
+    var activeAlarms: [CoffeeAlarm] {
+        guard let bits = latestAlarmBits,
+              TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentEvaluationNowMs) else {
+            return []
+        }
+        return CoffeeAlarmCatalog.decode(bits)
+    }
+
+    var primaryBlockingAlarm: CoffeeAlarm? {
+        guard let bits = latestAlarmBits,
+              TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentEvaluationNowMs) else {
+            return nil
+        }
+        return CoffeeAlarmPolicy.firstBlockingAlarm(for: bits)
+    }
+
+    var hasBlockingAlarm: Bool {
+        primaryBlockingAlarm != nil
+    }
+
+    var extractionIslandFacts: ExtractionIslandFacts {
+        let freshAlarmBits: UInt16?
+        if TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentEvaluationNowMs) {
+            freshAlarmBits = latestAlarmBits
+        } else {
+            freshAlarmBits = nil
+        }
+        let blocking = primaryBlockingAlarm
+        let alarmShort = blocking.map { language == .chinese ? $0.localizedMessage : $0.message }
+        let studio = latestSettings?.studioMode ?? false
+        let targetTemp = preheatTargetC ?? activeCurve?.temperatureC ?? latestSettings?.brewTemperatureC
+        let preheatUnknown = unknownWriteKind == .preheat
+        let genericUnknown = unknownWriteKind != nil && unknownWriteKind != .preheat
+
+        return ExtractionIslandFacts(
+            extracting: isShotActiveOrUnsettled,
+            observeOnly: false,
+            running: isBootstrapped && (coffeeState == .ready || isUnknownOutcomeActive),
+            alarmBits: freshAlarmBits,
+            primaryAlarmShortLabel: alarmShort,
+            alarmDetail: blocking.map { "\($0.code) · \(language == .chinese ? $0.localizedMessage : $0.message)" },
+            preheatRecoveryUnknown: preheatUnknown,
+            genericWriteUnknown: genericUnknown || shotState == .outcomeUnknown,
+            unknownDetail: unknownWriteDetail,
+            unknownKind: unknownWriteKind ?? (shotState == .outcomeUnknown ? .generic : nil),
+            unconfirmedDoseBeanName: nil,
+            unconfirmedDoseAmountMg: nil,
+            studio: studio,
+            targetTempC: targetTemp,
+            correctedTempHundredthsC: machineHomeReadings.isFresh ? correctedTempHundredthsC : nil,
+            controlUnresponsive: controlUnresponsive,
+            startUnresponsive: startUnresponsive,
+            reconnectedNotice: reconnectedNotice
+        )
+    }
+
+    var extractionIslandEvaluation: ExtractionIslandEvaluation {
+        ExtractionIslandPolicy.evaluate(extractionIslandFacts)
     }
 
     var visiblePrimaryDestinations: [TaskDestination] {
@@ -104,6 +271,10 @@ final class AppShellStore {
 
     var visibleAllDestinations: [TaskDestination] {
         TaskNavigationModel.visibleAll(in: navigationVisibility)
+    }
+
+    private var currentEvaluationNowMs: Int64 {
+        max(lastObservedNowMs, Self.nowMs())
     }
 
     init(
@@ -135,6 +306,7 @@ final class AppShellStore {
         factoryCurveCatalog = try? BundledFactoryCurveCatalog.loadBundled()
         await activateSandbox(for: runtimeMode)
         isBootstrapped = true
+        syncIslandState()
         syncIdleTimer()
     }
 
@@ -150,19 +322,17 @@ final class AppShellStore {
         isSwitchingMode = true
         defer {
             isSwitchingMode = false
+            syncIslandState()
             syncIdleTimer()
         }
 
         if targetMode == .mock {
             var faultMessage: String?
-            // Forcibly stop scans and disconnect live BLE coffee & scale transports before switching.
             if let coordinator = bluetoothCoordinator {
                 do {
                     try await coordinator.setRuntimeMode(.mock)
                 } catch let error as BluetoothCoordinatorError {
                     if case .transportCloseFailed(let detail) = error {
-                        // Coordinator already transitioned to `.mock` before throwing close failure;
-                        // align shell to `.mock` while keeping the fault banner visible.
                         faultMessage = "BLE transport close failed while switching to Mock: \(detail)"
                     } else {
                         let actualMode = await coordinator.runtimeMode
@@ -193,6 +363,7 @@ final class AppShellStore {
             stopMockPolling()
             mockRuntime = nil
             mockSnapshot = nil
+            resetTransientFaultState()
             runtimeMode = .live
             var faultMessage: String?
             if let coordinator = bluetoothCoordinator {
@@ -242,6 +413,49 @@ final class AppShellStore {
         }
     }
 
+    // MARK: - Curves & Quick Slots (M1 Factory Picker)
+
+    func isWireProofValid(for curve: FactoryCurve, scaleConnected: Bool = false, slot: Int = 7) -> Bool {
+        guard let catalog = factoryCurveCatalog else { return false }
+        return (try? catalog.validatedProfile(for: curve.id, scaleConnected: scaleConnected, slot: slot)) != nil
+    }
+
+    func activeCurveProfile(scaleConnected: Bool? = nil, slot: Int = 7) -> CurveProfile? {
+        guard let curve = activeCurve, let catalog = factoryCurveCatalog else { return nil }
+        let useScale = scaleConnected ?? (scaleState == .ready && latestScaleCapabilities?.eligibleForTargetWeight == true)
+        return try? catalog.validatedProfile(for: curve.id, scaleConnected: useScale, slot: slot)
+    }
+
+    func selectActiveCurve(_ curveId: String) async {
+        guard factoryCurveCatalog?.curve(id: curveId) != nil else { return }
+        activeCurveId = curveId
+        await persistPresetSelections()
+        syncIslandState()
+    }
+
+    func assignCurve(_ curveId: String, toSlot slot: Int) async {
+        guard (1...5).contains(slot), factoryCurveCatalog?.curve(id: curveId) != nil else { return }
+        quickSlotCurveIds[slot] = curveId
+        await persistPresetSelections()
+    }
+
+    private func persistPresetSelections() async {
+        var entries: [String: PreferenceValue] = [:]
+        if let activeCurveId {
+            entries["active_curve_id"] = .string(activeCurveId)
+        }
+        for slot in 1...5 {
+            if let curveId = quickSlotCurveIds[slot] {
+                entries["slot_\(slot)"] = .string(curveId)
+            }
+        }
+        do {
+            try await preferencesStore.writeEntries(entries, group: Self.presetsGroup)
+        } catch {
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
     // MARK: - Preferences
 
     func updateAppearance(_ next: AppAppearance) async {
@@ -253,6 +467,7 @@ final class AppShellStore {
             appearance = previous
             statusBannerMessage = strings("theme_palette_save_failed")
         }
+        syncIslandState()
     }
 
     func updateFontSize(_ next: AppFontSize) async {
@@ -278,6 +493,106 @@ final class AppShellStore {
             strings = previousStrings
             statusBannerMessage = strings("language_save_failed")
         }
+        syncIslandState()
+    }
+
+    func updateKeepScreenAwake(_ enabled: Bool) async {
+        let previous = keepScreenAwakeEnabled
+        keepScreenAwakeEnabled = enabled
+        syncIdleTimer()
+        do {
+            try await preferencesStore.writeEntries(
+                ["enabled": .bool(enabled)],
+                group: Self.idleTimerGroupName
+            )
+        } catch {
+            keepScreenAwakeEnabled = previous
+            syncIdleTimer()
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Dynamic Island Controls
+
+    func syncIslandState() {
+        islandState = islandController.update(extractionIslandEvaluation.items)
+    }
+
+    func collapseIslandTop() {
+        islandState = islandController.collapseTop()
+    }
+
+    func expandIslandFromMini() {
+        islandState = islandController.expandFromMini()
+    }
+
+    func toggleIslandPopover() {
+        islandState = islandController.togglePopover()
+    }
+
+    func closeIslandPopover() {
+        islandState = islandController.closePopover()
+    }
+
+    func dismissReconnectedNotice() {
+        reconnectedNotice = false
+        syncIslandState()
+    }
+
+    // MARK: - Mock Fault Injection & Manual Recovery Confirmation
+
+    func injectMockUnknownOutcome(kind: ExtractionIslandUnknownWriteKind = .generic) {
+        guard runtimeMode == .mock else { return }
+        injectedUnknownActive = true
+        shotState = .outcomeUnknown
+        unknownWriteKind = kind
+        unknownWriteDetail = strings.bi(
+            "模拟写入结果未确认：请核对咖啡机实际状态后再手动清除。",
+            "Simulated outcome unknown: inspect the coffee machine before manually clearing."
+        )
+        syncIslandState()
+    }
+
+    func injectMockAlarm(bits: UInt16) async {
+        guard runtimeMode == .mock, let mock = mockRuntime else { return }
+        await mock.setAlarmBits(bits)
+        await refreshMockSnapshot()
+    }
+
+    func setMockReadOnlySoftwareTareScale(_ enabled: Bool) {
+        guard runtimeMode == .mock else { return }
+        mockReadOnlyScaleMode = enabled
+        if enabled {
+            latestScaleCapabilities = ScaleCapabilities(
+                weight: true,
+                tare: false,
+                deviceFlow: true,
+                battery: latestScaleBatteryPercent != nil,
+                validatedWeightControl: false,
+                protocolSupportedWeightControl: false,
+                automaticTare: false,
+                softwareTare: true,
+                readOnlyTransport: true
+            )
+            latestScaleProtocolId = "timemore-legacy-read-only"
+        } else if let mockSnapshot {
+            latestScaleCapabilities = mockSnapshot.scaleCapabilities
+            latestScaleProtocolId = "mock-scale"
+        }
+    }
+
+    func acknowledgeUnknownOutcome() async {
+        injectedUnknownActive = false
+        unknownWriteKind = nil
+        unknownWriteDetail = nil
+        if shotState == .outcomeUnknown {
+            shotState = .idle
+        }
+        statusBannerMessage = nil
+        if runtimeMode == .mock {
+            await refreshMockSnapshot()
+        }
+        syncIslandState()
     }
 
     // MARK: - Preheat / Sleep Shell Actions
@@ -291,32 +606,46 @@ final class AppShellStore {
         await performSleepAction(for: snapshot)
     }
 
-    /// Mock-only helper allowing M1 shell smoke checks of the `0pt` preheat card before Task 10 lands.
+    func sleepNow() async {
+        await performSleepAction(for: preheatSnapshot)
+    }
+
     func startMockPreheatPreview(targetC: Int = 96, curveName: String = "Studio Preview") async {
-        guard runtimeMode == .mock, let mock = mockRuntime else { return }
-        let snapshot = await mock.sample(now: Self.nowMs())
-        guard ownsMockRuntime(mock) else { return }
-        // MockDeviceRuntime defaults to flags = 0x31 (non-Studio); opt in explicitly for preview.
-        if let settings = snapshot.settings, (settings.flags & 0x04) == 0 {
-            let modeErr = await mock.changeSetting(.runMode(studio: true))
+        await startPreheat(targetC: targetC, curveName: curveName)
+    }
+
+    func startPreheat(targetC: Int, curveName: String? = nil) async {
+        guard (75...105).contains(targetC) else { return }
+        if runtimeMode == .mock, let mock = mockRuntime {
+            let snapshot = await mock.sample(now: Self.nowMs())
             guard ownsMockRuntime(mock) else { return }
-            if let modeErr {
-                statusBannerMessage = modeErr.rawValue
+            if let settings = snapshot.settings, (settings.flags & 0x04) == 0 {
+                let modeErr = await mock.changeSetting(.runMode(studio: true))
+                guard ownsMockRuntime(mock) else { return }
+                if let modeErr {
+                    statusBannerMessage = modeErr.rawValue
+                    return
+                }
+            }
+            let err = await mock.beginPreheat(targetC: targetC, now: Self.nowMs())
+            guard ownsMockRuntime(mock) else { return }
+            if let err {
+                statusBannerMessage = err.rawValue
                 return
             }
-        }
-        let err = await mock.beginPreheat(targetC: targetC, now: Self.nowMs())
-        guard ownsMockRuntime(mock) else { return }
-        if let err {
-            statusBannerMessage = err.rawValue
+            preheatTargetC = targetC
+            preheatCurveName = curveName ?? activeCurve?.name ?? "Studio"
+            brewPreparationState = .waitingTemp
+            await refreshMockSnapshot()
+            guard ownsMockRuntime(mock) else { return }
+            syncIslandState()
+            syncIdleTimer()
             return
         }
-        preheatTargetC = targetC
-        preheatCurveName = curveName
-        brewPreparationState = .waitingTemp
-        await refreshMockSnapshot()
-        guard ownsMockRuntime(mock) else { return }
-        syncIdleTimer()
+        statusBannerMessage = strings.bi(
+            "请先连接咖啡机并确认处于 Studio 待机模式",
+            "Connect a coffee machine in Studio standby mode first."
+        )
     }
 
     func cancelPreheat() async {
@@ -333,10 +662,10 @@ final class AppShellStore {
             statusBannerMessage = strings("auto_preheat_cancel_written")
             await refreshMockSnapshot()
             guard ownsMockRuntime(mock) else { return }
+            syncIslandState()
             syncIdleTimer()
             return
         }
-        // Task 10 wires live `DeviceSession` `brewWait(0)` command dispatch here.
         statusBannerMessage = strings("service_shot_cancel_queued")
     }
 
@@ -362,11 +691,445 @@ final class AppShellStore {
             }
             await refreshMockSnapshot()
             guard ownsMockRuntime(mock) else { return }
+            syncIslandState()
             syncIdleTimer()
             return
         }
-        // Task 10 wires live `brewWait(0) -> sleepNow()` serialization onto `DeviceSession`.
         statusBannerMessage = strings("home_sleep_writing_suffix")
+    }
+
+    // MARK: - Live Extraction Start / Stop
+
+    var startBlockReason: String? {
+        if isUnknownOutcomeActive {
+            return strings("island_unknown_pop_title")
+        }
+        if let alarm = primaryBlockingAlarm {
+            let desc = language == .chinese ? alarm.localizedMessage : alarm.message
+            return strings.format("alarm_start_block", alarm.code, desc)
+        }
+        if activeCurve == nil {
+            return strings("home_curve_missing")
+        }
+        if coffeeState != .ready {
+            return strings("task_shell_machine_unavailable")
+        }
+        if sleepRaw == 1 {
+            return strings("task_shell_machine_asleep")
+        }
+        if controlUnresponsive {
+            return strings("extraction_start_blocked_downlink_unresponsive")
+        }
+        if isShotActiveOrUnsettled {
+            return strings("extraction_nav_locked_toast")
+        }
+        return nil
+    }
+
+    func startExtraction() async {
+        guard !isStartingOrStopping else { return }
+        if let block = startBlockReason {
+            statusBannerMessage = block
+            return
+        }
+        guard let curve = activeCurve, let profile = activeCurveProfile(slot: 7) else {
+            statusBannerMessage = strings("home_curve_missing")
+            return
+        }
+
+        isStartingOrStopping = true
+        defer {
+            isStartingOrStopping = false
+            syncIslandState()
+            syncIdleTimer()
+        }
+
+        if runtimeMode == .mock, let mock = mockRuntime {
+            let startMs = Self.nowMs()
+            do {
+                try await mock.start(now: startMs, slot: 7, parameters: profile.parameters)
+                liveShotPoints.removeAll(keepingCapacity: true)
+                activeShotStartMs = startMs
+                activeShotElapsedMs = 0
+                lastStopReasonText = nil
+                reconnectedNotice = false
+                shotState = .running
+                if let history = shotHistoryStore {
+                    let shotId = try await history.begin(curveId: curve.id, atMs: startMs, slot: 7)
+                    _ = try await history.observeRunning()
+                    activeShotId = shotId
+                    await refreshHistory()
+                }
+                traceStore?.record(kind: "mock.extraction.start", fields: ["curveId": curve.id])
+                await refreshMockSnapshot()
+            } catch {
+                statusBannerMessage = error.localizedDescription
+            }
+            return
+        }
+
+        statusBannerMessage = strings.bi(
+            "请先连接并验证真实咖啡机后再发起萃取",
+            "Connect and authenticate a real coffee machine before starting extraction."
+        )
+    }
+
+    func stopExtraction(reason: String? = nil) async {
+        guard !isStartingOrStopping else { return }
+        isStartingOrStopping = true
+        defer {
+            isStartingOrStopping = false
+            syncIslandState()
+            syncIdleTimer()
+        }
+
+        if runtimeMode == .mock, let mock = mockRuntime {
+            shotState = .stopRequested
+            await mock.stop()
+            let stopReason = reason ?? strings("extraction_stop_manual")
+            lastStopReasonText = stopReason
+            await finalizeActiveShotIfNeeded(status: .ended, reason: stopReason)
+            await refreshMockSnapshot()
+            return
+        }
+
+        statusBannerMessage = strings.bi(
+            "已记录停止请求；未连接真实咖啡机",
+            "Stop requested; no real coffee machine is connected."
+        )
+    }
+
+    private func finalizeActiveShotIfNeeded(status: ShotStatus, reason: String?) async {
+        guard let shotId = activeShotId, let history = shotHistoryStore else {
+            activeShotId = nil
+            activeShotStartMs = nil
+            return
+        }
+        let endMs = Self.nowMs()
+        let finalWeight = liveShotPoints.last?.weightHundredthsGram
+        let elapsedSeconds = activeShotElapsedMs > 0 ? Int(activeShotElapsedMs / 1_000) : nil
+        let timing = elapsedSeconds.map { secs in
+            ShotTimingEvidence(
+                shotId: shotId,
+                seconds: min(max(secs, 0), 65_535),
+                sampleCoverageMs: max(activeShotElapsedMs, 1),
+                interrupted: status == .unknown
+            )
+        }
+        do {
+            if !liveShotPoints.isEmpty {
+                try await history.saveSamples(id: shotId, points: liveShotPoints)
+            }
+            try await history.transition(
+                status: status,
+                reason: reason,
+                weightHundredthsGram: status == .ended ? finalWeight : nil,
+                atMs: endMs,
+                timing: timing
+            )
+            traceStore?.record(kind: "shot.finalized", fields: [
+                "status": status.rawValue,
+                "points": String(liveShotPoints.count),
+            ])
+        } catch {
+            statusBannerMessage = error.localizedDescription
+        }
+        activeShotId = nil
+        activeShotStartMs = nil
+        await refreshHistory()
+    }
+
+    // MARK: - History
+
+    func refreshHistory() async {
+        guard let history = shotHistoryStore else {
+            historyEntries = []
+            return
+        }
+        historyEntries = await history.entries()
+        if selectedHistoryId == nil {
+            selectedHistoryId = historyEntries.first?.id
+        } else if let selected = selectedHistoryId, !historyEntries.contains(where: { $0.id == selected }) {
+            selectedHistoryId = historyEntries.first?.id
+        }
+    }
+
+    func loadHistorySamples(id: String) async -> [ShotPoint] {
+        guard let history = shotHistoryStore else { return [] }
+        return (try? await history.loadSamples(id: id)) ?? []
+    }
+
+    func deleteHistoryEntry(id: String) async {
+        guard let history = shotHistoryStore else { return }
+        do {
+            _ = try await history.delete(id: id)
+            try? await history.deleteSamples(id: id)
+            await refreshHistory()
+        } catch {
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Devices, BLE Scan, Keychain Password & Machine Settings
+
+    func startBLEScan() async {
+        guard runtimeMode == .live else {
+            bleScanMessage = strings("machine_settings_mock_connection")
+            return
+        }
+        guard !isNavigationLocked else {
+            bleScanMessage = strings("extraction_nav_locked_toast")
+            return
+        }
+        if bluetoothCoordinator == nil {
+            bluetoothCoordinator = CentralManagerCoordinator(
+                backend: CoreBluetoothCentralBackend(),
+                traceStore: traceStore
+            )
+        }
+        guard let coordinator = bluetoothCoordinator else { return }
+        discoveredDevices.removeAll()
+        isScanningBLE = true
+        bleScanMessage = nil
+        do {
+            try await coordinator.startScan(
+                owner: .manual,
+                durationMs: 8_000,
+                onDevice: { [weak self] device in
+                    Task { @MainActor [weak self] in
+                        self?.upsertDiscoveredDevice(device)
+                    }
+                },
+                onFinished: { [weak self] reason in
+                    Task { @MainActor [weak self] in
+                        self?.isScanningBLE = false
+                        if let reason {
+                            self?.bleScanMessage = reason
+                        }
+                    }
+                }
+            )
+        } catch {
+            isScanningBLE = false
+            bleScanMessage = String(describing: error)
+        }
+    }
+
+    func stopBLEScan() async {
+        guard let coordinator = bluetoothCoordinator else {
+            isScanningBLE = false
+            return
+        }
+        await coordinator.cancelScan(owner: .manual)
+        isScanningBLE = false
+    }
+
+    private func upsertDiscoveredDevice(_ device: DiscoveredBluetoothDevice) {
+        if let idx = discoveredDevices.firstIndex(where: { $0.id == device.id }) {
+            discoveredDevices[idx] = device
+        } else {
+            discoveredDevices.append(device)
+        }
+    }
+
+    func saveCoffeePassword(_ password: String, for address: String) -> Bool {
+        let digits = Array(password.utf8)
+        guard digits.count == 6, digits.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else {
+            statusBannerMessage = strings.bi(
+                "咖啡机密码必须为 6 位数字",
+                "Coffee machine password must be exactly 6 digits."
+            )
+            return false
+        }
+        let key = "coffee_password_\(address.lowercased())"
+        do {
+            try credentialVault.writeString(password, forKey: key)
+            savedCoffeePasswordAddresses.insert(address.lowercased())
+            traceStore?.record(kind: "vault.coffee_password_saved", fields: ["redacted": "true"])
+            return true
+        } catch {
+            statusBannerMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func hasSavedPassword(for address: String) -> Bool {
+        let normalized = address.lowercased()
+        if savedCoffeePasswordAddresses.contains(normalized) { return true }
+        let exists = ((try? credentialVault.read(key: "coffee_password_\(normalized)")) ?? nil) != nil
+        if exists {
+            savedCoffeePasswordAddresses.insert(normalized)
+        }
+        return exists
+    }
+
+    func connectCoffeeDevice(address: String, password: String?) async {
+        if let password, !password.isEmpty {
+            guard saveCoffeePassword(password, for: address) else { return }
+        }
+        guard runtimeMode == .live else {
+            coffeeDeviceAddress = address
+            statusBannerMessage = strings("machine_settings_mock_connection")
+            return
+        }
+        guard let coordinator = bluetoothCoordinator else { return }
+        do {
+            try await coordinator.connectCoffee(address: address, generation: 1, token: 1)
+            coffeeDeviceAddress = address
+        } catch {
+            statusBannerMessage = String(describing: error)
+        }
+    }
+
+    func connectScaleDevice(_ device: DiscoveredBluetoothDevice) async {
+        guard let protocolId = device.scaleProtocolId else { return }
+        guard runtimeMode == .live else {
+            scaleDeviceAddress = device.id.uuidString
+            latestScaleProtocolId = protocolId
+            return
+        }
+        guard let coordinator = bluetoothCoordinator else { return }
+        do {
+            try await coordinator.connectScale(
+                address: device.id.uuidString,
+                protocolId: protocolId,
+                generation: 1,
+                token: 1
+            )
+            scaleDeviceAddress = device.id.uuidString
+            latestScaleProtocolId = protocolId
+        } catch {
+            statusBannerMessage = String(describing: error)
+        }
+    }
+
+    func disconnectCoffeeDevice() async {
+        if runtimeMode == .mock {
+            coffeeDeviceAddress = nil
+            statusBannerMessage = strings("machine_settings_mock_connection")
+            return
+        }
+        do {
+            try await bluetoothCoordinator?.disconnectCoffee()
+            coffeeDeviceAddress = nil
+        } catch {
+            statusBannerMessage = String(describing: error)
+        }
+    }
+
+    func disconnectScaleDevice() async {
+        if runtimeMode == .mock {
+            await mockRuntime?.setScaleConnected(false)
+            await refreshMockSnapshot()
+            return
+        }
+        do {
+            try await bluetoothCoordinator?.disconnectScale()
+            scaleDeviceAddress = nil
+        } catch {
+            statusBannerMessage = String(describing: error)
+        }
+    }
+
+    func tareScale() async {
+        if runtimeMode == .mock, let mock = mockRuntime {
+            scaleTareStatusKey = "home_tare_writing"
+            let err = await mock.tare()
+            if let err {
+                scaleTareStatusKey = "home_tare_unknown"
+                statusBannerMessage = err.rawValue
+            } else {
+                scaleTareStatusKey = "home_tare_confirmed"
+            }
+            await refreshMockSnapshot()
+            return
+        }
+        statusBannerMessage = strings("scale_tare_disconnected_hint")
+    }
+
+    func changeMachineSetting(_ change: MachineSettingChange) async -> String? {
+        do {
+            try change.validate()
+        } catch {
+            return error.localizedDescription
+        }
+        if runtimeMode == .mock, let mock = mockRuntime {
+            let err = await mock.changeSetting(change)
+            await refreshMockSnapshot()
+            syncIslandState()
+            return err?.rawValue
+        }
+        return strings.bi("请先连接真实咖啡机", "Connect a real coffee machine first.")
+    }
+
+    func updateWeeklySleepSchedule(
+        expected: WeeklySleepSchedule,
+        target: WeeklySleepSchedule,
+        allDays: Bool
+    ) async -> String? {
+        if runtimeMode == .mock, let mock = mockRuntime {
+            let err = await mock.changeSchedule(expected: expected, target: target, allDays: allDays)
+            await refreshMockSnapshot()
+            return err?.rawValue
+        }
+        return strings.bi("请先连接真实咖啡机", "Connect a real coffee machine first.")
+    }
+
+    func resetCupCount(expected: Int) async -> String? {
+        if runtimeMode == .mock {
+            return strings("machine_settings_mock_cup_unavailable")
+        }
+        _ = expected
+        return strings.bi("请先连接真实咖啡机", "Connect a real coffee machine first.")
+    }
+
+    // MARK: - Diagnostics Storage & ZIP Export
+
+    func refreshDiagnosticsStorage() async {
+        guard let traceStore else {
+            diagnosticsStorageBytes = 0
+            diagnosticsStorageFiles = 0
+            return
+        }
+        if let info = try? await traceStore.storageInfo() {
+            diagnosticsStorageBytes = info.bytes
+            diagnosticsStorageFiles = info.files
+        }
+    }
+
+    func clearDiagnosticsLogs() async {
+        guard let traceStore else { return }
+        if let info = try? await traceStore.clear() {
+            diagnosticsStorageBytes = info.bytes
+            diagnosticsStorageFiles = info.files
+        }
+    }
+
+    func exportDiagnosticsZip() async -> URL? {
+        guard !isExportingDiagnostics,
+              let traceStore,
+              let crashStore = crashReportStore else {
+            return nil
+        }
+        isExportingDiagnostics = true
+        defer { isExportingDiagnostics = false }
+
+        let exportsDir = sandbox.rootDirectory.appendingPathComponent("exports", isDirectory: true)
+        let timestamp = Int64(Date().timeIntervalSince1970)
+        let zipURL = exportsDir.appendingPathComponent("openhoyi-diagnostics-\(runtimeMode.rawValue)-\(timestamp).zip")
+        do {
+            let exported = try await DiagnosticsExporter.exportZip(
+                traceStore: traceStore,
+                crashStore: crashStore,
+                to: zipURL
+            )
+            lastExportedZipURL = exported
+            await refreshDiagnosticsStorage()
+            return exported
+        } catch {
+            statusBannerMessage = error.localizedDescription
+            return nil
+        }
     }
 
     // MARK: - Scene Lifecycle & Idle Timer
@@ -396,12 +1159,17 @@ final class AppShellStore {
         credentialVault = nextSandbox.makeCredentialVault()
         shotHistoryStore = try? ShotHistoryStore(sandbox: nextSandbox)
 
-        // Reuse a single TraceStore / CrashReportStore per mode directory so concurrent actors never collide.
         traceStore = cachedOrMakeTraceStore(for: mode, sandbox: nextSandbox)
         crashReportStore = cachedOrMakeCrashStore(for: mode, sandbox: nextSandbox)
 
         await reloadPreferences()
         guard runtimeMode == mode else { return }
+
+        if activeCurveId == nil {
+            activeCurveId = factoryCurveCatalog?.curves.first?.id
+        }
+        await refreshHistory()
+        await refreshDiagnosticsStorage()
 
         if mode == .mock {
             let mock = MockDeviceRuntime(
@@ -409,6 +1177,10 @@ final class AppShellStore {
                 noticeMessage: "MOCK"
             )
             mockRuntime = mock
+            coffeeDeviceAddress = "MOCK-HOYI-001"
+            scaleDeviceAddress = "MOCK-SCALE-001"
+            latestScaleProtocolId = "mock-scale"
+            mockReadOnlyScaleMode = false
             await refreshMockSnapshot()
             guard ownsMockRuntime(mock) else { return }
             startMockPolling()
@@ -416,6 +1188,19 @@ final class AppShellStore {
             stopMockPolling()
             mockRuntime = nil
             mockSnapshot = nil
+            coffeeDeviceAddress = nil
+            scaleDeviceAddress = nil
+            latestCoffeeFrame = nil
+            latestCoffeeAtMs = nil
+            latestSettings = nil
+            latestSettingsAtMs = nil
+            latestSleepSchedule = nil
+            latestAlarmBits = nil
+            latestAlarmAtMs = nil
+            latestScaleObservation = nil
+            latestScaleCapabilities = nil
+            latestScaleProtocolId = nil
+            latestScaleBatteryPercent = nil
             coffeeState = .disconnected
             scaleState = .disconnected
             shotState = .idle
@@ -431,6 +1216,7 @@ final class AppShellStore {
                 )
             }
         }
+        syncIslandState()
         syncIdleTimer()
     }
 
@@ -452,6 +1238,39 @@ final class AppShellStore {
                 visibility: loadedVisibility
             )
         }
+        if let presets = try? await preferencesStore.readEntries(group: Self.presetsGroup) {
+            if case .string(let curveId) = presets["active_curve_id"],
+               factoryCurveCatalog?.curve(id: curveId) != nil {
+                activeCurveId = curveId
+            }
+            var slots: [Int: String] = [:]
+            for slot in 1...5 {
+                if case .string(let curveId) = presets["slot_\(slot)"],
+                   factoryCurveCatalog?.curve(id: curveId) != nil {
+                    slots[slot] = curveId
+                }
+            }
+            quickSlotCurveIds = slots
+        }
+        if let idleEntries = try? await preferencesStore.readEntries(group: Self.idleTimerGroupName),
+           case .bool(let enabled) = idleEntries["enabled"] {
+            keepScreenAwakeEnabled = enabled
+        }
+    }
+
+    private func resetTransientFaultState() {
+        injectedUnknownActive = false
+        controlUnresponsive = false
+        startUnresponsive = false
+        reconnectedNotice = false
+        unknownWriteKind = nil
+        unknownWriteDetail = nil
+        activeShotId = nil
+        activeShotStartMs = nil
+        activeShotElapsedMs = 0
+        liveShotPoints.removeAll()
+        mockReadOnlyScaleMode = false
+        islandController.reset()
     }
 
     private func startMockPolling() {
@@ -497,16 +1316,44 @@ final class AppShellStore {
 
     private func refreshMockSnapshot() async {
         guard let mock = mockRuntime else { return }
-        let snapshot = await mock.sample(now: Self.nowMs())
+        let now = Self.nowMs()
+        let snapshot = await mock.sample(now: now)
         let isPreheatActive = await mock.preheatActive
         let isSleeping = await mock.isSleeping
         let currentShotState = await mock.shotState
         guard ownsMockRuntime(mock) else { return }
 
+        lastObservedNowMs = now
         mockSnapshot = snapshot
         coffeeState = snapshot.coffeeState
         scaleState = snapshot.scaleState
-        shotState = currentShotState
+        latestCoffeeFrame = snapshot.coffee
+        latestCoffeeAtMs = snapshot.coffeeAt
+        latestSettings = snapshot.settings
+        latestSettingsAtMs = snapshot.settingsAt
+        latestSleepSchedule = WeeklySleepSchedule.fromReadback(
+            first: snapshot.sleepFirst,
+            second: snapshot.sleepSecond
+        )
+        latestAlarmBits = snapshot.alarmBits
+        latestAlarmAtMs = snapshot.alarmAt
+        latestScaleObservation = snapshot.scaleObservation
+        latestScaleBatteryPercent = snapshot.scaleObservation?.batteryPercent
+        if mockReadOnlyScaleMode {
+            latestScaleCapabilities = ScaleCapabilities(
+                weight: true,
+                tare: false,
+                deviceFlow: true,
+                battery: snapshot.scaleObservation?.batteryPercent != nil,
+                validatedWeightControl: false,
+                protocolSupportedWeightControl: false,
+                automaticTare: false,
+                softwareTare: true,
+                readOnlyTransport: true
+            )
+        } else {
+            latestScaleCapabilities = snapshot.scaleCapabilities
+        }
         sleepRaw = isSleeping ? 1 : 0
 
         let compensationTenths = snapshot.settings?.brewCompensationTenthsC ?? 0
@@ -517,6 +1364,7 @@ final class AppShellStore {
                 rawHundredths = idle.brewTemperatureHundredthsC
             case .extraction(let ext):
                 rawHundredths = ext.brewTemperatureHundredthsC
+                appendLiveShotPointIfNeeded(ext: ext, observation: snapshot.scaleObservation, nowMs: now, compensationTenths: compensationTenths)
             default:
                 rawHundredths = correctedTempHundredthsC ?? 0
             }
@@ -524,6 +1372,14 @@ final class AppShellStore {
                 rawHundredthsC: rawHundredths,
                 compensationTenthsC: compensationTenths
             )
+        }
+
+        if !injectedUnknownActive {
+            let previousShot = shotState
+            shotState = currentShotState
+            if previousShot == .running && currentShotState == .endedObserved && activeShotId != nil {
+                await finalizeActiveShotIfNeeded(status: .ended, reason: strings("history_status_ended"))
+            }
         }
 
         if isPreheatActive, let targetC = preheatTargetC {
@@ -538,7 +1394,37 @@ final class AppShellStore {
             preheatTargetC = nil
             preheatCurveName = nil
         }
+
+        syncIslandState()
         syncIdleTimer()
+    }
+
+    private func appendLiveShotPointIfNeeded(
+        ext: ExtractionTelemetry,
+        observation: ScaleObservation?,
+        nowMs: Int64,
+        compensationTenths: Int
+    ) {
+        guard liveShotPoints.count < Self.maxLivePoints else { return }
+        let start = activeShotStartMs ?? nowMs
+        let rawElapsed = max(0, nowMs - start)
+        let lastElapsed = liveShotPoints.last?.elapsedMs ?? -1
+        let elapsed = max(rawElapsed, lastElapsed + 1)
+        activeShotElapsedMs = elapsed
+
+        let point = ShotPoint(
+            elapsedMs: elapsed,
+            pressureTenthsBar: ext.pressureTenthsBar,
+            machineFlowTenthsMlPerSecond: ext.flowTenthsMlPerSecond,
+            waterTenthsMl: ext.totalWaterTenthsMl,
+            temperatureHundredthsC: ext.brewTemperatureHundredthsC,
+            weightHundredthsGram: observation?.hundredthsGram,
+            scaleFlowHundredths: observation?.hundredthsGramPerSecond,
+            brewing: true,
+            statusBits: ext.statusBits,
+            brewCompensationTenthsC: compensationTenths
+        )
+        liveShotPoints.append(point)
     }
 
     private static func makeSandbox(mode: AppRuntimeMode, baseDirectory: URL?) -> StorageSandbox {

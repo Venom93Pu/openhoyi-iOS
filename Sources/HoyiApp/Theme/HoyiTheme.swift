@@ -114,6 +114,10 @@ struct HoyiStrings: Sendable {
         let pattern = self(key)
         return HoyiStringFormatter.format(pattern, language: language, arguments: arguments)
     }
+
+    func bi(_ zh: String, _ en: String) -> String {
+        language == .chinese ? zh : en
+    }
 }
 
 private struct HoyiThemeKey: EnvironmentKey {
