@@ -19,6 +19,7 @@ struct BeansWorkbenchView: View {
     @State private var adjustingBalance: BatchBalance?
     @State private var editingMetadataBalance: BatchBalance?
     @State private var showingSignatureEditor: Bool = false
+    @State private var showingCurationSheet: Bool = false
     @State private var signatureDraft: String = ""
     @State private var doseDraftGrams: String = "18"
     @State private var doseDraftBatchId: String?
@@ -59,13 +60,24 @@ struct BeansWorkbenchView: View {
             let batchId = balance.batch.id
             let status = resolvedStorageStatus(for: batchId)
             let isHold = status == BeanMetadataStore.statusFrozen || status == BeanMetadataStore.statusTransit
+            let isExplicitlyShownHold = (status == BeanMetadataStore.statusFrozen
+                || status == BeanMetadataStore.statusTransit
+                || status == BeanMetadataStore.statusChilled)
+                && menu.shownHoldBatchIds.contains(batchId)
+                && balance.balanceMg > 0
+                && status != BeanMetadataStore.statusDone
             let archivedOrEmpty = isArchivedOrEmpty(balance)
 
             if todayMenuMode {
                 if menu.hiddenBatchIds.contains(batchId) {
                     return false
                 }
-                if isHold && !menu.shownHoldBatchIds.contains(batchId) {
+                // Explicitly shown hold batches (e.g. FROZEN with archived=true) remain visible
+                // on Today Bean Menu as long as they still have positive stock and are not DONE.
+                if isExplicitlyShownHold {
+                    return true
+                }
+                if isHold {
                     return false
                 }
                 if archivedOrEmpty && !showArchived {
@@ -111,11 +123,15 @@ struct BeansWorkbenchView: View {
     var body: some View {
         VStack(spacing: 0) {
             headerBar
-            feedbackBanners
-            preparedDoseBanner
 
-            if todayMenuMode {
-                todayMenuCurationBar
+            if layout.compactHome {
+                compactStripBar
+            } else {
+                feedbackBanners
+                preparedDoseBanner
+                if todayMenuMode {
+                    todayMenuCurationBar
+                }
             }
 
             contentArea
@@ -123,6 +139,29 @@ struct BeansWorkbenchView: View {
         .background(isPhotoWallpaper ? Color.clear : theme.page)
         .task(id: selectedBalance?.batch.id) {
             syncDoseDraftIfNeeded()
+        }
+        .sheet(isPresented: $showingCurationSheet) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        feedbackBanners
+                        preparedDoseBanner
+                        todayMenuCurationBar
+                    }
+                    .padding(12)
+                }
+                .background(theme.page)
+                .navigationTitle(strings("today_menu_manage_title"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(strings("today_menu_manage_done")) {
+                            showingCurationSheet = false
+                        }
+                        .frame(minWidth: 48, minHeight: 48)
+                    }
+                }
+            }
         }
         .sheet(isPresented: $showingAddSheet) {
             AddBeanBatchSheet(store: store) { createdBatchId in
@@ -211,7 +250,7 @@ struct BeansWorkbenchView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 14, weight: .bold))
                     if layout.twoPaneAllowed || !layout.compactHome {
                         Text(strings.bi("入库", "Add"))
                             .hoyiTypography(.navBottomLabel, weightOverride: 700)
@@ -342,6 +381,113 @@ struct BeansWorkbenchView: View {
             .background(theme.selected.opacity(isPhotoWallpaper ? 0.96 : 1.0))
             .overlay(alignment: .bottom) {
                 Rectangle().fill(theme.primary.opacity(0.35)).frame(height: 1)
+            }
+        }
+    }
+
+    /// Compact single-line strip used on short landscape heights (e.g. 956×440pt)
+    /// so banners/curation controls never compress the list or detail pane.
+    @ViewBuilder
+    private var compactStripBar: some View {
+        let hasNotice = actionError != nil || statusNotice != nil
+        let hasDose = store.beanPreparationState != nil
+        if hasNotice || hasDose || todayMenuMode {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if let actionError {
+                        Button {
+                            self.actionError = nil
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(theme.alarm)
+                                Text(actionError)
+                                    .lineLimit(1)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 10)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(Capsule().fill(theme.warningSurface))
+                            .overlay(Capsule().stroke(theme.warningBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    } else if let statusNotice {
+                        Button {
+                            self.statusNotice = nil
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(theme.success)
+                                Text(statusNotice)
+                                    .lineLimit(1)
+                            }
+                            .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 10)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(Capsule().fill(cardBackground))
+                            .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let dose = store.beanPreparationState {
+                        Button {
+                            Task { await clearPreparedDose() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "cup.and.saucer.fill")
+                                    .foregroundStyle(theme.primary)
+                                Text("\(dose.beanName) · \(BeanQuantity.formatGrams(dose.amountMg))g")
+                                    .lineLimit(1)
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(theme.alarm)
+                            }
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 10)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(Capsule().fill(theme.selected))
+                            .overlay(Capsule().stroke(theme.primary.opacity(0.4), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .accessibilityIdentifier("beans_clear_prepared_button")
+                    }
+
+                    if todayMenuMode {
+                        Button {
+                            signatureDraft = store.todayMenuSnapshot.customBarSignature ?? store.todayMenuSnapshot.barSignature
+                            showingSignatureEditor = true
+                            showingCurationSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "slider.horizontal.3")
+                                Text(strings.bi(
+                                    "在架 \(visibleBalances.count) · 管理",
+                                    "On Menu \(visibleBalances.count) · Manage"
+                                ))
+                                .lineLimit(1)
+                            }
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .foregroundStyle(theme.primary)
+                            .padding(.horizontal, 10)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(Capsule().fill(elevatedBackground))
+                            .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 2)
+            }
+            .background(cardBackground)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(theme.border).frame(height: 1)
             }
         }
     }

@@ -113,9 +113,12 @@ struct HistoryListAndDetailView: View {
             }
         }
         .background(isPhotoWallpaper ? Color.clear : theme.page)
-        .task(id: sampleReloadKey) {
-            await loadSamplesForSelected()
+        .onChange(of: selectedEntry?.id) { _, _ in
             syncReviewDraftIfNeeded(force: false)
+        }
+        .task(id: sampleReloadKey) {
+            syncReviewDraftIfNeeded(force: false)
+            await loadSamplesForSelected()
         }
         .sheet(isPresented: $showingComparison) {
             if let entry = selectedEntry {
@@ -662,6 +665,7 @@ struct HistoryListAndDetailView: View {
     }
 
     private func saveBrewJournalReview(for entry: ShotHistoryEntry) async {
+        guard loadedJournalShotId == entry.id else { return }
         isSavingReview = true
         defer { isSavingReview = false }
         let captured = (
@@ -784,8 +788,10 @@ struct HistoryListAndDetailView: View {
             loadedShotId = nil
             return
         }
-        let samples = await store.loadHistorySamples(id: entry.id)
+        let targetId = entry.id
+        let samples = await store.loadHistorySamples(id: targetId)
+        guard !Task.isCancelled, selectedEntry?.id == targetId else { return }
         loadedSamples = samples
-        loadedShotId = entry.id
+        loadedShotId = targetId
     }
 }

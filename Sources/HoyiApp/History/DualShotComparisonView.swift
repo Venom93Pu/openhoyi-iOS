@@ -106,9 +106,11 @@ struct DualShotComparisonView: View {
                         infoBanner(strings("history_cup_second_pending"))
                     }
 
-                    if let scrubMs = scrubbedTimeMs {
-                        scrubReadoutHeader(scrubMs: scrubMs)
-                    }
+                    scrubControlBar(
+                        projection: projection,
+                        alignedA: pair.a.points,
+                        alignedB: pair.b.points
+                    )
 
                     // Strictly 5 stacked comparison Canvas charts (NEVER FLOW).
                     VStack(spacing: 12) {
@@ -308,35 +310,80 @@ struct DualShotComparisonView: View {
         .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 
-    private func scrubReadoutHeader(scrubMs: Int64) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "scope")
-                .foregroundStyle(theme.primary)
-            Text(strings.bi(
-                "对齐时刻：\(ChartScrubMath.formatSeconds(scrubMs))（无插值）",
-                "Aligned: \(ChartScrubMath.formatSeconds(scrubMs)) (no interpolation)"
-            ))
-            .hoyiTypography(.auxiliary, weightOverride: 700)
-            .foregroundStyle(theme.ink)
-            .monospacedDigit()
-            Spacer()
-            Button {
-                scrubbedTimeMs = nil
-            } label: {
-                Text(strings.bi("清除", "Clear"))
-                    .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                    .foregroundStyle(theme.primary)
-                    .padding(.horizontal, 10)
-                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    .background(Capsule().fill(elevatedBackground))
-                    .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+    private func scrubControlBar(
+        projection: ComparisonChartData?,
+        alignedA: [ShotPoint],
+        alignedB: [ShotPoint]
+    ) -> some View {
+        let timeStartMs = Double(projection?.timeStartMs ?? 0)
+        let timeEndMs = Double(max(projection?.timeEndMs ?? 30_000, 1_000))
+        let hasAligned = !alignedA.isEmpty || !alignedB.isEmpty
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: "scope")
+                    .foregroundStyle(scrubbedTimeMs != nil ? theme.primary : theme.muted)
+                if let scrubMs = scrubbedTimeMs {
+                    Text(strings.bi(
+                        "对齐时刻：\(ChartScrubMath.formatSeconds(scrubMs))（无插值）",
+                        "Aligned: \(ChartScrubMath.formatSeconds(scrubMs)) (no interpolation)"
+                    ))
+                    .hoyiTypography(.auxiliary, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
+                    .monospacedDigit()
+                } else {
+                    Text(strings.bi(
+                        "拖动时间轴或横向轻滑图表对比时刻（无插值）",
+                        "Drag the timeline or swipe horizontally on a chart to inspect (no interpolation)"
+                    ))
+                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                    .foregroundStyle(theme.muted)
+                }
+                Spacer(minLength: 4)
+                if scrubbedTimeMs != nil {
+                    Button {
+                        scrubbedTimeMs = nil
+                    } label: {
+                        Text(strings.bi("清除", "Clear"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .foregroundStyle(theme.primary)
+                            .padding(.horizontal, 10)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(Capsule().fill(elevatedBackground))
+                            .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .buttonStyle(.plain)
+
+            if hasAligned {
+                Slider(
+                    value: Binding(
+                        get: {
+                            Double(scrubbedTimeMs ?? projection?.timeStartMs ?? 0)
+                        },
+                        set: { newValue in
+                            let rawMs = Int64(newValue.rounded())
+                            let snapped = ChartScrubMath.snapComparisonTime(
+                                first: alignedA,
+                                second: alignedB,
+                                targetMs: rawMs
+                            )
+                            scrubbedTimeMs = snapped ?? rawMs
+                        }
+                    ),
+                    in: timeStartMs...max(timeEndMs, timeStartMs + 1_000)
+                )
+                .tint(theme.primary)
+                .frame(minHeight: 48)
+            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.primary.opacity(0.45), lineWidth: 1))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.controlRadius)
+                .stroke(scrubbedTimeMs != nil ? theme.primary.opacity(0.45) : theme.border, lineWidth: 1)
+        )
     }
 
     // MARK: - Single Metric Comparison Canvas Card (Strictly 5 Cards Total)
@@ -523,9 +570,14 @@ struct DualShotComparisonView: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
+                // Simultaneous horizontal-intent drag lets vertical ScrollView scroll unimpeded
+                // while still allowing direct horizontal chart scrubbing.
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12)
                         .onChanged { value in
+                            let dx = abs(value.translation.width)
+                            let dy = abs(value.translation.height)
+                            guard dx > dy * 1.2 else { return }
                             let rawMs = ChartScrubMath.timeForX(
                                 Double(value.location.x),
                                 plotLeft: plotLeft,
@@ -716,23 +768,36 @@ struct DualShotComparisonView: View {
 
     private func swapCups() {
         guard let b = shotBId else { return }
+        let oldA = samplesA
+        let oldB = samplesB
         shotBId = shotAId
         shotAId = b
+        samplesA = oldB
+        samplesB = oldA
         scrubbedTimeMs = nil
     }
 
     private func loadSelectedShots() async {
+        let requestedA = shotAId
+        let requestedB = shotBId
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if !Task.isCancelled && shotAId == requestedA && shotBId == requestedB {
+                isLoading = false
+            }
+        }
         scrubbedTimeMs = nil
-        async let loadedA = store.loadShotSamples(shotId: shotAId)
+        async let loadedATask = store.loadShotSamples(shotId: requestedA)
         let loadedB: [ShotPoint]
-        if let shotBId {
-            loadedB = await store.loadShotSamples(shotId: shotBId)
+        if let requestedB {
+            loadedB = await store.loadShotSamples(shotId: requestedB)
+            guard !Task.isCancelled, shotAId == requestedA, shotBId == requestedB else { return }
         } else {
             loadedB = []
         }
-        samplesA = await loadedA
+        let loadedA = await loadedATask
+        guard !Task.isCancelled, shotAId == requestedA, shotBId == requestedB else { return }
+        samplesA = loadedA
         samplesB = loadedB
     }
 }

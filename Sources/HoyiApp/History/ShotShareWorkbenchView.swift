@@ -45,6 +45,7 @@ struct ShotShareWorkbenchView: View {
     @State private var shopSignature: String
     @State private var renderedImage: UIImage?
     @State private var renderedPngURL: URL?
+    @State private var renderGeneration: Int = 0
     @State private var csvDocument: ShotCsvFileDocument?
     @State private var showingCsvExporter: Bool = false
     @State private var showingFullPreview: Bool = false
@@ -156,6 +157,10 @@ struct ShotShareWorkbenchView: View {
                 }
             }
             .task(id: renderKey) {
+                if renderedImage != nil {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard !Task.isCancelled else { return }
+                }
                 renderPosterOffscreen()
             }
             .sheet(isPresented: $showingFullPreview) {
@@ -475,12 +480,20 @@ struct ShotShareWorkbenchView: View {
         let input = buildRenderInput()
         let image = PosterCardRenderer.renderShotShare(input: input, options: options)
         renderedImage = image
+        let previousURL = renderedPngURL
         if let png = PosterCardRenderer.pngData(for: image) {
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("openhoyi-shot-poster-\(dateSlug).png")
+            renderGeneration &+= 1
+            let safeShotPrefix = String(entry.id.filter { $0.isLetter || $0.isNumber || $0 == "-" }.prefix(8))
+            let shotToken = safeShotPrefix.isEmpty ? "shot" : safeShotPrefix
+            let nonce = String(UUID().uuidString.prefix(6)).lowercased()
+            let fileName = "openhoyi-shot-poster-\(dateSlug)-\(shotToken)-\(options.theme.rawValue)-\(renderGeneration)-\(nonce).png"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
             do {
                 try png.write(to: url, options: .atomic)
                 renderedPngURL = url
+                if let previousURL, previousURL != url {
+                    try? FileManager.default.removeItem(at: previousURL)
+                }
             } catch {
                 renderedPngURL = nil
             }

@@ -854,8 +854,54 @@ struct EditBeanMetadataSheet: View {
             remark: remark
         )
 
+        let existingBeanMeta = store.beanMetadataSnapshot.beans[balance.batch.bean.id] ?? BeanMetadata()
+        let existingBatchMeta = store.beanMetadataSnapshot.batches[balance.batch.id] ?? BatchMetadata()
+
+        var candidateBean = existingBeanMeta
+        candidateBean.displayName = captured.displayName
+        candidateBean.roaster = captured.roaster
+        candidateBean.country = captured.country
+        candidateBean.region = captured.region
+        candidateBean.farm = captured.farm
+        candidateBean.altitude = captured.altitude
+        candidateBean.process = captured.process
+        candidateBean.variety = captured.variety
+        candidateBean.roastLevel = captured.roastLevel
+        candidateBean.agtron = captured.agtron
+        candidateBean.restDays = captured.restDays
+        candidateBean.peakDays = captured.peakDays
+        candidateBean.brewStyle = captured.brewStyle
+        candidateBean.defaultDoseMg = captured.defaultDoseMg
+        candidateBean.lastGrind = captured.lastGrind
+        candidateBean.flavorNotes = captured.flavorNotes
+        candidateBean.rating = captured.rating
+        candidateBean.brewNotes = captured.brewNotes
+        candidateBean.pinned = captured.pinned
+
+        var candidateBatch = existingBatchMeta
+        candidateBatch.lotCode = captured.lotCode
+        candidateBatch.roastedOnOverride = captured.roastedOnOverride
+        candidateBatch.roastedOnCleared = captured.roastedOnCleared
+        candidateBatch.openedOn = captured.openedOn
+        candidateBatch.openedOnCleared = captured.openedOnCleared
+        candidateBatch.priceCents = captured.priceCents
+        candidateBatch.currency = captured.currency
+        candidateBatch.storageStatus = captured.storageStatus
+        candidateBatch.archived = captured.archived
+        candidateBatch.remark = captured.remark
+
+        // Pre-validate every Bean & Batch field length/bound before performing the first disk write.
+        do {
+            _ = try BeanMetadataStore.sanitizeBeanMetadata(candidateBean)
+            _ = try BeanMetadataStore.sanitizeBatchMetadata(candidateBatch)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
         isSaving = true
         defer { isSaving = false }
+        var beanWriteSucceeded = false
         do {
             try await store.updateBeanMetadata(beanId: balance.batch.bean.id) { cur in
                 var next = cur
@@ -880,6 +926,7 @@ struct EditBeanMetadataSheet: View {
                 next.pinned = captured.pinned
                 return next
             }
+            beanWriteSucceeded = true
             try await store.updateBatchMetadata(batchId: balance.batch.id) { cur in
                 var next = cur
                 next.lotCode = captured.lotCode
@@ -897,7 +944,14 @@ struct EditBeanMetadataSheet: View {
             onSaved()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            if beanWriteSucceeded {
+                errorMessage = strings.bi(
+                    "豆款档案已保存，但批次信息保存失败（\(error.localizedDescription)）。请核对后重试保存。",
+                    "Bean profile was saved, but batch details failed to save (\(error.localizedDescription)). Please retry."
+                )
+            } else {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }
@@ -906,17 +960,7 @@ struct EditBeanMetadataSheet: View {
 
 private extension View {
     func inlineErrorBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Color.red)
-            Text(message)
-                .font(.subheadline)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.red.opacity(0.12)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.red.opacity(0.45), lineWidth: 1))
+        SheetInlineErrorBanner(message: message)
     }
 
     func labeledTextField(
@@ -933,6 +977,27 @@ private extension View {
             keyboard: keyboard,
             identifier: identifier
         )
+    }
+}
+
+private struct SheetInlineErrorBanner: View {
+    let message: String
+
+    @Environment(\.hoyiTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(theme.alarm)
+            Text(message)
+                .hoyiTypography(.auxiliary, weightOverride: 500)
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
+        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
     }
 }
 
