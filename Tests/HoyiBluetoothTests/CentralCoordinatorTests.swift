@@ -637,21 +637,40 @@ struct CentralCoordinatorTests {
             Issue.record("Expected oversized write rejection, got \(oversizedSubmission)")
         }
 
-        // Write without response rejected when peripheral buffer is full (never silently dropped).
+        // I3: Write without response defers under backpressure (never silently drops) until peripheralIsReady fires.
         let small = ByteFrame([0x03, 0x0B, 0x01, 0x00, 0x00, 0x08])
-        let busySubmission = try driver.write(
+        let writesBeforeDefer = peripheral.writeCalls.count
+        #expect(try driver.write(
             generation: 1,
             token: 4,
             endpoint: KnownGatt.bookooWrite,
             frame: small,
             withResponse: false
+        ) == .accepted)
+        #expect(peripheral.writeCalls.count == writesBeforeDefer)
+        #expect(!box.results.contains { $0.token == 4 })
+
+        // Concurrent write while deferred write holds serial pending slot is rejected.
+        let concurrentWhileDeferred = try driver.write(
+            generation: 1,
+            token: 40,
+            endpoint: KnownGatt.bookooWrite,
+            frame: small,
+            withResponse: false
         )
-        if case .rejected = busySubmission { } else {
-            Issue.record("Expected busy writeWithoutResponse rejection, got \(busySubmission)")
+        if case .rejected = concurrentWhileDeferred { } else {
+            Issue.record("Expected concurrent write rejection while deferred, got \(concurrentWhileDeferred)")
         }
 
-        // When ready, writeWithoutResponse sends with .withoutResponse and completes asynchronously.
+        // Once peripheral signals ready, the deferred write dispatches with .withoutResponse and completes token 4.
         peripheral.setCanSendWithoutResponse(true)
+        driver.handleIsReadyToSendWriteWithoutResponse(generation: 1, peripheralID: scale1ID)
+        driver.flushCallbacks()
+        #expect(peripheral.writeCalls.count == writesBeforeDefer + 1)
+        #expect(peripheral.writeCalls.last?.writeType == .withoutResponse)
+        #expect(box.results.contains { $0.token == 4 && $0.result == .succeeded(characteristics: []) })
+
+        // When already ready, writeWithoutResponse sends immediately with .withoutResponse and completes asynchronously.
         #expect(try driver.write(
             generation: 1,
             token: 5,

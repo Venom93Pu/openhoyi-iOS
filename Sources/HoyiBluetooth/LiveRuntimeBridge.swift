@@ -40,6 +40,8 @@ public struct LiveRuntimeSnapshot: Sendable {
     /// True ONLY for genuine preheat `.unknown` or a disk-restored orphaned `brewWait` record.
     public let preheatRecoveryUnknown: Bool
     public let tareStatus: StandaloneTare.State
+    public let machineWritePendingBusy: Bool
+    public let canResyncUnknownWrite: Bool
     public let lastStopReason: StopReason?
     public let lastMessage: String?
     public let lastMessageSeq: UInt64
@@ -76,6 +78,8 @@ public struct LiveRuntimeSnapshot: Sendable {
         shotRecoveryUnknown: Bool,
         preheatRecoveryUnknown: Bool,
         tareStatus: StandaloneTare.State,
+        machineWritePendingBusy: Bool = false,
+        canResyncUnknownWrite: Bool = false,
         lastStopReason: StopReason?,
         lastMessage: String?,
         lastMessageSeq: UInt64 = 0,
@@ -109,11 +113,27 @@ public struct LiveRuntimeSnapshot: Sendable {
         self.shotRecoveryUnknown = shotRecoveryUnknown
         self.preheatRecoveryUnknown = preheatRecoveryUnknown
         self.tareStatus = tareStatus
+        self.machineWritePendingBusy = machineWritePendingBusy
+        self.canResyncUnknownWrite = canResyncUnknownWrite
         self.lastStopReason = lastStopReason
         self.lastMessage = lastMessage
         self.lastMessageSeq = lastMessageSeq
         self.sequenceStatus = sequenceStatus
         self.sequenceTerminalReason = sequenceTerminalReason
+    }
+}
+
+/// Thread-safe permit box for initial coffee `0x01` synchronization retry when only `0x40` idle arrives.
+private final class SyncRefreshPermitBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var allowed: Bool = true
+
+    func setAllowed(_ value: Bool) {
+        lock.withLock { allowed = value }
+    }
+
+    func isAllowed() -> Bool {
+        lock.withLock { allowed }
     }
 }
 
@@ -229,6 +249,7 @@ public final class LiveRuntimeBridge {
     private let externalCustomPressureStartPermit: @Sendable (StartParameters) -> Bool
     private let externalCustomCurveStartPermit: @Sendable (StartParameters) -> Bool
     private let startPermitBox = StartPermitBox()
+    private let syncRefreshPermitBox = SyncRefreshPermitBox()
     private let coffeeDriverFactory: CoffeeDriverFactory
     private let scaleDriverFactory: ScaleDriverFactory
     public nonisolated let coordinator: CentralManagerCoordinator
@@ -259,6 +280,9 @@ public final class LiveRuntimeBridge {
     private var activeShotOwnedByController: Bool = false
     private var activeShotRecoveryOwner: RecoveryOwnership?
     private var activeShotAddress: String?
+    private var activeSettingRecoveryOwner: RecoveryOwnership?
+    private var activeCupResetRecoveryOwner: RecoveryOwnership?
+    private var activeCupResetToken: UInt64?
     private var lastObservedStartSentAtMs: Int64?
 
     // Per-role connection serialization & shutdown lifecycle guards (prevent cross-`await` races)
@@ -484,6 +508,7 @@ public final class LiveRuntimeBridge {
 
     private func rebuildCoffeePipeline() throws {
         let permitBox = self.startPermitBox
+        let syncBox = self.syncRefreshPermitBox
         let pressurePermit = self.externalCustomPressureStartPermit
         let curvePermit = self.externalCustomCurveStartPermit
         let session = try DeviceSession(
@@ -507,6 +532,9 @@ public final class LiveRuntimeBridge {
             },
             customCurveStartPermit: { parameters in
                 permitBox.permitsCurve(parameters, external: curvePermit)
+            },
+            synchronizationRefreshPermit: {
+                syncBox.isAllowed()
             },
             onMalformedCoffeeFrame: { [weak self] atMs in
                 guard let self else { return }
@@ -624,6 +652,7 @@ public final class LiveRuntimeBridge {
         if effectiveShotState != lastShotState {
             let wasUnsettled = isShotUnsettled(lastShotState)
             lastShotState = effectiveShotState
+            syncRefreshPermitBox.setAllowed(!isShutDown && !shutdownInFlight && !DeviceConnectionGate.unsettled(lastShotState))
             let extractionAddr = DeviceConnectionGate.unsettled(lastShotState)
                 ? currentExtractionCoffeeAddress()
                 : coffeeSession.address
@@ -702,6 +731,9 @@ public final class LiveRuntimeBridge {
         let resolvedUnknownWriteKind = computeGenuineUnknownWriteKind()
         let exposedFrame = (activeSequence != nil ? (projectedSequenceFrame ?? lastCoffeeFrame) : lastCoffeeFrame)
 
+        let canResyncUnknown = (settingsTracker.state == .unknown && coffeeSession.canRefreshUnknownBoilerSettings)
+            || (sleepScheduleTracker.state == .unknown && coffeeSession.canRefreshUnknownSleepSchedule)
+
         return LiveRuntimeSnapshot(
             nowMs: nowMs,
             coffeeState: coffeeSession.state,
@@ -730,12 +762,27 @@ public final class LiveRuntimeBridge {
             shotRecoveryUnknown: genuineShotUnknown,
             preheatRecoveryUnknown: preheatUnknown,
             tareStatus: standaloneTare.state,
+            machineWritePendingBusy: isAnyControlWriteInFlight(),
+            canResyncUnknownWrite: canResyncUnknown,
             lastStopReason: extractionController.stopReason,
             lastMessage: lastMessage,
             lastMessageSeq: lastMessageSeq,
             sequenceStatus: sequenceStatusCache,
             sequenceTerminalReason: sequenceTerminalReason
         )
+    }
+
+    private func isAnyControlWriteInFlight() -> Bool {
+        interPourPreheatInFlight
+            || interPourCancelInFlight
+            || staleSettingRefreshInFlight
+            || MachineRecoveryActivity.isBusy(settingsTracker.state)
+            || MachineRecoveryActivity.isBusy(cupResetTracker.state)
+            || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
+            || MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
+            || brewPreparation.state == .writing
+            || brewPreparation.state == .waitingTemp
+            || brewPreparation.state == .cancelling
     }
 
     private func setLastMessage(_ text: String?) {
@@ -789,7 +836,7 @@ public final class LiveRuntimeBridge {
         // Cover .reconciled mismatched readbacks, disk-restored orphans, and failed durable clear() calls
         // on .confirmed or brew .ready without surfacing normal in-flight writes as UNKNOWN.
         if machineWriteRecovery.pending
-            && (!isAnyMachineWriteBusy() || (brewRecoveryClearFailed && machineWriteRecovery.kind == .brewWait)) {
+            && (!isAnyControlWriteInFlight() || (brewRecoveryClearFailed && machineWriteRecovery.kind == .brewWait)) {
             return machineWriteRecovery.kind ?? .unknown
         }
         return nil
@@ -1249,7 +1296,11 @@ public final class LiveRuntimeBridge {
             ])
             return diag.userMessage
         }
+        if brewPreparation.state == .ready || brewPreparation.state == .waitingTemp {
+            brewPreparation.consumed()
+        }
         lastShotState = extractionController.state
+        syncRefreshPermitBox.setAllowed(false)
         await coordinator.updateExtractionState(lastShotState, coffeeAddress: address)
         return nil
     }
@@ -1460,7 +1511,11 @@ public final class LiveRuntimeBridge {
             ])
             return diag.userMessage
         }
+        if brewPreparation.state == .ready || brewPreparation.state == .waitingTemp {
+            brewPreparation.consumed()
+        }
         lastShotState = .running
+        syncRefreshPermitBox.setAllowed(false)
         await coordinator.updateExtractionState(.running, coffeeAddress: address)
         return nil
     }
@@ -1495,14 +1550,31 @@ public final class LiveRuntimeBridge {
     }
 
     public func startPreheat(targetC: Int, profileId: String) -> String? {
-        guard !shotRecovery.pending, !machineWriteRecovery.pending else {
-            return "Unresolved recovery state blocks preheat"
+        guard !shotRecovery.pending else {
+            return "存在未确认的萃取记录，请先核对恢复 / Unresolved shot recovery blocks preheat"
+        }
+        if isAnyControlWriteInFlight() {
+            return "上一条机器指令正在等待回读，请稍候 / Previous machine write is in flight; please wait"
+        }
+        guard !machineWriteRecovery.pending else {
+            return "存在未确认的写入记录，请先核对恢复 / Unresolved recovery state blocks preheat"
         }
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
-            return "Coffee machine not ready"
+            return "咖啡机未就绪 / Coffee machine not ready"
         }
         guard let settings = coffeeSession.lastSettings, settings.studioMode else {
-            return "Studio mode required for preheat"
+            return "需开启 Studio 模式才能预热 / Studio mode required for preheat"
+        }
+        guard settings.brewHeating else {
+            return "冲泡锅炉加热已关闭，请先开启冲泡锅炉加热再预热 / Brew boiler heating is off; enable brew heating before preheating"
+        }
+        // Holding ready from a prior preheat: adopt if same target, otherwise consume and re-arm cleanly.
+        if brewPreparation.state == .ready {
+            if brewPreparation.targetC == targetC {
+                _ = brewPreparation.adoptProfile(profileId, target: targetC)
+                return nil
+            }
+            brewPreparation.consumed()
         }
         let registration = MachineWriteRegistration.begin(
             recovery: machineWriteRecovery,
@@ -1511,11 +1583,12 @@ public final class LiveRuntimeBridge {
         )
         guard case .registered(let token) = registration else {
             return registration == .busy
-                ? "Preheat already active or invalid target"
-                : "Failed to persist preheat recovery marker"
+                ? "预热进行中或目标温度无效 / Preheat already active or invalid target"
+                : "无法写入预热安全标记 / Failed to persist preheat recovery marker"
         }
         let owner = machineWriteRecovery.captureOwnership()
         let baselineSerial = coffeeSession.idleSerial
+        traceStore?.record(kind: "coffee.preheat.start", fields: ["targetC": String(targetC)])
         coffeeSession.setBrewWait(
             celsius: targetC,
             beforeDispatch: { [weak self] in
@@ -1530,7 +1603,38 @@ public final class LiveRuntimeBridge {
                     result: result,
                     request: .brewWait(tracker: self.brewPreparation, sampleSerial: baselineSerial)
                 )
-                if outcome == .failed {
+                if outcome == .waiting {
+                    self.watchdogDeadlines.append(
+                        WatchdogDeadline(dueAtMs: self.clock() + BrewPreparationWatchdog.timeoutMs) { [weak self] in
+                            guard let self else { return }
+                            let expiry = BrewPreparationWatchdog.expire(
+                                tracker: self.brewPreparation,
+                                token: token,
+                                beforeCancel: {
+                                    self.coffeeSession.state == .ready
+                                        && self.coffeeSession.address == address
+                                        && (self.brewPreparation.state == .ready || self.machineWriteRecovery.owns(owner))
+                                },
+                                authorizationFailure: "Preheat watchdog cancel unauthorized",
+                                requestCancel: {
+                                    self.cancelPreheat()
+                                }
+                            )
+                            if let expiry {
+                                self.traceStore?.record(kind: "coffee.preheat.watchdog", fields: [
+                                    "outcome": expiry.outcome.rawValue,
+                                    "blocked": expiry.blocked ?? "none",
+                                ])
+                                switch expiry.outcome {
+                                case .cancelRequested:
+                                    self.setLastMessage("预热超过 10 分钟，已自动请求取消预热 / Preheat timed out (10m); cancel requested")
+                                case .cancelBlocked:
+                                    self.setLastMessage("预热超时且无法自动取消，请检查机器状态 / Preheat timed out and could not be cancelled automatically")
+                                }
+                            }
+                        }
+                    )
+                } else if outcome == .failed {
                     _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                     self.brewPreparation.consumed()
                     self.setLastMessage(Self.failureDescription(result))
@@ -1698,15 +1802,170 @@ public final class LiveRuntimeBridge {
     }
 
     public func tareScale() -> String? {
-        guard scaleControl.ready, scaleControl.capabilities.tare else {
-            return "Scale not ready or tare unsupported"
+        guard !isShutDown && !shutdownInFlight else {
+            return "Bridge shut down"
         }
-        scaleControl.tare(beforeDispatch: { true }, done: { [weak self] result in
-            if case .failed(let reason) = result {
-                self?.setLastMessage(reason)
+        guard scaleControl.ready, scaleControl.capabilities.tare, let originalAddress = scaleSession.address else {
+            return "电子秤未就绪或不支持硬件去皮 / Scale not ready or tare unsupported"
+        }
+        let expectedGen = scaleSession.generation
+        guard StandaloneTareDispatchPermit.allows(
+            originalAddress: originalAddress,
+            currentAddress: scaleSession.address,
+            sameHub: true,
+            ready: scaleControl.ready,
+            manualShot: false,
+            shotState: currentEffectiveShotState()
+        ) else {
+            return "当前萃取状态下禁止独立去皮 / Standalone scale tare blocked during extraction"
+        }
+        scaleControl.tare(
+            beforeDispatch: { [weak self] in
+                guard let self else { return false }
+                return !self.isShutDown
+                    && !self.shutdownInFlight
+                    && self.scaleSession.generation == expectedGen
+                    && StandaloneTareDispatchPermit.allows(
+                        originalAddress: originalAddress,
+                        currentAddress: self.scaleSession.address,
+                        sameHub: true,
+                        ready: self.scaleControl.ready,
+                        manualShot: false,
+                        shotState: self.currentEffectiveShotState()
+                    )
+            },
+            done: { [weak self] result in
+                switch result {
+                case .failed(let reason), .rejectedBeforeDispatch(let reason), .cancelled(let reason):
+                    self?.setLastMessage(reason)
+                case .unknown(let reason):
+                    self?.setLastMessage(reason)
+                case .succeeded:
+                    break
+                }
             }
-        })
+        )
         return nil
+    }
+
+    /// Explicit user-triggered `0x01` refresh of settings (and optionally weekly sleep schedule).
+    public func refreshMachineSettings(requireSleepSchedule: Bool = false) async -> String? {
+        guard !isShutDown && !shutdownInFlight else {
+            return "Bridge shut down"
+        }
+        guard let address = coffeeSession.address, coffeeSession.state == .ready else {
+            return "咖啡机未就绪 / Coffee machine not ready"
+        }
+        guard !shotRecovery.pending, !machineWriteRecovery.pending, !isAnyControlWriteInFlight() else {
+            return "当前有操作正在进行，请稍候再同步 / Operation active; wait before refreshing settings"
+        }
+        let result = await runPreWriteStaleRefresh(
+            address: address,
+            settingName: requireSleepSchedule ? "manual_sleep_schedule" : "manual_settings",
+            requireSleepSchedule: requireSleepSchedule
+        )
+        return result.isSuccess ? nil : "同步设置失败：\(Self.failureDescription(result))"
+    }
+
+    /// Explicit user recovery for an `.unknown` boiler/setting or weekly sleep schedule write via one bounded `0x01` sync.
+    /// Never replays the control write.
+    public func resyncUnknownMachineWrite() async -> String? {
+        guard !isShutDown && !shutdownInFlight else {
+            return "Bridge shut down"
+        }
+        guard coffeeSession.state == .ready else {
+            return "咖啡机未就绪 / Coffee machine not ready"
+        }
+        guard !shotRecovery.pending else {
+            return "存在未确认的萃取记录 / Unresolved shot blocks resync"
+        }
+        if settingsTracker.state == .unknown,
+           let token = settingsTracker.boilerRecoveryToken(),
+           coffeeSession.canRefreshUnknownBoilerSettings {
+            coffeeSession.refreshUnknownBoilerSettings(
+                beforeDispatch: { [weak self] in
+                    guard let self else { return false }
+                    return self.settingsTracker.permitsBoilerRecovery(token: token)
+                        && self.coffeeSession.state == .ready
+                        && !self.shotRecovery.pending
+                },
+                outcome: { [weak self] attempt, result in
+                    self?.traceStore?.record(kind: "coffee.setting.refresh", fields: [
+                        "phase": "manual_unknown_resync",
+                        "attempt": String(attempt),
+                        "result": Self.gattResultLabel(result),
+                    ])
+                }
+            )
+            return nil
+        }
+        if sleepScheduleTracker.state == .unknown,
+           let token = sleepScheduleTracker.readbackRecoveryToken(),
+           coffeeSession.canRefreshUnknownSleepSchedule {
+            coffeeSession.refreshUnknownSleepSchedule(
+                beforeDispatch: { [weak self] in
+                    guard let self else { return false }
+                    return self.sleepScheduleTracker.permitsReadbackRecovery(token: token)
+                        && self.coffeeSession.state == .ready
+                        && !self.shotRecovery.pending
+                },
+                outcome: { [weak self] attempt, result in
+                    self?.traceStore?.record(kind: "coffee.schedule.refresh", fields: [
+                        "phase": "manual_unknown_resync",
+                        "attempt": String(attempt),
+                        "result": Self.gattResultLabel(result),
+                    ])
+                }
+            )
+            return nil
+        }
+        return "当前没有可重新同步的未知写操作 / No eligible unknown write to resync"
+    }
+
+    private func runPreWriteStaleRefresh(
+        address: String,
+        settingName: String,
+        requireSleepSchedule: Bool
+    ) async -> GattOperationResult {
+        let startGen = coffeeSession.generation
+        let startShutdownSeq = shutdownSequence
+        staleSettingRefreshInFlight = true
+        traceStore?.record(kind: "coffee.setting.refresh", fields: [
+            "phase": "stale_pre_write_start",
+            "setting": settingName,
+            "requireSchedule": String(requireSleepSchedule),
+        ])
+        let refreshResult: GattOperationResult = await withCheckedContinuation { continuation in
+            var resumed = false
+            coffeeSession.refreshStaleSettings(
+                beforeDispatch: { [weak self] in
+                    guard let self else { return false }
+                    return !self.isShutDown
+                        && !self.shutdownInFlight
+                        && self.shutdownSequence == startShutdownSeq
+                        && self.coffeeSession.generation == startGen
+                        && self.coffeeSession.address == address
+                        && self.coffeeSession.state == .ready
+                        && !self.shotRecovery.pending
+                        && !self.machineWriteRecovery.pending
+                },
+                forceFreshReadback: true,
+                requireSleepSchedule: requireSleepSchedule,
+                done: { result in
+                    guard !resumed else { return }
+                    resumed = true
+                    continuation.resume(returning: result)
+                }
+            )
+        }
+        staleSettingRefreshInFlight = false
+        traceStore?.record(kind: "coffee.setting.refresh", fields: [
+            "phase": "stale_pre_write_done",
+            "setting": settingName,
+            "requireSchedule": String(requireSleepSchedule),
+            "result": Self.gattResultLabel(refreshResult),
+        ])
+        return refreshResult
     }
 
     public func writeSetting(_ change: MachineSettingChange) async -> String? {
@@ -1724,83 +1983,97 @@ public final class LiveRuntimeBridge {
                 "setting": settingName,
                 "reason": "shot_recovery_pending",
             ])
-            return "Unresolved shot blocks setting writes"
+            return "存在未确认的萃取记录，请先核对恢复 / Unresolved shot blocks setting writes"
         }
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
             traceStore?.record(kind: "coffee.setting.failed", fields: [
                 "setting": settingName,
                 "reason": "coffee_not_ready",
             ])
-            return "Coffee machine not ready"
+            return "咖啡机未就绪 / Coffee machine not ready"
         }
         guard MachineModeFirmwarePolicy.permits(change, firmware: coffeeSession.observedFirmware) else {
             traceStore?.record(kind: "coffee.setting.failed", fields: [
                 "setting": settingName,
                 "reason": "firmware_not_permitted",
             ])
-            return "Current firmware does not permit this mode"
-        }
-        guard !machineWriteRecovery.pending else {
-            traceStore?.record(kind: "coffee.setting.failed", fields: [
-                "setting": settingName,
-                "reason": "machine_write_recovery_pending",
-            ])
-            return "Unresolved write requires confirmation first"
+            return "当前固件不支持该模式 / Current firmware does not permit this mode"
         }
         guard !staleSettingRefreshInFlight else {
             traceStore?.record(kind: "coffee.setting.failed", fields: [
                 "setting": settingName,
                 "reason": "stale_refresh_in_flight",
             ])
-            return "Settings refresh already in progress"
+            return "正在同步机器设置，请稍候 / Settings refresh already in progress"
         }
 
-        // Auto-refresh stale (>180s) 0x83 settings via one bounded authenticated 0x01 time-sync
-        // before writing so connections idle >180s don't fail with stale-settings rejection.
-        if coffeeSession.lastSettings != nil,
-           !SettingsFreshness.isFresh(receivedAtMs: coffeeSession.settingsObservedAtMs, nowMs: clock()) {
+        // Allow rapid ±1°C temperature changes during active WAITING_READBACK via `beginTemperature`
+        // (keeping the durable `.setting` recovery marker armed with zero gap).
+        let canSupersedeWaitingTemperature = SettingsReadbackPolicy.isTemperature(change)
+            && SettingsReadbackPolicy.isTemperature(settingsTracker.change)
+            && settingsTracker.state == .waitingReadback
+            && machineWriteRecovery.kind == .setting
+            && !restoredMachineWriteOrphan
+            && machineWriteRecovery.owns(activeSettingRecoveryOwner)
+            && !MachineRecoveryActivity.isBusy(cupResetTracker.state)
+            && !MachineRecoveryActivity.isBusy(sleepNowTracker.state)
+            && !MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
+            && brewPreparation.state != .writing
+            && brewPreparation.state != .waitingTemp
+            && brewPreparation.state != .cancelling
+
+        if !canSupersedeWaitingTemperature {
+            if let unknownKind = computeGenuineUnknownWriteKind() {
+                traceStore?.record(kind: "coffee.setting.failed", fields: [
+                    "setting": settingName,
+                    "reason": "unknown_write_\(unknownKind.rawValue)",
+                ])
+                return "存在未确认的写入结果，请先核对设备状态并确认 / Unresolved write requires confirmation first"
+            }
+            if isAnyControlWriteInFlight() || machineWriteRecovery.pending {
+                traceStore?.record(kind: "coffee.setting.failed", fields: [
+                    "setting": settingName,
+                    "reason": "write_in_flight_busy",
+                ])
+                return "上一条设置正在等待设备回读，请稍候 / Previous write is awaiting readback; please wait"
+            }
+        }
+
+        let needsSleepSchedule: Bool
+        if case .sleepScheduleEnabled(true) = change {
+            needsSleepSchedule = true
+        } else {
+            needsSleepSchedule = false
+        }
+
+        let now = clock()
+        let settingsStale = coffeeSession.lastSettings != nil
+            && !SettingsFreshness.isFresh(receivedAtMs: coffeeSession.settingsObservedAtMs, nowMs: now)
+        let scheduleStale = needsSleepSchedule && !SleepScheduleFreshness.isFresh(
+            first: coffeeSession.sleepFirst,
+            firstAtMs: coffeeSession.sleepFirstAtMs,
+            second: coffeeSession.sleepSecond,
+            secondAtMs: coffeeSession.sleepSecondAtMs,
+            nowMs: now
+        )
+
+        // Auto-refresh stale (>180s) 0x83 settings (and 0x83 0x40/0x80 for sleepScheduleEnabled(true))
+        // via one bounded authenticated 0x01 time-sync before writing.
+        if !canSupersedeWaitingTemperature && (settingsStale || scheduleStale) {
             let startGen = coffeeSession.generation
             let startShutdownSeq = shutdownSequence
-            staleSettingRefreshInFlight = true
-            traceStore?.record(kind: "coffee.setting.refresh", fields: [
-                "phase": "stale_pre_write_start",
-                "setting": settingName,
-            ])
-            let refreshResult: GattOperationResult = await withCheckedContinuation { continuation in
-                var resumed = false
-                coffeeSession.refreshStaleSettings(
-                    beforeDispatch: { [weak self] in
-                        guard let self else { return false }
-                        return !self.isShutDown
-                            && !self.shutdownInFlight
-                            && self.shutdownSequence == startShutdownSeq
-                            && self.coffeeSession.generation == startGen
-                            && self.coffeeSession.address == address
-                            && self.coffeeSession.state == .ready
-                            && !self.shotRecovery.pending
-                            && !self.machineWriteRecovery.pending
-                    },
-                    forceFreshReadback: true,
-                    done: { result in
-                        guard !resumed else { return }
-                        resumed = true
-                        continuation.resume(returning: result)
-                    }
-                )
-            }
-            staleSettingRefreshInFlight = false
-            traceStore?.record(kind: "coffee.setting.refresh", fields: [
-                "phase": "stale_pre_write_done",
-                "setting": settingName,
-                "result": Self.gattResultLabel(refreshResult),
-            ])
+            let refreshResult = await runPreWriteStaleRefresh(
+                address: address,
+                settingName: settingName,
+                requireSleepSchedule: needsSleepSchedule
+            )
             guard refreshResult.isSuccess else {
                 let reason = Self.failureDescription(refreshResult)
                 traceStore?.record(kind: "coffee.setting.failed", fields: [
                     "setting": settingName,
                     "reason": "stale_refresh_failed:\(reason)",
                 ])
-                return "Settings stale and refresh failed: \(reason)"
+                return "设置已过期且自动刷新失败：\(reason) / Settings stale and refresh failed: \(reason)"
             }
             guard !isShutDown && !shutdownInFlight && shutdownSequence == startShutdownSeq else {
                 return "Bridge shut down"
@@ -1812,39 +2085,58 @@ public final class LiveRuntimeBridge {
                     "setting": settingName,
                     "reason": "connection_changed_during_refresh",
                 ])
-                return "Coffee machine connection changed during settings refresh"
+                return "刷新期间设备连接已变化 / Coffee machine connection changed during settings refresh"
             }
             guard !shotRecovery.pending else {
-                return "Unresolved shot blocks setting writes"
+                return "存在未确认的萃取记录 / Unresolved shot blocks setting writes"
             }
-            guard !machineWriteRecovery.pending else {
-                return "Unresolved write requires confirmation first"
+            guard !machineWriteRecovery.pending, !isAnyControlWriteInFlight() else {
+                return "上一条设置正在等待设备回读，请稍候 / Previous write is awaiting readback; please wait"
             }
             guard MachineModeFirmwarePolicy.permits(change, firmware: coffeeSession.observedFirmware) else {
-                return "Current firmware does not permit this mode"
+                return "当前固件不支持该模式 / Current firmware does not permit this mode"
             }
         }
 
         let baselineSerial = coffeeSession.settingsSerial
-        let registration = MachineWriteRegistration.begin(
-            recovery: machineWriteRecovery,
-            address: address,
-            request: .setting(tracker: settingsTracker, change: change, sampleSerial: baselineSerial)
-        )
-        guard case .registered(let token) = registration else {
-            let reason = registration == .busy ? "setting_write_busy" : "recovery_marker_persist_failed"
-            traceStore?.record(kind: "coffee.setting.failed", fields: [
-                "setting": settingName,
-                "reason": reason,
-            ])
-            return registration == .busy
-                ? "Setting write already pending"
-                : "Failed to persist setting recovery marker"
+        let token: UInt64
+        let owner: RecoveryOwnership?
+        let supersededPriorWaitingTemp: Bool
+
+        if canSupersedeWaitingTemperature {
+            guard let nextToken = settingsTracker.beginTemperature(change) else {
+                return "上一条温度设置正在写入，请稍候 / Previous temperature write in flight; please wait"
+            }
+            coffeeSession.clearBoilerSettingsReadback()
+            token = nextToken
+            owner = activeSettingRecoveryOwner
+            supersededPriorWaitingTemp = true
+        } else {
+            let registration = MachineWriteRegistration.begin(
+                recovery: machineWriteRecovery,
+                address: address,
+                request: .setting(tracker: settingsTracker, change: change, sampleSerial: baselineSerial)
+            )
+            guard case .registered(let registeredToken) = registration else {
+                let reason = registration == .busy ? "setting_write_busy" : "recovery_marker_persist_failed"
+                traceStore?.record(kind: "coffee.setting.failed", fields: [
+                    "setting": settingName,
+                    "reason": reason,
+                ])
+                return registration == .busy
+                    ? "上一条设置正在写入，请稍候 / Setting write already pending"
+                    : "无法持久化设置安全标记 / Failed to persist setting recovery marker"
+            }
+            token = registeredToken
+            owner = machineWriteRecovery.captureOwnership()
+            activeSettingRecoveryOwner = owner
+            supersededPriorWaitingTemp = false
         }
-        let owner = machineWriteRecovery.captureOwnership()
+
         traceStore?.record(kind: "coffee.setting.write", fields: [
             "setting": settingName,
             "phase": "enqueued",
+            "supersededTemp": String(supersededPriorWaitingTemp),
         ])
         coffeeSession.writeSetting(
             change,
@@ -1870,7 +2162,7 @@ public final class LiveRuntimeBridge {
                             "setting": settingName,
                             "reason": "readback_timeout",
                         ])
-                        self.setLastMessage("Setting readback timed out")
+                        self.setLastMessage("设置回读超时，请核对机器状态或点击重新同步 / Setting readback timed out")
                     }
                     if SettingsReadbackPolicy.supports(change) {
                         self.coffeeSession.refreshBoilerSettings(
@@ -1893,7 +2185,10 @@ public final class LiveRuntimeBridge {
                         )
                     }
                 } else if outcome == .failed {
-                    _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
+                    // Only clear durable recovery if no prior unconfirmed temperature write was superseded.
+                    if !supersededPriorWaitingTemp {
+                        _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
+                    }
                     let reason = Self.failureDescription(result)
                     self.traceStore?.record(kind: "coffee.setting.failed", fields: [
                         "setting": settingName,
@@ -1911,13 +2206,58 @@ public final class LiveRuntimeBridge {
         return nil
     }
 
-    public func writeWeeklySleepSchedule(expected: WeeklySleepSchedule, target: WeeklySleepSchedule) -> String? {
-        guard !shotRecovery.pending, !machineWriteRecovery.pending else {
-            return "Unresolved recovery state blocks schedule write"
+    public func writeWeeklySleepSchedule(expected: WeeklySleepSchedule, target: WeeklySleepSchedule) async -> String? {
+        guard !isShutDown && !shutdownInFlight else {
+            return "Bridge shut down"
+        }
+        guard !shotRecovery.pending else {
+            return "存在未确认的萃取记录，请先核对恢复 / Unresolved shot blocks schedule write"
+        }
+        if let unknownKind = computeGenuineUnknownWriteKind() {
+            traceStore?.record(kind: "coffee.schedule.failed", fields: ["reason": "unknown_write_\(unknownKind.rawValue)"])
+            return "存在未确认的写入结果，请先核对设备状态并确认 / Unresolved recovery state blocks schedule write"
+        }
+        if isAnyControlWriteInFlight() || machineWriteRecovery.pending {
+            return "上一条指令正在等待设备回读，请稍候 / Previous machine write is awaiting readback; please wait"
         }
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
-            return "Coffee machine not ready"
+            return "咖啡机未就绪 / Coffee machine not ready"
         }
+
+        // Auto-refresh stale (>180s) weekly sleep schedule (0x83 0x40/0x80) before writing 0x09.
+        if !SleepScheduleFreshness.isFresh(
+            first: coffeeSession.sleepFirst,
+            firstAtMs: coffeeSession.sleepFirstAtMs,
+            second: coffeeSession.sleepSecond,
+            secondAtMs: coffeeSession.sleepSecondAtMs,
+            nowMs: clock()
+        ) {
+            let startGen = coffeeSession.generation
+            let startShutdownSeq = shutdownSequence
+            let refreshResult = await runPreWriteStaleRefresh(
+                address: address,
+                settingName: "weekly_sleep_schedule",
+                requireSleepSchedule: true
+            )
+            guard refreshResult.isSuccess else {
+                let reason = Self.failureDescription(refreshResult)
+                traceStore?.record(kind: "coffee.schedule.failed", fields: ["reason": "stale_refresh_failed:\(reason)"])
+                return "睡眠计划已过期且自动刷新失败：\(reason) / Sleep schedule stale and refresh failed: \(reason)"
+            }
+            guard !isShutDown && !shutdownInFlight && shutdownSequence == startShutdownSeq,
+                  coffeeSession.state == .ready,
+                  coffeeSession.generation == startGen,
+                  coffeeSession.address == address else {
+                return "刷新期间设备连接已变化 / Coffee machine connection changed during schedule refresh"
+            }
+            guard !shotRecovery.pending, !machineWriteRecovery.pending, !isAnyControlWriteInFlight() else {
+                return "当前有其他操作正在进行 / Another operation is active"
+            }
+            if WeeklySleepSchedule.fromReadback(first: coffeeSession.sleepFirst, second: coffeeSession.sleepSecond)?.days != expected.days {
+                return "机器上的定时睡眠计划已变更，请重新核对后再保存 / Machine sleep schedule changed; review and save again"
+            }
+        }
+
         let firstSerial = coffeeSession.sleepFirstSerial
         let secondSerial = coffeeSession.sleepSecondSerial
         let registration = MachineWriteRegistration.begin(
@@ -1934,10 +2274,11 @@ public final class LiveRuntimeBridge {
         )
         guard case .registered(let token) = registration else {
             return registration == .busy
-                ? "Sleep schedule write already pending"
-                : "Failed to persist sleep schedule recovery marker"
+                ? "睡眠计划正在写入中 / Sleep schedule write already pending"
+                : "无法持久化睡眠计划安全标记 / Failed to persist sleep schedule recovery marker"
         }
         let owner = machineWriteRecovery.captureOwnership()
+        traceStore?.record(kind: "coffee.schedule.write", fields: ["phase": "enqueued"])
         coffeeSession.writeSleepSchedule(
             target,
             expected: expected,
@@ -1959,27 +2300,86 @@ public final class LiveRuntimeBridge {
                     )
                 )
                 if outcome == .waiting {
+                    self.traceStore?.record(kind: "coffee.schedule.write", fields: ["phase": "written_waiting_readback"])
                     self.writeWatchdog.awaitReadback(token: token, request: .schedule(self.sleepScheduleTracker)) { [weak self] _ in
-                        self?.setLastMessage("Sleep schedule readback timed out")
+                        self?.traceStore?.record(kind: "coffee.schedule.failed", fields: ["reason": "readback_timeout"])
+                        self?.setLastMessage("睡眠计划回读超时，请核对机器状态或点击重新同步 / Sleep schedule readback timed out")
                     }
+                    self.coffeeSession.refreshSleepScheduleReadback(
+                        beforeDispatch: { [weak self] in
+                            guard let self else { return false }
+                            return self.sleepScheduleTracker.permitsReadbackRefresh(token: token)
+                                && self.machineWriteRecovery.owns(owner)
+                                && self.coffeeSession.state == .ready
+                                && !self.shotRecovery.pending
+                        },
+                        outcome: { [weak self] attempt, refreshResult in
+                            self?.traceStore?.record(kind: "coffee.schedule.refresh", fields: [
+                                "attempt": String(attempt),
+                                "result": Self.gattResultLabel(refreshResult),
+                            ])
+                        }
+                    )
                 } else if outcome == .confirmed {
+                    self.coffeeSession.clearSleepScheduleReadback()
                     _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                 } else if outcome == .failed {
                     _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
-                    self.setLastMessage(Self.failureDescription(result))
+                    let reason = Self.failureDescription(result)
+                    self.traceStore?.record(kind: "coffee.schedule.failed", fields: ["reason": reason])
+                    self.setLastMessage(reason)
+                } else if outcome == .unknown {
+                    self.traceStore?.record(kind: "coffee.schedule.failed", fields: ["reason": "transport_unknown:\(Self.failureDescription(result))"])
                 }
             }
         )
         return nil
     }
 
-    public func resetCupCount(expected: Int) -> String? {
-        guard !shotRecovery.pending, !machineWriteRecovery.pending else {
-            return "Unresolved recovery state blocks cup reset"
+    public func resetCupCount(expected: Int) async -> String? {
+        guard !isShutDown && !shutdownInFlight else {
+            return "Bridge shut down"
+        }
+        guard !shotRecovery.pending else {
+            return "存在未确认的萃取记录，请先核对恢复 / Unresolved shot blocks cup reset"
+        }
+        if let unknownKind = computeGenuineUnknownWriteKind() {
+            traceStore?.record(kind: "coffee.cup_reset.failed", fields: ["reason": "unknown_write_\(unknownKind.rawValue)"])
+            return "存在未确认的写入结果，请先核对设备状态并确认 / Unresolved recovery state blocks cup reset"
+        }
+        if isAnyControlWriteInFlight() || machineWriteRecovery.pending {
+            return "上一条指令正在等待设备回读，请稍候 / Previous machine write is awaiting readback; please wait"
         }
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
-            return "Coffee machine not ready"
+            return "咖啡机未就绪 / Coffee machine not ready"
         }
+
+        // Auto-refresh stale (>180s) 0x83 settings before sending 0x0A cup count reset.
+        if coffeeSession.lastSettings != nil,
+           !SettingsFreshness.isFresh(receivedAtMs: coffeeSession.settingsObservedAtMs, nowMs: clock()) {
+            let startGen = coffeeSession.generation
+            let startShutdownSeq = shutdownSequence
+            let refreshResult = await runPreWriteStaleRefresh(
+                address: address,
+                settingName: "cup_reset",
+                requireSleepSchedule: false
+            )
+            guard refreshResult.isSuccess else {
+                let reason = Self.failureDescription(refreshResult)
+                traceStore?.record(kind: "coffee.cup_reset.failed", fields: ["reason": "stale_refresh_failed:\(reason)"])
+                return "设置已过期且自动刷新失败：\(reason) / Settings stale and refresh failed: \(reason)"
+            }
+            guard !isShutDown && !shutdownInFlight && shutdownSequence == startShutdownSeq,
+                  coffeeSession.state == .ready,
+                  coffeeSession.generation == startGen,
+                  coffeeSession.address == address else {
+                return "刷新期间设备连接已变化 / Coffee machine connection changed during refresh"
+            }
+            guard !shotRecovery.pending, !machineWriteRecovery.pending, !isAnyControlWriteInFlight() else {
+                return "当前有其他操作正在进行 / Another operation is active"
+            }
+        }
+
         let baseSettings = coffeeSession.settingsSerial
         let baseIdle = coffeeSession.idleSerial
         let registration = MachineWriteRegistration.begin(
@@ -1994,10 +2394,13 @@ public final class LiveRuntimeBridge {
         )
         guard case .registered(let token) = registration else {
             return registration == .busy
-                ? "Cup reset already pending"
-                : "Failed to persist cup reset recovery marker"
+                ? "杯数清零正在进行中 / Cup reset already pending"
+                : "无法持久化杯数清零安全标记 / Failed to persist cup reset recovery marker"
         }
         let owner = machineWriteRecovery.captureOwnership()
+        activeCupResetRecoveryOwner = owner
+        activeCupResetToken = token
+        traceStore?.record(kind: "coffee.cup_reset.write", fields: ["phase": "enqueued", "expected": String(expected)])
         coffeeSession.resetCupCount(
             expectedCount: expected,
             beforeDispatch: { [weak self] in
@@ -2016,12 +2419,18 @@ public final class LiveRuntimeBridge {
                     )
                 )
                 if outcome == .waiting {
+                    self.traceStore?.record(kind: "coffee.cup_reset.write", fields: ["phase": "written_waiting_zero"])
                     self.writeWatchdog.awaitReadback(token: token, request: .cupReset(self.cupResetTracker)) { [weak self] _ in
-                        self?.setLastMessage("Cup reset readback timed out")
+                        self?.traceStore?.record(kind: "coffee.cup_reset.failed", fields: ["reason": "readback_timeout"])
+                        self?.setLastMessage("杯数清零回读超时，请核对机器当前杯数 / Cup reset readback timed out")
                     }
                 } else if outcome == .failed {
+                    self.activeCupResetRecoveryOwner = nil
+                    self.activeCupResetToken = nil
                     _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
-                    self.setLastMessage(Self.failureDescription(result))
+                    let reason = Self.failureDescription(result)
+                    self.traceStore?.record(kind: "coffee.cup_reset.failed", fields: ["reason": reason])
+                    self.setLastMessage(reason)
                 }
             }
         )
@@ -2039,7 +2448,9 @@ public final class LiveRuntimeBridge {
             && !MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
         if isShotUnsettled(extractionController.state)
             || activeSequence != nil
-            || (isAnyMachineWriteBusy() && !onlyBrewClearFailed) {
+            || standaloneTare.state == .writing
+            || standaloneTare.state == .waitingZero
+            || (isAnyControlWriteInFlight() && !onlyBrewClearFailed) {
             return "Operation still in progress; wait for completion or timeout"
         }
 
@@ -2048,8 +2459,9 @@ public final class LiveRuntimeBridge {
             || (restoredShotRecoveryOrphan && shotRecovery.pending)
             || (shotRecovery.pending && !activeShotOwnedByController)
         let hasWriteUnknown = computeGenuineUnknownWriteKind() != nil
+        let hasTareUnknown = standaloneTare.state == .unknown
 
-        guard hasShotUnknown || hasWriteUnknown else {
+        guard hasShotUnknown || hasWriteUnknown || hasTareUnknown else {
             return "No unconfirmed outcome to clear"
         }
 
@@ -2114,18 +2526,30 @@ public final class LiveRuntimeBridge {
             if let token = settingsTracker.unknownAcknowledgementToken() {
                 _ = settingsTracker.acknowledgeUnknown(token: token)
                 coffeeSession.clearBoilerSettingsReadback()
+                activeSettingRecoveryOwner = nil
             }
             if let token = cupResetTracker.unknownAcknowledgementToken() {
                 _ = cupResetTracker.acknowledgeUnknown(token: token)
+                coffeeSession.clearCupResetRefresh()
+                activeCupResetRecoveryOwner = nil
+                activeCupResetToken = nil
             }
             if let token = sleepNowTracker.unknownAcknowledgementToken() {
                 _ = sleepNowTracker.acknowledgeUnknown(token: token)
             }
             if let token = sleepScheduleTracker.unknownAcknowledgementToken() {
                 _ = sleepScheduleTracker.acknowledgeUnknown(token: token)
+                coffeeSession.clearSleepScheduleReadback()
             }
             if brewPreparation.state == .unknown {
                 brewPreparation.consumed()
+            }
+            if hasTareUnknown {
+                if standaloneTare.acknowledgeUnknown() {
+                    traceStore?.record(kind: "scale.tare.acknowledged", fields: ["outcome": "cleared"])
+                } else {
+                    writeClearError = "Failed to clear scale tare recovery marker"
+                }
             }
             restoredMachineWriteOrphan = false
             setLastMessage(nil)
@@ -2160,6 +2584,7 @@ public final class LiveRuntimeBridge {
         guard !isShutDown && !shutdownInFlight else { return }
         shutdownSequence &+= 1
         shutdownInFlight = true
+        syncRefreshPermitBox.setAllowed(false)
         defer { shutdownInFlight = false }
         watchdogDeadlines.removeAll()
         startPermitBox.clearAll()
@@ -2376,12 +2801,41 @@ public final class LiveRuntimeBridge {
             lastAlarmBits = idle.alarmBits
             lastAlarmAtMs = receivedAtMs
             extractionController.machineFrame(frame, receivedAtMs: receivedAtMs)
-            _ = CupResetReadback.observe(
+            let cupIdleEvents = CupResetReadback.observe(
                 tracker: cupResetTracker,
                 recovery: machineWriteRecovery,
                 sample: .idle(serial: coffeeSession.idleSerial, count: idle.cupCount),
                 clearRecord: { self.clearMachineWriteRecovery() }
             )
+            if cupIdleEvents.contains(.confirmed) || cupIdleEvents.contains(.reconciled) {
+                coffeeSession.clearCupResetRefresh()
+                activeCupResetRecoveryOwner = nil
+                activeCupResetToken = nil
+                traceStore?.record(kind: "coffee.cup_reset.readback", fields: [
+                    "outcome": cupIdleEvents.contains(.confirmed) ? "confirmed" : "reconciled",
+                ])
+            } else if idle.cupCount == 0,
+                      cupResetTracker.state == .waitingZero,
+                      coffeeSession.canRefreshCupResetSettings,
+                      let cupToken = activeCupResetToken,
+                      let cupOwner = activeCupResetRecoveryOwner,
+                      machineWriteRecovery.owns(cupOwner),
+                      cupResetTracker.permitsSettingsRefresh(token: cupToken) {
+                coffeeSession.refreshCupResetSettings(
+                    beforeDispatch: { [weak self] in
+                        guard let self else { return false }
+                        return self.machineWriteRecovery.owns(cupOwner)
+                            && self.cupResetTracker.permitsSettingsRefresh(token: cupToken)
+                            && self.coffeeSession.state == .ready
+                            && !self.shotRecovery.pending
+                    },
+                    done: { [weak self] refreshResult in
+                        self?.traceStore?.record(kind: "coffee.cup_reset.refresh", fields: [
+                            "result": Self.gattResultLabel(refreshResult),
+                        ])
+                    }
+                )
+            }
             _ = OrdinaryWriteReadback.sleep(
                 tracker: sleepNowTracker,
                 recovery: machineWriteRecovery,
@@ -2432,7 +2886,7 @@ public final class LiveRuntimeBridge {
             }
         case .settings(let settings):
             let trackedSetting = settingsTracker.change
-            let allowBoilerReconciliation = coffeeSession.boilerReconciliationReady
+            let allowBoilerReconciliation = coffeeSession.qualifiesBoilerSyncedSettings(intent: trackedSetting)
             _ = OrdinaryWriteReadback.settings(
                 tracker: settingsTracker,
                 recovery: machineWriteRecovery,
@@ -2445,6 +2899,7 @@ public final class LiveRuntimeBridge {
                     switch event {
                     case .confirmed:
                         self.coffeeSession.clearBoilerSettingsReadback()
+                        self.activeSettingRecoveryOwner = nil
                         self.traceStore?.record(kind: "coffee.setting.readback", fields: [
                             "setting": settingName,
                             "outcome": "confirmed",
@@ -2453,6 +2908,7 @@ public final class LiveRuntimeBridge {
                         ])
                     case .reconciled:
                         self.coffeeSession.clearBoilerSettingsReadback()
+                        self.activeSettingRecoveryOwner = nil
                         self.traceStore?.record(kind: "coffee.setting.readback", fields: [
                             "setting": settingName,
                             "outcome": "reconciled",
@@ -2468,12 +2924,23 @@ public final class LiveRuntimeBridge {
                     }
                 }
             )
-            _ = CupResetReadback.observe(
+            let cupSettingsEvents = CupResetReadback.observe(
                 tracker: cupResetTracker,
                 recovery: machineWriteRecovery,
                 sample: .settings(serial: coffeeSession.settingsSerial, count: settings.cupCount),
                 clearRecord: { self.clearMachineWriteRecovery() }
             )
+            if cupSettingsEvents.contains(.confirmed) || cupSettingsEvents.contains(.reconciled) {
+                coffeeSession.clearCupResetRefresh()
+                activeCupResetRecoveryOwner = nil
+                activeCupResetToken = nil
+                traceStore?.record(kind: "coffee.cup_reset.readback", fields: [
+                    "outcome": cupSettingsEvents.contains(.confirmed) ? "confirmed" : "reconciled",
+                ])
+            } else if cupSettingsEvents.contains(.clearFailed) {
+                traceStore?.record(kind: "coffee.cup_reset.failed", fields: ["reason": "recovery_clear_failed"])
+                setLastMessage("Failed to clear cup reset recovery marker")
+            }
         case .sleepPart:
             let fresh = SleepScheduleFreshness.isFresh(
                 first: coffeeSession.sleepFirst,
@@ -2491,7 +2958,19 @@ public final class LiveRuntimeBridge {
                 first: coffeeSession.sleepFirst,
                 second: coffeeSession.sleepSecond,
                 clearRecord: { self.clearMachineWriteRecovery() },
-                publish: { _ in }
+                publish: { event in
+                    switch event {
+                    case .confirmed:
+                        self.coffeeSession.clearSleepScheduleReadback()
+                        self.traceStore?.record(kind: "coffee.schedule.readback", fields: ["outcome": "confirmed"])
+                    case .reconciled:
+                        self.coffeeSession.clearSleepScheduleReadback()
+                        self.traceStore?.record(kind: "coffee.schedule.readback", fields: ["outcome": "reconciled"])
+                    case .clearFailed:
+                        self.traceStore?.record(kind: "coffee.schedule.failed", fields: ["reason": "recovery_clear_failed"])
+                        self.setLastMessage("Failed to clear sleep schedule recovery marker")
+                    }
+                }
             )
         }
     }

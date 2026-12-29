@@ -128,7 +128,7 @@ struct ExtractionView: View {
         }
         .sheet(isPresented: $showReconnectSheet) {
             NavigationStack {
-                DeviceConnectionView(store: store, decision: decision)
+                DeviceConnectionView(store: store, decision: decision, presentedInSheet: true)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button(strings("island_pop_close")) {
@@ -499,6 +499,7 @@ struct ExtractionView: View {
         blockedReason: String?,
         studioInfo: (currentC: Double, targetC: Int)?
     ) -> some View {
+        let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
         HStack(spacing: 10) {
             Image(systemName: blockedReason != nil ? "exclamationmark.triangle.fill" : "thermometer.medium")
                 .foregroundStyle(blockedReason != nil && store.hasBlockingAlarm ? theme.alarm : theme.preheatAmber)
@@ -507,7 +508,39 @@ struct ExtractionView: View {
                 .foregroundStyle(theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            if blockedReason == nil, let info = studioInfo {
+            if blockedReason != nil && store.isUnknownOutcomeActive {
+                HStack(spacing: 6) {
+                    if store.canResyncUnknownWrite {
+                        Button {
+                            Task { await store.resyncUnknownMachineWrite() }
+                        } label: {
+                            Text(strings.bi("重新同步", "Resync"))
+                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                .foregroundStyle(theme.ink)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
+                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("extraction_resync_unknown_button")
+                    }
+                    Button {
+                        Task { await store.acknowledgeUnknownOutcome() }
+                    } label: {
+                        Text(strings("island_unknown_pop_action"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .foregroundStyle(amberButtonInk)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("extraction_block_acknowledge_unknown_button")
+                }
+            } else if blockedReason == nil, let info = studioInfo {
                 if store.preheatSnapshot.isWarming {
                     Button {
                         Task { await store.cancelPreheat() }
@@ -524,19 +557,37 @@ struct ExtractionView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("extraction_studio_cancel_preheat_button")
                 } else {
-                    Button {
-                        Task { await store.startPreheat(targetC: info.targetC, curveName: store.activeCurveDisplayName) }
-                    } label: {
-                        Text(strings.bi("预热至 \(info.targetC)°C", "Preheat to \(info.targetC)°C"))
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                            .foregroundStyle(theme.onPrimary)
-                            .lineLimit(1)
-                            .padding(.horizontal, 12)
-                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                    HStack(spacing: 6) {
+                        if store.preheatSnapshot.holdingReady {
+                            Button {
+                                Task { await store.cancelPreheat() }
+                            } label: {
+                                Text(strings.bi("取消保温", "Cancel Hold"))
+                                    .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                    .foregroundStyle(theme.ink)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
+                                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("extraction_studio_cancel_hold_button")
+                        }
+                        Button {
+                            Task { await store.startPreheat(targetC: info.targetC, curveName: store.activeCurveDisplayName) }
+                        } label: {
+                            Text(strings.bi("预热至 \(info.targetC)°C", "Preheat to \(info.targetC)°C"))
+                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                .foregroundStyle(amberButtonInk)
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("extraction_studio_preheat_button")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("extraction_studio_preheat_button")
                 }
             }
         }

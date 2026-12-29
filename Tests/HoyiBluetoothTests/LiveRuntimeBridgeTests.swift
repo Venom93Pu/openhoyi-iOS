@@ -339,7 +339,9 @@ struct LiveRuntimeBridgeTests {
         bridge: LiveRuntimeBridge,
         driverBox: DriverBox,
         clock: BridgeFakeClock,
-        brewTempC: UInt8 = 92
+        brewTempC: UInt8 = 92,
+        flags: UInt8 = 0x3E,
+        cupCount: UInt16 = 25
     ) async throws {
         let writesBefore = driverBox.coffee?.recordedWrites().count ?? 0
         try await bridge.connectCoffee(address: coffeeID.uuidString, password: "123456")
@@ -348,8 +350,8 @@ struct LiveRuntimeBridgeTests {
         }
         driverBox.coffee?.completeLastWrite(.succeeded())
         _ = await bridge.tick()
-        driverBox.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: brewTempC), atMs: clock.now())
-        driverBox.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: UInt16(brewTempC) * 100), atMs: clock.now())
+        driverBox.coffee?.notify(bytes: sampleSettingsFrame(flags: flags, brewTempC: brewTempC, cupCount: cupCount), atMs: clock.now())
+        driverBox.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: UInt16(brewTempC) * 100, cupCount: cupCount), atMs: clock.now())
         let snap = await waitUntil(bridge) { $0.coffeeState == .ready && $0.settings != nil }
         #expect(snap.coffeeState == .ready)
     }
@@ -2458,6 +2460,419 @@ struct LiveRuntimeBridgeTests {
         #expect(await waitUntilCondition(bridge) { _ in
             countStartFrames(box.coffee) == 1
         })
+        try await bridge.shutdown()
+    }
+
+    // MARK: - Round 2 BLE Control Parity Regression Tests (C1–C4, I1–I4)
+
+    private func sampleSleepPart1(_ schedule: WeeklySleepSchedule) -> [UInt8] {
+        var enabledBits: UInt8 = 0
+        for (idx, day) in schedule.days.enumerated() where day.enabled {
+            enabledBits |= UInt8(0x80 >> idx)
+        }
+        var body: [UInt8] = [0x83, 0x40, enabledBits]
+        for idx in 0..<4 {
+            let t = schedule.days[idx].time
+            body.append(contentsOf: [UInt8(t.sleepHour), UInt8(t.sleepMinute), UInt8(t.wakeHour), UInt8(t.wakeMinute)])
+        }
+        return withXor(body)
+    }
+
+    private func sampleSleepPart2(_ schedule: WeeklySleepSchedule) -> [UInt8] {
+        var body: [UInt8] = [0x83, 0x80]
+        for idx in 4..<7 {
+            let t = schedule.days[idx].time
+            body.append(contentsOf: [UInt8(t.sleepHour), UInt8(t.sleepMinute), UInt8(t.wakeHour), UInt8(t.wakeMinute)])
+        }
+        return withXor(body)
+    }
+
+    @Test("C1: writeWeeklySleepSchedule auto-refreshes stale >180s schedule, writes 2x 0x09, triggers +700ms 0x01 readback, and confirms")
+    func weeklySleepScheduleStaleRefreshAndPostWrite0x01Readback() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock)
+
+        let base = try WeeklySleepSchedule(days: (0..<7).map { _ in
+            WeeklySleepDay(enabled: true, time: SleepDay(sleepHour: 23, sleepMinute: 0, wakeHour: 7, wakeMinute: 0))
+        })
+        let target = try WeeklySleepSchedule(days: (0..<7).map { _ in
+            WeeklySleepDay(enabled: true, time: SleepDay(sleepHour: 22, sleepMinute: 15, wakeHour: 6, wakeMinute: 30))
+        })
+        box.coffee?.notify(bytes: sampleSleepPart1(base), atMs: clock.now())
+        box.coffee?.notify(bytes: sampleSleepPart2(base), atMs: clock.now())
+        _ = await waitUntil(bridge) { $0.sleepSchedule != nil }
+
+        // Expire >180s sleep schedule freshness while keeping idle fresh.
+        clock.advance(by: 190_000)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+
+        let writesBefore = box.coffee?.recordedWrites().count ?? 0
+        let writeTask = Task {
+            await bridge.writeWeeklySleepSchedule(expected: base, target: target)
+        }
+
+        // 1. Pre-write 0x01 stale refresh dispatches first and waits for 0x83 + 0x83 0x40 + 0x83 0x80.
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 1
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x01)
+        box.coffee?.completeLastWrite(.succeeded())
+        clock.advance(by: 20)
+        box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 92), atMs: clock.now())
+        box.coffee?.notify(bytes: sampleSleepPart1(base), atMs: clock.now())
+        box.coffee?.notify(bytes: sampleSleepPart2(base), atMs: clock.now())
+        #expect(await writeTask.value == nil)
+
+        // 2. Packet 1 (0x09) -> +500ms -> Packet 2 (0x09).
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 2
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x09)
+        box.coffee?.completeLastWrite(.succeeded())
+        try? await Task.sleep(for: .milliseconds(20))
+        _ = await bridge.tick()
+
+        clock.advance(by: 500)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 3
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x09)
+        box.coffee?.completeLastWrite(.succeeded())
+        try? await Task.sleep(for: .milliseconds(20))
+        _ = await bridge.tick()
+
+        // 3. +700ms after pkt2 -> bounded 0x01 readback refresh emits!
+        clock.advance(by: 700)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 4
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x01)
+        box.coffee?.completeLastWrite(.succeeded())
+        try? await Task.sleep(for: .milliseconds(20))
+        _ = await bridge.tick()
+
+        // 4. Machine returns updated 0x83 0x40 + 0x83 0x80 -> confirms & clears recovery!
+        clock.advance(by: 30)
+        box.coffee?.notify(bytes: sampleSleepPart1(target), atMs: clock.now())
+        box.coffee?.notify(bytes: sampleSleepPart2(target), atMs: clock.now())
+        let confirmed = await waitUntil(bridge) { $0.sleepSchedule == target && !$0.machineWritePendingBusy }
+        #expect(confirmed.unknownWriteKind == nil)
+        #expect(confirmed.sleepSchedule == target)
+        try await bridge.shutdown()
+    }
+
+    @Test("C2: resetCupCount auto-refreshes stale 0x83, waits for idle cupCount==0 before 1-shot 0x01, and confirms on 0x83(0)")
+    func cupResetWaitsForIdleZeroBeforeOneShot0x01AndConfirms() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, cupCount: 25)
+
+        // Expire >180s settings while keeping idle fresh (cupCount=25).
+        clock.advance(by: 190_000)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200, cupCount: 25), atMs: clock.now())
+        _ = await bridge.tick()
+
+        let writesBefore = box.coffee?.recordedWrites().count ?? 0
+        let resetTask = Task {
+            await bridge.resetCupCount(expected: 25)
+        }
+
+        // 1. Pre-write 0x01 stale refresh runs first.
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 1
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x01)
+        box.coffee?.completeLastWrite(.succeeded())
+        clock.advance(by: 20)
+        box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 92, cupCount: 25), atMs: clock.now())
+        #expect(await resetTask.value == nil)
+
+        // 2. 0x0A cup reset write dispatches and completes.
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 2
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x0A)
+        box.coffee?.completeLastWrite(.succeeded())
+        _ = await bridge.tick()
+
+        // 3. Intermediate 0x40 idle with non-zero cupCount=25 MUST NOT prematurely burn the 1-shot 0x01!
+        clock.advance(by: 100)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200, cupCount: 25), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect((box.coffee?.recordedWrites().count ?? 0) == writesBefore + 2)
+
+        // 4. Post-reset 0x40 idle with cupCount=0 triggers exactly one bounded 0x01 refresh!
+        clock.advance(by: 100)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200, cupCount: 0), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 3
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x01)
+        box.coffee?.completeLastWrite(.succeeded())
+
+        // 5. Machine emits 0x83 with cupCount=0 -> confirms & clears recovery!
+        clock.advance(by: 30)
+        box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 92, cupCount: 0), atMs: clock.now())
+        let confirmed = await waitUntil(bridge) { $0.settings?.cupCount == 0 && !$0.machineWritePendingBusy }
+        #expect(confirmed.unknownWriteKind == nil)
+        #expect(confirmed.settings?.cupCount == 0)
+        try await bridge.shutdown()
+    }
+
+    @Test("C3: writeSetting(.sleepScheduleEnabled(true)) auto-refreshes missing/stale 0x83 0x40/0x80 before sending 0x15")
+    func enablingSleepScheduleAutoRefreshesMissingSchedulePartsBefore0x15() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+        // Authenticate WITHOUT emitting 0x83 0x40/0x80 yet (missing sleep schedule readback).
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, flags: 0x3E)
+
+        let plan = try WeeklySleepSchedule(days: (0..<7).map { _ in
+            WeeklySleepDay(enabled: true, time: SleepDay(sleepHour: 23, sleepMinute: 0, wakeHour: 7, wakeMinute: 0))
+        })
+        let writesBefore = box.coffee?.recordedWrites().count ?? 0
+        let writeTask = Task {
+            await bridge.writeSetting(.sleepScheduleEnabled(true))
+        }
+
+        // Must send 0x01 first and wait for 0x83 + 0x83 0x40 + 0x83 0x80 before dispatching 0x15.
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 1
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x01)
+        box.coffee?.completeLastWrite(.succeeded())
+        clock.advance(by: 20)
+        box.coffee?.notify(bytes: sampleSettingsFrame(flags: 0x3E), atMs: clock.now())
+        box.coffee?.notify(bytes: sampleSleepPart1(plan), atMs: clock.now())
+        box.coffee?.notify(bytes: sampleSleepPart2(plan), atMs: clock.now())
+        #expect(await writeTask.value == nil)
+
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 2
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x15)
+        box.coffee?.completeLastWrite(.succeeded())
+        #expect(await waitUntilCondition(bridge) { $0.settingsTrackerStateForTesting == .waitingReadback })
+        clock.advance(by: 50)
+        box.coffee?.notify(bytes: sampleSettingsFrame(flags: 0x3F), atMs: clock.now())
+        #expect(await waitUntilCondition(bridge) { $0.settingsTrackerStateForTesting == .confirmed })
+        try await bridge.shutdown()
+    }
+
+    @Test("C4: startPreheat rejects when brewHeating is off, allows re-target from .ready, consumes on brew start, and runs 600s watchdog cancel")
+    func preheatGuardsRetargetConsumeAnd600sWatchdog() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let params = StartParameters(
+            pressureLogic: true, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 94, maximumWaterMl: 70, firstSegmentFlowMode: false, preinfusionSeconds: 3,
+            target1: 30, target2: 90, target3: 0, target4: 0,
+            firstFlowTenths: 150, firstDurationSeconds: 8, secondFlowTenths: 400, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        let startHex = try CoffeeCommands.start(params).frame.hex
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock, allowedStartFrames: [startHex])
+
+        // 1. Brew heating OFF (flags 0x1E: studio=1, brewHeating=0) -> startPreheat rejected cleanly.
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 90, flags: 0x1E)
+        let heatingOffErr = try #require(await bridge.startPreheat(targetC: 94, profileId: "p1"))
+        #expect(heatingOffErr.contains("加热") || heatingOffErr.lowercased().contains("heating"))
+
+        // Turn brewHeating ON via settings frame (flags 0x3E).
+        clock.advance(by: 50)
+        box.coffee?.notify(bytes: sampleSettingsFrame(flags: 0x3E, brewTempC: 90), atMs: clock.now())
+        _ = await waitUntil(bridge) { $0.settings?.brewHeating == true }
+
+        // 2. Start preheat to 93°C -> reaches .ready -> re-target to 94°C succeeds without getting stuck!
+        let w0 = box.coffee?.recordedWrites().count ?? 0
+        #expect(await bridge.startPreheat(targetC: 93, profileId: "p1") == nil)
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) == w0 + 1 })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x11)
+        box.coffee?.completeLastWrite(.succeeded())
+        clock.advance(by: 100)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9300), atMs: clock.now())
+        let ready93 = await waitUntil(bridge) { $0.brewPreparationState == .ready && $0.preheatTargetC == 93 }
+        #expect(ready93.machineWritePendingBusy == false)
+
+        // Re-target from .ready (93°C -> 94°C).
+        #expect(await bridge.startPreheat(targetC: 94, profileId: "p2") == nil)
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) == w0 + 2 })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x11)
+        box.coffee?.completeLastWrite(.succeeded())
+        clock.advance(by: 100)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9400), atMs: clock.now())
+        let ready94 = await waitUntil(bridge) { $0.brewPreparationState == .ready && $0.preheatTargetC == 94 }
+        #expect(ready94.brewPreparationState == .ready)
+
+        // 3. Starting extraction consumes .ready preheat back to .idle!
+        let profile = CurveProfile(
+            id: "p2", name: "94C", endMode: "VOLUME", targetHundredthsGram: 0,
+            parameters: params, compensationHundredthsGram: 0, scaleMode: false
+        )
+        #expect(await bridge.startExtraction(profile: profile) == nil)
+        let afterStart = await bridge.tick()
+        #expect(afterStart.brewPreparationState == .idle)
+        box.coffee?.completeLastWrite(.succeeded())
+        clock.advance(by: 100)
+        box.coffee?.notify(bytes: sampleExtractionFrame(slotOrPhase: 7, elapsedSeconds: 1, waterTenths: 50, tempHundredths: 9400), atMs: clock.now())
+        let runningShot = await waitUntil(bridge) { $0.shotState == .running }
+        #expect(runningShot.shotState == .running)
+        // ExtractionController requires >2800ms after last active valve-open frame to confirm idle end.
+        clock.advance(by: 3_000)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9000), atMs: clock.now())
+        let endedShot = await waitUntil(bridge) { $0.shotState == .endedObserved || $0.shotState == .idle }
+        #expect(endedShot.shotState == .endedObserved || endedShot.shotState == .idle)
+
+        // 4. Start another preheat (95°C) and let 600s BrewPreparationWatchdog fire -> sends 0x11(0) cancel!
+        let wBeforeWatchdog = box.coffee?.recordedWrites().count ?? 0
+        #expect(await bridge.startPreheat(targetC: 95, profileId: "p3") == nil)
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) == wBeforeWatchdog + 1 })
+        box.coffee?.completeLastWrite(.succeeded())
+        try? await Task.sleep(for: .milliseconds(20))
+        _ = await bridge.tick()
+        // Keep idle telemetry fresh right before the 600s deadline, then cross 600s -> watchdog triggers 0x11(0) cancel!
+        clock.advance(by: 599_500)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9000), atMs: clock.now())
+        try? await Task.sleep(for: .milliseconds(20))
+        _ = await bridge.tick()
+        clock.advance(by: 500)
+        _ = await bridge.tick()
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == wBeforeWatchdog + 2
+        })
+        let cancelOp = try #require(box.coffee?.recordedWrites().last)
+        #expect(cancelOp.frame?.bytes.first == 0x11)
+        #expect(cancelOp.frame?.bytes[3] == 0x00)
+        box.coffee?.completeLastWrite(.succeeded())
+        try await bridge.shutdown()
+    }
+
+    @Test("I1: rapid ±1°C temp writes supersede WAITING_READBACK cleanly, non-temp gets friendly busy error, and manual resync emits 0x01 on UNKNOWN")
+    func rapidTemperatureSupersedeFriendlyBusyAndManualUnknownResync() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        let w0 = box.coffee?.recordedWrites().count ?? 0
+        #expect(await bridge.writeSetting(.brewTemperature(celsius: 93)) == nil)
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) == w0 + 1 })
+        box.coffee?.completeLastWrite(.succeeded())
+        #expect(await waitUntilCondition(bridge) { $0.settingsTrackerStateForTesting == .waitingReadback })
+
+        // Non-temperature write during WAITING_READBACK returns friendly busy message (NOT unknown recovery error!).
+        let busyErr = try #require(await bridge.writeSetting(.light(false)))
+        #expect(busyErr.contains("awaiting readback") || busyErr.contains("等待设备回读"))
+        #expect(!busyErr.contains("Unresolved write requires confirmation"))
+
+        // Rapid +1°C temperature write during WAITING_READBACK supersedes cleanly!
+        #expect(await bridge.writeSetting(.brewTemperature(celsius: 94)) == nil)
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) == w0 + 2 })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x04)
+        box.coffee?.completeLastWrite(.succeeded())
+        #expect(await waitUntilCondition(bridge) { $0.settingsTrackerStateForTesting == .waitingReadback })
+
+        // Let both automatic 0x01 sync attempts complete cleanly, then cross the 6s readback watchdog -> .unknown!
+        clock.advance(by: 250)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) == w0 + 3 })
+        box.coffee?.completeLastWrite(.succeeded())
+        try? await Task.sleep(for: .milliseconds(20))
+        _ = await bridge.tick()
+
+        clock.advance(by: 1_000)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) == w0 + 4 })
+        box.coffee?.completeLastWrite(.succeeded())
+        try? await Task.sleep(for: .milliseconds(20))
+        _ = await bridge.tick()
+
+        clock.advance(by: 5_000)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        let unknownSnap = await waitUntil(bridge) { $0.unknownWriteKind == .setting && $0.canResyncUnknownWrite }
+        #expect(unknownSnap.canResyncUnknownWrite == true)
+
+        // Manual resync emits 1 bounded 0x01 and reconciles on post-sync 0x83!
+        let wBeforeResync = box.coffee?.recordedWrites().count ?? 0
+        #expect(await bridge.resyncUnknownMachineWrite() == nil)
+        clock.advance(by: 250)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) == wBeforeResync + 1 })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x01)
+        box.coffee?.completeLastWrite(.succeeded())
+        clock.advance(by: 30)
+        box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 94), atMs: clock.now())
+        let cleared = await waitUntil(bridge) { $0.unknownWriteKind == nil }
+        #expect(cleared.unknownWriteKind == nil)
+        try await bridge.shutdown()
+    }
+
+    @Test("I2: initial synchronization retries one bounded 0x01 when only 0x40 idle arrives without 0x83")
+    func initialSyncRetriesBounded0x01WhenOnlyIdleArrives() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+
+        try await bridge.connectCoffee(address: coffeeID.uuidString, password: "123456")
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) == 1 })
+        #expect(box.coffee?.recordedWrites().first?.frame?.bytes.first == 0x01)
+        box.coffee?.completeLastWrite(.succeeded())
+        _ = await bridge.tick()
+
+        // Emit only 0x40 idle (no 0x83) and advance past 1800ms initial-sync retry threshold -> must send 2nd 0x01!
+        clock.advance(by: 1_900)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().count ?? 0) == 2 })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x01)
+        box.coffee?.completeLastWrite(.succeeded())
+
+        // Machine now responds with 0x83 -> transitions to .ready!
+        clock.advance(by: 30)
+        box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 92), atMs: clock.now())
+        let ready = await waitUntil(bridge) { $0.coffeeState == .ready }
+        #expect(ready.coffeeState == .ready)
+        try await bridge.shutdown()
+    }
+
+    @Test("I4: standalone tare UNKNOWN can be explicitly acknowledged via acknowledgeUnknownOutcome and unlocks subsequent extraction")
+    func standaloneTareUnknownAcknowledgeUnlocksExtraction() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+
+        // Connect Bookoo scale through its 3 timed init commands to .ready.
+        let scaleDriver = try await connectScaleReady(bridge: bridge, driverBox: box, clock: clock)
+        scaleDriver.autoAckWrite = false
+        let writesBeforeTare = scaleDriver.recordedWrites().count
+
+        // Trigger standalone tare, complete write with .unknown -> enters tareStatus == .unknown!
+        #expect(await bridge.tareScale() == nil)
+        #expect(await waitUntilCondition(bridge) { _ in scaleDriver.recordedWrites().count == writesBeforeTare + 1 })
+        scaleDriver.completeLastWrite(.unknown(reason: "ble write timeout"))
+        let tareUnknown = await waitUntil(bridge) { $0.tareStatus == .unknown }
+        #expect(tareUnknown.tareStatus == .unknown)
+
+        // Explicit user acknowledgement clears standalone tare UNKNOWN back to .idle!
+        #expect(await bridge.acknowledgeUnknownOutcome() == nil)
+        let cleared = await bridge.tick()
+        #expect(cleared.tareStatus == .idle)
         try await bridge.shutdown()
     }
 }

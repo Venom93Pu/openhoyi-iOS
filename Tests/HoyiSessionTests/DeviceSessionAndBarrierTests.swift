@@ -1400,4 +1400,194 @@ struct DeviceSessionAndBarrierTests {
         #expect(obs.batteryPercent == 100)
         #expect(obs.unitVerified == true)
     }
+
+    @HoyiSessionActor
+    @Test("Round 2 BLE Audit (C1/C2/C3/I1): sleep schedule readback refresh, cup reset 0x01 refresh, stale sleep schedule wait, and sync-cut boiler reconciliation")
+    func round2SessionReadbackRefreshAndSyncCutParity() throws {
+        let clock = TestClock(10_000)
+        let driver = FakeGattDriver()
+        let auth = CoffeeAuthentication(
+            time: WallClockDateTime(year: 2026, month: 12, day: 29, hour: 10, minute: 0, second: 0),
+            password: "123456"
+        )
+        let uuid = "11111111-2222-3333-4444-555555555555"
+
+        func makeSleepPart1(_ schedule: WeeklySleepSchedule) -> [UInt8] {
+            var enabledBits: UInt8 = 0
+            for (idx, day) in schedule.days.enumerated() where day.enabled {
+                enabledBits |= UInt8(0x80 >> idx)
+            }
+            var body: [UInt8] = [0x83, 0x40, enabledBits]
+            for idx in 0..<4 {
+                let t = schedule.days[idx].time
+                body.append(contentsOf: [UInt8(t.sleepHour), UInt8(t.sleepMinute), UInt8(t.wakeHour), UInt8(t.wakeMinute)])
+            }
+            return withXorTrailer(body)
+        }
+
+        func makeSleepPart2(_ schedule: WeeklySleepSchedule) -> [UInt8] {
+            var body: [UInt8] = [0x83, 0x80]
+            for idx in 4..<7 {
+                let t = schedule.days[idx].time
+                body.append(contentsOf: [UInt8(t.sleepHour), UInt8(t.sleepMinute), UInt8(t.wakeHour), UInt8(t.wakeMinute)])
+            }
+            return withXorTrailer(body)
+        }
+
+        let baseSchedule = try WeeklySleepSchedule(days: (0..<7).map { _ in
+            WeeklySleepDay(enabled: true, time: SleepDay(sleepHour: 23, sleepMinute: 0, wakeHour: 7, wakeMinute: 0))
+        })
+        let updatedSchedule = try WeeklySleepSchedule(days: (0..<7).map { idx in
+            WeeklySleepDay(enabled: idx != 0, time: SleepDay(sleepHour: 22, sleepMinute: 30, wakeHour: 6, wakeMinute: 45))
+        })
+
+        let session = try DeviceSession(
+            role: .coffee,
+            driver: driver,
+            clock: { clock.now() },
+            wallClock: { auth.time }
+        )
+
+        try session.connect(address: uuid, authentication: auth)
+        let gen = session.generation
+        func completeLast(_ result: GattOperationResult = .succeeded()) {
+            guard let last = driver.snapshotCalls().last else { return }
+            switch last {
+            case .connect(let g, let t, _),
+                 .discover(let g, let t),
+                 .requestMtu(let g, let t, _),
+                 .subscribe(let g, let t, _, _),
+                 .write(let g, let t, _, _, _):
+                session.onComplete(generation: g, token: t, result: result)
+            case .disconnect, .close:
+                break
+            }
+        }
+        func advanceAndTick(_ delta: Int64, cupCount: UInt16 = 42) {
+            clock.advance(by: delta)
+            session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeIdleFrame(brewTempHundredths: 9300, cupCount: cupCount), capturedAtMs: clock.now())
+            session.tick()
+        }
+
+        completeLast()
+        completeLast(.succeeded(characteristics: coffeeCharacteristics()))
+        completeLast()
+        completeLast()
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSettingsFrame(flags: 0x3C, brewTempC: 93, cupCount: 42), capturedAtMs: clock.now())
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSleepPart1(baseSchedule), capturedAtMs: clock.now())
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSleepPart2(baseSchedule), capturedAtMs: clock.now())
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeIdleFrame(brewTempHundredths: 9300, cupCount: 42), capturedAtMs: clock.now())
+        #expect(session.state == .ready)
+
+        // C1: writeSleepSchedule (2x 0x09 spaced 500ms) arms SleepScheduleReadback; refresh emits 0x01 at +700ms and +4200ms without replaying 0x09.
+        let c1WritesBefore = driver.writeCalls().count
+        let scheduleDone = LockedList<GattOperationResult>()
+        let scheduleAttempts = LockedList<Int>()
+        session.writeSleepSchedule(updatedSchedule, expected: baseSchedule) { result in
+            scheduleDone.append(result)
+            if result.isSuccess {
+                session.refreshSleepScheduleReadback(beforeDispatch: { true }) { attempt, _ in
+                    scheduleAttempts.append(attempt)
+                }
+            }
+        }
+        #expect(driver.writeCalls().count == c1WritesBefore + 1)
+        #expect(driver.writeCalls().last?.frame.bytes.first == 0x09)
+        completeLast()
+        advanceAndTick(499)
+        #expect(driver.writeCalls().count == c1WritesBefore + 1)
+        advanceAndTick(1)
+        #expect(driver.writeCalls().count == c1WritesBefore + 2)
+        #expect(driver.writeCalls().last?.frame.bytes.first == 0x09)
+        completeLast()
+        #expect(scheduleDone.snapshot().last?.isSuccess == true)
+
+        // +699ms after pkt2: no 0x01 yet; +700ms emits attempt 1 (0x01, 15 bytes).
+        advanceAndTick(699)
+        #expect(driver.writeCalls().count == c1WritesBefore + 2)
+        advanceAndTick(1)
+        #expect(driver.writeCalls().dropFirst(c1WritesBefore).map { $0.frame.bytes.first } == [0x09, 0x09, 0x01])
+        completeLast()
+        #expect(scheduleAttempts.snapshot() == [1])
+
+        // Attempt 2 waits full 3500ms spacing (+4200ms total).
+        advanceAndTick(3_499)
+        #expect(driver.writeCalls().count == c1WritesBefore + 3)
+        advanceAndTick(1)
+        #expect(driver.writeCalls().dropFirst(c1WritesBefore).map { $0.frame.bytes.first } == [0x09, 0x09, 0x01, 0x01])
+        completeLast()
+        #expect(scheduleAttempts.snapshot() == [1, 2])
+
+        // Receiving both updated sleep parts + clearing readback stops any further refresh.
+        clock.advance(by: 20)
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSleepPart1(updatedSchedule), capturedAtMs: clock.now())
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSleepPart2(updatedSchedule), capturedAtMs: clock.now())
+        session.clearSleepScheduleReadback()
+        #expect(session.canRefreshUnknownSleepSchedule == false)
+
+        // C2: resetCupCount (0x0A) arms CupResetRefresh; refreshCupResetSettings emits 1 bounded 0x01, never replays 0x0A.
+        let c2WritesBefore = driver.writeCalls().count
+        let cupWriteDone = LockedList<GattOperationResult>()
+        session.resetCupCount(expectedCount: 42) { cupWriteDone.append($0) }
+        #expect(driver.writeCalls().dropFirst(c2WritesBefore).map { $0.frame.bytes.first } == [0x0A])
+        completeLast()
+        #expect(cupWriteDone.snapshot().last?.isSuccess == true)
+        #expect(session.canRefreshCupResetSettings == true)
+
+        let cupRefreshRes = LockedList<GattOperationResult>()
+        session.refreshCupResetSettings(beforeDispatch: { true }) { cupRefreshRes.append($0) }
+        #expect(driver.writeCalls().dropFirst(c2WritesBefore).map { $0.frame.bytes.first } == [0x0A, 0x01])
+        #expect(session.canRefreshCupResetSettings == false)
+        completeLast()
+        #expect(cupRefreshRes.snapshot().last?.isSuccess == true)
+
+        // Second refresh MUST fail (strictly one-shot, never replays 0x0A or 0x01).
+        let secondCupRefresh = LockedList<GattOperationResult>()
+        session.refreshCupResetSettings(beforeDispatch: { true }) { secondCupRefresh.append($0) }
+        #expect(secondCupRefresh.snapshot().last?.isSuccess == false)
+        #expect(driver.writeCalls().count == c2WritesBefore + 2)
+
+        // C3: refreshStaleSettings(requireSleepSchedule: true) waits for 0x83 AND BOTH 0x83 0x40 + 0x83 0x80!
+        advanceAndTick(190_000, cupCount: 0)
+        let staleDone = LockedList<GattOperationResult>()
+        session.refreshStaleSettings(beforeDispatch: { true }, forceFreshReadback: true, requireSleepSchedule: true) {
+            staleDone.append($0)
+        }
+        completeLast()
+        clock.advance(by: 10)
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSettingsFrame(flags: 0x3C, brewTempC: 93, cupCount: 0), capturedAtMs: clock.now())
+        #expect(staleDone.snapshot().isEmpty)
+        clock.advance(by: 10)
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSleepPart1(updatedSchedule), capturedAtMs: clock.now())
+        #expect(staleDone.snapshot().isEmpty)
+        clock.advance(by: 10)
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSleepPart2(updatedSchedule), capturedAtMs: clock.now())
+        #expect(staleDone.snapshot().last?.isSuccess == true)
+
+        // I1: qualifiesBoilerSyncedSettings rejects pre-sync 0x83 and accepts post-sync 0x83 (including manual resync past 6s).
+        session.writeSetting(.brewHeating(false)) { result in
+            if result.isSuccess {
+                session.refreshBoilerSettings(beforeDispatch: { true })
+            }
+        }
+        completeLast()
+        // Pre-sync 0x83 before +250ms 0x01 MUST NOT qualify for boiler mismatch reconciliation!
+        clock.advance(by: 50)
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSettingsFrame(flags: 0x3C, brewTempC: 93, cupCount: 0), capturedAtMs: clock.now())
+        #expect(session.qualifiesBoilerSyncedSettings(intent: .brewHeating(false)) == false)
+
+        // Let original 6s automatic window expire, then run explicit manual unknown resync at +7000ms.
+        advanceAndTick(200, cupCount: 0) // +250ms attempt 1
+        completeLast()
+        advanceAndTick(6_500, cupCount: 0) // past 6s automatic deadline
+        #expect(session.canRefreshUnknownBoilerSettings == true)
+        session.refreshUnknownBoilerSettings(beforeDispatch: { true })
+        advanceAndTick(250, cupCount: 0)
+        completeLast()
+        // Post-manual-sync 0x83 qualifies even past original 6s automatic deadline!
+        clock.advance(by: 30)
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSettingsFrame(flags: 0x3C, brewTempC: 93, cupCount: 0), capturedAtMs: clock.now())
+        #expect(session.qualifiesBoilerSyncedSettings(intent: .brewHeating(false)) == true)
+        session.clearBoilerSettingsReadback()
+    }
 }

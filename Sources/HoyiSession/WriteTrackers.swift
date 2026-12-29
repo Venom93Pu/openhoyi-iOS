@@ -1008,6 +1008,21 @@ public final class StandaloneTare: @unchecked Sendable {
         }
     }
 
+    /// Explicit human-confirmed reset after inspecting the physical scale. Never invoked automatically.
+    @discardableResult
+    public func acknowledgeUnknown() -> Bool {
+        lock.withLock {
+            guard _state == .unknown else { return false }
+            guard persist(pending: false) else { return false }
+            priorUnknown = false
+            bestEffort = false
+            deadline = nil
+            serial &+= 1
+            transitionLocked(to: .idle)
+            return true
+        }
+    }
+
     private func tickLocked() {
         if _state == .waitingZero, let deadline, clock() >= deadline {
             transitionLocked(to: settleUnconfirmedLocked())

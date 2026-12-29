@@ -310,11 +310,14 @@ public final class DeviceSession {
         let address: String
         let authentication: CoffeeAuthentication
         let deadline: Int64
+        let requireSleepSchedule: Bool
         let permitted: @HoyiSessionActor () -> Bool
         let done: @HoyiSessionActor (GattOperationResult) -> Void
         var dispatched: Bool = false
         var written: Bool = false
         var received: Bool = false
+        var receivedFirstSleep: Bool = false
+        var receivedSecondSleep: Bool = false
         var handoffAt: Int64?
 
         init(
@@ -322,6 +325,7 @@ public final class DeviceSession {
             address: String,
             authentication: CoffeeAuthentication,
             deadline: Int64,
+            requireSleepSchedule: Bool,
             permitted: @escaping @HoyiSessionActor () -> Bool,
             done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
         ) {
@@ -329,6 +333,7 @@ public final class DeviceSession {
             self.address = address
             self.authentication = authentication
             self.deadline = deadline
+            self.requireSleepSchedule = requireSleepSchedule
             self.permitted = permitted
             self.done = done
         }
@@ -345,6 +350,9 @@ public final class DeviceSession {
         var syncAttempts: Int = 0
         var deliveredAutomaticSyncs: Int = 0
         var syncDispatched: Bool = false
+        var syncCutSequence: UInt64?
+        var syncDispatchedAtMs: Int64?
+        var syncEvidenceDeadline: Int64?
         var automaticCancelled: Bool = false
         var reconnectUsed: Bool = false
         var deadline: Int64 { startedAt + 6_000 }
@@ -397,6 +405,78 @@ public final class DeviceSession {
         var attempt: Int = 0
     }
 
+    private final class SleepScheduleReadback {
+        let generation: UInt64
+        let address: String
+        let authentication: CoffeeAuthentication
+        let startedAt: Int64
+        var automaticStarted: Bool = false
+        var automaticCancelled: Bool = false
+        var deadline: Int64 { startedAt + 10_000 }
+
+        init(
+            generation: UInt64,
+            address: String,
+            authentication: CoffeeAuthentication,
+            startedAt: Int64
+        ) {
+            self.generation = generation
+            self.address = address
+            self.authentication = authentication
+            self.startedAt = startedAt
+        }
+    }
+
+    private final class SleepScheduleRefreshTask {
+        let manual: Bool
+        let deadline: Int64
+        let due: [Int64]
+        let beforeDispatch: @HoyiSessionActor () -> Bool
+        let outcome: @HoyiSessionActor (Int, GattOperationResult) -> Void
+        var next: Int = 0
+        var inFlight: Bool = false
+        var waitAfterIdle: UInt64?
+        var lastDispatchAt: Int64?
+
+        init(
+            manual: Bool,
+            deadline: Int64,
+            due: [Int64],
+            beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
+            outcome: @escaping @HoyiSessionActor (Int, GattOperationResult) -> Void
+        ) {
+            self.manual = manual
+            self.deadline = deadline
+            self.due = due
+            self.beforeDispatch = beforeDispatch
+            self.outcome = outcome
+        }
+    }
+
+    private final class SleepScheduleRefreshDispatchState {
+        var dispatched: Bool = false
+        var attempt: Int = 0
+    }
+
+    private final class CupResetRefresh {
+        let generation: UInt64
+        let address: String
+        let authentication: CoffeeAuthentication
+        let deadline: Int64
+
+        init(
+            generation: UInt64,
+            address: String,
+            authentication: CoffeeAuthentication,
+            deadline: Int64
+        ) {
+            self.generation = generation
+            self.address = address
+            self.authentication = authentication
+            self.deadline = deadline
+        }
+    }
+
     private final class SleepWrite {
         let frames: [EncodedCommand]
         let generation: UInt64
@@ -439,6 +519,8 @@ public final class DeviceSession {
         case downlinkProbe(task: DownlinkProbe)
         case staleRefresh(task: StaleSettingsRefresh)
         case boilerRefresh(task: BoilerRefreshTask, readback: BoilerReadback, state: BoilerRefreshDispatchState)
+        case sleepScheduleRefresh(task: SleepScheduleRefreshTask, readback: SleepScheduleReadback, state: SleepScheduleRefreshDispatchState)
+        case cupResetRefresh(refresh: CupResetRefresh, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
         case scaleTare(pending: ScaleTare, expected: UInt64, userGuard: @HoyiSessionActor () -> Bool)
         case sleepFirst(write: SleepWrite)
         case sleepSecond(write: SleepWrite)
@@ -452,7 +534,7 @@ public final class DeviceSession {
         case stop(expectedGeneration: UInt64, expectedAddress: String, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
         case setting(expected: UInt64, change: MachineSettingChange, expectedFirmware: CoffeeFirmware?, enablingPlan: [WeeklySleepDay]?, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
         case sleepNow(userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
-        case cupReset(expectedCount: Int, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
+        case cupReset(expectedGeneration: UInt64, expectedAddress: String, expectedCount: Int, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
         case brewWait(targetC: Int, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
     }
 
@@ -519,6 +601,7 @@ public final class DeviceSession {
     private var lastTelemetryCapturedAt: Int64?
     private var lastScalePacketCapturedAt: Int64?
     private var lastReadbackAtMs: Int64?
+    private var readbackSequence: UInt64 = 0
     private var stopAdmissionGeneration: UInt64?
 
     private var initNext: Int = 0
@@ -546,6 +629,9 @@ public final class DeviceSession {
     private var staleSettingsRefresh: StaleSettingsRefresh?
     private var boilerReadback: BoilerReadback?
     private var boilerRefreshTask: BoilerRefreshTask?
+    private var sleepScheduleReadback: SleepScheduleReadback?
+    private var sleepScheduleRefreshTask: SleepScheduleRefreshTask?
+    private var cupResetRefresh: CupResetRefresh?
     private var sleepWrite: SleepWrite?
 
     public var generation: UInt64 { queue.generation }
@@ -570,6 +656,43 @@ public final class DeviceSession {
     public var boilerReconciliationReady: Bool {
         boilerReadback.map { $0.allowReconnect && ownsBoilerReadback($0) && $0.syncDispatched } ?? false
     }
+    /// Same-connection mismatch is a configured value ONLY after an actual post-write `0x01` sync
+    /// produced a genuinely newer `0x83` frame (`readbackSequence > syncCutSequence` and captured after sync dispatch).
+    public func qualifiesBoilerSyncedSettings(intent: MachineSettingChange?) -> Bool {
+        guard let readback = boilerReadback,
+              readback.allowReconnect,
+              readback.intent == intent,
+              ownsBoilerReadback(readback),
+              readback.syncDispatched,
+              let cutSeq = readback.syncCutSequence,
+              readbackSequence > cutSeq,
+              let dispatchedAt = readback.syncDispatchedAtMs,
+              let observedAt = settingsObservedAtMs,
+              observedAt >= dispatchedAt,
+              let evidenceDeadline = readback.syncEvidenceDeadline,
+              clock() < evidenceDeadline else {
+            return false
+        }
+        return true
+    }
+    public var sleepScheduleRecoveryBusy: Bool {
+        sleepScheduleRefreshTask.map { $0.manual && clock() < $0.deadline } ?? false
+    }
+    public var canRefreshUnknownSleepSchedule: Bool {
+        sleepScheduleReadback.map {
+            ownsSleepScheduleReadback($0)
+                && !sleepScheduleRecoveryBusy
+                && canControlFromIdle()
+                && sleepWrite == nil
+        } ?? false
+    }
+    public var canRefreshCupResetSettings: Bool {
+        stopAdmissionGeneration != generation
+            && !staleSettingsRefreshBusy
+            && !downlinkProbeBusy
+            && !queue.inFlight
+            && cupResetRefresh.map(ownsCupResetRefresh) == true
+    }
     public var canRefreshStaleSettings: Bool {
         role == .coffee
             && stopAdmissionGeneration != generation
@@ -582,6 +705,7 @@ public final class DeviceSession {
             && canControlFromIdle()
             && sleepWrite == nil
             && boilerRefreshTask == nil
+            && sleepScheduleRefreshTask == nil
     }
     public var canProbeDownlink: Bool {
         role == .coffee
@@ -596,6 +720,7 @@ public final class DeviceSession {
             && canControlFromIdle()
             && sleepWrite == nil
             && boilerRefreshTask == nil
+            && sleepScheduleRefreshTask == nil
     }
 
     public func isStartPermitted(_ parameters: StartParameters) -> Bool {
@@ -868,6 +993,7 @@ public final class DeviceSession {
                     return
                 }
                 lastReadbackAtMs = packetAt
+                readbackSequence &+= 1
             }
             processCoffeeFrame(expected: generation, frame: frame, nowMs: packetAt)
 
@@ -951,6 +1077,7 @@ public final class DeviceSession {
 
         tickInitialSynchronization()
         tickBoilerSettingsRefresh()
+        tickSleepScheduleRefresh()
         tickScaleStatusQuery()
         tickScaleHeartbeat()
     }
@@ -1099,6 +1226,10 @@ public final class DeviceSession {
         }
         guard sameTarget() else {
             callback(.failed(reason: "stop connection changed during queue cancellation"))
+            return
+        }
+        guard beforeDispatch() else {
+            callback(.rejectedBeforeDispatch(reason: "stop guard rejected during queue cancellation"))
             return
         }
         enqueueCoffeeWrite(
@@ -1279,6 +1410,8 @@ public final class DeviceSession {
             callback(.failed(reason: "fresh unchanged full sleep readback and awake idle required"))
             return
         }
+        sleepScheduleReadback = nil
+        sleepScheduleRefreshTask = nil
         let write = SleepWrite(
             frames: CoffeeCommands.sleepSchedule(schedule),
             generation: generation,
@@ -1295,6 +1428,117 @@ public final class DeviceSession {
             kind: .scheduleFirst,
             op: .sleepFirst(write: write),
             immediateFail: { result in finishSleepWrite(write, result: result) }
+        )
+    }
+
+    private func ownsSleepScheduleReadback(_ readback: SleepScheduleReadback) -> Bool {
+        sleepScheduleReadback === readback
+            && ownsInitialization(readback.generation)
+            && address == readback.address
+            && coffeeAuthentication === readback.authentication
+            && state == .ready
+    }
+
+    /// Bounded authenticated `0x01` sync after both `0x09` packets succeed so firmware emits `0x83 0x40/0x80`.
+    /// Never replays `0x09`; starts at `+700ms` (after 350ms EEPROM write) and spaces attempt 2 at `+4200ms` (+3500ms).
+    public func refreshSleepScheduleReadback(
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
+        outcome: @escaping @HoyiSessionActor (Int, GattOperationResult) -> Void = { _, _ in }
+    ) {
+        guard let readback = sleepScheduleReadback,
+              ownsSleepScheduleReadback(readback),
+              !readback.automaticStarted,
+              clock() < readback.deadline else {
+            outcome(0, .failed(reason: "no eligible weekly sleep readback refresh"))
+            return
+        }
+        readback.automaticStarted = true
+        sleepScheduleRefreshTask = SleepScheduleRefreshTask(
+            manual: false,
+            deadline: readback.deadline,
+            due: [readback.startedAt + 700, readback.startedAt + 4_200],
+            beforeDispatch: beforeDispatch,
+            outcome: outcome
+        )
+    }
+
+    /// Explicit user recovery: one bounded `0x01` sync to check machine sleep schedule after UNKNOWN; never replays `0x09`.
+    public func refreshUnknownSleepSchedule(
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
+        outcome: @escaping @HoyiSessionActor (Int, GattOperationResult) -> Void = { _, _ in }
+    ) {
+        guard canRefreshUnknownSleepSchedule, beforeDispatch() else {
+            outcome(0, .failed(reason: "no eligible weekly sleep readback recovery"))
+            return
+        }
+        let now = clock()
+        sleepScheduleRefreshTask = SleepScheduleRefreshTask(
+            manual: true,
+            deadline: now + 10_000,
+            due: [now + 250],
+            beforeDispatch: beforeDispatch,
+            outcome: outcome
+        )
+    }
+
+    public func clearSleepScheduleReadback() {
+        sleepScheduleRefreshTask = nil
+        sleepScheduleReadback = nil
+    }
+
+    private func tickSleepScheduleRefresh() {
+        guard let task = sleepScheduleRefreshTask else { return }
+        guard let readback = sleepScheduleReadback else {
+            sleepScheduleRefreshTask = nil
+            return
+        }
+        if !ownsSleepScheduleReadback(readback) || !task.beforeDispatch() || (!task.manual && readback.automaticCancelled) {
+            if !task.manual {
+                readback.automaticCancelled = true
+            }
+            sleepScheduleRefreshTask = nil
+            return
+        }
+        let now = clock()
+        if now >= task.deadline {
+            sleepScheduleRefreshTask = nil
+            task.outcome(0, .unknown(reason: "weekly sleep readback refresh deadline"))
+            return
+        }
+        if task.inFlight || task.next >= task.due.count {
+            return
+        }
+        let minDue = max(task.due[task.next], task.lastDispatchAt.map { $0 + 3_500 } ?? 0)
+        if now < minDue {
+            return
+        }
+        if let waitAfter = task.waitAfterIdle, idleSerial <= waitAfter {
+            return
+        }
+        if !canControlFromIdle() || sleepWrite != nil {
+            task.waitAfterIdle = idleSerial
+            return
+        }
+        guard let command = try? readback.authentication.encode(at: wallClock()) else {
+            sleepScheduleRefreshTask = nil
+            task.outcome(0, .failed(reason: "authentication encoding failed"))
+            return
+        }
+        task.waitAfterIdle = nil
+        task.inFlight = true
+        let dispatchState = SleepScheduleRefreshDispatchState()
+        enqueueCoffeeWrite(
+            command,
+            urgent: false,
+            kind: .settingsRefresh,
+            op: .sleepScheduleRefresh(task: task, readback: readback, state: dispatchState),
+            immediateFail: { [weak self] result in
+                task.inFlight = false
+                task.outcome(dispatchState.attempt, result)
+                if let self, self.sleepScheduleRefreshTask === task, !dispatchState.dispatched {
+                    task.waitAfterIdle = self.idleSerial
+                }
+            }
         )
     }
 
@@ -1324,21 +1568,73 @@ public final class DeviceSession {
         beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
         callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
+        cupResetRefresh = nil
         if sleepWrite != nil {
             callback(.failed(reason: "weekly sleep write active"))
             return
         }
-        guard canResetCupCount(expectedCount: expectedCount) else {
+        guard canResetCupCount(expectedCount: expectedCount), let currentAddress = address else {
             callback(.failed(reason: "fresh matching settings and idle cup count required"))
             return
         }
+        let expectedGen = generation
         enqueueCoffeeWrite(
             CoffeeCommands.cupReset(),
             urgent: false,
             kind: .cupReset,
-            op: .cupReset(expectedCount: expectedCount, userGuard: beforeDispatch, callback: callback),
+            op: .cupReset(expectedGeneration: expectedGen, expectedAddress: currentAddress, expectedCount: expectedCount, userGuard: beforeDispatch, callback: callback),
             immediateFail: callback
         )
+    }
+
+    private func ownsCupResetRefresh(_ refresh: CupResetRefresh) -> Bool {
+        generation == refresh.generation
+            && address == refresh.address
+            && coffeeAuthentication === refresh.authentication
+            && state == .ready
+            && clock() < refresh.deadline
+            && canControlFromIdle()
+            && sleepWrite == nil
+            && boilerRefreshTask == nil
+            && sleepScheduleRefreshTask == nil
+    }
+
+    /// One bounded authenticated `0x01` time sync after successful `0x0A` transport so firmware emits `0x83`
+    /// with updated `cupCount == 0` alongside `0x40` idle telemetry. Never replays `0x0A`.
+    public func refreshCupResetSettings(
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
+    ) {
+        guard let refresh = cupResetRefresh,
+              stopAdmissionGeneration != generation,
+              !staleSettingsRefreshBusy,
+              !downlinkProbeBusy,
+              ownsCupResetRefresh(refresh) else {
+            cupResetRefresh = nil
+            done(.failed(reason: "no eligible cup reset settings refresh"))
+            return
+        }
+        if queue.inFlight {
+            done(.failed(reason: "cup reset settings refresh deferred while queue busy"))
+            return
+        }
+        guard let command = try? refresh.authentication.encode(at: wallClock()) else {
+            cupResetRefresh = nil
+            done(.failed(reason: "authentication encoding failed"))
+            return
+        }
+        cupResetRefresh = nil
+        enqueueCoffeeWrite(
+            command,
+            urgent: false,
+            kind: .settingsRefresh,
+            op: .cupResetRefresh(refresh: refresh, userGuard: beforeDispatch, callback: done),
+            immediateFail: done
+        )
+    }
+
+    public func clearCupResetRefresh() {
+        cupResetRefresh = nil
     }
 
     public func setBrewWait(
@@ -1428,6 +1724,7 @@ public final class DeviceSession {
     public func refreshStaleSettings(
         beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
         forceFreshReadback: Bool = false,
+        requireSleepSchedule: Bool = false,
         done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
         guard canRefreshStaleSettings,
@@ -1448,11 +1745,21 @@ public final class DeviceSession {
               coffeeAuthentication === authentication,
               canControlFromIdle(),
               sleepWrite == nil,
-              boilerRefreshTask == nil else {
+              boilerRefreshTask == nil,
+              sleepScheduleRefreshTask == nil else {
             done(.failed(reason: "settings refresh owner changed"))
             return
         }
-        if !forceFreshReadback && SettingsFreshness.isFresh(receivedAtMs: settingsObservedAtMs, nowMs: clock()) {
+        let now = clock()
+        let settingsFresh = SettingsFreshness.isFresh(receivedAtMs: settingsObservedAtMs, nowMs: now)
+        let scheduleFresh = SleepScheduleFreshness.isFresh(
+            first: sleepFirst,
+            firstAtMs: sleepFirstAtMs,
+            second: sleepSecond,
+            secondAtMs: sleepSecondAtMs,
+            nowMs: now
+        )
+        if !forceFreshReadback && settingsFresh && (!requireSleepSchedule || scheduleFresh) {
             done(.succeeded())
             return
         }
@@ -1460,18 +1767,20 @@ public final class DeviceSession {
             done(.failed(reason: "authentication encoding failed"))
             return
         }
+        let timeoutMs: Int64 = requireSleepSchedule ? 5_000 : 5_000
         let task = StaleSettingsRefresh(
             generation: generation,
             address: target,
             authentication: authentication,
-            deadline: clock() + 5_000,
+            deadline: now + timeoutMs,
+            requireSleepSchedule: requireSleepSchedule,
             permitted: beforeDispatch,
             done: done
         )
         staleSettingsRefresh = task
         _ = enqueueOp(
             .write(endpoint: writeEndpoint, frame: encoded.frame, withResponse: withResponse),
-            timeoutMs: 5_000,
+            timeoutMs: timeoutMs,
             coffeeKind: .settingsRefresh,
             op: .staleRefresh(task: task)
         )
@@ -1637,12 +1946,39 @@ public final class DeviceSession {
                 task.next += 1
                 dispatchState.attempt = task.next
                 readback.syncDispatched = true
-                task.lastDispatchAt = clock()
+                readback.syncCutSequence = readbackSequence
+                readback.syncDispatchedAtMs = clock()
+                readback.syncEvidenceDeadline = task.deadline
+                task.lastDispatchAt = readback.syncDispatchedAtMs
                 if !task.manual {
                     readback.syncAttempts += 1
                 }
             }
             return allowed
+        case .sleepScheduleRefresh(let task, let readback, let dispatchState):
+            let allowed = stopAdmissionGeneration != generation
+                && staleSettingsRefresh == nil
+                && downlinkProbe == nil
+                && sleepScheduleRefreshTask === task
+                && ownsSleepScheduleReadback(readback)
+                && clock() < task.deadline
+                && task.beforeDispatch()
+                && sleepWrite == nil
+                && canControlFromIdle()
+            if allowed {
+                dispatchState.dispatched = true
+                task.next += 1
+                dispatchState.attempt = task.next
+                task.lastDispatchAt = clock()
+            }
+            return allowed
+        case .cupResetRefresh(let refresh, let userGuard, _):
+            return stopAdmissionGeneration != generation
+                && !staleSettingsRefreshBusy
+                && !downlinkProbeBusy
+                && ownsCupResetRefresh(refresh)
+                && userGuard()
+                && ownsCupResetRefresh(refresh)
         case .scaleTare(let pending, let expected, let userGuard):
             let allowed = ownsInitialization(expected)
                 && state == .ready
@@ -1678,7 +2014,7 @@ public final class DeviceSession {
         case .sleepNow(let userGuard, _):
             return state == .ready && stopAdmissionGeneration != generation && staleSettingsRefresh == nil && downlinkProbe == nil
                 && userGuard() && canControlFromIdle()
-        case .cupReset(let expectedCount, let userGuard, _):
+        case .cupReset(_, _, let expectedCount, let userGuard, _):
             return state == .ready && stopAdmissionGeneration != generation && staleSettingsRefresh == nil && downlinkProbe == nil
                 && userGuard() && canResetCupCount(expectedCount: expectedCount)
         case .brewWait(let targetC, let userGuard, _):
@@ -1879,6 +2215,15 @@ public final class DeviceSession {
             }
 
         case .sleepSecond(let write):
+            if ownsInitialization(write.generation), state == .ready,
+               let target = address, let authentication = coffeeAuthentication {
+                sleepScheduleReadback = SleepScheduleReadback(
+                    generation: write.generation,
+                    address: target,
+                    authentication: authentication,
+                    startedAt: clock()
+                )
+            }
             if result.isSuccess {
                 finishSleepWrite(write, result: result)
             } else {
@@ -1891,11 +2236,37 @@ public final class DeviceSession {
                 if !task.manual {
                     readback.deliveredAutomaticSyncs += 1
                 }
+                readback.syncEvidenceDeadline = task.deadline
             }
             task.outcome(dispatchState.attempt, result)
             if boilerRefreshTask === task && !dispatchState.dispatched {
                 task.waitAfterIdle = idleSerial
             }
+
+        case .sleepScheduleRefresh(let task, _, let dispatchState):
+            task.inFlight = false
+            task.outcome(dispatchState.attempt, result)
+            if sleepScheduleRefreshTask === task && !dispatchState.dispatched {
+                task.waitAfterIdle = idleSerial
+            }
+
+        case .cupResetRefresh(_, _, let callback):
+            callback(result)
+
+        case .cupReset(let expectedGen, let expectedAddr, _, _, let callback):
+            if result.isSuccess,
+               ownsInitialization(expectedGen),
+               state == .ready,
+               address == expectedAddr,
+               let authentication = coffeeAuthentication {
+                cupResetRefresh = CupResetRefresh(
+                    generation: expectedGen,
+                    address: expectedAddr,
+                    authentication: authentication,
+                    deadline: clock() + 12_000
+                )
+            }
+            callback(result)
 
         case .setting(let expected, let change, _, _, _, let callback):
             // Arm before the host callback: it must enter WAITING_READBACK before requesting refresh.
@@ -1919,7 +2290,6 @@ public final class DeviceSession {
         case .start(_, _, _, _, let callback),
              .stop(_, _, _, let callback),
              .sleepNow(_, let callback),
-             .cupReset(_, _, let callback),
              .brewWait(_, _, let callback):
             callback(result)
         }
@@ -2072,6 +2442,7 @@ public final class DeviceSession {
             lastIdle = nil
             lastIdleAtMs = nil
             boilerReadback?.automaticCancelled = true
+            sleepScheduleReadback?.automaticCancelled = true
         case .sleepPart(let part):
             if part.firstDaySundayIndex == 0 {
                 sleepFirst = part
@@ -2104,10 +2475,20 @@ public final class DeviceSession {
         }
         settleDownlinkProbe()
 
-        if let refresh = staleSettingsRefresh {
-            if case .settings = frame, refresh.dispatched,
-               !trackCoffeeDelivery || refresh.handoffAt.map({ nowMs > $0 }) == true {
+        if let refresh = staleSettingsRefresh, refresh.dispatched,
+           !trackCoffeeDelivery || refresh.handoffAt.map({ nowMs > $0 }) == true {
+            switch frame {
+            case .settings:
                 refresh.received = true
+            case .sleepPart(let part):
+                if part.firstDaySundayIndex == 0 {
+                    refresh.receivedFirstSleep = true
+                    refresh.receivedSecondSleep = false
+                } else if part.firstDaySundayIndex == 4 && refresh.receivedFirstSleep {
+                    refresh.receivedSecondSleep = true
+                }
+            case .idle, .extraction:
+                break
             }
         }
         settleStaleSettingsRefresh()
@@ -2271,6 +2652,7 @@ public final class DeviceSession {
             && !downlinkUnresponsive
             && sleepWrite == nil
             && boilerRefreshTask == nil
+            && sleepScheduleRefreshTask == nil
     }
 
     private func settleDownlinkProbe() {
@@ -2305,10 +2687,12 @@ public final class DeviceSession {
             && canControlFromIdle()
             && sleepWrite == nil
             && boilerRefreshTask == nil
+            && sleepScheduleRefreshTask == nil
             && task.permitted()
             && staleSettingsRefresh === task
             && canControlFromIdle()
             && boilerRefreshTask == nil
+            && sleepScheduleRefreshTask == nil
     }
 
     private func settleStaleSettingsRefresh() {
@@ -2316,7 +2700,18 @@ public final class DeviceSession {
         if !staleRefreshEligible(task) {
             finishStaleSettingsRefresh(task, result: .failed(reason: "settings refresh eligibility expired"))
         } else if task.written && task.received {
-            finishStaleSettingsRefresh(task, result: .succeeded())
+            if !task.requireSleepSchedule
+                || (task.receivedFirstSleep
+                    && task.receivedSecondSleep
+                    && SleepScheduleFreshness.isFresh(
+                        first: sleepFirst,
+                        firstAtMs: sleepFirstAtMs,
+                        second: sleepSecond,
+                        secondAtMs: sleepSecondAtMs,
+                        nowMs: clock()
+                    )) {
+                finishStaleSettingsRefresh(task, result: .succeeded())
+            }
         }
     }
 
@@ -2555,6 +2950,10 @@ public final class DeviceSession {
         coffeeAuthentication = nil
         boilerReadback = nil
         boilerRefreshTask = nil
+        sleepScheduleReadback = nil
+        sleepScheduleRefreshTask = nil
+        cupResetRefresh = nil
+        readbackSequence = 0
         address = nil
         lastIdle = nil
         lastIdleAtMs = nil

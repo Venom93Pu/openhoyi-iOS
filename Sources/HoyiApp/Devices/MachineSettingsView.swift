@@ -38,6 +38,30 @@ struct MachineSettingsView: View {
             && !store.preheatSnapshot.isWarming
             && !store.isUnknownOutcomeActive
             && !store.hasBlockingAlarm
+            && !store.controlUnresponsive
+    }
+
+    private var writeDisabledReason: String? {
+        if store.coffeeState != .ready {
+            return strings("task_shell_machine_unavailable")
+        }
+        if store.sleepRaw == 1 {
+            return strings("task_shell_machine_asleep")
+        }
+        if let alarm = store.primaryBlockingAlarm {
+            let desc = store.language == .chinese ? alarm.localizedMessage : alarm.message
+            return strings.format("alarm_start_block", alarm.code, desc)
+        }
+        if store.controlUnresponsive {
+            return strings("extraction_start_blocked_downlink_unresponsive")
+        }
+        if store.isShotActiveOrUnsettled {
+            return strings("extraction_nav_locked_toast")
+        }
+        if store.preheatSnapshot.isWarming {
+            return strings.bi("正在预热中，取消预热或预热完成后可修改机器设置。", "Preheating in progress; cancel or wait for preheat before changing settings.")
+        }
+        return nil
     }
 
     private let dayNamesZh = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
@@ -59,6 +83,19 @@ struct MachineSettingsView: View {
                 // Manual recovery confirmation banner when any write/shot is UNKNOWN
                 if store.isUnknownOutcomeActive {
                     manualRecoveryCard
+                } else if !canWrite, let reason = writeDisabledReason {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(store.hasBlockingAlarm ? theme.alarm : theme.preheatAmber)
+                        Text(reason)
+                            .hoyiTypography(.auxiliary, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
+                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
                 }
 
                 if let feedbackMessage {
@@ -97,10 +134,9 @@ struct MachineSettingsView: View {
         }
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .onAppear { syncDraftsFromMachineIfEmpty() }
-        .confirmationDialog(
+        .alert(
             strings("machine_settings_cup_confirm_title"),
-            isPresented: $showCupResetConfirm,
-            titleVisibility: .visible
+            isPresented: $showCupResetConfirm
         ) {
             Button(strings("machine_settings_cup_send"), role: .destructive) {
                 guard let expected = Int(cupResetDraft.trimmingCharacters(in: .whitespaces)) else {
@@ -118,7 +154,8 @@ struct MachineSettingsView: View {
     }
 
     private var manualRecoveryCard: some View {
-        HStack(spacing: 12) {
+        let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
+        return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(strings("island_unknown_pop_title"))
                     .hoyiTypography(.action, weightOverride: 700)
@@ -126,19 +163,36 @@ struct MachineSettingsView: View {
                 Text(store.unknownWriteDetail ?? strings("history_unknown_warning"))
                     .hoyiTypography(.auxiliary)
                     .foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
-            Button {
-                Task { await store.acknowledgeUnknownOutcome() }
-            } label: {
-                Text(strings("island_unknown_pop_action"))
-                    .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.onPrimary)
-                    .padding(.horizontal, 14)
-                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+            HStack(spacing: 8) {
+                if store.canResyncUnknownWrite {
+                    Button {
+                        Task { await store.resyncUnknownMachineWrite() }
+                    } label: {
+                        Text(strings.bi("重新同步确认", "Resync"))
+                            .hoyiTypography(.action, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 14)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
+                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("machine_settings_resync_unknown_button")
+                }
+                Button {
+                    Task { await store.acknowledgeUnknownOutcome() }
+                } label: {
+                    Text(strings("island_unknown_pop_action"))
+                        .hoyiTypography(.action, weightOverride: 700)
+                        .foregroundStyle(amberButtonInk)
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -371,6 +425,26 @@ struct MachineSettingsView: View {
 
                 Toggle(strings.bi("应用到全部 7 天", "Apply to all 7 days"), isOn: $applyAllDays)
                     .hoyiTouchTarget()
+
+                if store.runtimeMode == .live && store.coffeeState == .ready && schedule == nil {
+                    Button {
+                        Task {
+                            let err = await store.refreshMachineSettings(includeSleepSchedule: true)
+                            feedbackMessage = err ?? strings.bi("已同步睡眠计划", "Synced weekly sleep schedule.")
+                            syncDraftsFromMachineIfEmpty()
+                        }
+                    } label: {
+                        Text(strings.bi("同步睡眠计划", "Sync Schedule"))
+                            .hoyiTypography(.action, weightOverride: 500)
+                            .foregroundStyle(canWrite ? theme.ink : theme.onDisabled)
+                            .frame(maxWidth: .infinity)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(canWrite ? theme.selected : theme.disabled))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canWrite)
+                    .accessibilityIdentifier("machine_settings_sync_schedule_button")
+                }
 
                 Button {
                     guard let current = schedule,

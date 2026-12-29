@@ -557,12 +557,21 @@ public final class CoreBluetoothGattDriver: NSObject, GattTransportDriver, CBPer
     private let traceStore: TraceStore?
     private let events: CoreBluetoothGattEvents
 
+    private struct DeferredWriteWithoutResponse {
+        let generation: UInt64
+        let token: UInt64
+        let endpoint: GattEndpoint
+        let frame: ByteFrame
+        let maxWriteLen: Int
+    }
+
     private var activeGeneration: UInt64?
     private var highestClosedGeneration: UInt64 = 0
     private var activePeripheralID: UUID?
     private var activePeripheral: (any BLEPeripheralBackend)?
     private var awaitingConnectScan: Bool = false
     private var pending: PendingOperation?
+    private var deferredWriteWithoutResponse: DeferredWriteWithoutResponse?
     private var discoveredServices: [DiscoveredGattService] = []
     private var pendingCBServices: [String: CBService] = [:]
     private var pendingCharacteristicServices: Set<String> = []
@@ -914,8 +923,29 @@ public final class CoreBluetoothGattDriver: NSObject, GattTransportDriver, CBPer
             }
 
             if !withResponse && !peripheral.canSendWriteWithoutResponse {
-                trace("ble.rejected", gen: generation, token: token, op: "write", endpoint: endpoint, detail: "wnr_buffer_full")
-                return .rejected(reason: "Write-without-response buffer full")
+                // CoreBluetooth write-without-response backpressure: queue this single serial write
+                // until `peripheralIsReady(toSendWriteWithoutResponse:)` fires (bounded by GattQueue op timeout).
+                pending = PendingOperation(
+                    generation: generation,
+                    token: token,
+                    operation: .write(endpoint: endpoint, frame: frame, withResponse: false)
+                )
+                deferredWriteWithoutResponse = DeferredWriteWithoutResponse(
+                    generation: generation,
+                    token: token,
+                    endpoint: endpoint,
+                    frame: frame,
+                    maxWriteLen: maxWriteLen
+                )
+                trace(
+                    "ble.write_deferred",
+                    gen: generation,
+                    token: token,
+                    op: "write",
+                    endpoint: endpoint,
+                    detail: "wnr_buffer_full len=\(frame.count) maxWriteLen=\(maxWriteLen)"
+                )
+                return .accepted
             }
 
             let isSensitiveCoffeeAuth = role == .coffee && frame.bytes.first == 0x01
@@ -1214,6 +1244,40 @@ public final class CoreBluetoothGattDriver: NSObject, GattTransportDriver, CBPer
         }
     }
 
+    public func handleIsReadyToSendWriteWithoutResponse(generation: UInt64, peripheralID: UUID) {
+        runSync {
+            guard isActive(generation: generation),
+                  activePeripheralID == peripheralID,
+                  let peripheral = activePeripheral,
+                  peripheral.canSendWriteWithoutResponse,
+                  let deferred = deferredWriteWithoutResponse,
+                  deferred.generation == generation,
+                  pending?.token == deferred.token else {
+                return
+            }
+            deferredWriteWithoutResponse = nil
+            trace(
+                "ble.write",
+                gen: generation,
+                token: deferred.token,
+                op: "write",
+                endpoint: deferred.endpoint,
+                detail: "len=\(deferred.frame.count) withResponse=false maxWriteLen=\(deferred.maxWriteLen) redacted=false resumed=true"
+            )
+            peripheral.writeValue(
+                Data(deferred.frame.bytes),
+                serviceUUID: deferred.endpoint.serviceUUID,
+                characteristicUUID: deferred.endpoint.characteristicUUID,
+                writeType: .withoutResponse
+            )
+            queue.async { [weak self] in
+                guard let self, self.isActive(generation: generation), self.pending?.token == deferred.token else { return }
+                self.pending = nil
+                self.events.onComplete(generation, deferred.token, .succeeded(characteristics: []))
+            }
+        }
+    }
+
     // MARK: - CBPeripheralDelegate
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: (any Error)?) {
@@ -1407,6 +1471,11 @@ public final class CoreBluetoothGattDriver: NSObject, GattTransportDriver, CBPer
         )
     }
 
+    public func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard let generation = runSync({ activeGeneration }) else { return }
+        handleIsReadyToSendWriteWithoutResponse(generation: generation, peripheralID: peripheral.identifier)
+    }
+
     // MARK: - Internal Helpers
 
     private func isActive(generation: UInt64) -> Bool {
@@ -1419,6 +1488,7 @@ public final class CoreBluetoothGattDriver: NSObject, GattTransportDriver, CBPer
         activePeripheral = nil
         awaitingConnectScan = false
         pending = nil
+        deferredWriteWithoutResponse = nil
         discoveredServices.removeAll()
         pendingCBServices.removeAll()
         pendingCharacteristicServices.removeAll()

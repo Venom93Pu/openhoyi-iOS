@@ -51,7 +51,7 @@ struct HomeView: View {
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.homePage)
         .sheet(isPresented: $showConnectionSheet) {
             NavigationStack {
-                DeviceConnectionView(store: store, decision: decision)
+                DeviceConnectionView(store: store, decision: decision, presentedInSheet: true)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button(strings("island_pop_close")) {
@@ -76,6 +76,7 @@ struct HomeView: View {
                 && !store.preheatSnapshot.isWarming
                 && !store.isUnknownOutcomeActive
                 && !store.hasBlockingAlarm
+                && !store.controlUnresponsive
             let dialDiameter: CGFloat = decision.compactHome ? 164 : (decision.twoPaneAllowed ? 204 : 176)
 
             let brewDial = BoilerTemperatureDialView(
@@ -378,12 +379,23 @@ struct HomeView: View {
                         .hoyiTypography(.action, weightOverride: 500)
                         .foregroundStyle(theme.ink)
 
+                    let machineActionBlocked = store.coffeeState != .ready
+                        || store.sleepRaw == 1
+                        || store.isShotActiveOrUnsettled
+                        || store.isUnknownOutcomeActive
+                        || store.hasBlockingAlarm
+                        || store.controlUnresponsive
+                    let activeTargetC = store.activeCurveTemperatureC ?? 93
+
                     HStack(spacing: 8) {
-                        if store.preheatSnapshot.isWarming {
+                        if store.preheatSnapshot.isWarming || store.preheatSnapshot.holdingReady {
                             Button {
                                 Task { await store.cancelPreheat() }
                             } label: {
-                                Text(strings("preheat_nav_cancel"))
+                                let cancelText = store.preheatSnapshot.isWarming
+                                    ? strings("preheat_nav_cancel")
+                                    : strings.bi("取消保温 (\(store.preheatTargetC ?? activeTargetC)°C)", "Cancel Hold (\(store.preheatTargetC ?? activeTargetC)°C)")
+                                Text(cancelText)
                                     .hoyiTypography(.action, weightOverride: 500)
                                     .foregroundStyle(theme.ink)
                                     .frame(maxWidth: .infinity)
@@ -392,21 +404,21 @@ struct HomeView: View {
                                     .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
+                            .disabled(store.coffeeState != .ready || store.sleepRaw == 1 || store.isShotActiveOrUnsettled || store.controlUnresponsive)
                             .accessibilityIdentifier("home_cancel_preheat_button")
                         } else {
-                            let targetC = store.activeCurveTemperatureC ?? 93
                             Button {
-                                Task { await store.startPreheat(targetC: targetC, curveName: store.activeCurveDisplayName) }
+                                Task { await store.startPreheat(targetC: activeTargetC, curveName: store.activeCurveDisplayName) }
                             } label: {
-                                Text("\(strings("extraction_notice_cta_preheat")) \(targetC)°C")
+                                Text("\(strings("extraction_notice_cta_preheat")) \(activeTargetC)°C")
                                     .hoyiTypography(.action, weightOverride: 500)
-                                    .foregroundStyle(theme.ink)
+                                    .foregroundStyle(machineActionBlocked ? theme.onDisabled : theme.ink)
                                     .frame(maxWidth: .infinity)
                                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.selected))
+                                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(machineActionBlocked ? theme.disabled : theme.selected))
                             }
                             .buttonStyle(.plain)
-                            .disabled(store.coffeeState != .ready || store.sleepRaw == 1 || store.isShotActiveOrUnsettled || store.isUnknownOutcomeActive || store.hasBlockingAlarm)
+                            .disabled(machineActionBlocked)
                             .accessibilityIdentifier("home_start_preheat_button")
                         }
 
@@ -415,14 +427,32 @@ struct HomeView: View {
                         } label: {
                             Text(strings("task_shell_action_sleep"))
                                 .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
+                                .foregroundStyle(machineActionBlocked ? theme.onDisabled : theme.ink)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
+                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(machineActionBlocked ? theme.disabled : theme.page))
                                 .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-                        .disabled(store.coffeeState != .ready || store.sleepRaw == 1 || store.isShotActiveOrUnsettled || store.isUnknownOutcomeActive || store.hasBlockingAlarm)
+                        .disabled(machineActionBlocked)
+                    }
+
+                    if store.preheatSnapshot.holdingReady,
+                       let heldC = store.preheatTargetC,
+                       activeTargetC != heldC {
+                        Button {
+                            Task { await store.startPreheat(targetC: activeTargetC, curveName: store.activeCurveDisplayName) }
+                        } label: {
+                            Text("\(strings("extraction_notice_cta_preheat")) \(activeTargetC)°C")
+                                .hoyiTypography(.action, weightOverride: 500)
+                                .foregroundStyle(machineActionBlocked ? theme.onDisabled : theme.ink)
+                                .frame(maxWidth: .infinity)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(machineActionBlocked ? theme.disabled : theme.selected))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(machineActionBlocked)
+                        .accessibilityIdentifier("home_retarget_preheat_button")
                     }
 
                     if !readings.isFresh {
@@ -454,27 +484,51 @@ struct HomeView: View {
     }
 
     private var unknownRecoveryCard: some View {
-        HStack(spacing: 12) {
+        let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
+        let detail = store.unknownWriteDetail ?? (store.isTareUnknownActive
+            ? strings.bi(
+                "电子秤去皮结果未确认，请核对电子秤实际状态后再手动清除。",
+                "Scale tare outcome unconfirmed; inspect the scale before clearing."
+            )
+            : strings("history_unknown_warning"))
+        return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(strings("island_unknown_pop_title"))
                     .hoyiTypography(.action, weightOverride: 700)
                     .foregroundStyle(theme.ink)
-                Text(store.unknownWriteDetail ?? strings("history_unknown_warning"))
+                Text(detail)
                     .hoyiTypography(.auxiliary)
                     .foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
-            Button {
-                Task { await store.acknowledgeUnknownOutcome() }
-            } label: {
-                Text(strings("island_unknown_pop_action"))
-                    .hoyiTypography(.action, weightOverride: 500)
-                    .foregroundStyle(theme.onPrimary)
-                    .padding(.horizontal, 14)
-                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+            HStack(spacing: 8) {
+                if store.canResyncUnknownWrite {
+                    Button {
+                        Task { await store.resyncUnknownMachineWrite() }
+                    } label: {
+                        Text(strings.bi("重新同步确认", "Resync"))
+                            .hoyiTypography(.action, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 14)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
+                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("home_resync_unknown_button")
+                }
+                Button {
+                    Task { await store.acknowledgeUnknownOutcome() }
+                } label: {
+                    Text(strings("island_unknown_pop_action"))
+                        .hoyiTypography(.action, weightOverride: 700)
+                        .foregroundStyle(amberButtonInk)
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -11,6 +11,7 @@ import SwiftUI
 struct DeviceConnectionView: View {
     @Bindable var store: AppShellStore
     let decision: TaskLayoutDecision
+    var presentedInSheet: Bool = false
 
     @State private var selectedSection: Int = 0 // 0 = Connections, 1 = Machine Settings
     @State private var passwordPromptTarget: PasswordPromptTarget?
@@ -24,6 +25,10 @@ struct DeviceConnectionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if presentedInSheet, let banner = store.statusBannerMessage, !banner.isEmpty {
+                sheetStatusBanner(banner)
+            }
+
             Picker("", selection: $selectedSection) {
                 Text(strings.bi("设备连接", "Connections")).tag(0)
                 Text(strings.bi("机器设置", "Machine Settings")).tag(1)
@@ -35,6 +40,9 @@ struct DeviceConnectionView: View {
             if selectedSection == 0 {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        if store.isUnknownOutcomeActive {
+                            connectionUnknownRecoveryCard
+                        }
                         if decision.twoPaneAllowed {
                             HStack(alignment: .top, spacing: 16) {
                                 connectedDevicesPane
@@ -508,6 +516,89 @@ struct DeviceConnectionView: View {
         passwordErrorMessage = errorMessage
         lastPromptedDeviceId = device.id
         passwordPromptTarget = PasswordPromptTarget(device: device)
+    }
+
+    private func sheetStatusBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(theme.preheatAmber)
+            Text(message)
+                .hoyiTypography(.auxiliary, weightOverride: 500)
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                store.dismissStatusBanner()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.muted)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(strings("island_pop_close"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.warningSurface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(theme.warningBorder).frame(height: 1)
+        }
+    }
+
+    private var connectionUnknownRecoveryCard: some View {
+        let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
+        let detail = store.unknownWriteDetail ?? (store.isTareUnknownActive
+            ? strings.bi(
+                "电子秤去皮结果未确认，请核对电子秤实际状态后再手动清除。",
+                "Scale tare outcome unconfirmed; inspect the scale before clearing."
+            )
+            : strings("history_unknown_warning"))
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(strings("island_unknown_pop_title"))
+                    .hoyiTypography(.action, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
+                Text(detail)
+                    .hoyiTypography(.auxiliary)
+                    .foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if store.canResyncUnknownWrite {
+                    Button {
+                        Task { await store.resyncUnknownMachineWrite() }
+                    } label: {
+                        Text(strings.bi("重新同步确认", "Resync"))
+                            .hoyiTypography(.action, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 14)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
+                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("device_connection_resync_unknown_button")
+                }
+                Button {
+                    Task { await store.acknowledgeUnknownOutcome() }
+                } label: {
+                    Text(strings("island_unknown_pop_action"))
+                        .hoyiTypography(.action, weightOverride: 700)
+                        .foregroundStyle(amberButtonInk)
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("device_connection_acknowledge_unknown_button")
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.warningSurface))
+        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.warningBorder, lineWidth: 1.5))
     }
 
     private func stateChip(ready: Bool) -> some View {

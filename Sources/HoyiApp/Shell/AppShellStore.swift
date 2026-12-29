@@ -129,6 +129,9 @@ final class AppShellStore {
     private(set) var latestScaleProtocolId: String?
     private(set) var latestScaleBatteryPercent: Int?
     private(set) var scaleTareStatusKey: String = "home_tare_idle"
+    private(set) var tareState: StandaloneTare.State = .idle
+    private(set) var machineWriteBusy: Bool = false
+    private(set) var canResyncUnknownWrite: Bool = false
     private(set) var lastObservedMonotonicMs: Int64 = 0
 
     // Dynamic Island & fault/recovery state
@@ -216,8 +219,12 @@ final class AppShellStore {
         shotState == .starting || shotState == .running || shotState == .stopRequested || mockSequenceTask != nil
     }
 
+    var isTareUnknownActive: Bool {
+        tareState == .unknown
+    }
+
     var isUnknownOutcomeActive: Bool {
-        shotState == .outcomeUnknown || unknownWriteKind != nil || liveShotRecoveryPending
+        shotState == .outcomeUnknown || unknownWriteKind != nil || liveShotRecoveryPending || isTareUnknownActive
     }
 
     var isDeviceBusyForBackup: Bool {
@@ -313,6 +320,12 @@ final class AppShellStore {
         let targetTemp = preheatTargetC ?? activeCurveTemperatureC ?? latestSettings?.brewTemperatureC
         let preheatUnknown = unknownWriteKind == .preheat
         let genericUnknown = (unknownWriteKind != nil && unknownWriteKind != .preheat) || liveShotRecoveryPending
+        let resolvedUnknownDetail: String? = unknownWriteDetail ?? (isTareUnknownActive
+            ? strings.bi(
+                "电子秤去皮结果未确认：请核对电子秤读数并手动清除后再开始新萃取。",
+                "Scale tare outcome unconfirmed: inspect the scale and acknowledge before starting."
+            )
+            : nil)
 
         return ExtractionIslandFacts(
             extracting: isShotActiveOrUnsettled,
@@ -322,8 +335,8 @@ final class AppShellStore {
             primaryAlarmShortLabel: alarmShort,
             alarmDetail: blocking.map { "\($0.code) · \(language == .chinese ? $0.localizedMessage : $0.message)" },
             preheatRecoveryUnknown: preheatUnknown,
-            genericWriteUnknown: genericUnknown || shotState == .outcomeUnknown,
-            unknownDetail: unknownWriteDetail,
+            genericWriteUnknown: genericUnknown || shotState == .outcomeUnknown || isTareUnknownActive,
+            unknownDetail: resolvedUnknownDetail,
             unknownKind: unknownWriteKind ?? (isUnknownOutcomeActive ? .generic : nil),
             unconfirmedDoseBeanName: unconfirmedDoseBanner?.beanName,
             unconfirmedDoseAmountMg: unconfirmedDoseBanner?.amountMg,
@@ -806,6 +819,8 @@ final class AppShellStore {
         unknownWriteKind = nil
         unknownWriteDetail = nil
         liveShotRecoveryPending = false
+        tareState = .idle
+        canResyncUnknownWrite = false
         if shotState == .outcomeUnknown {
             shotState = .idle
         }
@@ -815,6 +830,31 @@ final class AppShellStore {
             guard ownsMockRuntime(mock) else { return }
         }
         syncIslandState()
+    }
+
+    func resyncUnknownMachineWrite() async {
+        guard runtimeMode == .live, let bridge = liveBridge else { return }
+        liveSnapshotEpoch &+= 1
+        let err = await bridge.resyncUnknownMachineWrite()
+        guard ownsLiveBridge(bridge) else { return }
+        if let err {
+            statusBannerMessage = err
+        } else {
+            statusBannerMessage = strings.bi(
+                "已发送时间同步以重新确认机器状态…",
+                "Sent time sync to resync machine state…"
+            )
+        }
+        liveSnapshotEpoch &+= 1
+        await refreshLiveSnapshot()
+    }
+
+    func refreshMachineSettings(includeSleepSchedule: Bool = false) async -> String? {
+        guard runtimeMode == .live, let bridge = liveBridge else { return nil }
+        let err = await bridge.refreshMachineSettings(requireSleepSchedule: includeSleepSchedule)
+        guard ownsLiveBridge(bridge) else { return nil }
+        await refreshLiveSnapshot()
+        return err
     }
 
     // MARK: - Preheat / Sleep Shell Actions
@@ -845,6 +885,13 @@ final class AppShellStore {
         if runtimeMode == .mock, let mock = mockRuntime {
             let snapshot = await mock.sample(now: Self.monotonicNowMs())
             guard ownsMockRuntime(mock) else { return }
+            if let settings = snapshot.settings, !settings.brewHeating {
+                statusBannerMessage = strings.bi(
+                    "冲泡锅炉加热已关闭，请先开启冲泡锅炉加热再预热。",
+                    "Brew boiler heating is off; enable brew heating before preheating."
+                )
+                return
+            }
             if let settings = snapshot.settings, (settings.flags & 0x04) == 0 {
                 let modeErr = await mock.changeSetting(.runMode(studio: true))
                 guard ownsMockRuntime(mock) else { return }
@@ -983,8 +1030,27 @@ final class AppShellStore {
         )
     }
 
+    var activeCurveHasTargetWeight: Bool {
+        if let factory = activeCurveItem?.factoryCurve ?? activeCurve {
+            return factory.weightTenthsGram > 0
+        }
+        if let custom = activeCurveItem?.customDocument {
+            return custom.targetHundredthsGram > 0
+        }
+        if let seq = activeCurveItem?.sequenceDocument {
+            return seq.targetHundredthsGram > 0
+        }
+        return false
+    }
+
     var startBlockReason: String? {
         if isUnknownOutcomeActive {
+            if isTareUnknownActive && shotState != .outcomeUnknown && unknownWriteKind == nil && !liveShotRecoveryPending {
+                return strings.bi(
+                    "电子秤去皮结果未确认，请先核对电子秤状态并手动清除。",
+                    "Scale tare outcome unconfirmed; inspect the scale and acknowledge first."
+                )
+            }
             return strings("island_unknown_pop_title")
         }
         if let alarm = primaryBlockingAlarm {
@@ -1005,6 +1071,28 @@ final class AppShellStore {
         }
         if isShotActiveOrUnsettled {
             return strings("extraction_nav_locked_toast")
+        }
+        if runtimeMode == .live && machineWriteBusy {
+            return strings.bi(
+                "上一条机器指令正在等待回读，请稍候片刻。",
+                "Previous machine command is awaiting readback; please wait."
+            )
+        }
+        if runtimeMode == .live && !machineHomeReadings.isFresh {
+            return strings.bi(
+                "咖啡机遥测已超过 1.5s 未更新，等待最新状态帧后再启动。",
+                "Coffee machine telemetry is stale (>1.5s); waiting for a fresh idle frame before start."
+            )
+        }
+        if runtimeMode == .live,
+           activeCurveHasTargetWeight,
+           scaleState == .ready,
+           latestScaleCapabilities?.eligibleForTargetWeight == true,
+           !TelemetryFreshness.isFresh(atMs: latestScaleObservation?.receivedAtMs, nowMs: currentMonotonicNowMs) {
+            return strings.bi(
+                "电子秤重量读数已过期（>1.5s），等待稳定重量后再按目标重量启动。",
+                "Scale weight reading is stale (>1.5s); wait for a fresh weight reading before target-weight start."
+            )
         }
         return nil
     }
@@ -2001,6 +2089,9 @@ final class AppShellStore {
         unknownWriteKind = nil
         unknownWriteDetail = nil
         liveShotRecoveryPending = false
+        tareState = .idle
+        machineWriteBusy = false
+        canResyncUnknownWrite = false
         activeShotId = nil
         activeShotStartWallMs = nil
         activeShotStartMonotonicMs = nil
@@ -2107,6 +2198,9 @@ final class AppShellStore {
         startUnresponsive = snap.startUnresponsive
         reconnectedNotice = snap.reconnectedNotice
         liveShotRecoveryPending = snap.shotRecoveryUnknown
+        tareState = snap.tareStatus
+        machineWriteBusy = snap.machineWritePendingBusy
+        canResyncUnknownWrite = snap.canResyncUnknownWrite
         activeSequenceStatus = snap.sequenceStatus
         activeSequenceTerminalReason = snap.sequenceTerminalReason
 
@@ -2201,6 +2295,25 @@ final class AppShellStore {
             // Preflight tare/precondition abort (including before first poll) returned controller to .idle — abandon cleanly.
             let reason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue ?? "aborted before start"
             lastStopReasonText = reason
+            switch snap.lastStopReason {
+            case .tareUnconfirmed:
+                statusBannerMessage = strings.bi(
+                    "启动前电子秤自动去皮未确认，已中止本次启动；请核对秤面归零后重试。",
+                    "Pre-brew automatic scale tare was not confirmed; start aborted. Check scale zero and retry."
+                )
+            case .scaleUnavailable:
+                statusBannerMessage = strings.bi(
+                    "启动前电子秤断连或读数过期，已中止本次启动。",
+                    "Scale disconnected or became stale before start; start aborted."
+                )
+            case .startConditionsChanged:
+                statusBannerMessage = strings.bi(
+                    "启动前咖啡机状态发生变化，已安全中止本次启动。",
+                    "Machine conditions changed before start; start safely aborted."
+                )
+            default:
+                break
+            }
             let abandonedShotId = activeShotId
             activeShotId = nil
             activeShotCurveId = nil
