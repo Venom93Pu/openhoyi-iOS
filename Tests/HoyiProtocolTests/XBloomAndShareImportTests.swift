@@ -184,6 +184,103 @@ struct XBloomAndShareImportTests {
         }
     }
 
+    @Test("mapRecipeDetailJSONHandlesExtremeFiniteDoublesWithoutCrashing")
+    func mapRecipeDetailJSONHandlesExtremeFiniteDoublesWithoutCrashing() throws {
+        func makeExtremeJSON(
+            temperature: String = "92.0",
+            volume: String = "50.0",
+            flowRate: String = "3.0",
+            pausing: String = "10",
+            bypassEnabled: Int = 2,
+            bypassVolume: String = "35.0",
+            bypassTemp: String = "85.0"
+        ) -> Data {
+            let text = """
+            {
+              "result": "success",
+              "recipeVo": {
+                "tableId": 9001,
+                "theName": "Extreme Double Test",
+                "cupType": 2,
+                "dose": 15.0,
+                "isEnableBypassWater": \(bypassEnabled),
+                "bypassVolume": \(bypassVolume),
+                "bypassTemp": \(bypassTemp),
+                "pourCount": 2,
+                "pourList": [
+                  {"theName": "Bloom", "volume": \(volume), "temperature": \(temperature), "flowRate": \(flowRate), "pausing": \(pausing), "pattern": 2},
+                  {"theName": "Pour1", "volume": 100.0, "temperature": 92.0, "flowRate": 3.0, "pausing": 5, "pattern": 2}
+                ]
+              }
+            }
+            """
+            return Data(text.utf8)
+        }
+
+        // temperature: 1e20, -1e20, 1e308
+        #expect(throws: XBloomImportError.temperatureTooHigh) {
+            _ = try XBloomLinkParser.mapRecipeDetailJSON(makeExtremeJSON(temperature: "1e20"))
+        }
+        #expect(throws: XBloomImportError.temperatureTooLow) {
+            _ = try XBloomLinkParser.mapRecipeDetailJSON(makeExtremeJSON(temperature: "-1e20"))
+        }
+        #expect(throws: XBloomImportError.temperatureTooHigh) {
+            _ = try XBloomLinkParser.mapRecipeDetailJSON(makeExtremeJSON(temperature: "1e308"))
+        }
+
+        // volume: 1e20, -1e20, 1e308
+        for extreme in ["1e20", "-1e20", "1e308"] {
+            #expect(throws: XBloomImportError.invalidStageParameter) {
+                _ = try XBloomLinkParser.mapRecipeDetailJSON(makeExtremeJSON(volume: extreme))
+            }
+        }
+
+        // flowRate: 1e20, -1e20, 1e308 (1e308 * 10.0 overflows to +.infinity)
+        for extreme in ["1e20", "-1e20", "1e308"] {
+            #expect(throws: XBloomImportError.invalidStageParameter) {
+                _ = try XBloomLinkParser.mapRecipeDetailJSON(makeExtremeJSON(flowRate: extreme))
+            }
+        }
+
+        // pausing: 1e20, 1e308 clamp to 180; -1e20 clamps to 4 and increments clampedPauseCount
+        for highPause in ["1e20", "1e308"] {
+            let mapped = try XBloomLinkParser.mapRecipeDetailJSON(makeExtremeJSON(pausing: highPause))
+            guard case .sequence(let seq) = mapped.share else {
+                Issue.record("Expected sequence for pausing=\(highPause)")
+                return
+            }
+            #expect(seq.customGroup?.steps.first?.restAfterSeconds == 180)
+            #expect(mapped.clampedPauseCount == 0)
+        }
+        let lowPauseMapped = try XBloomLinkParser.mapRecipeDetailJSON(makeExtremeJSON(pausing: "-1e20"))
+        guard case .sequence(let lowPauseSeq) = lowPauseMapped.share else {
+            Issue.record("Expected sequence for pausing=-1e20")
+            return
+        }
+        #expect(lowPauseSeq.customGroup?.steps.first?.restAfterSeconds == 4)
+        #expect(lowPauseMapped.clampedPauseCount == 1)
+
+        // bypassVolume: 1e20, -1e20, 1e308 ignored cleanly
+        for extreme in ["1e20", "-1e20", "1e308"] {
+            let mapped = try XBloomLinkParser.mapRecipeDetailJSON(
+                makeExtremeJSON(bypassEnabled: 1, bypassVolume: extreme, bypassTemp: "85.0")
+            )
+            #expect(mapped.bypassVolumeMl == nil)
+            #expect(mapped.bypassTempC == nil)
+            #expect(!mapped.persistedNote.contains("Bypass"))
+        }
+
+        // bypassTemp: 1e20, -1e20, 1e308 ignored cleanly without corrupting note
+        for extreme in ["1e20", "-1e20", "1e308"] {
+            let mapped = try XBloomLinkParser.mapRecipeDetailJSON(
+                makeExtremeJSON(bypassEnabled: 1, bypassVolume: "35.0", bypassTemp: extreme)
+            )
+            #expect(mapped.bypassVolumeMl == 35)
+            #expect(mapped.bypassTempC == nil)
+            #expect(!mapped.persistedNote.contains("Bypass"))
+        }
+    }
+
     @Test("mapRecipeDetailJSONMapsSinglePourAndFourPourDeterministically")
     func mapRecipeDetailJSONMapsSinglePourAndFourPourDeterministically() throws {
         // 1-pour -> deterministic draft-<uuidv3> single flow curve

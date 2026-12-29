@@ -404,10 +404,10 @@ public enum XBloomLinkParser {
         let bypassEnabled = optInt(vo, "isEnableBypassWater", default: 2) == 1
         let bypassVolRaw = optDouble(vo, "bypassVolume")
         let bypassTempRaw = optDouble(vo, "bypassTemp")
-        let bypassVolumeMl: Int? = (bypassEnabled && bypassVolRaw.isFinite && bypassVolRaw >= 1.0)
+        let bypassVolumeMl: Int? = (bypassEnabled && bypassVolRaw.isFinite && (1.0...10_000.0).contains(bypassVolRaw))
             ? roundHalfUp(bypassVolRaw)
             : nil
-        let bypassTempC: Int? = (bypassVolumeMl != nil && bypassTempRaw.isFinite)
+        let bypassTempC: Int? = (bypassVolumeMl != nil && bypassTempRaw.isFinite && (0.0...105.0).contains(bypassTempRaw))
             ? roundHalfUp(bypassTempRaw)
             : nil
 
@@ -592,7 +592,13 @@ public enum XBloomLinkParser {
     }
 
     private static func roundHalfUp(_ value: Double) -> Int {
-        Int((value + 0.5).rounded(.down))
+        if value.isNaN { return 0 }
+        if value >= Double(Int32.max) { return Int(Int32.max) }
+        if value <= Double(Int32.min) { return Int(Int32.min) }
+        let rounded = (value + 0.5).rounded(.down)
+        if rounded >= Double(Int32.max) { return Int(Int32.max) }
+        if rounded <= Double(Int32.min) { return Int(Int32.min) }
+        return Int(rounded)
     }
 
     private static func trimmed(_ value: String?) -> String {
