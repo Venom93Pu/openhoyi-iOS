@@ -2138,6 +2138,73 @@ struct LiveRuntimeBridgeTests {
         try await bridge.shutdown()
     }
 
+    // 27. Round 3 Fix: 0x11 brewWait callback arriving reentrantly during terminal `await seq.*`
+    //     suspension is drained synchronously after `consumeInterPourPreheatForCancel()`, so
+    //     `interPourPreheatInFlight` never sticks `true` and `0x11(0)` cancel emits immediately.
+    @Test
+    func sequenceTerminalReentrantBrewWaitAckDrainsAndCancelsImmediately() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let sequence = makeTwoPourSequence(tempC: 92)
+        let allowedParams = Set(sequence.buildRuns().map(\.parameters))
+        let (bridge, _, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            customCurveStartPermit: { allowedParams.contains($0) }
+        )
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        #expect(await bridge.startSequence(document: sequence) == nil)
+        #expect(await waitUntilCondition(bridge) { _ in countStartFrames(box.coffee) == 1 })
+        box.coffee?.completeLastWrite(.succeeded())
+        _ = await waitUntil(bridge) { $0.shotState == .running }
+
+        // Complete Pour 0 while emitting cold 80.00°C idle frames so .resting sends 0x11 brewWait(targetC).
+        box.coffee?.notify(bytes: sampleExtractionFrame(slotOrPhase: 8, elapsedSeconds: 3, waterTenths: 120, tempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        for _ in 0..<8 {
+            clock.advance(by: 500)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 8000), atMs: clock.now())
+            _ = await bridge.tick()
+        }
+        #expect(await waitUntilCondition(bridge) { _ in
+            box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x11
+        })
+
+        // Inject reentrant 0x11 completion inside the terminal `await` window while `activeSequence === seq`.
+        let injected = AsyncSignal()
+        await bridge.setTestBeforeSequenceTerminalCommit {
+            bridge.setTestBeforeSequenceTerminalCommit(nil)
+            box.coffee?.completeLastWrite(.succeeded())
+            // Give the driver callback hop a moment to land on @HoyiSessionActor before resuming terminal commit.
+            for _ in 0..<40 {
+                if bridge.hasPendingInterPourPreheatOutcomeForTesting { break }
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            await injected.signal()
+        }
+
+        await bridge.stopSequence(reason: StopReason.manual.rawValue)
+        await injected.wait()
+
+        // Synchronous terminal drain MUST have cleared `interPourPreheatInFlight` & pending outcome
+        // AND immediately emitted the 0x11(0) cancel write (not waited for a nonexistent future callback!).
+        #expect(await bridge.interPourPreheatInFlightForTesting == false)
+        #expect(await bridge.hasPendingInterPourPreheatOutcomeForTesting == false)
+        #expect(await waitUntilCondition(bridge) { _ in
+            let writes = box.coffee?.recordedWrites().filter { $0.frame?.bytes.first == 0x11 } ?? []
+            return writes.count == 2 && writes.last?.frame?.bytes[3] == 0
+        })
+
+        // ACK cancel 0x11(0) -> zero UNKNOWN warnings and machineWriteRecovery cleared cleanly.
+        box.coffee?.completeLastWrite(.succeeded())
+        let settled = await bridge.tick()
+        #expect(settled.unknownWriteKind == nil)
+        #expect(settled.shotRecoveryUnknown == false)
+        try await bridge.shutdown()
+    }
+
     private func makeTwoPourSequence(tempC: Int) -> CurveSequenceDocument {
         CurveSequenceDocument(
             id: CurveSequenceDocument.newId(),

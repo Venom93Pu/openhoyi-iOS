@@ -315,6 +315,7 @@ public final class LiveRuntimeBridge {
     // Test-only inspection & deterministic suspension seams (no-op in production).
     var testAfterValidateCanReplaceScale: (@HoyiSessionActor () async -> Void)?
     var testAfterAttachCoffeeDriver: (@HoyiSessionActor () async -> Void)?
+    var testBeforeSequenceTerminalCommit: (@HoyiSessionActor () async -> Void)?
     private(set) var lastDownlinkProbeResultForTesting: GattOperationResult?
     private(set) var lastDownlinkProbeOutcomeForTesting: CoffeeDownlinkProbeOutcome?
 
@@ -322,6 +323,8 @@ public final class LiveRuntimeBridge {
     var coffeeDownlinkProbeBusyForTesting: Bool { coffeeSession.downlinkProbeBusy }
     var settingsTrackerStateForTesting: SettingsWriteTracker.State { settingsTracker.state }
     var hasPendingWatchdogDeadlineForTesting: Bool { !watchdogDeadlines.isEmpty }
+    var interPourPreheatInFlightForTesting: Bool { interPourPreheatInFlight }
+    var hasPendingInterPourPreheatOutcomeForTesting: Bool { pendingInterPourPreheatOutcome != nil }
 
     func setTestAfterValidateCanReplaceScale(_ hook: (@HoyiSessionActor () async -> Void)?) {
         testAfterValidateCanReplaceScale = hook
@@ -329,6 +332,10 @@ public final class LiveRuntimeBridge {
 
     func setTestAfterAttachCoffeeDriver(_ hook: (@HoyiSessionActor () async -> Void)?) {
         testAfterAttachCoffeeDriver = hook
+    }
+
+    func setTestBeforeSequenceTerminalCommit(_ hook: (@HoyiSessionActor () async -> Void)?) {
+        testBeforeSequenceTerminalCommit = hook
     }
 
     public init(
@@ -2347,8 +2354,25 @@ public final class LiveRuntimeBridge {
         case .pouring, .resting, .stopping:
             sequenceStatusCache = await seq.liveStatus(nowMs: nowMs)
         case .abortedIdle, .endedObserved:
+            while pendingInterPourPreheatOutcome != nil {
+                await applyPendingInterPourPreheatOutcomeIfNeeded(for: seq)
+            }
             let terminal = await seq.terminalReason
             let shouldCancelPreheat = await seq.consumeInterPourPreheatForCancel()
+            if let hook = testBeforeSequenceTerminalCommit {
+                await hook()
+            }
+            // Synchronous terminal commit (zero `await` below): drain any 0x11 callback that landed
+            // during the `await seq.*` windows above so `interPourPreheatInFlight` never sticks `true`
+            // and `0x11(0)` cancel is emitted immediately when the machine applied temporary preheat.
+            let reentrantOutcome: (succeeded: Bool, unknown: Bool)?
+            if let pending = pendingInterPourPreheatOutcome, pending.seq === seq {
+                pendingInterPourPreheatOutcome = nil
+                interPourPreheatInFlight = false
+                reentrantOutcome = (pending.succeeded, pending.unknown)
+            } else {
+                reentrantOutcome = nil
+            }
             let finishedAddress = coffeeSession.address
             sequenceTerminalReason = terminal
             sequenceStatusCache = nil
@@ -2370,7 +2394,12 @@ public final class LiveRuntimeBridge {
                 restoredShotRecoveryOrphan = false
                 lastObservedStartSentAtMs = nil
             }
-            if shouldCancelPreheat, let finishedAddress {
+            if let reentrantOutcome {
+                pendingDeferredInterPourCancelAddress = nil
+                if reentrantOutcome.succeeded, !reentrantOutcome.unknown, let finishedAddress {
+                    cancelSequenceInterPourPreheatIfNeeded(address: finishedAddress)
+                }
+            } else if shouldCancelPreheat, let finishedAddress {
                 if interPourPreheatInFlight {
                     // Defer 0x11(0) cancel until the real in-flight 0x11 write callback settles.
                     pendingDeferredInterPourCancelAddress = finishedAddress
@@ -2383,7 +2412,12 @@ public final class LiveRuntimeBridge {
             }
         case .outcomeUnknown:
             // Preserve shotRecovery marker strictly until manual confirmation after reconnecting & fresh idle.
-            sequenceTerminalReason = await seq.terminalReason
+            let terminal = await seq.terminalReason
+            if let pending = pendingInterPourPreheatOutcome, pending.seq === seq {
+                pendingInterPourPreheatOutcome = nil
+                interPourPreheatInFlight = false
+            }
+            sequenceTerminalReason = terminal
             sequenceEndedAsUnknown = true
             sequenceStatusCache = nil
             resetSequenceScaleTracking()
