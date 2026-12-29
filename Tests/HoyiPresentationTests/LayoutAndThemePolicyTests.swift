@@ -30,9 +30,11 @@ struct LayoutAndThemePolicyTests {
         #expect(proMaxPortrait.twoPaneAllowed == false)
         #expect(proMaxPortrait.chartAxisMode == .allScales)
 
-        // 956×440 iPhone 18 Pro Max landscape -> rail (80..104), two-pane (>=840×360), allScales
+        // 956×440 iPhone 18 Pro Max landscape -> rail (104pt within 80..104), two-pane (>=840×360), allScales
+        #expect(TaskLayoutMetrics.defaultRailWidthPt == 104)
         let proMaxLandscape = TaskLayoutMetrics.decide(windowWidth: 956, availableHeight: 440, portrait: false)
         #expect(proMaxLandscape.navigation == .rail)
+        #expect(proMaxLandscape.railWidthPt == 104)
         #expect((80...104).contains(proMaxLandscape.railWidthPt))
         #expect(proMaxLandscape.twoPaneAllowed == true)
         #expect(proMaxLandscape.toolsInTopBar == false)
@@ -40,6 +42,29 @@ struct LayoutAndThemePolicyTests {
         #expect(proMaxLandscape.compactHome == true)
         #expect(proMaxLandscape.compactLandscapeExtraction == true)
         #expect(proMaxLandscape.isPhoneLandscape == true)
+
+        // 956×440 with horizontal Dynamic Island safe-area insets (62 + 62 = 124pt):
+        // full window still resolves rail + two-pane, while chart drops to focusedScale after rail + insets.
+        let proMaxLandscapeSafeArea = TaskLayoutMetrics.resolve(
+            windowWidth: 956,
+            availableHeight: 440,
+            portrait: false,
+            horizontalSafeAreaInsets: 124
+        )
+        #expect(proMaxLandscapeSafeArea.navigation == .rail)
+        #expect(proMaxLandscapeSafeArea.railWidthPt == 104)
+        #expect(proMaxLandscapeSafeArea.twoPaneAllowed == true)
+        #expect(proMaxLandscapeSafeArea.chartAxisMode == .focusedScale)
+
+        // Extreme horizontal safe-area insets (200pt) narrow content below 656pt -> single pane, full-width allScales.
+        let proMaxNarrowSafe = TaskLayoutMetrics.resolve(
+            windowWidth: 956,
+            availableHeight: 440,
+            portrait: false,
+            horizontalSafeAreaInsets: 200
+        )
+        #expect(proMaxNarrowSafe.twoPaneAllowed == false)
+        #expect(proMaxNarrowSafe.chartAxisMode == .allScales)
 
         // 1024×768 iPad landscape -> rail (80..104), two-pane, allScales
         let ipadLandscape = TaskLayoutMetrics.decide(

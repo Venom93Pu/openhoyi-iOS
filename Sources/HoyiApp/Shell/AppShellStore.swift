@@ -54,6 +54,8 @@ final class AppShellStore {
     private var mockPollingTask: Task<Void, Never>?
     private var appInForeground: Bool = true
     private let baseDirectoryOverride: URL?
+    private var cachedTraceStores: [AppRuntimeMode: TraceStore] = [:]
+    private var cachedCrashStores: [AppRuntimeMode: CrashReportStore] = [:]
 
     var theme: HoyiTheme {
         HoyiTheme(appearance: appearance)
@@ -152,37 +154,60 @@ final class AppShellStore {
         }
 
         if targetMode == .mock {
+            var faultMessage: String?
             // Forcibly stop scans and disconnect live BLE coffee & scale transports before switching.
             if let coordinator = bluetoothCoordinator {
                 do {
                     try await coordinator.setRuntimeMode(.mock)
+                } catch let error as BluetoothCoordinatorError {
+                    if case .transportCloseFailed(let detail) = error {
+                        // Coordinator already transitioned to `.mock` before throwing close failure;
+                        // align shell to `.mock` while keeping the fault banner visible.
+                        faultMessage = "BLE transport close failed while switching to Mock: \(detail)"
+                    } else {
+                        let actualMode = await coordinator.runtimeMode
+                        statusBannerMessage = error.localizedDescription
+                        if actualMode == .mock {
+                            runtimeMode = .mock
+                            await activateSandbox(for: .mock)
+                        }
+                        return
+                    }
                 } catch {
+                    let actualMode = await coordinator.runtimeMode
                     statusBannerMessage = error.localizedDescription
+                    if actualMode == .mock {
+                        runtimeMode = .mock
+                        await activateSandbox(for: .mock)
+                    }
                     return
                 }
             }
             runtimeMode = .mock
+            statusBannerMessage = nil
             await activateSandbox(for: .mock)
+            if let faultMessage {
+                statusBannerMessage = faultMessage
+            }
         } else {
             stopMockPolling()
             mockRuntime = nil
             mockSnapshot = nil
             runtimeMode = .live
-            await activateSandbox(for: .live)
+            var faultMessage: String?
             if let coordinator = bluetoothCoordinator {
                 do {
                     try await coordinator.setRuntimeMode(.live)
                 } catch {
-                    statusBannerMessage = error.localizedDescription
+                    faultMessage = error.localizedDescription
                 }
-            } else {
-                bluetoothCoordinator = CentralManagerCoordinator(
-                    backend: CoreBluetoothCentralBackend(),
-                    traceStore: traceStore
-                )
+            }
+            statusBannerMessage = nil
+            await activateSandbox(for: .live)
+            if let faultMessage {
+                statusBannerMessage = faultMessage
             }
         }
-        statusBannerMessage = nil
     }
 
     // MARK: - Navigation
@@ -269,7 +294,20 @@ final class AppShellStore {
     /// Mock-only helper allowing M1 shell smoke checks of the `0pt` preheat card before Task 10 lands.
     func startMockPreheatPreview(targetC: Int = 96, curveName: String = "Studio Preview") async {
         guard runtimeMode == .mock, let mock = mockRuntime else { return }
-        if let err = await mock.beginPreheat(targetC: targetC, now: Self.nowMs()) {
+        let snapshot = await mock.sample(now: Self.nowMs())
+        guard ownsMockRuntime(mock) else { return }
+        // MockDeviceRuntime defaults to flags = 0x31 (non-Studio); opt in explicitly for preview.
+        if let settings = snapshot.settings, (settings.flags & 0x04) == 0 {
+            let modeErr = await mock.changeSetting(.runMode(studio: true))
+            guard ownsMockRuntime(mock) else { return }
+            if let modeErr {
+                statusBannerMessage = modeErr.rawValue
+                return
+            }
+        }
+        let err = await mock.beginPreheat(targetC: targetC, now: Self.nowMs())
+        guard ownsMockRuntime(mock) else { return }
+        if let err {
             statusBannerMessage = err.rawValue
             return
         }
@@ -277,12 +315,15 @@ final class AppShellStore {
         preheatCurveName = curveName
         brewPreparationState = .waitingTemp
         await refreshMockSnapshot()
+        guard ownsMockRuntime(mock) else { return }
         syncIdleTimer()
     }
 
     func cancelPreheat() async {
         if runtimeMode == .mock, let mock = mockRuntime {
-            if let err = await mock.cancelPreheat(now: Self.nowMs()) {
+            let err = await mock.cancelPreheat(now: Self.nowMs())
+            guard ownsMockRuntime(mock) else { return }
+            if let err {
                 statusBannerMessage = err.rawValue
                 return
             }
@@ -291,6 +332,7 @@ final class AppShellStore {
             preheatCurveName = nil
             statusBannerMessage = strings("auto_preheat_cancel_written")
             await refreshMockSnapshot()
+            guard ownsMockRuntime(mock) else { return }
             syncIdleTimer()
             return
         }
@@ -302,7 +344,9 @@ final class AppShellStore {
         let plan = PreheatShellPolicy.sleepActionPlan(for: snapshot)
         if runtimeMode == .mock, let mock = mockRuntime {
             if plan == .chainCancelPreheatThenSleep {
-                if let cancelErr = await mock.cancelPreheat(now: Self.nowMs()) {
+                let cancelErr = await mock.cancelPreheat(now: Self.nowMs())
+                guard ownsMockRuntime(mock) else { return }
+                if let cancelErr {
                     statusBannerMessage = cancelErr.rawValue
                     return
                 }
@@ -310,11 +354,14 @@ final class AppShellStore {
                 preheatTargetC = nil
                 preheatCurveName = nil
             }
-            if let sleepErr = await mock.sleepNow() {
+            let sleepErr = await mock.sleepNow()
+            guard ownsMockRuntime(mock) else { return }
+            if let sleepErr {
                 statusBannerMessage = sleepErr.rawValue
                 return
             }
             await refreshMockSnapshot()
+            guard ownsMockRuntime(mock) else { return }
             syncIdleTimer()
             return
         }
@@ -349,11 +396,12 @@ final class AppShellStore {
         credentialVault = nextSandbox.makeCredentialVault()
         shotHistoryStore = try? ShotHistoryStore(sandbox: nextSandbox)
 
-        let appInfo = Self.makeTraceAppInfo(mode: mode)
-        traceStore = TraceStore(directory: nextSandbox.tracesDirectory, appInfo: appInfo)
-        crashReportStore = CrashReportStore(directory: nextSandbox.crashesDirectory)
+        // Reuse a single TraceStore / CrashReportStore per mode directory so concurrent actors never collide.
+        traceStore = cachedOrMakeTraceStore(for: mode, sandbox: nextSandbox)
+        crashReportStore = cachedOrMakeCrashStore(for: mode, sandbox: nextSandbox)
 
         await reloadPreferences()
+        guard runtimeMode == mode else { return }
 
         if mode == .mock {
             let mock = MockDeviceRuntime(
@@ -362,6 +410,7 @@ final class AppShellStore {
             )
             mockRuntime = mock
             await refreshMockSnapshot()
+            guard ownsMockRuntime(mock) else { return }
             startMockPolling()
         } else {
             stopMockPolling()
@@ -421,12 +470,38 @@ final class AppShellStore {
         mockPollingTask = nil
     }
 
+    private func ownsMockRuntime(_ mock: MockDeviceRuntime) -> Bool {
+        !Task.isCancelled && runtimeMode == .mock && mockRuntime === mock
+    }
+
+    private func cachedOrMakeTraceStore(for mode: AppRuntimeMode, sandbox: StorageSandbox) -> TraceStore {
+        if let existing = cachedTraceStores[mode] {
+            return existing
+        }
+        let store = TraceStore(
+            directory: sandbox.tracesDirectory,
+            appInfo: Self.makeTraceAppInfo(mode: mode)
+        )
+        cachedTraceStores[mode] = store
+        return store
+    }
+
+    private func cachedOrMakeCrashStore(for mode: AppRuntimeMode, sandbox: StorageSandbox) -> CrashReportStore {
+        if let existing = cachedCrashStores[mode] {
+            return existing
+        }
+        let store = CrashReportStore(directory: sandbox.crashesDirectory)
+        cachedCrashStores[mode] = store
+        return store
+    }
+
     private func refreshMockSnapshot() async {
         guard let mock = mockRuntime else { return }
         let snapshot = await mock.sample(now: Self.nowMs())
         let isPreheatActive = await mock.preheatActive
         let isSleeping = await mock.isSleeping
         let currentShotState = await mock.shotState
+        guard ownsMockRuntime(mock) else { return }
 
         mockSnapshot = snapshot
         coffeeState = snapshot.coffeeState
@@ -490,7 +565,7 @@ final class AppShellStore {
         )
     }
 
-    private static func nowMs() -> Int64 {
+    private nonisolated static func nowMs() -> Int64 {
         Int64(Date().timeIntervalSince1970 * 1_000)
     }
 }

@@ -14,14 +14,21 @@ struct AdaptiveRootShell: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let width = Double(geometry.size.width)
-            let height = Double(geometry.size.height)
-            let isPortrait = height >= width
-            let decision = TaskLayoutMetrics.decide(
-                windowWidth: width,
-                availableHeight: height,
+            let leadingInset = Double(geometry.safeAreaInsets.leading)
+            let trailingInset = Double(geometry.safeAreaInsets.trailing)
+            let topInset = Double(geometry.safeAreaInsets.top)
+            let bottomInset = Double(geometry.safeAreaInsets.bottom)
+            // Resolve navigation/two-pane from the full logical window dimensions (matching Android
+            // `windowWidthDp`), while deducting horizontal safe-area insets + rail for chart width.
+            let fullWindowWidth = Double(geometry.size.width) + leadingInset + trailingInset
+            let fullWindowHeight = Double(geometry.size.height) + topInset + bottomInset
+            let isPortrait = fullWindowHeight >= fullWindowWidth
+            let decision = TaskLayoutMetrics.resolve(
+                windowWidth: fullWindowWidth,
+                availableHeight: Double(geometry.size.height),
                 portrait: isPortrait,
-                smallestScreenWidth: min(width, height)
+                smallestScreenWidth: min(fullWindowWidth, fullWindowHeight),
+                horizontalSafeAreaInsets: leadingInset + trailingInset
             )
 
             ZStack {
@@ -79,7 +86,9 @@ struct AdaptiveRootShell: View {
             .padding(.vertical, decision.compactHome ? 4 : 8)
             .frame(width: CGFloat(decision.railWidthPt))
             .frame(maxHeight: .infinity)
-            .background(theme.surface)
+            .background {
+                theme.surface.ignoresSafeArea(edges: [.leading, .top, .bottom])
+            }
             .overlay(alignment: .trailing) {
                 Rectangle()
                     .fill(theme.border)
@@ -131,7 +140,9 @@ struct AdaptiveRootShell: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .frame(minHeight: 48)
-        .background(theme.surface)
+        .background {
+            theme.surface.ignoresSafeArea(edges: [.top, .horizontal])
+        }
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(theme.border)
@@ -148,7 +159,9 @@ struct AdaptiveRootShell: View {
         .padding(.horizontal, 6)
         .padding(.top, 4)
         .padding(.bottom, 4)
-        .background(theme.surface)
+        .background {
+            theme.surface.ignoresSafeArea(edges: [.bottom, .horizontal])
+        }
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(theme.border)

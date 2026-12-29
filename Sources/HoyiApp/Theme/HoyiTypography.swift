@@ -33,11 +33,11 @@ enum HoyiTypography {
 
     #if canImport(UIKit)
     @MainActor
-    private static var cachedChinesePostScriptName: String?
+    private static var cachedChineseBaseDescriptor: CTFontDescriptor?
 
     @MainActor
-    private static func resolveChinesePostScriptName() -> String? {
-        if let cached = cachedChinesePostScriptName {
+    private static func resolveChineseBaseDescriptor() -> CTFontDescriptor? {
+        if let cached = cachedChineseBaseDescriptor {
             return cached
         }
         guard let url = Bundle.main.url(
@@ -45,38 +45,49 @@ enum HoyiTypography {
             withExtension: HoyiFontPolicy.fontResourceExtension
         ),
         let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
-        let first = descriptors.first,
-        let name = CTFontDescriptorCopyAttribute(first, kCTFontNameAttribute) as? String else {
+        let first = descriptors.first else {
             return nil
         }
-        cachedChinesePostScriptName = name
-        return name
+        // Build a clean base descriptor from PostScript name to avoid carrying over
+        // the first named instance's variation metadata.
+        let clean: CTFontDescriptor
+        if let name = CTFontDescriptorCopyAttribute(first, kCTFontNameAttribute) as? String {
+            clean = CTFontDescriptorCreateWithNameAndSize(name as CFString, 0)
+        } else {
+            clean = first
+        }
+        cachedChineseBaseDescriptor = clean
+        return clean
+    }
+
+    @MainActor
+    static func uiFont(size: Double, weight: Int, language: AppLanguage) -> UIFont {
+        let safeWeight = HoyiFontPolicy.validatedWeight(weight) ?? 400
+        let cgSize = CGFloat(size)
+
+        if language == .chinese, let baseDescriptor = resolveChineseBaseDescriptor() {
+            let variedDescriptor = CTFontDescriptorCreateCopyWithVariation(
+                baseDescriptor,
+                NSNumber(value: weightAxisRawTag) as CFNumber,
+                CGFloat(safeWeight)
+            )
+            let ctFont = CTFontCreateWithFontDescriptor(variedDescriptor, cgSize, nil)
+            return ctFont as UIFont
+        }
+
+        let uiWeight: UIFont.Weight
+        switch safeWeight {
+        case 300: uiWeight = .light
+        case 500, 550: uiWeight = .medium
+        case 700: uiWeight = .bold
+        default: uiWeight = .regular
+        }
+        return UIFont.systemFont(ofSize: cgSize, weight: uiWeight)
     }
 
     @MainActor
     static func font(size: Double, weight: Int, language: AppLanguage) -> Font {
-        let safeWeight = HoyiFontPolicy.validatedWeight(weight) ?? 400
-        let cgSize = CGFloat(size)
-
-        if language == .chinese, let postScriptName = resolveChinesePostScriptName() {
-            let baseDescriptor = UIFontDescriptor(fontAttributes: [
-                .name: postScriptName,
-                UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): [
-                    NSNumber(value: weightAxisRawTag): Double(safeWeight),
-                ],
-            ])
-            let uiFont = UIFont(descriptor: baseDescriptor, size: cgSize)
-            return Font(uiFont)
-        }
-
-        let swiftWeight: Font.Weight
-        switch safeWeight {
-        case 300: swiftWeight = .light
-        case 500, 550: swiftWeight = .medium
-        case 700: swiftWeight = .bold
-        default: swiftWeight = .regular
-        }
-        return .system(size: cgSize, weight: swiftWeight)
+        Font(uiFont(size: size, weight: weight, language: language))
     }
     #else
     @MainActor
@@ -106,10 +117,17 @@ private struct HoyiTypographyModifier: ViewModifier {
         let effectiveWeight = weightOverride.flatMap { HoyiFontPolicy.validatedWeight($0) } ?? spec.weight
         let scaledSize = HoyiFontPolicy.scaledPointSize(base: spec.sizePt, scale: fontScale)
         let scaledLine = HoyiFontPolicy.scaledPointSize(base: spec.lineHeightPt, scale: fontScale)
-        let extraLineSpacing = max(0, scaledLine - scaledSize)
+        #if canImport(UIKit)
+        let resolvedFont = HoyiTypography.uiFont(size: scaledSize, weight: effectiveWeight, language: language)
+        let extraLineSpacing = max(0, scaledLine - Double(resolvedFont.lineHeight))
+        content
+            .font(Font(resolvedFont))
+            .lineSpacing(CGFloat(extraLineSpacing))
+        #else
         content
             .font(HoyiTypography.font(size: scaledSize, weight: effectiveWeight, language: language))
-            .lineSpacing(CGFloat(extraLineSpacing))
+            .lineSpacing(0)
+        #endif
     }
 }
 

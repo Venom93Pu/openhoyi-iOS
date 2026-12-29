@@ -21,8 +21,8 @@ struct PreheatShellStatusCard: View {
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
-    private static let railCardHeight: CGFloat = 96
-    private static let actionSlotHeight: CGFloat = 48
+    private static let railCardHeight: CGFloat = 112
+    private static let actionSlotHeight: CGFloat = 52
 
     private var statusDotColor: Color {
         if snapshot.isWarming {
@@ -91,16 +91,15 @@ struct PreheatShellStatusCard: View {
                 Text(statusLabel)
                     .hoyiTypography(.auxiliary, weightOverride: 500)
                     .foregroundStyle(theme.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .lineLimit(2)
             }
 
             Button(action: onAction) {
                 Text(actionLabel)
                     .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
                     .foregroundStyle(actionDisabled ? theme.onDisabled : theme.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
                     .frame(maxWidth: .infinity, minHeight: Self.actionSlotHeight, maxHeight: Self.actionSlotHeight)
                     .background(
                         RoundedRectangle(cornerRadius: theme.controlRadius)

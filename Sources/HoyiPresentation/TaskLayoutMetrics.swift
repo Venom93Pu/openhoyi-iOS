@@ -48,7 +48,8 @@ public struct TaskLayoutDecision: Equatable, Sendable {
 public enum TaskLayoutMetrics {
     public static let minRailWidthPt: Double = 80
     public static let maxRailWidthPt: Double = 104
-    public static let defaultRailWidthPt: Double = 88
+    /// Full rail width within `80...104pt` so `1.1×` Chinese/English controlled labels stay untruncated without shrinking.
+    public static let defaultRailWidthPt: Double = 104
     public static let tabletSmallestWidthPt: Double = 600
     public static let railNavigationWidthPt: Double = 600
     public static let twoPaneWindowWidthPt: Double = 840
@@ -107,6 +108,35 @@ public enum TaskLayoutMetrics {
         return .focusedScale
     }
 
+    /// Canonical layout resolver accepting the full logical window dimensions (matching Android
+    /// `windowWidthDp`), while subtracting horizontal safe-area insets and rail width before
+    /// computing two-pane availability and chart axis scale mode.
+    public static func resolve(
+        windowWidth: Double,
+        availableHeight: Double,
+        portrait: Bool,
+        primaryMinimumWidth: Double = 320,
+        secondaryMinimumWidth: Double = 280,
+        twoPaneMinimumHeight: Double = twoPaneMinimumHeightPt,
+        preferredRailWidth: Double = defaultRailWidthPt,
+        measuredAxisGutters: Double = defaultChartAxisGuttersPt,
+        smallestScreenWidth: Double? = nil,
+        horizontalSafeAreaInsets: Double = 0
+    ) -> TaskLayoutDecision {
+        decide(
+            windowWidth: windowWidth,
+            availableHeight: availableHeight,
+            portrait: portrait,
+            primaryMinimumWidth: primaryMinimumWidth,
+            secondaryMinimumWidth: secondaryMinimumWidth,
+            twoPaneMinimumHeight: twoPaneMinimumHeight,
+            preferredRailWidth: preferredRailWidth,
+            measuredAxisGutters: measuredAxisGutters,
+            smallestScreenWidth: smallestScreenWidth,
+            horizontalSafeAreaInsets: horizontalSafeAreaInsets
+        )
+    }
+
     public static func decide(
         windowWidth: Double,
         availableHeight: Double,
@@ -116,11 +146,13 @@ public enum TaskLayoutMetrics {
         twoPaneMinimumHeight: Double = twoPaneMinimumHeightPt,
         preferredRailWidth: Double = defaultRailWidthPt,
         measuredAxisGutters: Double = defaultChartAxisGuttersPt,
-        smallestScreenWidth: Double? = nil
+        smallestScreenWidth: Double? = nil,
+        horizontalSafeAreaInsets: Double = 0
     ) -> TaskLayoutDecision {
         // Guard transient zero/negative SwiftUI GeometryReader passes without trapping.
         let safeWidth = max(windowWidth, 1)
         let safeHeight = max(availableHeight, 0)
+        let safeHorizontalInsets = max(horizontalSafeAreaInsets, 0)
         let safePrimary = max(primaryMinimumWidth, 0)
         let safeSecondary = max(secondaryMinimumWidth, 0)
         let safeTwoPaneMinHeight = max(twoPaneMinimumHeight, 0)
@@ -128,7 +160,7 @@ public enum TaskLayoutMetrics {
 
         let navigation: TaskNavigationMode = (!portrait && safeWidth >= railNavigationWidthPt) ? .rail : .bottomBar
         let railWidth = navigation == .rail ? clampRailWidth(preferredRailWidth) : 0
-        let contentWidth = safeWidth - railWidth
+        let contentWidth = max(safeWidth - safeHorizontalInsets - railWidth, 0)
         let requiredContentWidth = safePrimary + safeSecondary + paneGapPt + contentHorizontalPaddingPt
         let twoPaneAllowed = !portrait
             && safeWidth >= twoPaneWindowWidthPt
