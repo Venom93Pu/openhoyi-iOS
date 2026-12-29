@@ -398,12 +398,21 @@ public actor CentralManagerCoordinator {
 
     // MARK: - Single Coffee & Single Scale Owner Connections
 
+    /// Validates that the coordinator is open in `.live` mode and the scale slot can safely be replaced,
+    /// throwing the exact gating error (`coordinatorClosed`, `mockModeActive`, `extractionInProgress`, `scaleSlotBlocked`).
+    public func validateCanReplaceScale() throws {
+        try requireLiveAndOpen()
+        guard DeviceConnectionGate.mayChangeScale(state: extractionState) else {
+            throw BluetoothCoordinatorError.extractionInProgress(extractionState)
+        }
+        guard !scaleSlot.blocked else {
+            throw BluetoothCoordinatorError.scaleSlotBlocked
+        }
+    }
+
     /// Returns `true` when the coordinator is open in `.live` mode and the scale slot can safely be replaced.
     public func canReplaceScale() -> Bool {
-        !closed
-            && runtimeMode == .live
-            && DeviceConnectionGate.mayChangeScale(state: extractionState)
-            && !scaleSlot.blocked
+        (try? validateCanReplaceScale()) != nil
     }
 
     /// Closes and detaches the current coffee driver without permanently closing the coordinator.
@@ -411,7 +420,14 @@ public actor CentralManagerCoordinator {
         guard let owner = coffeeOwner else { return }
         coffeeOwner = nil
         stopConnectFallbackScanIfIdle()
-        try owner.driver.close(generation: owner.generation)
+        do {
+            try owner.driver.close(generation: owner.generation)
+        } catch let error as BluetoothCoordinatorError {
+            throw error
+        } catch {
+            traceStore?.record(kind: "ble.close_error", fields: ["role": "coffee", "detail": "detach_close_failed"])
+            throw BluetoothCoordinatorError.transportCloseFailed(error.localizedDescription)
+        }
     }
 
     /// Closes and detaches the current scale driver without permanently closing the coordinator.

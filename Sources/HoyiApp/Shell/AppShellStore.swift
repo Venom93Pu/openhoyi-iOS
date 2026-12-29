@@ -335,8 +335,14 @@ final class AppShellStore {
             stopLivePolling()
             var faultMessage: String?
             if let bridge = liveBridge {
-                await bridge.shutdown()
-                liveBridge = nil
+                do {
+                    try await bridge.shutdown()
+                    liveBridge = nil
+                } catch {
+                    statusBannerMessage = "BLE transport close failed while switching to Mock: \(error.localizedDescription)"
+                    startLivePolling()
+                    return
+                }
             }
             if let coordinator = bluetoothCoordinator {
                 do {
@@ -925,6 +931,7 @@ final class AppShellStore {
             activeShotStartMonotonicMs = startMonoMs
             activeShotElapsedMs = 0
             lastStopReasonText = nil
+            shotState = .starting
             if let history, createdShotId != nil {
                 _ = try? await history.observeRunning()
                 guard ownsLiveBridge(bridge) else { return }
@@ -1003,6 +1010,7 @@ final class AppShellStore {
                 atMs: endWallMs,
                 timing: timing
             )
+            guard runtimeMode == expectedMode, activeShotId == shotId else { return }
             traceStore?.record(kind: "shot.finalized", fields: [
                 "status": status.rawValue,
                 "points": String(liveShotPoints.count),
@@ -1487,7 +1495,11 @@ final class AppShellStore {
                     clock: { Self.monotonicNowMs() }
                 )
                 guard runtimeMode == .live else {
-                    await bridge.shutdown()
+                    do {
+                        try await bridge.shutdown()
+                    } catch {
+                        statusBannerMessage = error.localizedDescription
+                    }
                     return
                 }
                 liveBridge = bridge
@@ -1690,10 +1702,8 @@ final class AppShellStore {
         } else if previousShot != .outcomeUnknown && snap.shotState == .outcomeUnknown && activeShotId != nil {
             await finalizeActiveShotIfNeeded(status: .unknown, reason: strings("history_unknown_warning"))
             guard ownsLiveBridge(bridge) else { return }
-        } else if (previousShot == .starting || previousShot == .running || previousShot == .stopRequested)
-            && snap.shotState == .idle
-            && activeShotId != nil {
-            // Preflight tare/precondition abort returned controller to .idle — abandon history entry cleanly.
+        } else if snap.shotState == .idle && !snap.shotRecoveryUnknown && activeShotId != nil {
+            // Preflight tare/precondition abort (including before first poll) returned controller to .idle — abandon cleanly.
             let reason = snap.lastStopReason?.rawValue ?? "aborted before start"
             lastStopReasonText = reason
             if let history = shotHistoryStore, let shotId = activeShotId {

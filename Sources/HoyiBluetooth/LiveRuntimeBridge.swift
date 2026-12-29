@@ -155,6 +155,7 @@ public final class LiveRuntimeBridge {
     // Active-vs-orphan recovery ownership tracking
     private var restoredShotRecoveryOrphan: Bool
     private var restoredMachineWriteOrphan: Bool
+    private var brewRecoveryClearFailed: Bool = false
     private var activeShotOwnedByController: Bool = false
     private var activeShotRecoveryOwner: RecoveryOwnership?
     private var lastObservedStartSentAtMs: Int64?
@@ -355,7 +356,6 @@ public final class LiveRuntimeBridge {
     private func rebuildScalePipeline(adapter: any ScaleProtocolAdapter, protocolId: String?) throws {
         let scaleFactory = self.scaleDriverFactory
         let clock = self.clock
-        let traceStore = self.traceStore
         let session = try DeviceSession(
             role: .scale,
             driver: scaleDriverBridge,
@@ -398,7 +398,6 @@ public final class LiveRuntimeBridge {
         _ = scaleDriverBridge.rebind(to: session) { events in
             scaleFactory(adapter, events)
         }
-        _ = traceStore
     }
 
     // MARK: - Periodic Tick & Snapshot Projection
@@ -516,6 +515,7 @@ public final class LiveRuntimeBridge {
             || (shotRecovery.pending && !shotUnsettled && !activeShotOwnedByController)
 
         let preheatUnknown = brewPreparation.state == .unknown
+            || (brewRecoveryClearFailed && machineWriteRecovery.pending && machineWriteRecovery.kind == .brewWait)
             || (restoredMachineWriteOrphan && machineWriteRecovery.kind == .brewWait && !MachineRecoveryActivity.isBusy(brewPreparation.state))
 
         let resolvedUnknownWriteKind = computeGenuineUnknownWriteKind()
@@ -553,13 +553,23 @@ public final class LiveRuntimeBridge {
         )
     }
 
+    private func isAnyMachineWriteBusy() -> Bool {
+        MachineRecoveryActivity.isBusy(settingsTracker.state)
+            || MachineRecoveryActivity.isBusy(cupResetTracker.state)
+            || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
+            || MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
+            || MachineRecoveryActivity.isBusy(brewPreparation.state)
+    }
+
     private func computeGenuineUnknownWriteKind() -> MachineWriteRecoveryState.Kind? {
         if settingsTracker.state == .unknown { return .setting }
         if cupResetTracker.state == .unknown { return .cupReset }
         if sleepNowTracker.state == .unknown { return .sleepNow }
         if sleepScheduleTracker.state == .unknown { return .sleepSchedule }
         if brewPreparation.state == .unknown { return .brewWait }
-        if restoredMachineWriteOrphan, machineWriteRecovery.pending {
+        // Cover .reconciled mismatched readbacks, disk-restored orphans, and failed durable clear() calls
+        // on .confirmed or brew .ready without surfacing normal in-flight writes as UNKNOWN.
+        if machineWriteRecovery.pending && (!isAnyMachineWriteBusy() || brewRecoveryClearFailed) {
             return machineWriteRecovery.kind ?? .unknown
         }
         return nil
@@ -623,6 +633,9 @@ public final class LiveRuntimeBridge {
         guard !scaleConnectInFlight else {
             throw BluetoothCoordinatorError.connectionRejected("Scale connection already in progress")
         }
+        scaleConnectInFlight = true
+        defer { scaleConnectInFlight = false }
+
         guard let identity = DeviceIdentity(parsing: address), identity.isUUID else {
             throw BluetoothCoordinatorError.invalidDeviceIdentity("Invalid CoreBluetooth UUID")
         }
@@ -633,12 +646,7 @@ public final class LiveRuntimeBridge {
             throw BluetoothCoordinatorError.unknownScaleProtocol(protocolId)
         }
         // Check coordinator gate BEFORE rebuilding/closing the existing scale pipeline.
-        guard await coordinator.canReplaceScale() else {
-            throw BluetoothCoordinatorError.extractionInProgress(extractionController.state)
-        }
-
-        scaleConnectInFlight = true
-        defer { scaleConnectInFlight = false }
+        try await coordinator.validateCanReplaceScale()
 
         try rebuildScalePipeline(adapter: adapter, protocolId: protocolId)
 
@@ -1118,13 +1126,16 @@ public final class LiveRuntimeBridge {
     }
 
     public func acknowledgeUnknownOutcome() -> String? {
-        // Refuse to clear recovery while any active tracker or shot is still in-flight.
+        // Refuse to clear recovery while any active tracker or shot is still in-flight
+        // (except retrying a failed durable clear after brewPreparation already reached .ready).
+        let onlyBrewClearFailed = brewRecoveryClearFailed
+            && brewPreparation.state == .ready
+            && !MachineRecoveryActivity.isBusy(settingsTracker.state)
+            && !MachineRecoveryActivity.isBusy(cupResetTracker.state)
+            && !MachineRecoveryActivity.isBusy(sleepNowTracker.state)
+            && !MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
         if isShotUnsettled(extractionController.state)
-            || MachineRecoveryActivity.isBusy(settingsTracker.state)
-            || MachineRecoveryActivity.isBusy(cupResetTracker.state)
-            || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
-            || MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
-            || MachineRecoveryActivity.isBusy(brewPreparation.state) {
+            || (isAnyMachineWriteBusy() && !onlyBrewClearFailed) {
             return "Operation still in progress; wait for completion or timeout"
         }
 
@@ -1158,6 +1169,14 @@ public final class LiveRuntimeBridge {
             restoredShotRecoveryOrphan = false
         }
 
+        // Clear durable machineWriteRecovery FIRST so a disk error leaves in-memory trackers & warning intact.
+        if machineWriteRecovery.pending {
+            guard machineWriteRecovery.clear() else {
+                return "Failed to clear machine write recovery marker"
+            }
+        }
+        brewRecoveryClearFailed = false
+
         if let token = settingsTracker.unknownAcknowledgementToken() {
             _ = settingsTracker.acknowledgeUnknown(token: token)
         }
@@ -1173,11 +1192,6 @@ public final class LiveRuntimeBridge {
         if brewPreparation.state == .unknown {
             brewPreparation.consumed()
         }
-        if machineWriteRecovery.pending {
-            guard machineWriteRecovery.clear() else {
-                return "Failed to clear machine write recovery marker"
-            }
-        }
         restoredMachineWriteOrphan = false
         lastMessage = nil
         return nil
@@ -1187,14 +1201,31 @@ public final class LiveRuntimeBridge {
         downlinkRecovery.dismissReconnectedNotice()
     }
 
-    /// Disconnects active sessions and detaches drivers WITHOUT permanently closing `coordinator`,
-    /// allowing repeated `.live -> .mock -> .live` mode switches without `coordinatorClosed`.
-    public func shutdown() async {
+    /// Disconnects active sessions and detaches both drivers WITHOUT permanently closing `coordinator`,
+    /// propagating transport-close errors instead of silently swallowing them.
+    public func shutdown() async throws {
         watchdogDeadlines.removeAll()
         coffeeSession.disconnect()
         scaleSession.disconnect()
-        try? await coordinator.detachCoffeeDriver()
-        try? await coordinator.detachScaleDriver()
+        var firstError: Error?
+        do {
+            try await coordinator.detachCoffeeDriver()
+        } catch {
+            firstError = error
+        }
+        do {
+            try await coordinator.detachScaleDriver()
+        } catch {
+            if firstError == nil {
+                firstError = error
+            }
+        }
+        if let firstError {
+            if let coordErr = firstError as? BluetoothCoordinatorError {
+                throw coordErr
+            }
+            throw BluetoothCoordinatorError.transportCloseFailed(firstError.localizedDescription)
+        }
     }
 
     // MARK: - Downlink Recovery Execution
@@ -1213,9 +1244,14 @@ public final class LiveRuntimeBridge {
                         guard let self else { return }
                         let outcome: CoffeeDownlinkProbeOutcome
                         switch result {
-                        case .succeeded: outcome = .repliedOk
-                        case .cancelled: outcome = .cancelledOrOther
-                        case .failed, .rejectedBeforeDispatch, .unknown: outcome = .timedOut
+                        case .succeeded:
+                            outcome = .repliedOk
+                        case .cancelled(let reason):
+                            outcome = reason == "machine active" ? .abortedActive : .cancelledOrOther
+                        case .unknown:
+                            outcome = .timedOut
+                        case .failed, .rejectedBeforeDispatch:
+                            outcome = .cancelledOrOther
                         }
                         let followUp = self.downlinkRecovery.onProbeResult(generation: probeGen, outcome: outcome)
                         if !followUp.isEmpty {
@@ -1336,17 +1372,37 @@ public final class LiveRuntimeBridge {
                 )
                 if brewPreparation.observe(sampleSerial: coffeeSession.idleSerial, correctedHundredthsC: corrected) {
                     if machineWriteRecovery.kind == .brewWait {
-                        _ = machineWriteRecovery.clear()
+                        if machineWriteRecovery.clear() {
+                            brewRecoveryClearFailed = false
+                        } else {
+                            brewRecoveryClearFailed = true
+                            lastMessage = "Failed to clear preheat recovery marker"
+                        }
                     }
                     restoredMachineWriteOrphan = false
                 }
             }
         case .extraction:
             extractionController.machineFrame(frame, receivedAtMs: receivedAtMs)
-            _ = downlinkRecovery.onExtractionTelemetryObserved(
+            let actions = downlinkRecovery.onExtractionTelemetryObserved(
                 generation: coffeeSession.generation,
                 atMs: receivedAtMs
             )
+            if !actions.isEmpty {
+                var remaining: [CoffeeDownlinkAction] = []
+                for action in actions {
+                    if action == .cancelReadOnlyProbe {
+                        coffeeSession.cancelDownlinkProbe(reason: "machine active")
+                    } else {
+                        remaining.append(action)
+                    }
+                }
+                if !remaining.isEmpty {
+                    Task { @HoyiSessionActor [weak self] in
+                        await self?.executeDownlinkActions(remaining)
+                    }
+                }
+            }
         case .settings(let settings):
             _ = OrdinaryWriteReadback.settings(
                 tracker: settingsTracker,
