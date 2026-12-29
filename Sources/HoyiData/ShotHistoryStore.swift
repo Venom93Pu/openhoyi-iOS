@@ -165,6 +165,19 @@ public actor ShotHistoryStore {
     public static let leverAutoCurveId = "lever-auto"
     public static let rightLeverSlot = 9
 
+    public static let entriesBackupKey = "entries_v1"
+    public static let timingEvidenceBackupKey = "machine_timing_evidence_v1"
+
+    public struct BackupTSVSnapshot: Equatable, Sendable {
+        public let entriesTSV: String
+        public let timingEvidenceTSV: String?
+
+        public init(entriesTSV: String, timingEvidenceTSV: String?) {
+            self.entriesTSV = entriesTSV
+            self.timingEvidenceTSV = timingEvidenceTSV
+        }
+    }
+
     private static let historyFileName = "entries_v1.tsv"
     private static let timingSidecarFileName = "machine_timing_evidence_v1.tsv"
 
@@ -190,11 +203,11 @@ public actor ShotHistoryStore {
         )
     }
 
-    private static let shotIdRegex = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9-]{1,64}\z"#)
+    private static let shotIdRegex = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9_-]{1,80}\z"#)
     private static let factoryIdRegex = try! NSRegularExpression(pattern: #"\Afactory-v3-(00[1-9]|0[1-9][0-9]|100)\z"#)
-    private static let rawSampleFileRegex = try! NSRegularExpression(pattern: #"\Asamples-[A-Za-z0-9-]{1,64}\.tsv\z"#)
-    private static let beverageFileRegex = try! NSRegularExpression(pattern: #"\Abeverage-samples-[A-Za-z0-9-]{1,64}\.tsv\z"#)
-    private static let compensationFileRegex = try! NSRegularExpression(pattern: #"\Acompensation-samples-[A-Za-z0-9-]{1,64}\.tsv\z"#)
+    private static let rawSampleFileRegex = try! NSRegularExpression(pattern: #"\Asamples-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
+    private static let beverageFileRegex = try! NSRegularExpression(pattern: #"\Abeverage-samples-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
+    private static let compensationFileRegex = try! NSRegularExpression(pattern: #"\Acompensation-samples-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
 
     private struct TimingIdentity: Hashable, Sendable {
         let id: String
@@ -331,6 +344,60 @@ public actor ShotHistoryStore {
 
     public func retainedSampleIds() -> Set<String> {
         Set(records.map(\.id))
+    }
+
+    public static func isValidShotId(_ id: String) -> Bool {
+        matches(shotIdRegex, value: id)
+    }
+
+    // MARK: - Backup TSV Bridge (`prefs/shot_history.json`)
+
+    public func exportBackupTSV() throws -> BackupTSVSnapshot {
+        let entriesRaw = try DurableFileStore.readData(at: historyURL)
+            .map { String(decoding: $0, as: UTF8.self) } ?? ""
+        let timingRaw = try DurableFileStore.readData(at: timingURL)
+            .map { String(decoding: $0, as: UTF8.self) }
+        return BackupTSVSnapshot(entriesTSV: entriesRaw, timingEvidenceTSV: timingRaw)
+    }
+
+    public func importBackupTSV(_ snapshot: BackupTSVSnapshot) throws {
+        let decodedHistory = Self.decodeEntries(snapshot.entriesTSV)
+        guard !decodedHistory.hadUnrecognizedRows else {
+            throw ShotHistoryError.unrecognizedHistoryRows
+        }
+        var loadedTiming: [TimingIdentity: TimingRow] = [:]
+        if let rawTiming = snapshot.timingEvidenceTSV {
+            loadedTiming = try Self.decodeTimingSidecar(rawTiming)
+        }
+        if let rawTiming = snapshot.timingEvidenceTSV {
+            guard DurableFileStore.writeAtomicDurable(data: Data(rawTiming.utf8), to: timingURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to write timing sidecar")
+            }
+        } else if FileManager.default.fileExists(atPath: timingURL.path) {
+            guard DurableFileStore.removeDurable(at: timingURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to remove timing sidecar")
+            }
+        }
+        guard DurableFileStore.writeAtomicDurable(data: Data(snapshot.entriesTSV.utf8), to: historyURL) else {
+            throw ShotHistoryError.persistenceFailed("failed to write shot history")
+        }
+        var loadedRecords = decodedHistory.entries
+        for index in loadedRecords.indices {
+            let entry = loadedRecords[index]
+            let key = TimingIdentity(id: entry.id, curveId: entry.curveId, startedAtMs: entry.startedAtMs)
+            guard let evidence = loadedTiming[key] else { continue }
+            if evidence.interrupted {
+                loadedRecords[index].machineTimingInterrupted = true
+                loadedRecords[index].observedMachineElapsedSeconds = evidence.seconds
+            } else if entry.machineTimingInterrupted != true {
+                loadedRecords[index].machineTimingInterrupted = false
+            }
+        }
+        records = loadedRecords
+        timingRows = loadedTiming
+        timingReadable = true
+        unrecognizedRows = false
+        activeId = nil
     }
 
     public func begin(curveId: String, atMs: Int64? = nil, slot: Int = 7) throws -> String {

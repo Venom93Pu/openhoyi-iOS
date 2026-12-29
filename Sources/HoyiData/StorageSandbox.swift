@@ -27,6 +27,8 @@ public struct StorageSandbox: Equatable, Sendable {
     public let rootDirectory: URL
 
     public var preferencesDirectory: URL { rootDirectory.appendingPathComponent("prefs", isDirectory: true) }
+    public var filesDirectory: URL { rootDirectory.appendingPathComponent("files", isDirectory: true) }
+    public var backgroundsDirectory: URL { rootDirectory.appendingPathComponent("page-backgrounds", isDirectory: true) }
     public var historyDirectory: URL { rootDirectory.appendingPathComponent("history", isDirectory: true) }
     public var samplesDirectory: URL { rootDirectory.appendingPathComponent("shot_samples", isDirectory: true) }
     public var tracesDirectory: URL { rootDirectory.appendingPathComponent("traces", isDirectory: true) }
@@ -67,6 +69,8 @@ public struct StorageSandbox: Equatable, Sendable {
     public var allSubdirectories: [URL] {
         [
             preferencesDirectory,
+            filesDirectory,
+            backgroundsDirectory,
             historyDirectory,
             samplesDirectory,
             tracesDirectory,

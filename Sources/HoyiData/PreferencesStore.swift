@@ -285,13 +285,30 @@ public struct NavigationVisibility: Equatable, Sendable {
 }
 
 public enum PreferenceGroup: String, CaseIterable, Equatable, Sendable {
-    case appearance = "appearance"
-    case appTypography = "app_typography"
-    case appLanguage = "app_language"
-    case navigationVisibility = "navigation_visibility"
+    // Core (4) — matching upstream AppBackupSpec.CORE_PREFERENCES
     case presets = "presets"
     case curves = "curves"
     case shotHistory = "shot_history"
+    case machineLeverRecipes = "machine_lever_recipes"
+    // App (18) — matching upstream AppBackupSpec.APP_PREFERENCES
+    case appearance = "appearance"
+    case appLanguage = "app_language"
+    case appTypography = "app_typography"
+    case navigationVisibility = "navigation_visibility"
+    case pageBackground = "page_background"
+    case shortcutStart = "shortcut_start"
+    case extractionDock = "extraction_dock"
+    case chartDisplay = "chart_display"
+    case chartSeries = "chart_series"
+    case brewFeedback = "brew_feedback"
+    case scaleTool = "scale_tool"
+    case shotPrintPreferences = "shot_print_preferences"
+    case shotShareWorkbench = "shot_share_workbench"
+    case curveShareWorkbench = "curve_share_workbench"
+    case labelPrinterPreferences = "label_printer_preferences"
+    case aiReasoning = "ai_reasoning"
+    case beanshelfSyncPrefs = "beanshelf_sync_prefs"
+    case todayBeanMenu = "today_bean_menu"
 }
 
 /// Atomic typed-JSON preference store aligned with Android `AppBackupPreferencesCodec`.
@@ -401,6 +418,33 @@ public actor PreferencesStore {
             "show_beans": .bool(value.showBeans),
             "show_scale": .bool(value.showScale),
         ], group: .navigationVisibility)
+    }
+
+    // MARK: - Curve Selection Migration
+
+    /// One-way migration from legacy `presets.active_curve_id` to `curves.selected`.
+    /// Never overwrites an existing non-empty `curves.selected`, and removes the legacy key
+    /// only after `curves.selected` has been durably persisted.
+    @discardableResult
+    public func migrateLegacyActiveCurveIfNeeded() throws -> String? {
+        var curvesEntries = try readEntries(group: .curves)
+        if case .string(let existing) = curvesEntries["selected"],
+           !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return existing
+        }
+        var presetsEntries = try readEntries(group: .presets)
+        guard case .string(let legacy) = presetsEntries["active_curve_id"] else {
+            return nil
+        }
+        let trimmed = legacy.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return nil
+        }
+        curvesEntries["selected"] = .string(trimmed)
+        try writeEntries(curvesEntries, group: .curves)
+        presetsEntries.removeValue(forKey: "active_curve_id")
+        try writeEntries(presetsEntries, group: .presets)
+        return trimmed
     }
 
     private func fileURL(for group: String) throws -> URL {
