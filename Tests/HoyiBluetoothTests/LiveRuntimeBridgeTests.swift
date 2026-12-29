@@ -2056,6 +2056,11 @@ struct LiveRuntimeBridgeTests {
             scaleDriver.notify(bytes: bookooWeightFrame(grams: 180.5), endpoint: scaleNotify, atMs: clock.now())
             let stopping = await waitUntil(bridge) { $0.sequenceStatus?.phase == .stopping || $0.sequenceStatus == nil }
             #expect(stopping.sequenceStatus?.phase == .stopping || stopping.sequenceStatus == nil)
+            // Late scale disconnect and blocking alarm while already `.stopping` MUST NOT overwrite TARGET_WEIGHT.
+            let activeScaleGen = scaleDriver.connectGenerations().last ?? 1
+            scaleDriver.events.onDisconnected(activeScaleGen, "late scale drop while stopping")
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200, alarmBits: 0x0001), atMs: clock.now())
+            _ = await bridge.tick()
             #expect(await waitUntilCondition(bridge) { _ in
                 box.coffee?.recordedWrites().contains(where: { $0.frame?.bytes.first == 0x02 && $0.frame?.bytes.count == 5 }) == true
             })
@@ -2071,6 +2076,66 @@ struct LiveRuntimeBridgeTests {
             #expect(countStartFrames(box.coffee) == startWritesBefore + 1)
             try await bridge.shutdown()
         }
+    }
+
+    // 26. Round 2 Fix: terminating a sequence while inter-pour 0x11 brewWait is still in-flight
+    //     keeps in-flight busy tracking accurate (no false UNKNOWN) and automatically emits 0x11(0)
+    //     once the in-flight 0x11 succeeds.
+    @Test
+    func sequenceEndWhileInterPourBrewWaitInFlightDefersCancelUntilAck() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let sequence = makeTwoPourSequence(tempC: 92)
+        let allowedParams = Set(sequence.buildRuns().map(\.parameters))
+        let (bridge, _, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            customCurveStartPermit: { allowedParams.contains($0) }
+        )
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        #expect(await bridge.startSequence(document: sequence) == nil)
+        #expect(await waitUntilCondition(bridge) { _ in countStartFrames(box.coffee) == 1 })
+        box.coffee?.completeLastWrite(.succeeded())
+        _ = await waitUntil(bridge) { $0.shotState == .running }
+
+        // Complete Pour 0 while emitting cold 80.00°C idle frames so .resting sends 0x11 brewWait(targetC).
+        box.coffee?.notify(bytes: sampleExtractionFrame(slotOrPhase: 8, elapsedSeconds: 3, waterTenths: 120, tempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        for _ in 0..<8 {
+            clock.advance(by: 500)
+            box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 8000), atMs: clock.now())
+            _ = await bridge.tick()
+        }
+        #expect(await waitUntilCondition(bridge) { _ in
+            box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x11
+        })
+        let brewWaitWritesBeforeStop = box.coffee?.recordedWrites().filter { $0.frame?.bytes.first == 0x11 }.count ?? 0
+        #expect(brewWaitWritesBeforeStop == 1)
+
+        // Stop sequence while 0x11 brewWait(targetC) is STILL in-flight.
+        await bridge.stopSequence(reason: StopReason.manual.rawValue)
+        let afterStopSnap = await bridge.tick()
+        #expect(afterStopSnap.sequenceStatus == nil)
+        #expect(afterStopSnap.unknownWriteKind == nil)
+        #expect(afterStopSnap.sequenceTerminalReason == StopReason.manual.rawValue)
+
+        // Complete the in-flight 0x11(targetC) with .succeeded() -> deferred 0x11(0) cancel MUST auto-emit.
+        box.coffee?.completeLastWrite(.succeeded())
+        #expect(await waitUntilCondition(bridge) { _ in
+            let writes = box.coffee?.recordedWrites().filter { $0.frame?.bytes.first == 0x11 } ?? []
+            return writes.count == 2 && writes.last?.frame?.bytes[3] == 0
+        })
+        let duringCancelSnap = await bridge.tick()
+        #expect(duringCancelSnap.unknownWriteKind == nil)
+
+        // ACK cancel 0x11(0) -> recovery clears cleanly with zero UNKNOWN warning.
+        box.coffee?.completeLastWrite(.succeeded())
+        let settled = await bridge.tick()
+        #expect(settled.unknownWriteKind == nil)
+        #expect(settled.shotRecoveryUnknown == false)
+        try await bridge.shutdown()
     }
 
     private func makeTwoPourSequence(tempC: Int) -> CurveSequenceDocument {

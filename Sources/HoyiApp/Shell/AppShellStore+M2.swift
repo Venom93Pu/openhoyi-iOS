@@ -691,6 +691,17 @@ extension AppShellStore {
                 pressureParameters: pressureAllowed,
                 curveParameters: curveAllowed
             )
+            if isEmergencyStopRequestedDuringStartInternal {
+                await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+                if let history = shotHistoryStore, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
+                    guard ownsLiveBridgeInternal(bridge) else { return }
+                    await refreshHistory()
+                }
+                bumpLiveSnapshotEpochInternal()
+                await refreshLiveSnapshotFromExtension()
+                return
+            }
             let err = await bridge.startSequence(
                 document: document,
                 shotId: createdShotId ?? UUID().uuidString.lowercased(),
@@ -756,6 +767,30 @@ extension AppShellStore {
         mockSequenceTask?.cancel()
         mockSequenceTask = nil
         mockSequenceController = nil
+    }
+
+    private func resetAbortedMockSequenceState() {
+        mockSequenceController = nil
+        mockSequenceTask = nil
+        mockSequenceStopRequested = false
+        mockSequenceStopReason = StopReason.manual.rawValue
+        activeSequenceStatus = nil
+        activeSequenceTerminalReason = nil
+        activeShotCurveId = nil
+        activeShotSlot = 7
+        activeShotSequenceDoc = nil
+        activeFeedbackShotId = nil
+        brewFeedbackTracker = BrewFeedbackTracker()
+        setLiveShotPointsInternal([])
+        setActiveShotMetadataInternal(
+            shotId: nil,
+            startWallMs: nil,
+            startMonoMs: nil,
+            elapsedMs: 0,
+            observedRunning: false
+        )
+        setLastStopReasonTextInternal(nil)
+        setShotStateInternal(.idle)
     }
 
     private func runMockSequencePour(
@@ -844,10 +879,30 @@ extension AppShellStore {
                 slot: 8
             )
         }
+        guard ownsMockRuntimeInternal(mock) else {
+            resetAbortedMockSequenceState()
+            if let history = shotHistoryStore, let createdShotId {
+                try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+            }
+            return
+        }
+        if isEmergencyStopRequestedDuringStartInternal {
+            if let history = shotHistoryStore, let createdShotId {
+                try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
+                guard ownsMockRuntimeInternal(mock) else { return }
+                await refreshHistory()
+                guard ownsMockRuntimeInternal(mock) else { return }
+            }
+            resetAbortedMockSequenceState()
+            await refreshMockSnapshotFromExtension()
+            syncIslandState()
+            return
+        }
         await mock.startSequencePour(now: startMonoMs, parameters: runs[0].parameters, firstPour: true)
         guard ownsMockRuntimeInternal(mock) else {
             await mock.stop()
             await mock.endSequenceMode()
+            resetAbortedMockSequenceState()
             if let history = shotHistoryStore, let createdShotId {
                 try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
             }
@@ -860,7 +915,11 @@ extension AppShellStore {
                 try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
                 guard ownsMockRuntimeInternal(mock) else { return }
                 await refreshHistory()
+                guard ownsMockRuntimeInternal(mock) else { return }
             }
+            resetAbortedMockSequenceState()
+            await refreshMockSnapshotFromExtension()
+            syncIslandState()
             return
         }
         activeSequenceStatus = await controller.liveStatus(nowMs: startMonoMs)

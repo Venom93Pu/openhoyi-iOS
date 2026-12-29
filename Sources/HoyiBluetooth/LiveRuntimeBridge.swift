@@ -306,6 +306,7 @@ public final class LiveRuntimeBridge {
     private var sequenceTickInFlight: Bool = false
     private var interPourPreheatInFlight: Bool = false
     private var interPourCancelInFlight: Bool = false
+    private var pendingDeferredInterPourCancelAddress: String?
     private var pendingInterPourPreheatOutcome: (seq: SequenceExecutionController, runIndex: Int, targetC: Int, succeeded: Bool, unknown: Bool, atMs: Int64)?
     private var projectedSequenceFrame: HoyiMessage?
     private var pendingRawExtractionForSequence: (ExtractionTelemetry, Int64)?
@@ -1786,6 +1787,7 @@ public final class LiveRuntimeBridge {
         pendingRawExtractionForSequence = nil
         interPourPreheatInFlight = false
         interPourCancelInFlight = false
+        pendingDeferredInterPourCancelAddress = nil
         pendingInterPourPreheatOutcome = nil
         if !machineWriteRecovery.pending {
             brewRecoveryClearFailed = false
@@ -1969,10 +1971,14 @@ public final class LiveRuntimeBridge {
         if newState == .disconnected || newState == .failed {
             scaleControl.disconnected()
             extractionController.scaleDisconnected()
-            if activeSequence != nil && sequenceScaleMode {
+            if activeSequence != nil,
+               sequenceScaleMode,
+               !sequenceStopRequested,
+               let phase = sequenceStatusCache?.phase,
+               phase == .pouring || phase == .resting {
                 sequenceStopRequested = true
                 sequenceStopReason = StopReason.scaleUnavailable.rawValue
-                if isShotUnsettled(extractionController.state) || sequenceStatusCache?.phase == .pouring {
+                if phase == .pouring {
                     extractionController.manualStop()
                 }
             }
@@ -2186,11 +2192,15 @@ public final class LiveRuntimeBridge {
             }
         }
 
-        // Blocking hardware alarm immediately halts all remaining pours with zero retry.
+        // Blocking hardware alarm immediately halts all remaining pours with zero retry
+        // (without overwriting an already-requested stop reason while `.stopping`).
         if hasBlockingAlarmNow(nowMs: nowMs) {
-            let needsStop = await seq.requestStop(reason: "alarm")
-            if needsStop {
-                extractionController.manualStop()
+            let phaseBeforeAlarm = await seq.phase
+            if phaseBeforeAlarm == .pouring || phaseBeforeAlarm == .resting {
+                let needsStop = await seq.requestStop(reason: "alarm")
+                if needsStop {
+                    extractionController.manualStop()
+                }
             }
         }
 
@@ -2345,8 +2355,6 @@ public final class LiveRuntimeBridge {
             resetSequenceScaleTracking()
             projectedSequenceFrame = nil
             pendingRawExtractionForSequence = nil
-            pendingInterPourPreheatOutcome = nil
-            interPourPreheatInFlight = false
             activeSequence = nil
             activeSequenceRecoveryOwner = nil
             startPermitBox.clearActiveSequence()
@@ -2363,7 +2371,15 @@ public final class LiveRuntimeBridge {
                 lastObservedStartSentAtMs = nil
             }
             if shouldCancelPreheat, let finishedAddress {
-                cancelSequenceInterPourPreheatIfNeeded(address: finishedAddress)
+                if interPourPreheatInFlight {
+                    // Defer 0x11(0) cancel until the real in-flight 0x11 write callback settles.
+                    pendingDeferredInterPourCancelAddress = finishedAddress
+                } else {
+                    pendingDeferredInterPourCancelAddress = nil
+                    cancelSequenceInterPourPreheatIfNeeded(address: finishedAddress)
+                }
+            } else if !interPourPreheatInFlight {
+                pendingDeferredInterPourCancelAddress = nil
             }
         case .outcomeUnknown:
             // Preserve shotRecovery marker strictly until manual confirmation after reconnecting & fresh idle.
@@ -2373,8 +2389,7 @@ public final class LiveRuntimeBridge {
             resetSequenceScaleTracking()
             projectedSequenceFrame = nil
             pendingRawExtractionForSequence = nil
-            pendingInterPourPreheatOutcome = nil
-            interPourPreheatInFlight = false
+            pendingDeferredInterPourCancelAddress = nil
             activeSequence = nil
             activeSequenceRecoveryOwner = nil
             startPermitBox.clearActiveSequence()
@@ -2455,43 +2470,57 @@ public final class LiveRuntimeBridge {
             },
             callback: { [weak self] result in
                 guard let self else { return }
+                let sequenceStillActive = (self.activeSequence === seq)
+                let deferredCancelAddress = self.pendingDeferredInterPourCancelAddress
+                if !sequenceStillActive {
+                    self.interPourPreheatInFlight = false
+                    self.pendingDeferredInterPourCancelAddress = nil
+                }
                 if result.isSuccess {
                     if !self.clearMachineWriteRecovery(owner: owner, matching: address) {
                         self.brewRecoveryClearFailed = true
                         self.setLastMessage("Failed to clear inter-pour preheat recovery marker")
                     }
-                    self.pendingInterPourPreheatOutcome = (
-                        seq: seq,
-                        runIndex: runIndex,
-                        targetC: targetC,
-                        succeeded: true,
-                        unknown: false,
-                        atMs: self.clock()
-                    )
+                    if sequenceStillActive {
+                        self.pendingInterPourPreheatOutcome = (
+                            seq: seq,
+                            runIndex: runIndex,
+                            targetC: targetC,
+                            succeeded: true,
+                            unknown: false,
+                            atMs: self.clock()
+                        )
+                    } else if let deferredCancelAddress {
+                        self.cancelSequenceInterPourPreheatIfNeeded(address: deferredCancelAddress)
+                    }
                 } else if Self.didDefinitelyNotExecute(result) {
                     if !self.clearMachineWriteRecovery(owner: owner, matching: address) {
                         self.brewRecoveryClearFailed = true
                         self.setLastMessage("Failed to clear inter-pour preheat recovery marker")
                     }
-                    self.pendingInterPourPreheatOutcome = (
-                        seq: seq,
-                        runIndex: runIndex,
-                        targetC: targetC,
-                        succeeded: false,
-                        unknown: false,
-                        atMs: self.clock()
-                    )
+                    if sequenceStillActive {
+                        self.pendingInterPourPreheatOutcome = (
+                            seq: seq,
+                            runIndex: runIndex,
+                            targetC: targetC,
+                            succeeded: false,
+                            unknown: false,
+                            atMs: self.clock()
+                        )
+                    }
                 } else {
                     // UNKNOWN inter-pour 0x11 outcome: keep durable marker armed and halt sequence immediately.
                     self.setLastMessage(SequenceExecutionController.reasonInterPourPreheatUnknown)
-                    self.pendingInterPourPreheatOutcome = (
-                        seq: seq,
-                        runIndex: runIndex,
-                        targetC: targetC,
-                        succeeded: false,
-                        unknown: true,
-                        atMs: self.clock()
-                    )
+                    if sequenceStillActive {
+                        self.pendingInterPourPreheatOutcome = (
+                            seq: seq,
+                            runIndex: runIndex,
+                            targetC: targetC,
+                            succeeded: false,
+                            unknown: true,
+                            atMs: self.clock()
+                        )
+                    }
                 }
             }
         )

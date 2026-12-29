@@ -1174,13 +1174,18 @@ public actor SequenceExecutionController {
     @discardableResult
     public func requestStop(reason: String = StopReason.manual.rawValue) -> Bool {
         pendingRestRollback = nil
-        terminalReason = reason
         switch phase {
         case .resting:
+            if terminalReason == nil {
+                terminalReason = reason
+            }
             waitingTemperatureC = nil
             phase = .endedObserved
             return false
         case .pouring:
+            if terminalReason == nil {
+                terminalReason = reason
+            }
             phase = .stopping
             return true
         default:
