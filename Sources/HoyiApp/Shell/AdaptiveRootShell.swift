@@ -214,11 +214,11 @@ struct AdaptiveRootShell: View {
 
     // MARK: - Landscape Rail Shell (iPad Landscape & iPhone 18 Pro Max Landscape)
 
-    private static let railScaleCardHeight: CGFloat = 84
+    private static let railScaleCardHeight: CGFloat = 80
 
     private func railShell(decision: TaskLayoutDecision) -> some View {
         HStack(spacing: 0) {
-            VStack(spacing: decision.compactHome ? 2 : 8) {
+            VStack(spacing: decision.compactHome ? 2 : 10) {
                 if store.runtimeMode == .mock {
                     mockPill
                         .padding(.top, decision.compactHome ? 0 : 2)
@@ -239,21 +239,23 @@ struct AdaptiveRootShell: View {
 
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: decision.compactHome) {
-                        VStack(spacing: decision.compactHome ? 0 : 4) {
+                        VStack(spacing: decision.compactHome ? 0 : 8) {
                             ForEach(store.visiblePrimaryDestinations, id: \.self) { destination in
                                 railTabButton(destination, compact: decision.compactHome)
                                     .id(destination)
                             }
 
                             HoyiHairlineDivider()
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, decision.compactHome ? 2 : 4)
+                                .padding(.horizontal, decision.compactHome ? 8 : 12)
+                                .padding(.vertical, decision.compactHome ? 2 : 10)
 
                             ForEach(store.visibleToolDestinations, id: \.self) { destination in
                                 railTabButton(destination, compact: decision.compactHome)
                                     .id(destination)
                             }
                         }
+                        .padding(.top, decision.compactHome ? 0 : 6)
+                        .padding(.bottom, decision.compactHome ? 0 : 8)
                     }
                     .scrollBounceBehavior(.basedOnSize)
                     .scrollIndicators(decision.compactHome ? .visible : .automatic)
@@ -282,8 +284,9 @@ struct AdaptiveRootShell: View {
                     railScaleStatusCard
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, decision.compactHome ? 2 : 8)
+            .padding(.horizontal, decision.compactHome ? 6 : 10)
+            .padding(.top, decision.compactHome ? 2 : 12)
+            .padding(.bottom, decision.compactHome ? 2 : 12)
             .frame(width: CGFloat(decision.railWidthPt))
             .frame(maxHeight: .infinity)
             .hoyiChromeMaterial(
@@ -536,25 +539,30 @@ struct AdaptiveRootShell: View {
         let active = store.selectedDestination == destination
         let locked = store.isNavigationLocked && !active
         let label = destinationLabel(destination, forBottomBar: false)
+        let activeFill: Color = theme.isStudio ? theme.primary : theme.selected
+        let activeForeground: Color = theme.isStudio ? theme.onPrimary : theme.ink
         return Button {
             store.selectDestination(destination)
         } label: {
-            VStack(spacing: compact ? 1 : 4) {
+            VStack(spacing: compact ? 1 : 5) {
                 Image(systemName: destinationIcon(destination, active: active))
-                    .font(.system(size: compact ? 15 : 20, weight: active ? .bold : .regular))
+                    .font(.system(size: compact ? 15 : 19, weight: active ? .bold : .regular))
+                    .frame(height: compact ? 18 : 22)
                 Text(label)
                     .hoyiTypography(compact ? .navBottomLabel : .navRailCompactLabel, weightOverride: active ? 700 : 500, singleLine: true)
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
                     .allowsTightening(true)
             }
-            .foregroundStyle(locked ? theme.onDisabled : (active ? theme.ink : theme.muted))
+            .foregroundStyle(locked ? theme.onDisabled : (active ? activeForeground : theme.muted))
+            .padding(.vertical, compact ? 0 : 7)
             .frame(maxWidth: .infinity)
+            .frame(minHeight: compact ? 48 : 56)
             .frame(height: compact ? 48 : nil)
             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             .background(
-                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
-                    .fill(active ? theme.selected : Color.clear)
+                RoundedRectangle(cornerRadius: compact ? theme.innerCellRadius : 14, style: .continuous)
+                    .fill(active ? activeFill : Color.clear)
             )
         }
         .buttonStyle(.hoyiChrome(scaleOnPress: false))
