@@ -138,7 +138,9 @@ struct ShotShareWorkbenchView: View {
                     styleAndContentCard
                     curvesToggleCard
                 }
-                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .padding(.top, CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .padding(.bottom, 28)
             }
             .background(isPhotoWallpaper ? theme.page.opacity(0.92) : theme.page)
             .navigationTitle(strings("shot_share_title"))
@@ -167,12 +169,23 @@ struct ShotShareWorkbenchView: View {
                 }
                 if didEditShopSignature && shopSignature != lastSavedShopSignature {
                     let signatureToPersist = shopSignature
-                    await store.updateShotPrintShopSignature(signatureToPersist)
+                    let saved = await store.updateShotPrintShopSignature(signatureToPersist)
                     guard !Task.isCancelled else { return }
-                    lastSavedShopSignature = signatureToPersist
-                    didEditShopSignature = false
+                    if saved {
+                        lastSavedShopSignature = signatureToPersist
+                        didEditShopSignature = false
+                    }
                 }
                 renderPosterOffscreen()
+            }
+            .onDisappear {
+                if didEditShopSignature && shopSignature != lastSavedShopSignature {
+                    let pendingSignature = shopSignature
+                    let targetStore = store
+                    Task { @MainActor in
+                        await targetStore.updateShotPrintShopSignature(pendingSignature)
+                    }
+                }
             }
             .sheet(isPresented: $showingFullPreview) {
                 fullPreviewSheet
@@ -221,7 +234,7 @@ struct ShotShareWorkbenchView: View {
                         Image(uiImage: renderedImage)
                             .resizable()
                             .scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: 380)
+                            .frame(maxWidth: .infinity, maxHeight: 320)
                             .clipShape(RoundedRectangle(cornerRadius: theme.controlRadius))
                             .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                     } else {
@@ -282,24 +295,34 @@ struct ShotShareWorkbenchView: View {
                 }
             }
 
-            Button {
-                triggerCsvExport()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "tablecells")
-                    Text("\(strings("shot_share_more_csv")) (\(csvBaseFilename).csv)")
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+            VStack(spacing: 4) {
+                Button {
+                    triggerCsvExport()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "tablecells")
+                        Text(strings("shot_share_more_csv"))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .hoyiTypography(.action, weightOverride: 500)
+                    .foregroundStyle(samples.isEmpty ? theme.onDisabled : theme.ink)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(samples.isEmpty ? theme.disabled : elevatedBackground))
+                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .hoyiTypography(.action, weightOverride: 500)
-                .foregroundStyle(samples.isEmpty ? theme.onDisabled : theme.ink)
-                .frame(maxWidth: .infinity)
-                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(samples.isEmpty ? theme.disabled : elevatedBackground))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("shot_share_csv_button")
+
+                Text("\(csvBaseFilename).csv")
+                    .hoyiTypography(.navBottomLabel)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("shot_share_csv_button")
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
@@ -327,6 +350,7 @@ struct ShotShareWorkbenchView: View {
             }
             .pickerStyle(.segmented)
             .frame(minHeight: 48)
+            .accessibilityIdentifier("shot_share_theme_picker")
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {

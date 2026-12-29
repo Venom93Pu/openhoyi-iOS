@@ -206,18 +206,28 @@ struct BeansWorkbenchView: View {
 
     // MARK: - Top Header
 
+    private var headerStripBackground: Color {
+        if isPhotoWallpaper {
+            return theme.surface.opacity(0.76)
+        }
+        return store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.surface
+    }
+
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(todayMenuMode ? strings("today_menu_title") : strings("ui_beans"))
-                    .hoyiTypography(layout.compactHome ? .section : .title, weightOverride: 700)
-                    .foregroundStyle(theme.ink)
-                    .lineLimit(1)
-                if todayMenuMode {
-                    Text(store.todayMenuSnapshot.barSignature)
-                        .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                        .foregroundStyle(theme.muted)
+        let showHeading = layout.navigation == .rail || todayMenuMode
+        return HStack(spacing: 10) {
+            if showHeading {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(todayMenuMode ? strings("today_menu_title") : strings("ui_beans"))
+                        .hoyiTypography(layout.compactHome ? .section : .title, weightOverride: 700)
+                        .foregroundStyle(theme.ink)
                         .lineLimit(1)
+                    if todayMenuMode {
+                        Text(store.todayMenuSnapshot.barSignature)
+                            .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(1)
+                    }
                 }
             }
 
@@ -268,7 +278,7 @@ struct BeansWorkbenchView: View {
         }
         .padding(.horizontal, CGFloat(layout.compactHome ? 12 : HoyiDesignMetrics.cardPaddingPt))
         .padding(.vertical, 8)
-        .background(cardBackground)
+        .background(headerStripBackground)
         .overlay(alignment: .bottom) {
             Rectangle().fill(theme.border).frame(height: 1)
         }
@@ -485,7 +495,7 @@ struct BeansWorkbenchView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 2)
             }
-            .background(cardBackground)
+            .background(headerStripBackground)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(theme.border).frame(height: 1)
             }
@@ -621,7 +631,7 @@ struct BeansWorkbenchView: View {
         }
         .padding(.horizontal, CGFloat(layout.compactHome ? 12 : HoyiDesignMetrics.cardPaddingPt))
         .padding(.vertical, 8)
-        .background(cardBackground)
+        .background(headerStripBackground)
         .overlay(alignment: .bottom) {
             Rectangle().fill(theme.border).frame(height: 1)
         }

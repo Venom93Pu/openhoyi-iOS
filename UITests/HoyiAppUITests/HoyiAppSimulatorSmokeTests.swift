@@ -571,6 +571,14 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
             XCTAssertTrue(themePicker.waitForExistence(timeout: 5), "Expected CurveShare theme picker")
             settle(1.2)
             attachQAScreenshot("\(landscapePrefix)_04_curve_share_poster")
+            if isIPad11Device {
+                let win = app.windows.firstMatch
+                let dragStart = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+                let dragEnd = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+                dragStart.press(forDuration: 0.05, thenDragTo: dragEnd)
+                settle(0.6)
+                attachQAScreenshot("ipad11_04b_curve_share_poster_qr")
+            }
             closeTopModalSheet()
         }
 
@@ -682,6 +690,13 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         )
         XCTAssertEqual(forbiddenFlowLabels.count, 0, "DualShotComparison must strictly exclude FLOW metric")
         attachQAScreenshot("\(landscapePrefix)_07_dual_shot_comparison_5metrics")
+        if isIPad11Device {
+            for _ in 0..<4 {
+                metricsContainer.swipeUp()
+                settle(0.4)
+            }
+            attachQAScreenshot("ipad11_07b_dual_shot_comparison_yield")
+        }
         closeTopModalSheet()
 
         // Open ShotShareWorkbench & verify copy note + CSV controls
@@ -694,6 +709,24 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         XCTAssertTrue(scrollToElement(csvBtn, maxSwipes: 5), "Expected ShotShare CSV export button")
         settle(1.4)
         attachQAScreenshot("\(landscapePrefix)_08_shot_share_poster")
+        if isIPad11Device {
+            let shotThemePicker = app.segmentedControls["shot_share_theme_picker"]
+            if scrollCenterToElement(shotThemePicker, maxSwipes: 4) {
+                shotThemePicker.buttons.element(boundBy: 1).tap()
+                settle(1.2)
+                let win = app.windows.firstMatch
+                let dragTop = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+                let dragBottom = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
+                dragTop.press(forDuration: 0.05, thenDragTo: dragBottom)
+                settle(0.8)
+                attachQAScreenshot("ipad11_08b_shot_share_obsidian_poster")
+                // Restore Porcelain so sandbox stays clean
+                if scrollCenterToElement(shotThemePicker, maxSwipes: 4) {
+                    shotThemePicker.buttons.element(boundBy: 0).tap()
+                    settle(0.4)
+                }
+            }
+        }
         closeTopModalSheet()
 
         // 4. Settings M2: Mist wallpaper + mask slider + 14-clip audio preview + backup controls

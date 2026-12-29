@@ -1410,19 +1410,22 @@ extension AppShellStore {
         }
     }
 
-    func updateShotPrintShopSignature(_ signature: String) async {
+    @discardableResult
+    func updateShotPrintShopSignature(_ signature: String) async -> Bool {
         let cleaned = TodayBeanMenuStore.cleanOptionalSignature(
             String(signature.prefix(ShotShareRenderInput.maxShopSignatureLength))
         )
         do {
-            var entries = (try? await preferencesStore.readEntries(group: .shotPrintPreferences)) ?? [:]
+            var entries = try await preferencesStore.readEntries(group: .shotPrintPreferences)
             entries[TodayBeanMenuStore.keySharedShopSignature] = .string(cleaned ?? "")
             try await preferencesStore.writeEntries(entries, group: .shotPrintPreferences)
             if let menu = todayBeanMenuStore, let snap = try? await menu.snapshot() {
                 todayMenuSnapshot = snap
             }
+            return true
         } catch {
             statusBannerMessage = error.localizedDescription
+            return false
         }
     }
 

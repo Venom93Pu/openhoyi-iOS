@@ -4,9 +4,9 @@ import HoyiPresentation
 import os
 
 /// Local 2-clip `[intro, voice]` audio encouragement player backed by the 14 bundled clips.
-/// All `AVAudioSession` and `AVAudioPlayer` work runs strictly on a serial background queue
-/// (`sessionQueue`) so CoreAudio/Bluetooth routing latency can never block `@MainActor` UI
-/// or the emergency stop control.
+/// All `AVAudioSession` and `AVAudioPlayer` work runs strictly on a serial background `queue`
+/// inside `AudioPlaybackWorker` so CoreAudio/Bluetooth routing latency can never block
+/// `@MainActor` UI or the emergency stop control.
 @MainActor
 final class BrewFeedbackAudioPlayer: NSObject {
     fileprivate struct SharedState: Sendable {
@@ -24,17 +24,22 @@ final class BrewFeedbackAudioPlayer: NSObject {
 
     init(bundle: Bundle = .main) {
         let lock = sharedState
-        self.worker = AudioPlaybackWorker(bundle: bundle, stateLock: lock)
-        super.init()
-        self.worker.onFinished = { [weak self] finishedToken in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let stillSame = self.sharedState.withLock { $0.requestToken == finishedToken }
-                if stillSame {
-                    self.isPlaying = false
+        let weakBox = WeakPlayerHolder()
+        self.worker = AudioPlaybackWorker(
+            bundle: bundle,
+            stateLock: lock,
+            onFinished: { finishedToken in
+                Task { @MainActor in
+                    guard let owner = weakBox.player else { return }
+                    let stillSame = owner.sharedState.withLock { $0.requestToken == finishedToken }
+                    if stillSame {
+                        owner.isPlaying = false
+                    }
                 }
             }
-        }
+        )
+        super.init()
+        weakBox.player = self
         installInterruptionObserver()
     }
 
@@ -96,24 +101,33 @@ final class BrewFeedbackAudioPlayer: NSObject {
             }
             // Synchronously invalidate the active token on the posting thread so any already-queued
             // audioPlayerDidFinishPlaying callback can never advance to clip 2.
-            stateLock.withLock { state in
+            let invalidatedToken = stateLock.withLock { state in
                 state.requestToken &+= 1
                 state.interrupted = true
                 state.desiredSessionActive = false
+                return state.requestToken
             }
             activeWorker.stopAsync()
             Task { @MainActor [weak self] in
-                self?.isPlaying = false
+                guard let self else { return }
+                if self.sharedState.withLock({ $0.requestToken }) == invalidatedToken {
+                    self.isPlaying = false
+                }
             }
         }
         #endif
     }
 }
 
+private final class WeakPlayerHolder: @unchecked Sendable {
+    weak var player: BrewFeedbackAudioPlayer?
+}
+
 /// Serial-queue confined worker owning all `AVAudioSession` and `AVAudioPlayer` calls.
 nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
     private let bundle: Bundle
     private let stateLock: OSAllocatedUnfairLock<BrewFeedbackAudioPlayer.SharedState>
+    private let onFinished: (@Sendable (UInt64) -> Void)?
     private let queue = DispatchQueue(label: "com.openhoyi.brew-feedback.audio-worker", qos: .userInitiated)
 
     // Strictly confined to `queue`:
@@ -123,11 +137,14 @@ nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDele
     private var activePlayer: AVAudioPlayer?
     private var activePlayerID: ObjectIdentifier?
 
-    var onFinished: ((UInt64) -> Void)?
-
-    init(bundle: Bundle, stateLock: OSAllocatedUnfairLock<BrewFeedbackAudioPlayer.SharedState>) {
+    init(
+        bundle: Bundle,
+        stateLock: OSAllocatedUnfairLock<BrewFeedbackAudioPlayer.SharedState>,
+        onFinished: (@Sendable (UInt64) -> Void)?
+    ) {
         self.bundle = bundle
         self.stateLock = stateLock
+        self.onFinished = onFinished
         super.init()
     }
 
@@ -137,9 +154,11 @@ nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDele
         }
     }
 
+    /// Strongly captures `self` (finite one-shot block not stored on `self`, zero retain cycle)
+    /// so `deactivateSessionIfNeeded()` always executes even after `BrewFeedbackAudioPlayer.deinit`.
     func stopAsync() {
-        queue.async { [weak self] in
-            self?.handleStopAndDeactivateIfNeeded()
+        queue.async {
+            self.handleStopAndDeactivateIfNeeded()
         }
     }
 

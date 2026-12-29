@@ -128,11 +128,15 @@ struct DualShotComparisonView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("comparison_5_metrics_container")
                 }
-                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .padding(.top, 16)
+                .padding(.bottom, 24)
             }
             .background(isPhotoWallpaper ? theme.page.opacity(0.92) : theme.page)
             .navigationTitle(strings("journal_compare_title"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(theme.surface, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(strings("share_workbench_close")) {

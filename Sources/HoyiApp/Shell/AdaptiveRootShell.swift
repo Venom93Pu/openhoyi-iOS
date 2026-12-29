@@ -207,10 +207,10 @@ struct AdaptiveRootShell: View {
 
     private func railShell(decision: TaskLayoutDecision) -> some View {
         HStack(spacing: 0) {
-            VStack(spacing: decision.compactHome ? 4 : 8) {
+            VStack(spacing: decision.compactHome ? 2 : 8) {
                 if store.runtimeMode == .mock {
                     mockPill
-                        .padding(.top, 2)
+                        .padding(.top, decision.compactHome ? 0 : 2)
                 }
 
                 // Opaque fixed-geometry card (strict 0pt invariant across states & wallpapers).
@@ -220,12 +220,13 @@ struct AdaptiveRootShell: View {
                     sleepRaw: store.sleepRaw,
                     isBrewing: store.isNavigationLocked,
                     variant: .rail,
+                    compact: decision.compactHome,
                     onAction: { Task { await store.handleStatusCardAction() } }
                 )
 
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: decision.compactHome) {
-                        VStack(spacing: decision.compactHome ? 2 : 6) {
+                        VStack(spacing: decision.compactHome ? 0 : 6) {
                             ForEach(store.visiblePrimaryDestinations, id: \.self) { destination in
                                 railTabButton(destination, compact: decision.compactHome)
                                     .id(destination)
@@ -234,7 +235,7 @@ struct AdaptiveRootShell: View {
                             Divider()
                                 .background(theme.border)
                                 .padding(.horizontal, 8)
-                                .padding(.vertical, decision.compactHome ? 2 : 4)
+                                .padding(.vertical, decision.compactHome ? 1 : 4)
 
                             ForEach(store.visibleToolDestinations, id: \.self) { destination in
                                 railTabButton(destination, compact: decision.compactHome)
@@ -243,6 +244,7 @@ struct AdaptiveRootShell: View {
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(decision.compactHome ? .visible : .automatic)
                     .accessibilityIdentifier("nav_rail_scroll")
                     .onChange(of: store.selectedDestination) { _, destination in
                         withAnimation(.easeInOut(duration: 0.15)) {
@@ -252,7 +254,7 @@ struct AdaptiveRootShell: View {
                 }
             }
             .padding(.horizontal, 6)
-            .padding(.vertical, decision.compactHome ? 4 : 8)
+            .padding(.vertical, decision.compactHome ? 2 : 8)
             .frame(width: CGFloat(decision.railWidthPt))
             .frame(maxHeight: .infinity)
             .background {
@@ -483,9 +485,9 @@ struct AdaptiveRootShell: View {
         return Button {
             store.selectDestination(destination)
         } label: {
-            VStack(spacing: compact ? 2 : 4) {
+            VStack(spacing: compact ? 1 : 4) {
                 Image(systemName: destinationIcon(destination))
-                    .font(.system(size: compact ? 17 : 20, weight: active ? .semibold : .regular))
+                    .font(.system(size: compact ? 15 : 20, weight: active ? .semibold : .regular))
                 Text(label)
                     .hoyiTypography(compact ? .navBottomLabel : .navRailCompactLabel, weightOverride: active ? 700 : 500)
                     .lineLimit(1)
@@ -493,6 +495,7 @@ struct AdaptiveRootShell: View {
             }
             .foregroundStyle(locked ? theme.onDisabled : (active ? theme.ink : theme.muted))
             .frame(maxWidth: .infinity)
+            .frame(height: compact ? 48 : nil)
             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             .background(
                 RoundedRectangle(cornerRadius: theme.controlRadius)

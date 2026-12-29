@@ -234,19 +234,18 @@ struct HistoryListAndDetailView: View {
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Text(curveName)
-                                .hoyiTypography(.action, weightOverride: isSelected ? 700 : 500)
-                                .foregroundStyle(theme.ink)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            statusBadge(for: entry.status)
-                        }
+                        Text(curveName)
+                            .hoyiTypography(.action, weightOverride: isSelected ? 700 : 500)
+                            .foregroundStyle(theme.ink)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                        HStack(spacing: 10) {
+                        HStack(spacing: 6) {
                             Text(formattedTimestamp(entry.startedAtMs))
                                 .hoyiTypography(.navBottomLabel)
                                 .foregroundStyle(theme.muted)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                             if let elapsed = entry.elapsedMs {
                                 Text(String(format: "%.1fs", Double(elapsed) / 1_000.0))
                                     .hoyiTypography(.navBottomLabel, weightOverride: 500)
@@ -259,6 +258,8 @@ struct HistoryListAndDetailView: View {
                                     .foregroundStyle(theme.weight)
                                     .monospacedDigit()
                             }
+                            Spacer(minLength: 4)
+                            statusBadge(for: entry.status)
                         }
                     }
                     .padding(12)
@@ -311,28 +312,56 @@ struct HistoryListAndDetailView: View {
                         .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
                     }
 
-                    // Summary stats (4 compact inline columns on compact landscape so the replay chart stays above the fold)
-                    let statColumns: [GridItem] = decision.compactLandscapeExtraction
-                        ? Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
-                        : [GridItem(.adaptive(minimum: 120), spacing: 8)]
-                    LazyVGrid(columns: statColumns, spacing: decision.compactLandscapeExtraction ? 6 : 8) {
-                        statTile(
-                            label: strings("history_duration"),
-                            value: entry.elapsedMs.map { String(format: "%.1f s", Double($0) / 1_000.0) } ?? "—"
-                        )
-                        statTile(
-                            label: strings("history_end_scale"),
-                            value: entry.weightHundredthsGram.map { String(format: "%.1f g", Double($0) / 100.0) } ?? "—"
-                        )
-                        statTile(
-                            label: strings.bi("状态编码", "Outcome"),
-                            value: entry.status == .ended ? "ENDED_OBSERVED" : entry.status.rawValue
-                        )
-                        statTile(
-                            label: strings.bi("采样点数", "Samples"),
-                            value: loadedShotId == entry.id ? "\(loadedSamples.count)" : "…",
-                            valueIdentifier: "history_sample_count_value"
-                        )
+                    // Summary stats (weighted single row on compact landscape so ENDED_OBSERVED never truncates)
+                    if decision.compactLandscapeExtraction {
+                        HStack(spacing: 6) {
+                            statTile(
+                                label: strings("history_duration"),
+                                value: entry.elapsedMs.map { String(format: "%.1f s", Double($0) / 1_000.0) } ?? "—",
+                                compact: true
+                            )
+                            .frame(maxWidth: .infinity)
+                            statTile(
+                                label: strings("history_end_scale"),
+                                value: entry.weightHundredthsGram.map { String(format: "%.1f g", Double($0) / 100.0) } ?? "—",
+                                compact: true
+                            )
+                            .frame(maxWidth: .infinity)
+                            statTile(
+                                label: strings.bi("状态编码", "Outcome"),
+                                value: entry.status == .ended ? "ENDED_OBSERVED" : entry.status.rawValue,
+                                compact: true
+                            )
+                            .layoutPriority(1)
+                            .frame(minWidth: 136)
+                            statTile(
+                                label: strings.bi("采样点数", "Samples"),
+                                value: loadedShotId == entry.id ? "\(loadedSamples.count)" : "…",
+                                valueIdentifier: "history_sample_count_value",
+                                compact: true
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                    } else {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
+                            statTile(
+                                label: strings("history_duration"),
+                                value: entry.elapsedMs.map { String(format: "%.1f s", Double($0) / 1_000.0) } ?? "—"
+                            )
+                            statTile(
+                                label: strings("history_end_scale"),
+                                value: entry.weightHundredthsGram.map { String(format: "%.1f g", Double($0) / 100.0) } ?? "—"
+                            )
+                            statTile(
+                                label: strings.bi("状态编码", "Outcome"),
+                                value: entry.status == .ended ? "ENDED_OBSERVED" : entry.status.rawValue
+                            )
+                            statTile(
+                                label: strings.bi("采样点数", "Samples"),
+                                value: loadedShotId == entry.id ? "\(loadedSamples.count)" : "…",
+                                valueIdentifier: "history_sample_count_value"
+                            )
+                        }
                     }
 
                     // Saved TSV sample curve replay
@@ -754,20 +783,22 @@ struct HistoryListAndDetailView: View {
             .overlay(Capsule().stroke(tint.opacity(0.5), lineWidth: 1))
     }
 
-    private func statTile(label: String, value: String, valueIdentifier: String? = nil) -> some View {
+    private func statTile(label: String, value: String, valueIdentifier: String? = nil, compact: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .hoyiTypography(.navBottomLabel)
                 .foregroundStyle(theme.muted)
+                .lineLimit(1)
             Text(value)
                 .hoyiTypography(.compactMetric, weightOverride: 700)
                 .foregroundStyle(theme.ink)
                 .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.6)
+                .allowsTightening(true)
+                .minimumScaleFactor(0.55)
                 .accessibilityIdentifier(valueIdentifier ?? "")
         }
-        .padding(10)
+        .padding(compact ? 8 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
         .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))

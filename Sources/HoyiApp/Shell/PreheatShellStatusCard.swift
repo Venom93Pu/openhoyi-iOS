@@ -16,13 +16,16 @@ struct PreheatShellStatusCard: View {
     let sleepRaw: Int?
     let isBrewing: Bool
     let variant: LayoutVariant
+    var compact: Bool = false
     let onAction: () -> Void
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
     private static let railCardHeight: CGFloat = 128
+    private static let compactRailCardHeight: CGFloat = 82
     private static let actionSlotHeight: CGFloat = 52
+    private static let compactActionSlotHeight: CGFloat = 48
 
     private var statusDotColor: Color {
         if snapshot.isWarming {
@@ -83,27 +86,30 @@ struct PreheatShellStatusCard: View {
     }
 
     private var railCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let cardHeight = compact ? Self.compactRailCardHeight : Self.railCardHeight
+        let buttonHeight = compact ? Self.compactActionSlotHeight : Self.actionSlotHeight
+        return VStack(alignment: .leading, spacing: compact ? 3 : 6) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(statusDotColor)
                     .frame(width: 8, height: 8)
                 Text(statusLabel)
-                    .hoyiTypography(.auxiliary, weightOverride: 500)
+                    .hoyiTypography(compact ? .navBottomLabel : .auxiliary, weightOverride: 500)
                     .foregroundStyle(theme.ink)
-                    .lineLimit(2)
+                    .lineLimit(compact ? 1 : 2)
                     .minimumScaleFactor(0.78)
                     .allowsTightening(true)
             }
 
             Button(action: onAction) {
                 Text(actionLabel)
-                    .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
+                    .hoyiTypography(compact ? .navBottomLabel : .navRailCompactLabel, weightOverride: 500)
                     .foregroundStyle(actionDisabled ? theme.onDisabled : theme.ink)
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(compact ? 1 : 2)
+                    .minimumScaleFactor(0.8)
                     .padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, minHeight: Self.actionSlotHeight, maxHeight: Self.actionSlotHeight)
+                    .frame(maxWidth: .infinity, minHeight: buttonHeight, maxHeight: buttonHeight)
                     .background(
                         RoundedRectangle(cornerRadius: theme.controlRadius)
                             .fill(actionDisabled ? theme.disabled : theme.selected)
@@ -114,9 +120,9 @@ struct PreheatShellStatusCard: View {
             .accessibilityLabel(actionLabel)
             .accessibilityIdentifier("preheat_rail_action")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: Self.railCardHeight, maxHeight: Self.railCardHeight)
+        .padding(.horizontal, compact ? 6 : 8)
+        .padding(.vertical, compact ? 4 : 8)
+        .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight)
         .background(
             RoundedRectangle(cornerRadius: theme.cardRadius)
                 .fill(theme.surface)
