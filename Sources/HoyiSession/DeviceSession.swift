@@ -334,6 +334,69 @@ public final class DeviceSession {
         }
     }
 
+    private final class BoilerReadback {
+        let generation: UInt64
+        let address: String
+        let authentication: CoffeeAuthentication
+        let startedAt: Int64
+        let allowReconnect: Bool
+        let intent: MachineSettingChange
+        var automaticStarted: Bool = false
+        var syncAttempts: Int = 0
+        var deliveredAutomaticSyncs: Int = 0
+        var syncDispatched: Bool = false
+        var automaticCancelled: Bool = false
+        var reconnectUsed: Bool = false
+        var deadline: Int64 { startedAt + 6_000 }
+
+        init(
+            generation: UInt64,
+            address: String,
+            authentication: CoffeeAuthentication,
+            startedAt: Int64,
+            allowReconnect: Bool,
+            intent: MachineSettingChange
+        ) {
+            self.generation = generation
+            self.address = address
+            self.authentication = authentication
+            self.startedAt = startedAt
+            self.allowReconnect = allowReconnect
+            self.intent = intent
+        }
+    }
+
+    private final class BoilerRefreshTask {
+        let manual: Bool
+        let deadline: Int64
+        let due: [Int64]
+        let beforeDispatch: @HoyiSessionActor () -> Bool
+        let outcome: @HoyiSessionActor (Int, GattOperationResult) -> Void
+        var next: Int = 0
+        var inFlight: Bool = false
+        var waitAfterIdle: UInt64?
+        var lastDispatchAt: Int64?
+
+        init(
+            manual: Bool,
+            deadline: Int64,
+            due: [Int64],
+            beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
+            outcome: @escaping @HoyiSessionActor (Int, GattOperationResult) -> Void
+        ) {
+            self.manual = manual
+            self.deadline = deadline
+            self.due = due
+            self.beforeDispatch = beforeDispatch
+            self.outcome = outcome
+        }
+    }
+
+    private final class BoilerRefreshDispatchState {
+        var dispatched: Bool = false
+        var attempt: Int = 0
+    }
+
     private final class SleepWrite {
         let frames: [EncodedCommand]
         let generation: UInt64
@@ -375,6 +438,7 @@ public final class DeviceSession {
         case scaleKeepalive(expected: UInt64, commands: [EncodedCommand], index: Int, intervalMs: Int64)
         case downlinkProbe(task: DownlinkProbe)
         case staleRefresh(task: StaleSettingsRefresh)
+        case boilerRefresh(task: BoilerRefreshTask, readback: BoilerReadback, state: BoilerRefreshDispatchState)
         case scaleTare(pending: ScaleTare, expected: UInt64, userGuard: @HoyiSessionActor () -> Bool)
         case sleepFirst(write: SleepWrite)
         case sleepSecond(write: SleepWrite)
@@ -386,7 +450,7 @@ public final class DeviceSession {
             callback: @HoyiSessionActor (GattOperationResult) -> Void
         )
         case stop(expectedGeneration: UInt64, expectedAddress: String, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
-        case setting(change: MachineSettingChange, expectedFirmware: CoffeeFirmware?, enablingPlan: [WeeklySleepDay]?, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
+        case setting(expected: UInt64, change: MachineSettingChange, expectedFirmware: CoffeeFirmware?, enablingPlan: [WeeklySleepDay]?, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
         case sleepNow(userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
         case cupReset(expectedCount: Int, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
         case brewWait(targetC: Int, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
@@ -480,6 +544,8 @@ public final class DeviceSession {
     private var scaleTare: ScaleTare?
     private var downlinkProbe: DownlinkProbe?
     private var staleSettingsRefresh: StaleSettingsRefresh?
+    private var boilerReadback: BoilerReadback?
+    private var boilerRefreshTask: BoilerRefreshTask?
     private var sleepWrite: SleepWrite?
 
     public var generation: UInt64 { queue.generation }
@@ -489,6 +555,34 @@ public final class DeviceSession {
     public var observedFirmware: CoffeeFirmware? { lastSettings?.firmware }
     public var downlinkProbeBusy: Bool { downlinkProbe != nil }
     public var staleSettingsRefreshBusy: Bool { staleSettingsRefresh != nil }
+    public var sleepWriteBusy: Bool { sleepWrite != nil }
+    public var boilerSettingsRecoveryBusy: Bool {
+        boilerRefreshTask.map { $0.manual && clock() < $0.deadline } ?? false
+    }
+    public var canRefreshUnknownBoilerSettings: Bool {
+        boilerReadback.map {
+            ownsBoilerReadback($0)
+                && !boilerSettingsRecoveryBusy
+                && canControlFromIdle()
+                && sleepWrite == nil
+        } ?? false
+    }
+    public var boilerReconciliationReady: Bool {
+        boilerReadback.map { $0.allowReconnect && ownsBoilerReadback($0) && $0.syncDispatched } ?? false
+    }
+    public var canRefreshStaleSettings: Bool {
+        role == .coffee
+            && stopAdmissionGeneration != generation
+            && staleSettingsRefresh == nil
+            && downlinkProbe == nil
+            && !queue.inFlight
+            && coffeeAuthentication != nil
+            && address != nil
+            && writeEndpoint != nil
+            && canControlFromIdle()
+            && sleepWrite == nil
+            && boilerRefreshTask == nil
+    }
     public var canProbeDownlink: Bool {
         role == .coffee
             && !downlinkUnresponsive
@@ -501,6 +595,11 @@ public final class DeviceSession {
             && writeEndpoint != nil
             && canControlFromIdle()
             && sleepWrite == nil
+            && boilerRefreshTask == nil
+    }
+
+    public func isStartPermitted(_ parameters: StartParameters) -> Bool {
+        permittedStart(parameters) != nil
     }
 
     public nonisolated init(
@@ -851,6 +950,7 @@ public final class DeviceSession {
         }
 
         tickInitialSynchronization()
+        tickBoilerSettingsRefresh()
         tickScaleStatusQuery()
         tickScaleHeartbeat()
     }
@@ -1015,6 +1115,8 @@ public final class DeviceSession {
         beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
         callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
+        boilerReadback = nil
+        boilerRefreshTask = nil
         if sleepWrite != nil {
             callback(.failed(reason: "weekly sleep write active"))
             return
@@ -1034,12 +1136,135 @@ public final class DeviceSession {
         case .brewHeating, .steamHeating: kind = .boiler
         default: kind = .setting
         }
+        let expected = generation
         enqueueCoffeeWrite(
             command,
             urgent: false,
             kind: kind,
-            op: .setting(change: change, expectedFirmware: observedFirmware, enablingPlan: enablingPlan, userGuard: beforeDispatch, callback: callback),
+            op: .setting(expected: expected, change: change, expectedFirmware: observedFirmware, enablingPlan: enablingPlan, userGuard: beforeDispatch, callback: callback),
             immediateFail: callback
+        )
+    }
+
+    private func ownsBoilerReadback(_ readback: BoilerReadback) -> Bool {
+        boilerReadback === readback
+            && ownsInitialization(readback.generation)
+            && address == readback.address
+            && coffeeAuthentication === readback.authentication
+            && state == .ready
+    }
+
+    /// Bounded authenticated `0x01` time-sync requests after a successful setting write —
+    /// NEVER a control replay or pure read. GATT write success never proves machine application;
+    /// the host still owns the original 6-second readback watchdog.
+    public func refreshBoilerSettings(
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
+        singleBoiler: Bool = false,
+        outcome: @escaping @HoyiSessionActor (Int, GattOperationResult) -> Void = { _, _ in }
+    ) {
+        guard let readback = boilerReadback,
+              ownsBoilerReadback(readback),
+              !readback.automaticStarted,
+              clock() < readback.deadline else {
+            outcome(0, .failed(reason: "no eligible boiler settings refresh"))
+            return
+        }
+        readback.automaticStarted = true
+        let one = singleBoiler && readback.allowReconnect
+        let due: [Int64] = one
+            ? [readback.startedAt + 350]
+            : [readback.startedAt + 250, readback.startedAt + 1_250]
+        boilerRefreshTask = BoilerRefreshTask(
+            manual: false,
+            deadline: readback.deadline,
+            due: due,
+            beforeDispatch: beforeDispatch,
+            outcome: outcome
+        )
+    }
+
+    /// Explicit user recovery: one bounded `0x01` time-sync attempt without requiring fresh settings.
+    /// Never replays a setting control write.
+    public func refreshUnknownBoilerSettings(
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool,
+        outcome: @escaping @HoyiSessionActor (Int, GattOperationResult) -> Void = { _, _ in }
+    ) {
+        guard canRefreshUnknownBoilerSettings, beforeDispatch() else {
+            outcome(0, .failed(reason: "no eligible boiler settings recovery"))
+            return
+        }
+        let now = clock()
+        boilerRefreshTask = BoilerRefreshTask(
+            manual: true,
+            deadline: now + 6_000,
+            due: [now + 250],
+            beforeDispatch: beforeDispatch,
+            outcome: outcome
+        )
+    }
+
+    /// Clears settled post-write readback state once the host confirms or reconciles the setting.
+    public func clearBoilerSettingsReadback() {
+        boilerRefreshTask = nil
+        boilerReadback = nil
+    }
+
+    private func tickBoilerSettingsRefresh() {
+        guard let task = boilerRefreshTask else { return }
+        guard let readback = boilerReadback else {
+            boilerRefreshTask = nil
+            return
+        }
+        if !ownsBoilerReadback(readback) || !task.beforeDispatch() || (!task.manual && readback.automaticCancelled) {
+            if !task.manual {
+                readback.automaticCancelled = true
+            }
+            boilerRefreshTask = nil
+            return
+        }
+        let now = clock()
+        if now >= task.deadline {
+            boilerRefreshTask = nil
+            task.outcome(0, .unknown(reason: "boiler settings refresh deadline"))
+            return
+        }
+        if task.inFlight || task.next >= task.due.count {
+            return
+        }
+        let minDue = max(task.due[task.next], task.lastDispatchAt.map { $0 + 250 } ?? 0)
+        if now < minDue {
+            return
+        }
+        if let waitAfter = task.waitAfterIdle, idleSerial <= waitAfter {
+            return
+        }
+        // Missing/stale idle waits for a genuinely newer report without busy-looping or extra attempts.
+        // An accepted setting write already passed freshness admission; do not abort its readback
+        // if the pre-write 0x83 baseline crosses 180s during the short post-write grace window.
+        if !canControlFromIdle() || sleepWrite != nil {
+            task.waitAfterIdle = idleSerial
+            return
+        }
+        guard let command = try? readback.authentication.encode(at: wallClock()) else {
+            boilerRefreshTask = nil
+            task.outcome(0, .failed(reason: "authentication encoding failed"))
+            return
+        }
+        task.waitAfterIdle = nil
+        task.inFlight = true
+        let dispatchState = BoilerRefreshDispatchState()
+        enqueueCoffeeWrite(
+            command,
+            urgent: false,
+            kind: .settingsRefresh,
+            op: .boilerRefresh(task: task, readback: readback, state: dispatchState),
+            immediateFail: { [weak self] result in
+                task.inFlight = false
+                task.outcome(dispatchState.attempt, result)
+                if let self, self.boilerRefreshTask === task, !dispatchState.dispatched {
+                    task.waitAfterIdle = self.idleSerial
+                }
+            }
         )
     }
 
@@ -1205,18 +1430,26 @@ public final class DeviceSession {
         forceFreshReadback: Bool = false,
         done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     ) {
-        guard role == .coffee,
-              stopAdmissionGeneration != generation,
-              staleSettingsRefresh == nil,
-              downlinkProbe == nil,
-              !queue.inFlight,
+        guard canRefreshStaleSettings,
               let authentication = coffeeAuthentication,
               let target = address,
-              let writeEndpoint,
+              let writeEndpoint else {
+            done(.failed(reason: "settings refresh not eligible"))
+            return
+        }
+        let expected = generation
+        guard beforeDispatch() else {
+            done(.failed(reason: "settings refresh not eligible"))
+            return
+        }
+        guard stopAdmissionGeneration != generation,
+              generation == expected,
+              address == target,
+              coffeeAuthentication === authentication,
               canControlFromIdle(),
               sleepWrite == nil,
-              beforeDispatch() else {
-            done(.failed(reason: "settings refresh not eligible"))
+              boilerRefreshTask == nil else {
+            done(.failed(reason: "settings refresh owner changed"))
             return
         }
         if !forceFreshReadback && SettingsFreshness.isFresh(receivedAtMs: settingsObservedAtMs, nowMs: clock()) {
@@ -1389,6 +1622,27 @@ public final class DeviceSession {
             return ownsEligibleDownlinkProbe(task) && canControlFromIdle() && clock() < task.deadline && task.permitted() && ownsEligibleDownlinkProbe(task)
         case .staleRefresh(let task):
             return staleRefreshEligible(task)
+        case .boilerRefresh(let task, let readback, let dispatchState):
+            let allowed = stopAdmissionGeneration != generation
+                && staleSettingsRefresh == nil
+                && downlinkProbe == nil
+                && boilerRefreshTask === task
+                && ownsBoilerReadback(readback)
+                && clock() < task.deadline
+                && task.beforeDispatch()
+                && sleepWrite == nil
+                && canControlFromIdle()
+            if allowed {
+                dispatchState.dispatched = true
+                task.next += 1
+                dispatchState.attempt = task.next
+                readback.syncDispatched = true
+                task.lastDispatchAt = clock()
+                if !task.manual {
+                    readback.syncAttempts += 1
+                }
+            }
+            return allowed
         case .scaleTare(let pending, let expected, let userGuard):
             let allowed = ownsInitialization(expected)
                 && state == .ready
@@ -1411,7 +1665,7 @@ public final class DeviceSession {
         case .stop(let expectedGeneration, let expectedAddress, let userGuard, _):
             return role == .coffee && state == .ready && generation == expectedGeneration
                 && sameAddress(address, expectedAddress) && userGuard()
-        case .setting(let change, let expectedFirmware, let enablingPlan, let userGuard, _):
+        case .setting(_, let change, let expectedFirmware, let enablingPlan, let userGuard, _):
             guard state == .ready, stopAdmissionGeneration != generation, staleSettingsRefresh == nil, downlinkProbe == nil,
                   userGuard(), canWriteSetting(change) else {
                 return false
@@ -1631,9 +1885,39 @@ public final class DeviceSession {
                 finishSleepWrite(write, result: .unknown(reason: "weekly sleep schedule may be partially applied"))
             }
 
+        case .boilerRefresh(let task, let readback, let dispatchState):
+            task.inFlight = false
+            if dispatchState.dispatched && result.isSuccess && readback.allowReconnect && ownsBoilerReadback(readback) {
+                if !task.manual {
+                    readback.deliveredAutomaticSyncs += 1
+                }
+            }
+            task.outcome(dispatchState.attempt, result)
+            if boilerRefreshTask === task && !dispatchState.dispatched {
+                task.waitAfterIdle = idleSerial
+            }
+
+        case .setting(let expected, let change, _, _, _, let callback):
+            // Arm before the host callback: it must enter WAITING_READBACK before requesting refresh.
+            if result.isSuccess,
+               ownsInitialization(expected),
+               state == .ready,
+               SettingsReadbackPolicy.supports(change),
+               let authentication = coffeeAuthentication,
+               let target = address {
+                boilerReadback = BoilerReadback(
+                    generation: expected,
+                    address: target,
+                    authentication: authentication,
+                    startedAt: clock(),
+                    allowReconnect: SettingsReadbackPolicy.isBoiler(change),
+                    intent: change
+                )
+            }
+            callback(result)
+
         case .start(_, _, _, _, let callback),
              .stop(_, _, _, let callback),
-             .setting(_, _, _, _, let callback),
              .sleepNow(_, let callback),
              .cupReset(_, _, let callback),
              .brewWait(_, _, let callback):
@@ -1787,6 +2071,7 @@ public final class DeviceSession {
         case .extraction:
             lastIdle = nil
             lastIdleAtMs = nil
+            boilerReadback?.automaticCancelled = true
         case .sleepPart(let part):
             if part.firstDaySundayIndex == 0 {
                 sleepFirst = part
@@ -1985,6 +2270,7 @@ public final class DeviceSession {
             && state == .ready
             && !downlinkUnresponsive
             && sleepWrite == nil
+            && boilerRefreshTask == nil
     }
 
     private func settleDownlinkProbe() {
@@ -2018,9 +2304,11 @@ public final class DeviceSession {
             && clock() < task.deadline
             && canControlFromIdle()
             && sleepWrite == nil
+            && boilerRefreshTask == nil
             && task.permitted()
             && staleSettingsRefresh === task
             && canControlFromIdle()
+            && boilerRefreshTask == nil
     }
 
     private func settleStaleSettingsRefresh() {
@@ -2265,6 +2553,8 @@ public final class DeviceSession {
         lastScalePacketCapturedAt = nil
         lastReadbackAtMs = nil
         coffeeAuthentication = nil
+        boilerReadback = nil
+        boilerRefreshTask = nil
         address = nil
         lastIdle = nil
         lastIdleAtMs = nil

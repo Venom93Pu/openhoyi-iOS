@@ -1163,4 +1163,241 @@ struct DeviceSessionAndBarrierTests {
         #expect(j2.settle(oldJournalOwner) == false)
         #expect(j2.settle(curJournalOwner) == true)
     }
+
+    @HoyiSessionActor
+    @Test("Live BLE Hotfix: writeSetting arms BoilerReadback, emits bounded 0x01 at +250ms/+1250ms without control replay, and clears on 0x83")
+    func writeSettingBoilerReadbackRefreshTimingAndReconciliation() throws {
+        let clock = TestClock(10_000)
+        let driver = FakeGattDriver()
+        let auth = CoffeeAuthentication(
+            time: WallClockDateTime(year: 2026, month: 12, day: 29, hour: 10, minute: 0, second: 0),
+            password: "123456"
+        )
+        let uuid = "11111111-2222-3333-4444-555555555555"
+        let tracker = SettingsWriteTracker()
+        let receivedSettings = LockedList<CoffeeSettings>()
+        final class SerialBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var value: UInt64 = 0
+            func next() -> UInt64 { lock.withLock { value += 1; return value } }
+            func current() -> UInt64 { lock.withLock { value } }
+        }
+        let serials = SerialBox()
+
+        let session = try DeviceSession(
+            role: .coffee,
+            driver: driver,
+            clock: { clock.now() },
+            wallClock: { auth.time },
+            coffeeFrame: { frame, _ in
+                if case .settings(let s) = frame {
+                    receivedSettings.append(s)
+                    _ = serials.next()
+                }
+            }
+        )
+
+        // Boot coffee session to .ready with brewTempC = 92.
+        try session.connect(address: uuid, authentication: auth)
+        let gen = session.generation
+        func completeLast(_ result: GattOperationResult = .succeeded()) {
+            guard let last = driver.snapshotCalls().last else { return }
+            switch last {
+            case .connect(let g, let t, _),
+                 .discover(let g, let t),
+                 .requestMtu(let g, let t, _),
+                 .subscribe(let g, let t, _, _),
+                 .write(let g, let t, _, _, _):
+                session.onComplete(generation: g, token: t, result: result)
+            case .disconnect, .close:
+                break
+            }
+        }
+        completeLast()
+        completeLast(.succeeded(characteristics: coffeeCharacteristics()))
+        completeLast()
+        completeLast()
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSettingsFrame(brewTempC: 92), capturedAtMs: clock.now())
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeIdleFrame(brewTempHundredths: 9200), capturedAtMs: clock.now())
+        #expect(session.state == .ready)
+
+        func advanceAndTick(_ delta: Int64) {
+            clock.advance(by: delta)
+            session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeIdleFrame(brewTempHundredths: 9200), capturedAtMs: clock.now())
+            session.tick()
+        }
+
+        // 1. Brew temperature setting write (0x04) -> GATT OK -> bounded 0x01 at +250ms and +1250ms, never replaying 0x04.
+        let writesBefore = driver.writeCalls().count
+        let token = try #require(tracker.begin(.brewTemperature(celsius: 94)))
+        let refreshAttempts = LockedList<Int>()
+        session.writeSetting(.brewTemperature(celsius: 94), beforeDispatch: {
+            tracker.permitsWrite(token: token)
+        }, callback: { result in
+            _ = tracker.written(token: token, result: result, sampleSerial: serials.current())
+            if result.isSuccess {
+                session.refreshBoilerSettings(beforeDispatch: {
+                    tracker.permitsBoilerRefresh(token: token)
+                }, outcome: { attempt, _ in
+                    refreshAttempts.append(attempt)
+                })
+            }
+        })
+        completeLast()
+        #expect(tracker.state == .waitingReadback)
+
+        // +249ms: no 0x01 emitted yet.
+        advanceAndTick(249)
+        #expect(driver.writeCalls().count == writesBefore + 1)
+
+        // +250ms: first 15-byte 0x01 time-sync emitted.
+        advanceAndTick(1)
+        let afterFirstSync = driver.writeCalls().dropFirst(writesBefore)
+        #expect(afterFirstSync.map { $0.frame.bytes.first } == [0x04, 0x01])
+        #expect(afterFirstSync.last?.frame.count == 15)
+        #expect(afterFirstSync.last?.frame.sensitive == true)
+        completeLast()
+        #expect(refreshAttempts.snapshot() == [1])
+
+        // First sync receives no 0x83 -> +1250ms emits second 0x01 (still only 1x 0x04 control write!).
+        advanceAndTick(1_000)
+        let afterSecondSync = driver.writeCalls().dropFirst(writesBefore)
+        #expect(afterSecondSync.map { $0.frame.bytes.first } == [0x04, 0x01, 0x01])
+        completeLast()
+        #expect(refreshAttempts.snapshot() == [1, 2])
+
+        // Receive matching 0x83 -> tracker confirms, readback cleared, zero further writes through +6000ms.
+        clock.advance(by: 50)
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSettingsFrame(brewTempC: 94), capturedAtMs: clock.now())
+        let confirmedSettings = try #require(session.lastSettings)
+        #expect(tracker.observe(sampleSerial: serials.current(), settings: confirmedSettings) == true)
+        #expect(tracker.state == .confirmed)
+        session.clearBoilerSettingsReadback()
+
+        let writesAfterConfirm = driver.writeCalls().count
+        advanceAndTick(5_000)
+        #expect(driver.writeCalls().count == writesAfterConfirm)
+
+        // 2. Failed setting write NEVER arms boilerReadback or sends 0x01 refresh.
+        let failWritesBefore = driver.writeCalls().count
+        let failToken = try #require(tracker.begin(.brewTemperature(celsius: 95)))
+        session.writeSetting(.brewTemperature(celsius: 95), beforeDispatch: {
+            tracker.permitsWrite(token: failToken)
+        }, callback: { result in
+            _ = tracker.written(token: failToken, result: result, sampleSerial: serials.current())
+        })
+        completeLast(.failed(reason: "gatt write rejected"))
+        advanceAndTick(250)
+        advanceAndTick(1_000)
+        #expect(driver.writeCalls().count == failWritesBefore + 1)
+        #expect(session.canRefreshUnknownBoilerSettings == false)
+
+        // 3. Boiler heating toggle sets boilerReconciliationReady only after 0x01 sync dispatches.
+        let boilerWritesBefore = driver.writeCalls().count
+        let boilerToken = try #require(tracker.begin(.brewHeating(false)))
+        session.writeSetting(.brewHeating(false), beforeDispatch: {
+            tracker.permitsWrite(token: boilerToken)
+        }, callback: { result in
+            _ = tracker.written(token: boilerToken, result: result, sampleSerial: serials.current())
+            if result.isSuccess {
+                session.refreshBoilerSettings(beforeDispatch: {
+                    tracker.permitsBoilerRefresh(token: boilerToken)
+                })
+            }
+        })
+        completeLast()
+        #expect(session.boilerReconciliationReady == false)
+        advanceAndTick(250)
+        #expect(session.boilerReconciliationReady == true)
+        let boilerOps = driver.writeCalls().dropFirst(boilerWritesBefore).map { $0.frame.bytes.first }
+        #expect(boilerOps == [0x0C, 0x01])
+        completeLast()
+
+        // Post-sync mismatched 0x83 (brewHeating still true) reconciles cleanly.
+        clock.advance(by: 50)
+        session.onNotification(generation: gen, endpoint: KnownGatt.coffeeNotify, bytes: makeSettingsFrame(flags: 0x3C, brewTempC: 94), capturedAtMs: clock.now())
+        let mismatched = try #require(session.lastSettings)
+        #expect(tracker.observe(sampleSerial: serials.current(), settings: mismatched, reconcileBoilerMismatch: session.boilerReconciliationReady) == false)
+        #expect(tracker.state == .reconciled)
+        session.clearBoilerSettingsReadback()
+    }
+
+    @Test("Live BLE Hotfix: DiFluid difluid-dd-legacy (00dd/aa01 shared endpoint) tolerates benign init ACKs and decodes gram weights")
+    func difluidDDLegacySharedEndpointDecodesWeightsAfterBenignAcks() async throws {
+        let clock = TestClock(20_000)
+        let driver = FakeGattDriver()
+        let observations = LockedList<ScaleObservation>()
+        let diagnostics = LockedList<String>()
+        let uuid = "22222222-3333-4444-5555-666666666666"
+
+        let session = try DeviceSession(
+            role: .scale,
+            driver: driver,
+            clock: { clock.now() },
+            scaleObservation: { observations.append($0) },
+            diagnostic: { diagnostics.append($0) },
+            scaleAdapter: DiFluidTiScaleProtocolAdapter
+        )
+
+        try await session.connect(address: uuid)
+        let gen = await session.generation
+        func completeLast(_ result: GattOperationResult = .succeeded()) async {
+            guard let last = driver.snapshotCalls().last else { return }
+            switch last {
+            case .connect(let g, let t, _),
+                 .discover(let g, let t),
+                 .requestMtu(let g, let t, _),
+                 .subscribe(let g, let t, _, _),
+                 .write(let g, let t, _, _, _):
+                await session.onComplete(generation: g, token: t, result: result)
+            case .disconnect, .close:
+                break
+            }
+        }
+
+        // Exact Mb Ti GATT profile seen on real hardware: 00dd/ff01 + 00dd/aa01 (notify + write).
+        let aa01 = GattEndpoint(serviceUUID: "000000dd-0000-1000-8000-00805f9b34fb", characteristicUUID: "0000aa01-0000-1000-8000-00805f9b34fb")
+        let ff01 = GattEndpoint(serviceUUID: "000000dd-0000-1000-8000-00805f9b34fb", characteristicUUID: "0000ff01-0000-1000-8000-00805f9b34fb")
+        await completeLast()
+        await completeLast(.succeeded(characteristics: [
+            GattCharacteristicInfo(endpoint: ff01, write: true, writeWithoutResponse: false, notify: true, indicate: false),
+            GattCharacteristicInfo(endpoint: aa01, write: true, writeWithoutResponse: false, notify: true, indicate: false),
+        ]))
+        await completeLast()
+        #expect(await session.state == .initializing)
+
+        // Drive all 4 DiFluid init writes (500ms, 1000ms, 1200ms, 1400ms) on shared 00dd/aa01.
+        for delta in [Int64(500), 500, 200, 200] {
+            clock.advance(by: delta)
+            await session.tick()
+            await completeLast()
+        }
+        #expect(await session.state == .synchronizing)
+        #expect(driver.writeCalls().map(\.frame.hex) == [
+            "DFDF01000101C1",
+            "DFDF01040100C4",
+            "DFDF010400C3",
+            "DFDF030500C6",
+        ])
+        #expect(driver.writeCalls().allSatisfy { $0.endpoint == aa01 })
+
+        // Benign unit ACK (DFDF01040100C4) & device status (battery 100%) are non-weight frames: session stays synchronizing.
+        let unitAck = try #require(ByteFrame(hex: "DFDF01040100C4")).bytes
+        let statusFrame = try #require(ByteFrame(hex: "DFDF030508056401000000000038")).bytes
+        clock.advance(by: 10)
+        await session.onNotification(generation: gen, endpoint: aa01, bytes: unitAck, capturedAtMs: clock.now())
+        clock.advance(by: 10)
+        await session.onNotification(generation: gen, endpoint: aa01, bytes: statusFrame, capturedAtMs: clock.now())
+        #expect(await session.state == .synchronizing)
+
+        // 13-byte gram weight frame (76.00g) transitions session to .ready and publishes observation with battery=100.
+        let weightFrame = try #require(ByteFrame(hex: "DFDF03000D000002F800000000000A27B000A9")).bytes
+        clock.advance(by: 10)
+        await session.onNotification(generation: gen, endpoint: aa01, bytes: weightFrame, capturedAtMs: clock.now())
+        #expect(await session.state == .ready)
+        let obs = try #require(observations.snapshot().last)
+        #expect(obs.hundredthsGram == 7_600)
+        #expect(obs.batteryPercent == 100)
+        #expect(obs.unitVerified == true)
+    }
 }

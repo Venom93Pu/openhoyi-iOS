@@ -264,6 +264,7 @@ public final class LiveRuntimeBridge {
     // Per-role connection serialization & shutdown lifecycle guards (prevent cross-`await` races)
     private var coffeeConnectInFlight: Bool = false
     private var scaleConnectInFlight: Bool = false
+    private var staleSettingRefreshInFlight: Bool = false
     private var shutdownInFlight: Bool = false
     private var isShutDown: Bool = false
     private var shutdownSequence: UInt64 = 0
@@ -1037,12 +1038,140 @@ public final class LiveRuntimeBridge {
         return false
     }
 
+    private func studioTemperatureMismatch(targetC: Int, nowMs: Int64) -> (correctedHundredths: Int, targetC: Int)? {
+        guard let settings = coffeeSession.lastSettings,
+              settings.studioMode,
+              let idle = coffeeSession.lastIdle,
+              TelemetryFreshness.isFresh(atMs: coffeeSession.lastIdleAtMs, nowMs: nowMs) else {
+            return nil
+        }
+        let corrected = BrewTemperaturePolicy.correctedTemperature(
+            rawHundredthsC: idle.brewTemperatureHundredthsC,
+            compensationTenthsC: settings.brewCompensationTenthsC
+        )
+        guard !BrewTemperaturePolicy.isAtTarget(correctedHundredthsC: corrected, targetC: targetC) else {
+            return nil
+        }
+        return (correctedHundredths: corrected, targetC: targetC)
+    }
+
+    private func diagnoseRecoveryBlock() -> (traceReason: String, userMessage: String)? {
+        if activeSequence != nil {
+            return ("active_sequence", "Active multi-stage sequence is already running")
+        }
+        if sequenceEndedAsUnknown || restoredShotRecoveryOrphan || shotRecovery.pending {
+            return ("shot_recovery_pending", "Unresolved shot recovery state requires confirmation before starting")
+        }
+        if let unknownKind = computeGenuineUnknownWriteKind() {
+            return ("unknown_write_\(unknownKind.rawValue)", "Unresolved \(unknownKind.rawValue) write recovery requires confirmation before starting")
+        }
+        if machineWriteRecovery.pending {
+            let kind = machineWriteRecovery.kind?.rawValue ?? "pending"
+            return ("machine_write_pending_\(kind)", "Machine write (\(kind)) is still waiting for readback confirmation")
+        }
+        return nil
+    }
+
+    private func diagnoseStartRejection(
+        parameters: StartParameters,
+        targetHundredthsGram: Int,
+        nowMs: Int64,
+        isSequence: Bool
+    ) -> (traceReason: String, userMessage: String) {
+        if coffeeSession.state != .ready {
+            return ("coffee_not_ready", "Coffee machine is not ready (\(coffeeSession.state.rawValue))")
+        }
+        if coffeeSession.downlinkUnresponsive || downlinkRecovery.snapshot.isControlUnresponsive {
+            return ("downlink_unresponsive", "Coffee machine downlink is unresponsive; reconnect required")
+        }
+        guard coffeeSession.lastSettings != nil else {
+            return ("settings_missing", "Coffee machine settings have not been synced yet")
+        }
+        guard let idle = coffeeSession.lastIdle,
+              TelemetryFreshness.isFresh(atMs: coffeeSession.lastIdleAtMs, nowMs: nowMs) else {
+            return ("idle_not_fresh", "Coffee machine idle telemetry is stale (>1.5s)")
+        }
+        if idle.sleepStateRaw == 1 {
+            return ("machine_asleep", "Coffee machine is asleep")
+        }
+        if idle.sleepStateRaw != 0 {
+            return ("sleep_state_unknown", "Coffee machine sleep state is unknown")
+        }
+        if !CoffeeAlarmPolicy.permitsNewControl(idle.alarmBits) {
+            return ("blocking_alarm_\(String(format: "0x%04X", idle.alarmBits))", "Blocking hardware alarm active (\(String(format: "0x%04X", idle.alarmBits)))")
+        }
+        if let mismatch = studioTemperatureMismatch(targetC: parameters.temperatureC, nowMs: nowMs) {
+            let currentText = String(format: "%.1f", Double(mismatch.correctedHundredths) / 100.0)
+            return (
+                "studio_temp_mismatch(corrected=\(String(format: "%.2f", Double(mismatch.correctedHundredths) / 100.0))C,target=\(mismatch.targetC)C)",
+                "Studio mode temperature mismatch: boiler is \(currentText)°C, curve requires \(mismatch.targetC)°C (±1.0°C). Preheat to \(mismatch.targetC)°C first."
+            )
+        }
+        if coffeeSession.sleepWriteBusy {
+            return ("sleep_write_active", "Weekly sleep schedule write is in progress")
+        }
+        if !coffeeSession.isStartPermitted(parameters) {
+            return ("profile_not_permitted", "Curve parameters are not permitted for current firmware")
+        }
+        if extractionController.state != .idle && extractionController.state != .endedObserved {
+            return ("extraction_state_\(extractionController.state.rawValue)", "Previous extraction is not idle (\(extractionController.state.rawValue))")
+        }
+        if !scaleControl.startAllowed {
+            return ("scale_tare_unresolved", "Unresolved scale tare blocks extraction start")
+        }
+        if targetHundredthsGram > 0 {
+            if !scaleControl.ready || !scaleControl.capabilities.eligibleForTargetWeight {
+                return ("scale_not_ready", "Scale is not ready or ineligible for target-weight stop")
+            }
+            if let obs = lastScaleObservation,
+               !ScaleReadingPolicy.isFresh(hundredthsGram: obs.hundredthsGram, atMs: obs.receivedAtMs, nowMs: nowMs) {
+                return ("scale_weight_stale", "Scale weight reading is stale (>1.5s)")
+            }
+            if lastScaleObservation == nil {
+                return ("scale_weight_missing", "Waiting for live scale weight reading")
+            }
+        }
+        return (
+            isSequence ? "sequence_safety_gate_rejected" : "safety_gate_rejected",
+            isSequence ? "Sequence start rejected by safety gate" : "Extraction start rejected by safety gate"
+        )
+    }
+
+    private static func gateBlockMessage(_ block: ExtractionStartGate.Block) -> String {
+        switch block {
+        case .curveMissing: return "CURVE_MISSING: No extraction curve selected"
+        case .curveUnverified: return "CURVE_UNVERIFIED: Selected curve is not permitted for live control"
+        case .extractionUnsettled: return "EXTRACTION_UNSETTLED: Previous extraction is still settling"
+        case .coffeeNotReady: return "COFFEE_NOT_READY: Coffee machine is not connected and ready"
+        case .downlinkUnresponsive: return "DOWNLINK_UNRESPONSIVE: Machine downlink unresponsive; reconnect required"
+        case .idleNotFresh: return "IDLE_NOT_FRESH: Machine idle telemetry is stale (>1.5s)"
+        case .asleep: return "ASLEEP: Coffee machine is asleep"
+        case .sleepUnknown: return "SLEEP_UNKNOWN: Coffee machine sleep state is unknown"
+        case .scaleNotReady: return "SCALE_NOT_READY: Scale is required for target-weight curve"
+        case .weightNotFresh: return "WEIGHT_NOT_FRESH: Scale weight reading is stale (>1.5s)"
+        case .scaleControlUnverified: return "SCALE_CONTROL_UNVERIFIED: Connected scale is not eligible for target-weight control"
+        case .alarm: return "ALARM: Blocking hardware alarm prevents starting"
+        }
+    }
+
     // Real BLE custom-curve execution remains pending physical HOYI verification (待真机验收).
     public func startExtraction(profile: CurveProfile) async -> String? {
-        if activeSequence != nil || sequenceEndedAsUnknown || restoredShotRecoveryOrphan || shotRecovery.pending || machineWriteRecovery.pending || computeGenuineUnknownWriteKind() != nil {
-            return "Unresolved recovery state requires inspection before starting"
-        }
         let now = clock()
+        traceStore?.record(kind: "coffee.start.attempt", fields: [
+            "kind": "single",
+            "curveId": profile.id,
+            "targetC": String(profile.parameters.temperatureC),
+            "targetG": String(profile.targetHundredthsGram),
+            "studio": String(coffeeSession.lastSettings?.studioMode ?? false),
+        ])
+        if let recoveryBlock = diagnoseRecoveryBlock() {
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "single",
+                "curveId": profile.id,
+                "reason": recoveryBlock.traceReason,
+            ])
+            return recoveryBlock.userMessage
+        }
         let block = ExtractionStartGate.block(
             targetHundredthsGram: profile.targetHundredthsGram,
             validated: isStartParametersValidated(profile.parameters),
@@ -1057,9 +1186,30 @@ public final class LiveRuntimeBridge {
             downlinkUnresponsive: coffeeSession.downlinkUnresponsive || downlinkRecovery.snapshot.isControlUnresponsive
         )
         if let block {
-            return block.rawValue
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "single",
+                "curveId": profile.id,
+                "reason": "gate_block=\(block.rawValue)",
+            ])
+            return Self.gateBlockMessage(block)
+        }
+        if let mismatch = studioTemperatureMismatch(targetC: profile.parameters.temperatureC, nowMs: now) {
+            let currentText = String(format: "%.1f", Double(mismatch.correctedHundredths) / 100.0)
+            let traceReason = "studio_temp_mismatch(corrected=\(String(format: "%.2f", Double(mismatch.correctedHundredths) / 100.0))C,target=\(mismatch.targetC)C)"
+            let userMsg = "Studio mode temperature mismatch: boiler is \(currentText)°C, curve requires \(mismatch.targetC)°C (±1.0°C). Preheat to \(mismatch.targetC)°C first."
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "single",
+                "curveId": profile.id,
+                "reason": traceReason,
+            ])
+            return userMsg
         }
         guard let address = coffeeSession.address, shotRecovery.arm(address) else {
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "single",
+                "curveId": profile.id,
+                "reason": "shot_recovery_arm_failed",
+            ])
             return "Unable to persist shot recovery marker"
         }
         let owner = shotRecovery.captureOwnership()
@@ -1086,7 +1236,18 @@ public final class LiveRuntimeBridge {
             activeShotRecoveryOwner = nil
             activeShotOwnedByController = false
             activeShotAddress = nil
-            return "Extraction start rejected by safety gate"
+            let diag = diagnoseStartRejection(
+                parameters: profile.parameters,
+                targetHundredthsGram: profile.targetHundredthsGram,
+                nowMs: clock(),
+                isSequence: false
+            )
+            traceStore?.record(kind: "coffee.start.rejected", fields: [
+                "kind": "single",
+                "curveId": profile.id,
+                "reason": diag.traceReason,
+            ])
+            return diag.userMessage
         }
         lastShotState = extractionController.state
         await coordinator.updateExtractionState(lastShotState, coffeeAddress: address)
@@ -1106,27 +1267,58 @@ public final class LiveRuntimeBridge {
         totalTargetHundredthsGram: Int = 0,
         scaleMode: Bool = false
     ) async -> String? {
+        let now = clock()
+        traceStore?.record(kind: "coffee.start.attempt", fields: [
+            "kind": "sequence",
+            "curveId": document.id,
+            "targetG": String(scaleMode ? max(0, totalTargetHundredthsGram) : 0),
+            "studio": String(coffeeSession.lastSettings?.studioMode ?? false),
+        ])
         guard !isShutDown && !shutdownInFlight else {
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "sequence",
+                "curveId": document.id,
+                "reason": "bridge_shut_down",
+            ])
             return "Bridge shut down"
         }
-        if activeSequence != nil || sequenceEndedAsUnknown || restoredShotRecoveryOrphan || shotRecovery.pending || machineWriteRecovery.pending || computeGenuineUnknownWriteKind() != nil {
-            return "Unresolved recovery state requires inspection before starting"
+        if let recoveryBlock = diagnoseRecoveryBlock() {
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "sequence",
+                "curveId": document.id,
+                "reason": recoveryBlock.traceReason,
+            ])
+            return recoveryBlock.userMessage
         }
         do {
             try document.validate()
         } catch {
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "sequence",
+                "curveId": document.id,
+                "reason": "sequence_invalid",
+            ])
             return error.localizedDescription
         }
         let runs = document.buildRuns()
         guard (2...20).contains(runs.count), let firstRun = runs.first else {
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "sequence",
+                "curveId": document.id,
+                "reason": "sequence_run_count_invalid",
+            ])
             return "Sequence requires 2...20 valid planned runs"
         }
         guard runs.allSatisfy({ isSequenceRunPermitted($0.parameters) }) else {
-            return ExtractionStartGate.Block.curveUnverified.rawValue
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "sequence",
+                "curveId": document.id,
+                "reason": "profile_not_permitted",
+            ])
+            return Self.gateBlockMessage(.curveUnverified)
         }
 
         let effectiveTarget = scaleMode ? max(0, totalTargetHundredthsGram) : 0
-        let now = clock()
         let block = ExtractionStartGate.block(
             targetHundredthsGram: effectiveTarget,
             validated: true,
@@ -1141,7 +1333,23 @@ public final class LiveRuntimeBridge {
             downlinkUnresponsive: coffeeSession.downlinkUnresponsive || downlinkRecovery.snapshot.isControlUnresponsive
         )
         if let block {
-            return block.rawValue
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "sequence",
+                "curveId": document.id,
+                "reason": "gate_block=\(block.rawValue)",
+            ])
+            return Self.gateBlockMessage(block)
+        }
+        if let mismatch = studioTemperatureMismatch(targetC: firstRun.parameters.temperatureC, nowMs: now) {
+            let currentText = String(format: "%.1f", Double(mismatch.correctedHundredths) / 100.0)
+            let traceReason = "studio_temp_mismatch(corrected=\(String(format: "%.2f", Double(mismatch.correctedHundredths) / 100.0))C,target=\(mismatch.targetC)C)"
+            let userMsg = "Studio mode temperature mismatch: boiler is \(currentText)°C, sequence start requires \(mismatch.targetC)°C (±1.0°C). Preheat to \(mismatch.targetC)°C first."
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "sequence",
+                "curveId": document.id,
+                "reason": traceReason,
+            ])
+            return userMsg
         }
 
         // Capture explicit net-weight baseline for scale-mode sequences so an un-tared carafe never
@@ -1160,7 +1368,12 @@ public final class LiveRuntimeBridge {
                       atMs: obs.receivedAtMs,
                       nowMs: now
                   ) else {
-                return ExtractionStartGate.Block.scaleNotReady.rawValue
+                traceStore?.record(kind: "coffee.start.blocked", fields: [
+                    "kind": "sequence",
+                    "curveId": document.id,
+                    "reason": "scale_not_ready",
+                ])
+                return Self.gateBlockMessage(.scaleNotReady)
             }
             capturedScaleBaseline = obs.hundredthsGram
             capturedScaleAtMs = obs.receivedAtMs
@@ -1181,6 +1394,11 @@ public final class LiveRuntimeBridge {
         }
 
         guard let address = coffeeSession.address, shotRecovery.arm(address) else {
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "sequence",
+                "curveId": document.id,
+                "reason": "shot_recovery_arm_failed",
+            ])
             return "Unable to persist shot recovery marker"
         }
         let owner = shotRecovery.captureOwnership()
@@ -1229,7 +1447,18 @@ public final class LiveRuntimeBridge {
             activeShotRecoveryOwner = nil
             activeShotOwnedByController = false
             activeShotAddress = nil
-            return "Sequence start rejected by safety gate"
+            let diag = diagnoseStartRejection(
+                parameters: firstRun.parameters,
+                targetHundredthsGram: 0,
+                nowMs: clock(),
+                isSequence: true
+            )
+            traceStore?.record(kind: "coffee.start.rejected", fields: [
+                "kind": "sequence",
+                "curveId": document.id,
+                "reason": diag.traceReason,
+            ])
+            return diag.userMessage
         }
         lastShotState = .running
         await coordinator.updateExtractionState(.running, coffeeAddress: address)
@@ -1480,24 +1709,122 @@ public final class LiveRuntimeBridge {
         return nil
     }
 
-    public func writeSetting(_ change: MachineSettingChange) -> String? {
+    public func writeSetting(_ change: MachineSettingChange) async -> String? {
         do {
             try change.validate()
         } catch {
             return error.localizedDescription
         }
+        guard !isShutDown && !shutdownInFlight else {
+            return "Bridge shut down"
+        }
+        let settingName = Self.settingLabel(change)
         guard !shotRecovery.pending else {
+            traceStore?.record(kind: "coffee.setting.failed", fields: [
+                "setting": settingName,
+                "reason": "shot_recovery_pending",
+            ])
             return "Unresolved shot blocks setting writes"
         }
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
+            traceStore?.record(kind: "coffee.setting.failed", fields: [
+                "setting": settingName,
+                "reason": "coffee_not_ready",
+            ])
             return "Coffee machine not ready"
         }
         guard MachineModeFirmwarePolicy.permits(change, firmware: coffeeSession.observedFirmware) else {
+            traceStore?.record(kind: "coffee.setting.failed", fields: [
+                "setting": settingName,
+                "reason": "firmware_not_permitted",
+            ])
             return "Current firmware does not permit this mode"
         }
         guard !machineWriteRecovery.pending else {
+            traceStore?.record(kind: "coffee.setting.failed", fields: [
+                "setting": settingName,
+                "reason": "machine_write_recovery_pending",
+            ])
             return "Unresolved write requires confirmation first"
         }
+        guard !staleSettingRefreshInFlight else {
+            traceStore?.record(kind: "coffee.setting.failed", fields: [
+                "setting": settingName,
+                "reason": "stale_refresh_in_flight",
+            ])
+            return "Settings refresh already in progress"
+        }
+
+        // Auto-refresh stale (>180s) 0x83 settings via one bounded authenticated 0x01 time-sync
+        // before writing so connections idle >180s don't fail with stale-settings rejection.
+        if coffeeSession.lastSettings != nil,
+           !SettingsFreshness.isFresh(receivedAtMs: coffeeSession.settingsObservedAtMs, nowMs: clock()) {
+            let startGen = coffeeSession.generation
+            let startShutdownSeq = shutdownSequence
+            staleSettingRefreshInFlight = true
+            traceStore?.record(kind: "coffee.setting.refresh", fields: [
+                "phase": "stale_pre_write_start",
+                "setting": settingName,
+            ])
+            let refreshResult: GattOperationResult = await withCheckedContinuation { continuation in
+                var resumed = false
+                coffeeSession.refreshStaleSettings(
+                    beforeDispatch: { [weak self] in
+                        guard let self else { return false }
+                        return !self.isShutDown
+                            && !self.shutdownInFlight
+                            && self.shutdownSequence == startShutdownSeq
+                            && self.coffeeSession.generation == startGen
+                            && self.coffeeSession.address == address
+                            && self.coffeeSession.state == .ready
+                            && !self.shotRecovery.pending
+                            && !self.machineWriteRecovery.pending
+                    },
+                    forceFreshReadback: true,
+                    done: { result in
+                        guard !resumed else { return }
+                        resumed = true
+                        continuation.resume(returning: result)
+                    }
+                )
+            }
+            staleSettingRefreshInFlight = false
+            traceStore?.record(kind: "coffee.setting.refresh", fields: [
+                "phase": "stale_pre_write_done",
+                "setting": settingName,
+                "result": Self.gattResultLabel(refreshResult),
+            ])
+            guard refreshResult.isSuccess else {
+                let reason = Self.failureDescription(refreshResult)
+                traceStore?.record(kind: "coffee.setting.failed", fields: [
+                    "setting": settingName,
+                    "reason": "stale_refresh_failed:\(reason)",
+                ])
+                return "Settings stale and refresh failed: \(reason)"
+            }
+            guard !isShutDown && !shutdownInFlight && shutdownSequence == startShutdownSeq else {
+                return "Bridge shut down"
+            }
+            guard coffeeSession.state == .ready,
+                  coffeeSession.generation == startGen,
+                  coffeeSession.address == address else {
+                traceStore?.record(kind: "coffee.setting.failed", fields: [
+                    "setting": settingName,
+                    "reason": "connection_changed_during_refresh",
+                ])
+                return "Coffee machine connection changed during settings refresh"
+            }
+            guard !shotRecovery.pending else {
+                return "Unresolved shot blocks setting writes"
+            }
+            guard !machineWriteRecovery.pending else {
+                return "Unresolved write requires confirmation first"
+            }
+            guard MachineModeFirmwarePolicy.permits(change, firmware: coffeeSession.observedFirmware) else {
+                return "Current firmware does not permit this mode"
+            }
+        }
+
         let baselineSerial = coffeeSession.settingsSerial
         let registration = MachineWriteRegistration.begin(
             recovery: machineWriteRecovery,
@@ -1505,11 +1832,20 @@ public final class LiveRuntimeBridge {
             request: .setting(tracker: settingsTracker, change: change, sampleSerial: baselineSerial)
         )
         guard case .registered(let token) = registration else {
+            let reason = registration == .busy ? "setting_write_busy" : "recovery_marker_persist_failed"
+            traceStore?.record(kind: "coffee.setting.failed", fields: [
+                "setting": settingName,
+                "reason": reason,
+            ])
             return registration == .busy
                 ? "Setting write already pending"
                 : "Failed to persist setting recovery marker"
         }
         let owner = machineWriteRecovery.captureOwnership()
+        traceStore?.record(kind: "coffee.setting.write", fields: [
+            "setting": settingName,
+            "phase": "enqueued",
+        ])
         coffeeSession.writeSetting(
             change,
             beforeDispatch: { [weak self] in
@@ -1524,12 +1860,51 @@ public final class LiveRuntimeBridge {
                     request: .setting(tracker: self.settingsTracker, sampleSerial: baselineSerial)
                 )
                 if outcome == .waiting {
+                    self.traceStore?.record(kind: "coffee.setting.write", fields: [
+                        "setting": settingName,
+                        "phase": "written_waiting_readback",
+                    ])
                     self.writeWatchdog.awaitReadback(token: token, request: .setting(self.settingsTracker)) { [weak self] _ in
-                        self?.setLastMessage("Setting readback timed out")
+                        guard let self else { return }
+                        self.traceStore?.record(kind: "coffee.setting.failed", fields: [
+                            "setting": settingName,
+                            "reason": "readback_timeout",
+                        ])
+                        self.setLastMessage("Setting readback timed out")
+                    }
+                    if SettingsReadbackPolicy.supports(change) {
+                        self.coffeeSession.refreshBoilerSettings(
+                            beforeDispatch: { [weak self] in
+                                guard let self else { return false }
+                                return self.settingsTracker.permitsBoilerRefresh(token: token)
+                                    && self.machineWriteRecovery.owns(owner)
+                                    && self.coffeeSession.state == .ready
+                                    && !self.shotRecovery.pending
+                            },
+                            singleBoiler: false,
+                            outcome: { [weak self] attempt, refreshResult in
+                                guard let self else { return }
+                                self.traceStore?.record(kind: "coffee.setting.refresh", fields: [
+                                    "setting": settingName,
+                                    "attempt": String(attempt),
+                                    "result": Self.gattResultLabel(refreshResult),
+                                ])
+                            }
+                        )
                     }
                 } else if outcome == .failed {
                     _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
-                    self.setLastMessage(Self.failureDescription(result))
+                    let reason = Self.failureDescription(result)
+                    self.traceStore?.record(kind: "coffee.setting.failed", fields: [
+                        "setting": settingName,
+                        "reason": reason,
+                    ])
+                    self.setLastMessage(reason)
+                } else if outcome == .unknown {
+                    self.traceStore?.record(kind: "coffee.setting.failed", fields: [
+                        "setting": settingName,
+                        "reason": "transport_unknown:\(Self.failureDescription(result))",
+                    ])
                 }
             }
         )
@@ -1738,6 +2113,7 @@ public final class LiveRuntimeBridge {
         if writeClearError == nil {
             if let token = settingsTracker.unknownAcknowledgementToken() {
                 _ = settingsTracker.acknowledgeUnknown(token: token)
+                coffeeSession.clearBoilerSettingsReadback()
             }
             if let token = cupResetTracker.unknownAcknowledgementToken() {
                 _ = cupResetTracker.acknowledgeUnknown(token: token)
@@ -2055,13 +2431,42 @@ public final class LiveRuntimeBridge {
                 }
             }
         case .settings(let settings):
+            let trackedSetting = settingsTracker.change
+            let allowBoilerReconciliation = coffeeSession.boilerReconciliationReady
             _ = OrdinaryWriteReadback.settings(
                 tracker: settingsTracker,
                 recovery: machineWriteRecovery,
                 serial: coffeeSession.settingsSerial,
                 frame: settings,
                 clearRecord: { self.clearMachineWriteRecovery() },
-                publish: { _ in }
+                allowBoilerReconciliation: allowBoilerReconciliation,
+                publish: { event in
+                    let settingName = trackedSetting.map(Self.settingLabel) ?? "unknown"
+                    switch event {
+                    case .confirmed:
+                        self.coffeeSession.clearBoilerSettingsReadback()
+                        self.traceStore?.record(kind: "coffee.setting.readback", fields: [
+                            "setting": settingName,
+                            "outcome": "confirmed",
+                            "brewTempC": String(settings.brewTemperatureC),
+                            "steamTempC": String(settings.steamTemperatureC),
+                        ])
+                    case .reconciled:
+                        self.coffeeSession.clearBoilerSettingsReadback()
+                        self.traceStore?.record(kind: "coffee.setting.readback", fields: [
+                            "setting": settingName,
+                            "outcome": "reconciled",
+                            "brewTempC": String(settings.brewTemperatureC),
+                            "steamTempC": String(settings.steamTemperatureC),
+                        ])
+                    case .clearFailed:
+                        self.traceStore?.record(kind: "coffee.setting.failed", fields: [
+                            "setting": settingName,
+                            "reason": "recovery_clear_failed",
+                        ])
+                        self.setLastMessage("Failed to clear setting recovery marker")
+                    }
+                }
             )
             _ = CupResetReadback.observe(
                 tracker: cupResetTracker,
@@ -2588,6 +2993,33 @@ public final class LiveRuntimeBridge {
             return reason
         case .succeeded:
             return ""
+        }
+    }
+
+    private static func gattResultLabel(_ result: GattOperationResult) -> String {
+        switch result {
+        case .succeeded: return "succeeded"
+        case .failed(let reason): return "failed:\(reason)"
+        case .rejectedBeforeDispatch(let reason): return "rejected:\(reason)"
+        case .cancelled(let reason): return "cancelled:\(reason)"
+        case .unknown(let reason): return "unknown:\(reason)"
+        }
+    }
+
+    private static func settingLabel(_ change: MachineSettingChange) -> String {
+        switch change {
+        case .brewTemperature(let c): return "brew_temp_\(c)C"
+        case .brewCompensation(let c): return "brew_comp_\(c)C"
+        case .steamTemperature(let c): return "steam_temp_\(c)C"
+        case .standbyDelay(let minutes, _): return "standby_delay_\(minutes)m"
+        case .standbyTemperature(let c, _): return "standby_temp_\(c)C"
+        case .brewHeating(let on): return "brew_heating_\(on)"
+        case .steamHeating(let on): return "steam_heating_\(on)"
+        case .light(let on): return "light_\(on)"
+        case .runMode(let studio): return "run_mode_studio_\(studio)"
+        case .waterSupply(let piped): return "water_piped_\(piped)"
+        case .leverMode(let pressure, let flow): return "lever_p\(pressure)_f\(flow)"
+        case .sleepScheduleEnabled(let on): return "sleep_schedule_\(on)"
         }
     }
 }

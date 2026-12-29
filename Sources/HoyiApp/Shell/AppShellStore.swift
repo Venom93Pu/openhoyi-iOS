@@ -860,7 +860,7 @@ final class AppShellStore {
                 return
             }
             preheatTargetC = targetC
-            preheatCurveName = curveName ?? activeCurve?.name ?? "Studio"
+            preheatCurveName = curveName ?? activeCurveDisplayName ?? "Studio"
             brewPreparationState = .waitingTemp
             await refreshMockSnapshot()
             guard ownsMockRuntime(mock) else { return }
@@ -875,7 +875,7 @@ final class AppShellStore {
             if let err {
                 statusBannerMessage = err
             } else {
-                preheatCurveName = curveName ?? activeCurve?.name ?? "Studio"
+                preheatCurveName = curveName ?? activeCurveDisplayName ?? "Studio"
             }
             await refreshLiveSnapshot()
             return
@@ -956,6 +956,32 @@ final class AppShellStore {
     }
 
     // MARK: - Live Extraction Start / Stop
+
+    var studioTemperatureMismatchInfo: (currentC: Double, targetC: Int)? {
+        guard coffeeState == .ready,
+              sleepRaw != 1,
+              latestSettings?.studioMode == true,
+              let targetC = activeCurveTemperatureC,
+              machineHomeReadings.isFresh,
+              let corrected = correctedTempHundredthsC,
+              !BrewTemperaturePolicy.isAtTarget(correctedHundredthsC: corrected, targetC: targetC) else {
+            return nil
+        }
+        return (currentC: Double(corrected) / 100.0, targetC: targetC)
+    }
+
+    var studioNeedsPreheatBeforeStart: Bool {
+        studioTemperatureMismatchInfo != nil
+    }
+
+    var studioTemperatureMismatchReason: String? {
+        guard let info = studioTemperatureMismatchInfo else { return nil }
+        let currentText = String(format: "%.1f", info.currentC)
+        return strings.bi(
+            "Studio 模式需先预热：当前冲泡锅炉 \(currentText)°C，曲线目标 \(info.targetC)°C（需在 ±1.0°C 内）。",
+            "Studio mode requires preheat: boiler is \(currentText)°C, curve target is \(info.targetC)°C (±1.0°C)."
+        )
+    }
 
     var startBlockReason: String? {
         if isUnknownOutcomeActive {

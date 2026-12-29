@@ -306,6 +306,7 @@ struct LiveRuntimeBridgeTests {
         coordinator: CentralManagerCoordinator? = nil,
         backend: BridgeFakeCentralBackend = BridgeFakeCentralBackend(),
         driverBox: DriverBox = DriverBox(),
+        traceStore: TraceStore? = nil,
         allowedStartFrames: Set<String> = [],
         customPressureStartPermit: @escaping @Sendable (StartParameters) -> Bool = { _ in false },
         customCurveStartPermit: @escaping @Sendable (StartParameters) -> Bool = { _ in false }
@@ -313,7 +314,7 @@ struct LiveRuntimeBridgeTests {
         let coord = coordinator ?? CentralManagerCoordinator(backend: backend)
         let bridge = try await LiveRuntimeBridge(
             recoveryDirectory: dir,
-            traceStore: nil,
+            traceStore: traceStore,
             allowedStartFrames: allowedStartFrames,
             backend: backend,
             coordinator: coord,
@@ -2274,5 +2275,189 @@ struct LiveRuntimeBridgeTests {
 
     private func driverBoxNotify(_ box: DriverBox, bytes: [UInt8], atMs: Int64) {
         box.coffee?.notify(bytes: bytes, atMs: atMs)
+    }
+
+    // MARK: - Live BLE Hotfix Regression Tests
+
+    @Test("Live BLE Hotfix: writeSetting triggers +250ms 0x01 readback refresh, confirms 0x83, clears recovery, and logs redacted traces")
+    func writeSettingTriggersPostWrite0x01ReadbackRefreshAndConfirms() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let traceDir = dir.appendingPathComponent("traces", isDirectory: true)
+        let traceStore = TraceStore(
+            directory: traceDir,
+            appInfo: TraceAppInfo(versionName: "1.0.0", versionCode: 1, buildType: "live")
+        )
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock, traceStore: traceStore)
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        let writesBefore = box.coffee?.recordedWrites().count ?? 0
+        #expect(await bridge.writeSetting(.brewTemperature(celsius: 94)) == nil)
+
+        // 5-byte 0x04 brewTemp setting write arrives; ACK GATT transport -> enters WAITING_READBACK and arms +250ms 0x01 refresh.
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 1
+        })
+        let settingOp = try #require(box.coffee?.recordedWrites().last)
+        #expect(settingOp.frame?.bytes.first == 0x04)
+        #expect(settingOp.frame?.count == 5)
+        box.coffee?.completeLastWrite(.succeeded())
+        #expect(await waitUntilCondition(bridge) { $0.settingsTrackerStateForTesting == .waitingReadback })
+
+        // Advance +250ms with fresh idle -> bridge MUST automatically dispatch a 15-byte 0x01 authenticated sync!
+        clock.advance(by: 250)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 2
+        })
+        let refreshOp = try #require(box.coffee?.recordedWrites().last)
+        #expect(refreshOp.frame?.bytes.first == 0x01)
+        #expect(refreshOp.frame?.count == 15)
+        box.coffee?.completeLastWrite(.succeeded())
+
+        // Machine responds with updated 0x83 (94°C) -> tracker confirms, recovery clears, no +1250ms second sync!
+        clock.advance(by: 50)
+        box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 94), atMs: clock.now())
+        let confirmed = await waitUntil(bridge) { $0.settings?.brewTemperatureC == 94 }
+        #expect(confirmed.unknownWriteKind == nil)
+        #expect(await bridge.settingsTrackerStateForTesting == .confirmed)
+
+        let writesAfterConfirm = box.coffee?.recordedWrites().count ?? 0
+        clock.advance(by: 1_500)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9400), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect((box.coffee?.recordedWrites().count ?? 0) == writesAfterConfirm)
+
+        await traceStore.flush()
+        let traceFiles = try FileManager.default.contentsOfDirectory(at: traceDir, includingPropertiesForKeys: nil)
+        let traceText = try traceFiles.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+        #expect(traceText.contains("coffee.setting.write"))
+        #expect(traceText.contains("coffee.setting.refresh"))
+        #expect(traceText.contains("coffee.setting.readback"))
+        #expect(!traceText.contains("123456"))
+        try await bridge.shutdown()
+    }
+
+    @Test("Live BLE Hotfix: stale 0x83 (>180s) auto-refreshes via 0x01 before writeSetting and succeeds")
+    func staleSettingsAutoRefreshesBeforeWriteSetting() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+        let (bridge, _, box) = try await makeBridge(dir: dir, clock: clock)
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 92)
+
+        // Advance past 180s settings freshness window while keeping idle telemetry fresh.
+        clock.advance(by: 190_000)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+
+        let writesBefore = box.coffee?.recordedWrites().count ?? 0
+        let writeTask = Task {
+            await bridge.writeSetting(.brewTemperature(celsius: 95))
+        }
+
+        // 1. Bridge first sends a 15-byte 0x01 stale-settings refresh (NOT 0x03 yet!).
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 1
+        })
+        let preRefreshOp = try #require(box.coffee?.recordedWrites().last)
+        #expect(preRefreshOp.frame?.bytes.first == 0x01)
+        #expect(preRefreshOp.frame?.count == 15)
+        box.coffee?.completeLastWrite(.succeeded())
+
+        // 2. Fresh 0x83 arrives after handoff (> handoffAt) -> stale refresh completes and 0x04 write dispatches!
+        clock.advance(by: 20)
+        box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 92), atMs: clock.now())
+        let writeErr = await writeTask.value
+        #expect(writeErr == nil)
+
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 2
+        })
+        let settingOp = try #require(box.coffee?.recordedWrites().last)
+        #expect(settingOp.frame?.bytes.first == 0x04)
+        #expect(settingOp.frame?.count == 5)
+        box.coffee?.completeLastWrite(.succeeded())
+        #expect(await waitUntilCondition(bridge) { $0.settingsTrackerStateForTesting == .waitingReadback })
+
+        // 3. Post-write +250ms 0x01 refresh runs -> machine returns 95°C -> confirmed & recovery cleared.
+        clock.advance(by: 250)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect(await waitUntilCondition(bridge) { _ in
+            (box.coffee?.recordedWrites().count ?? 0) == writesBefore + 3
+        })
+        #expect(box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x01)
+        box.coffee?.completeLastWrite(.succeeded())
+        clock.advance(by: 30)
+        box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 95), atMs: clock.now())
+        let confirmed = await waitUntil(bridge) { $0.settings?.brewTemperatureC == 95 }
+        #expect(confirmed.unknownWriteKind == nil)
+        #expect(await waitUntilCondition(bridge) { $0.settingsTrackerStateForTesting == .confirmed })
+        try await bridge.shutdown()
+    }
+
+    @Test("Live BLE Hotfix: Studio temperature mismatch returns explicit gap error & structured trace instead of opaque rejection")
+    func studioTemperatureMismatchReturnsExplicitReasonAndTrace() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let traceDir = dir.appendingPathComponent("traces", isDirectory: true)
+        let traceStore = TraceStore(
+            directory: traceDir,
+            appInfo: TraceAppInfo(versionName: "1.0.0", versionCode: 1, buildType: "live")
+        )
+        let clock = BridgeFakeClock()
+        let params = StartParameters(
+            pressureLogic: true, variableFlowLogic: false, segmentCount: 2, slot: 7,
+            temperatureC: 92, maximumWaterMl: 70, firstSegmentFlowMode: false, preinfusionSeconds: 3,
+            target1: 30, target2: 90, target3: 0, target4: 0,
+            firstFlowTenths: 150, firstDurationSeconds: 8, secondFlowTenths: 400, thirdFlowTenths: 0, fourthFlowTenths: 0
+        )
+        let startHex = try CoffeeCommands.start(params).frame.hex
+        let (bridge, _, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            traceStore: traceStore,
+            allowedStartFrames: [startHex]
+        )
+        // Authenticate in Studio mode (flags 0x3E) with boiler at 88.0°C vs curve target 92°C.
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 88)
+        let profile = CurveProfile(
+            id: "studio-temp-test",
+            name: "Studio 92C",
+            endMode: "VOLUME",
+            targetHundredthsGram: 0,
+            parameters: params,
+            compensationHundredthsGram: 0,
+            scaleMode: false
+        )
+
+        let writesBefore = box.coffee?.recordedWrites().count ?? 0
+        let err = try #require(await bridge.startExtraction(profile: profile))
+        #expect(err.contains("88.0°C"))
+        #expect(err.contains("92°C"))
+        #expect(err.contains("Studio"))
+        #expect(err != "Extraction start rejected by safety gate")
+        #expect((box.coffee?.recordedWrites().count ?? 0) == writesBefore)
+        #expect(await bridge.snapshot().shotRecoveryUnknown == false)
+
+        await traceStore.flush()
+        let traceFiles = try FileManager.default.contentsOfDirectory(at: traceDir, includingPropertiesForKeys: nil)
+        let traceText = try traceFiles.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+        #expect(traceText.contains("coffee.start.attempt"))
+        #expect(traceText.contains("coffee.start.blocked"))
+        #expect(traceText.contains("studio_temp_mismatch(corrected=88.00C,target=92C)"))
+
+        // Once boiler warms within ±1.0°C (91.5°C), startExtraction succeeds and dispatches 20-byte 0x02!
+        clock.advance(by: 100)
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9150), atMs: clock.now())
+        _ = await bridge.tick()
+        #expect(await bridge.startExtraction(profile: profile) == nil)
+        #expect(await waitUntilCondition(bridge) { _ in
+            countStartFrames(box.coffee) == 1
+        })
+        try await bridge.shutdown()
     }
 }

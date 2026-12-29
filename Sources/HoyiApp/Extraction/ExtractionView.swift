@@ -115,10 +115,9 @@ struct ExtractionView: View {
             bottomActionDock
         }
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
-        .confirmationDialog(
+        .alert(
             strings("extraction_start"),
-            isPresented: $showStartConfirmation,
-            titleVisibility: .visible
+            isPresented: $showStartConfirmation
         ) {
             Button(strings("extraction_start")) {
                 Task { await store.startExtraction() }
@@ -221,15 +220,58 @@ struct ExtractionView: View {
 
     private var activeCurveStrip: some View {
         HStack(spacing: 12) {
-            if let curve = store.activeCurve {
-                FactoryCurveSparklineView(curve: curve)
+            if let factory = store.activeCurveItem?.factoryCurve ?? store.activeCurve {
+                FactoryCurveSparklineView(curve: factory)
                     .frame(width: 56, height: 32)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(curve.name)
+                    Text(factory.name)
                         .hoyiTypography(.action, weightOverride: 500)
                         .foregroundStyle(theme.ink)
                         .lineLimit(1)
-                    Text("\(curve.temperatureC)°C · \(curve.flowMl) ml")
+                    Text("\(factory.temperatureC)°C · \(factory.flowMl) ml")
+                        .hoyiTypography(.navBottomLabel)
+                        .foregroundStyle(theme.muted)
+                }
+            } else if let custom = store.activeCurveItem?.customDocument {
+                CustomCurveSparklineView(document: custom)
+                    .frame(width: 56, height: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(custom.name)
+                            .hoyiTypography(.action, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .lineLimit(1)
+                        Text(strings.bi("自建", "Custom"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(theme.selected))
+                    }
+                    Text("\(custom.temperatureC)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))")
+                        .hoyiTypography(.navBottomLabel)
+                        .foregroundStyle(theme.muted)
+                }
+            } else if let seq = store.activeCurveItem?.sequenceDocument {
+                let runs = seq.buildRuns()
+                let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }
+                let tempPrefix = runs.first.map { "\($0.desiredTemperatureC)°C · " } ?? ""
+                SequenceTimelinePreviewView(document: seq)
+                    .frame(width: 56, height: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(seq.name)
+                            .hoyiTypography(.action, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .lineLimit(1)
+                        Text(seq.isPreset ? strings.bi("预设序列", "Preset Seq") : strings.bi("序列", "Sequence"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(theme.selected))
+                    }
+                    Text("\(tempPrefix)\(runs.count)\(strings.bi("轮", " runs")) · \(totalMl) ml")
                         .hoyiTypography(.navBottomLabel)
                         .foregroundStyle(theme.muted)
                 }
@@ -403,6 +445,14 @@ struct ExtractionView: View {
                 .accessibilityIdentifier("extraction_emergency_stop")
             } else {
                 let blockedReason = store.startBlockReason
+                let studioInfo = store.studioTemperatureMismatchInfo
+                let liveStudioBlocked = store.runtimeMode == .live && store.studioNeedsPreheatBeforeStart
+                let startDisabled = blockedReason != nil || liveStudioBlocked || store.isStartingOrStopping
+
+                if blockedReason != nil || store.studioNeedsPreheatBeforeStart {
+                    startBlockStatusCard(blockedReason: blockedReason, studioInfo: studioInfo)
+                }
+
                 let buttonTitle: String = {
                     if store.isUnknownOutcomeActive {
                         return strings("island_unknown_pop_title")
@@ -413,6 +463,9 @@ struct ExtractionView: View {
                     if store.controlUnresponsive {
                         return strings("extraction_start_button_blocked_downlink")
                     }
+                    if liveStudioBlocked, let targetC = studioInfo?.targetC {
+                        return strings.bi("需先预热至 \(targetC)°C", "Preheat to \(targetC)°C First")
+                    }
                     return strings("extraction_start")
                 }()
 
@@ -421,13 +474,13 @@ struct ExtractionView: View {
                 } label: {
                     Text(buttonTitle)
                         .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(blockedReason == nil ? theme.onPrimary : theme.onDisabled)
+                        .foregroundStyle(!startDisabled ? theme.onPrimary : theme.onDisabled)
                         .frame(maxWidth: .infinity)
                         .hoyiPrimaryTouchTarget()
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(blockedReason == nil ? theme.primary : theme.disabled))
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(!startDisabled ? theme.primary : theme.disabled))
                 }
                 .buttonStyle(.plain)
-                .disabled(blockedReason != nil || store.isStartingOrStopping)
+                .disabled(startDisabled)
                 .accessibilityIdentifier("extraction_start_button")
             }
         }
@@ -441,21 +494,113 @@ struct ExtractionView: View {
         }
     }
 
-    private var startConfirmationSummary: String {
-        guard let curve = store.activeCurve else {
-            return strings("home_curve_missing")
+    @ViewBuilder
+    private func startBlockStatusCard(
+        blockedReason: String?,
+        studioInfo: (currentC: Double, targetC: Int)?
+    ) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: blockedReason != nil ? "exclamationmark.triangle.fill" : "thermometer.medium")
+                .foregroundStyle(blockedReason != nil && store.hasBlockingAlarm ? theme.alarm : theme.preheatAmber)
+            Text(blockedReason ?? store.studioTemperatureMismatchReason ?? "")
+                .hoyiTypography(.auxiliary, weightOverride: 500)
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if blockedReason == nil, let info = studioInfo {
+                if store.preheatSnapshot.isWarming {
+                    Button {
+                        Task { await store.cancelPreheat() }
+                    } label: {
+                        Text(strings("preheat_nav_cancel"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
+                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("extraction_studio_cancel_preheat_button")
+                } else {
+                    Button {
+                        Task { await store.startPreheat(targetC: info.targetC, curveName: store.activeCurveDisplayName) }
+                    } label: {
+                        Text(strings.bi("预热至 \(info.targetC)°C", "Preheat to \(info.targetC)°C"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .foregroundStyle(theme.onPrimary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.preheatAmber))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("extraction_studio_preheat_button")
+                }
+            }
         }
-        let targetText = curve.weightTenthsGram > 0
-            ? String(format: "%.1f g", Double(curve.weightTenthsGram) / 10.0)
-            : strings.bi("按水量停止", "Stop by volume")
-        return strings.format(
-            "extraction_start_message",
-            curve.name,
-            store.runtimeMode == .mock ? "MOCK" : "LIVE",
-            String(curve.temperatureC),
-            String(curve.flowMl),
-            targetText,
-            strings.bi("确认后将立即发送启动指令，请先放置接液杯并确认周边安全。", "Pressing Start sends the brew command immediately. Ensure cup placement and machine clearance.")
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
+        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("extraction_start_block_card")
+    }
+
+    private var startConfirmationSummary: String {
+        let modeText = store.runtimeMode == .mock ? "MOCK" : "LIVE"
+        let safetyNote = strings.bi(
+            "确认后将立即发送启动指令，请先放置接液杯并确认周边安全。",
+            "Pressing Start sends the brew command immediately. Ensure cup placement and machine clearance."
         )
+        if let factory = store.activeCurveItem?.factoryCurve ?? store.activeCurve {
+            let targetText = factory.weightTenthsGram > 0
+                ? String(format: "%.1f g", Double(factory.weightTenthsGram) / 10.0)
+                : strings.bi("按水量停止", "Stop by volume")
+            return strings.format(
+                "extraction_start_message",
+                factory.name,
+                modeText,
+                String(factory.temperatureC),
+                String(factory.flowMl),
+                targetText,
+                safetyNote
+            )
+        }
+        if let custom = store.activeCurveItem?.customDocument {
+            let waterMl = custom.assignedWaterTenthsMl / 10
+            let targetText = custom.targetHundredthsGram > 0
+                ? String(format: "%.1f g", Double(custom.targetHundredthsGram) / 100.0)
+                : strings.bi("按水量停止", "Stop by volume")
+            return strings.format(
+                "extraction_start_message",
+                custom.name,
+                modeText,
+                String(custom.temperatureC),
+                String(waterMl),
+                targetText,
+                safetyNote
+            )
+        }
+        if let seq = store.activeCurveItem?.sequenceDocument {
+            let runs = seq.buildRuns()
+            let firstTemp = runs.first?.desiredTemperatureC ?? 93
+            let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }
+            let targetText = seq.targetHundredthsGram > 0
+                ? String(format: "%.1f g", Double(seq.targetHundredthsGram) / 100.0)
+                : strings.bi("共 \(runs.count) 轮序列", "\(runs.count)-run sequence")
+            return strings.format(
+                "extraction_start_message",
+                seq.name,
+                modeText,
+                String(firstTemp),
+                String(totalMl),
+                targetText,
+                safetyNote
+            )
+        }
+        return strings("home_curve_missing")
     }
 }
