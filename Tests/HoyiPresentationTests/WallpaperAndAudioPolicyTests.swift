@@ -186,8 +186,8 @@ struct WallpaperAndAudioPolicyTests {
         #expect(high.finish(shotId: "high", observedEnd: true)?.level == .highFlow)
     }
 
-    @Test("brewFeedbackTrackerHandlesShortBeanSettledFallbackAndInvalidation")
-    func brewFeedbackTrackerHandlesShortBeanSettledFallbackAndInvalidation() {
+    @Test("brewFeedbackTrackerHandlesShortBeanSettledFallbackAndEndCount")
+    func brewFeedbackTrackerHandlesShortBeanSettledFallbackAndEndCount() {
         // Without allowShortBeanSettled, <= 14s is suppressed.
         var rejected = BrewFeedbackTracker()
         rejected.begin(shotId: "short", slot: 6, preinfusionSeconds: 0)
@@ -227,6 +227,117 @@ struct WallpaperAndAudioPolicyTests {
         #expect(result?.endCupCount == 0)
         #expect(result?.completionWeight == zero)
         #expect(counted.finish(shotId: "cup", observedEnd: true) == nil)
+    }
+
+    @Test("brewFeedbackTrackerInvalidatesOnSlotChangeRegressionAndOutOfRange")
+    func brewFeedbackTrackerInvalidatesOnSlotChangeRegressionAndOutOfRange() {
+        // Slot change, elapsedSeconds regression, and totalWaterTenthsMl regression each invalidate the whole cup.
+        let invalidMidFrames: [ExtractionTelemetry] = [
+            makeTelemetry(slot: 2, seconds: 6, water: 60),
+            makeTelemetry(slot: 1, seconds: 4, water: 60),
+            makeTelemetry(slot: 1, seconds: 6, water: 49),
+        ]
+        for badFrame in invalidMidFrames {
+            var tracker = BrewFeedbackTracker()
+            tracker.begin(shotId: "cup", slot: 1, preinfusionSeconds: 0)
+            tracker.observe(shotId: "cup", frame: makeTelemetry(seconds: 5, water: 50), atElapsedMs: 1_000)
+            tracker.observe(shotId: "cup", frame: badFrame, atElapsedMs: 1_500)
+            tracker.observe(shotId: "cup", frame: makeTelemetry(seconds: 30, water: 400), atElapsedMs: 2_000)
+            #expect(tracker.finish(shotId: "cup", observedEnd: true) == nil)
+        }
+
+        // Out-of-range decoded telemetry fields invalidate the cup.
+        let outOfRangeFrames: [ExtractionTelemetry] = [
+            makeTelemetry(seconds: -1, water: 0),
+            makeTelemetry(seconds: 65_536, water: 0),
+            makeTelemetry(seconds: 5, water: -1),
+            makeTelemetry(seconds: 5, water: 65_536),
+            makeTelemetry(seconds: 5, water: 0, pressure: -1),
+            makeTelemetry(seconds: 5, water: 0, pressure: 256),
+            makeTelemetry(seconds: 5, water: 0, flow: -1),
+            makeTelemetry(seconds: 5, water: 0, flow: 256),
+            makeTelemetry(seconds: 5, water: 0, statusBits: -1),
+            makeTelemetry(seconds: 5, water: 0, statusBits: 256),
+        ]
+        for badFrame in outOfRangeFrames {
+            var tracker = BrewFeedbackTracker()
+            tracker.begin(shotId: "cup", slot: 1, preinfusionSeconds: 0)
+            tracker.observe(shotId: "cup", frame: badFrame, atElapsedMs: 1_000)
+            tracker.observe(shotId: "cup", frame: makeTelemetry(seconds: 5, water: 0), atElapsedMs: 1_500)
+            tracker.observe(shotId: "cup", frame: makeTelemetry(seconds: 30, water: 400), atElapsedMs: 2_000)
+            #expect(tracker.finish(shotId: "cup", observedEnd: true) == nil)
+        }
+
+        // Stale shotId, negative/late/duplicate timestamps do not invalidate or overwrite fresh evidence.
+        var healthy = BrewFeedbackTracker()
+        healthy.begin(shotId: "cup", slot: 1, preinfusionSeconds: 0)
+        healthy.observe(shotId: "cup", frame: makeTelemetry(seconds: 5, water: 50), atElapsedMs: 1_000)
+        healthy.observe(shotId: "cup", frame: makeTelemetry(seconds: 10, water: 100), atElapsedMs: 2_000)
+        healthy.observe(shotId: "other", frame: makeTelemetry(slot: 2, seconds: 0, water: 0), atElapsedMs: 5_000)
+        healthy.observe(shotId: "cup", frame: makeTelemetry(seconds: 0, water: 0), atElapsedMs: -1)
+        healthy.observe(shotId: "cup", frame: makeTelemetry(seconds: 0, water: 0), atElapsedMs: 1_500)
+        healthy.observe(shotId: "cup", frame: makeTelemetry(seconds: 0, water: 0), atElapsedMs: 2_000)
+        healthy.observe(shotId: "cup", frame: makeTelemetry(seconds: 30, water: 400), atElapsedMs: 3_000)
+        #expect(healthy.finish(shotId: "cup", observedEnd: true)?.earlyWaterTenthsMl == 100)
+    }
+
+    @Test("brewFeedbackTrackerSlotThresholdsFreshProgressAndPreinfusionClamp")
+    func brewFeedbackTrackerSlotThresholdsFreshProgressAndPreinfusionClamp() {
+        // Manual slots 6/7 accept low physical pressure (pressure=1, flow=0); auto slot 1 requires >10 or >8.
+        for slot in [1, 6, 7] {
+            var tracker = BrewFeedbackTracker()
+            tracker.begin(shotId: "cup", slot: slot, preinfusionSeconds: 0)
+            tracker.observe(shotId: "cup", frame: makeTelemetry(slot: slot, seconds: 5, water: 0, pressure: 1, flow: 0), atElapsedMs: 1_000)
+            tracker.observe(shotId: "cup", frame: makeTelemetry(slot: slot, seconds: 30, water: 400), atElapsedMs: 5_000)
+            let result = tracker.finish(shotId: "cup", observedEnd: true)
+            if slot == 1 {
+                #expect(result == nil)
+            } else {
+                #expect(result != nil)
+            }
+        }
+
+        // Auto slot exact non-exceeding boundary (pressure=10, flow=8) does not count as physical extraction.
+        var autoBoundary = BrewFeedbackTracker()
+        autoBoundary.begin(shotId: "cup", slot: 1, preinfusionSeconds: 0)
+        autoBoundary.observe(shotId: "cup", frame: makeTelemetry(seconds: 5, water: 0, pressure: 10, flow: 8), atElapsedMs: 1_000)
+        autoBoundary.observe(shotId: "cup", frame: makeTelemetry(seconds: 30, water: 400), atElapsedMs: 5_000)
+        #expect(autoBoundary.finish(shotId: "cup", observedEnd: true) == nil)
+
+        // Fresh progress fallback boundary: 2999ms gap qualifies, 3000ms gap does not.
+        for gap: Int64 in [2_999, 3_000] {
+            var tracker = BrewFeedbackTracker()
+            tracker.begin(shotId: "cup", slot: 1, preinfusionSeconds: 0)
+            tracker.observe(shotId: "cup", frame: makeTelemetry(seconds: 5, water: 0, pressure: 0, flow: 0), atElapsedMs: 1_000)
+            tracker.observe(shotId: "cup", frame: makeTelemetry(seconds: 6, water: 1, pressure: 0, flow: 0), atElapsedMs: 1_000 + gap)
+            tracker.observe(shotId: "cup", frame: makeTelemetry(seconds: 30, water: 400), atElapsedMs: 5_000)
+            let result = tracker.finish(shotId: "cup", observedEnd: true)
+            if gap < 3_000 {
+                #expect(result != nil)
+            } else {
+                #expect(result == nil)
+            }
+        }
+
+        // preinfusionSeconds > 0 subtracts from denominator and clamps floor to 1.
+        var clamped = BrewFeedbackTracker()
+        clamped.begin(shotId: "cup", slot: 1, preinfusionSeconds: 127)
+        clamped.observe(shotId: "cup", frame: makeTelemetry(seconds: 5, water: 0), atElapsedMs: 1_000)
+        clamped.observe(shotId: "cup", frame: makeTelemetry(seconds: 15, water: 22), atElapsedMs: 2_000)
+        let clampedResult = clamped.finish(shotId: "cup", observedEnd: true)
+        #expect(clampedResult?.preinfusionSeconds == 127)
+        #expect(clampedResult?.flowHeuristic == 2.2)
+        #expect(clampedResult?.level == .bravo)
+
+        var normalPreinfusion = BrewFeedbackTracker()
+        normalPreinfusion.begin(shotId: "cup", slot: 1, preinfusionSeconds: 5)
+        normalPreinfusion.observe(shotId: "cup", frame: makeTelemetry(seconds: 5, water: 50), atElapsedMs: 1_000)
+        normalPreinfusion.observe(shotId: "cup", frame: makeTelemetry(seconds: 10, water: 100), atElapsedMs: 1_500)
+        normalPreinfusion.observe(shotId: "cup", frame: makeTelemetry(seconds: 30, water: 400), atElapsedMs: 2_500)
+        let preinfusionResult = normalPreinfusion.finish(shotId: "cup", observedEnd: true)
+        #expect(preinfusionResult?.preinfusionSeconds == 5)
+        #expect(preinfusionResult?.flowHeuristic == 2.0)
+        #expect(preinfusionResult?.level == .bravo)
     }
 
     @Test("brewFeedbackCompletionBlocksActiveAlarmAndNonObservedEnd")
