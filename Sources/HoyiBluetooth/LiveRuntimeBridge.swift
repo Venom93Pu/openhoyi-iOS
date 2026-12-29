@@ -161,6 +161,7 @@ public final class LiveRuntimeBridge {
     private var brewRecoveryClearFailed: Bool = false
     private var activeShotOwnedByController: Bool = false
     private var activeShotRecoveryOwner: RecoveryOwnership?
+    private var activeShotAddress: String?
     private var lastObservedStartSentAtMs: Int64?
 
     // Per-role connection serialization & shutdown lifecycle guards (prevent cross-`await` races)
@@ -168,6 +169,7 @@ public final class LiveRuntimeBridge {
     private var scaleConnectInFlight: Bool = false
     private var shutdownInFlight: Bool = false
     private var isShutDown: Bool = false
+    private var shutdownSequence: UInt64 = 0
     private var lastCoffeeAuth: CoffeeAuthentication?
     private var lastCoffeeAddress: String?
     private var expectedReconnectInFlight: Bool = false
@@ -453,6 +455,7 @@ public final class LiveRuntimeBridge {
                 }
                 activeShotRecoveryOwner = nil
                 activeShotOwnedByController = false
+                activeShotAddress = nil
                 restoredShotRecoveryOrphan = false
                 lastObservedStartSentAtMs = nil
             }
@@ -591,7 +594,10 @@ public final class LiveRuntimeBridge {
         }
     }
 
-    public func clearLastMessage() {
+    public func clearLastMessage(upToSeq: UInt64? = nil) {
+        if let upToSeq, lastMessageSeq > upToSeq {
+            return
+        }
         lastMessage = nil
     }
 
@@ -668,10 +674,11 @@ public final class LiveRuntimeBridge {
 
         coffeeConnectInFlight = true
         defer { coffeeConnectInFlight = false }
+        let startShutdownSeq = shutdownSequence
 
         // Check coordinator gate BEFORE touching coordinator.coffeeOwner.
         try await coordinator.validateCanConnectCoffee(address: identity.canonical)
-        guard !isShutDown && !shutdownInFlight else {
+        guard !isShutDown && !shutdownInFlight && shutdownSequence == startShutdownSeq else {
             throw BluetoothCoordinatorError.connectionRejected("Bridge shut down")
         }
         guard DeviceConnectionGate.mayConnectCoffee(
@@ -696,8 +703,8 @@ public final class LiveRuntimeBridge {
         if let hook = testAfterAttachCoffeeDriver {
             await hook()
         }
-        guard !isShutDown && !shutdownInFlight else {
-            try? await coordinator.detachCoffeeDriver()
+        guard !isShutDown && !shutdownInFlight && shutdownSequence == startShutdownSeq else {
+            try? await coordinator.detachCoffeeDriver(expectedDriver: activeDriver)
             throw BluetoothCoordinatorError.connectionRejected("Bridge shut down")
         }
         // Re-check local extraction state after suspension in case startExtraction interleaved.
@@ -715,7 +722,7 @@ public final class LiveRuntimeBridge {
                     generation: previousDriverGen
                 )
             } else {
-                try? await coordinator.detachCoffeeDriver()
+                try? await coordinator.detachCoffeeDriver(expectedDriver: activeDriver)
             }
             throw BluetoothCoordinatorError.extractionInProgress(extractionController.state)
         }
@@ -727,7 +734,7 @@ public final class LiveRuntimeBridge {
         do {
             try coffeeSession.connect(address: identity.canonical, authentication: auth)
         } catch {
-            try? await coordinator.detachCoffeeDriver()
+            try? await coordinator.detachCoffeeDriver(expectedDriver: activeDriver)
             throw error
         }
         await coordinator.notifyDriverWaitingForScanIfNeeded()
@@ -751,6 +758,7 @@ public final class LiveRuntimeBridge {
         }
         scaleConnectInFlight = true
         defer { scaleConnectInFlight = false }
+        let startShutdownSeq = shutdownSequence
 
         guard let identity = DeviceIdentity(parsing: address), identity.isUUID else {
             throw BluetoothCoordinatorError.invalidDeviceIdentity("Invalid CoreBluetooth UUID")
@@ -766,7 +774,7 @@ public final class LiveRuntimeBridge {
         if let hook = testAfterValidateCanReplaceScale {
             await hook()
         }
-        guard !isShutDown && !shutdownInFlight else {
+        guard !isShutDown && !shutdownInFlight && shutdownSequence == startShutdownSeq else {
             throw BluetoothCoordinatorError.connectionRejected("Bridge shut down")
         }
         // Re-check local extraction state after suspension in case startExtraction interleaved
@@ -787,8 +795,8 @@ public final class LiveRuntimeBridge {
             protocolId: protocolId,
             generation: expectedDriverGen
         )
-        guard !isShutDown && !shutdownInFlight else {
-            try? await coordinator.detachScaleDriver()
+        guard !isShutDown && !shutdownInFlight && shutdownSequence == startShutdownSeq else {
+            try? await coordinator.detachScaleDriver(expectedDriver: activeDriver)
             throw BluetoothCoordinatorError.connectionRejected("Bridge shut down")
         }
         do {
@@ -797,7 +805,7 @@ public final class LiveRuntimeBridge {
             }
             try scaleSession.connect(address: identity.canonical)
         } catch {
-            try? await coordinator.detachScaleDriver()
+            try? await coordinator.detachScaleDriver(expectedDriver: activeDriver)
             throw error
         }
         await coordinator.notifyDriverWaitingForScanIfNeeded()
@@ -841,6 +849,7 @@ public final class LiveRuntimeBridge {
         let owner = shotRecovery.captureOwnership()
         activeShotRecoveryOwner = owner
         activeShotOwnedByController = true
+        activeShotAddress = address
 
         let started = extractionController.start(
             parameters: profile.parameters,
@@ -859,6 +868,7 @@ public final class LiveRuntimeBridge {
             }
             activeShotRecoveryOwner = nil
             activeShotOwnedByController = false
+            activeShotAddress = nil
             return "Extraction start rejected by safety gate"
         }
         lastShotState = extractionController.state
@@ -1305,7 +1315,7 @@ public final class LiveRuntimeBridge {
                 return block.rawValue
             }
             if !shotRecovery.pending,
-               let expectedAddr = currentExtractionCoffeeAddress(),
+               let expectedAddr = activeShotAddress ?? lastCoffeeAddress,
                let currentAddr = coffeeSession.address,
                let expectedId = DeviceIdentity(parsing: expectedAddr),
                let currentId = DeviceIdentity(parsing: currentAddr),
@@ -1319,6 +1329,7 @@ public final class LiveRuntimeBridge {
             }
             activeShotRecoveryOwner = nil
             activeShotOwnedByController = false
+            activeShotAddress = nil
             restoredShotRecoveryOrphan = false
             lastObservedStartSentAtMs = nil
             if extractionController.state == .outcomeUnknown {
@@ -1382,7 +1393,8 @@ public final class LiveRuntimeBridge {
     /// Disconnects active sessions and detaches both drivers WITHOUT permanently closing `coordinator`,
     /// propagating transport-close errors instead of silently swallowing them.
     public func shutdown() async throws {
-        guard !isShutDown else { return }
+        guard !isShutDown && !shutdownInFlight else { return }
+        shutdownSequence &+= 1
         shutdownInFlight = true
         defer { shutdownInFlight = false }
         watchdogDeadlines.removeAll()
@@ -1393,12 +1405,12 @@ public final class LiveRuntimeBridge {
         scaleSession.disconnect()
         var firstError: Error?
         do {
-            try await coordinator.detachCoffeeDriver()
+            try await coordinator.detachCoffeeDriver(expectedDriver: coffeeDriverBridge.activeTransportDriver)
         } catch {
             firstError = error
         }
         do {
-            try await coordinator.detachScaleDriver()
+            try await coordinator.detachScaleDriver(expectedDriver: scaleDriverBridge.activeTransportDriver)
         } catch {
             if firstError == nil {
                 firstError = error
@@ -1473,6 +1485,7 @@ public final class LiveRuntimeBridge {
             coffeeConnectInFlight = false
             expectedReconnectInFlight = false
         }
+        let startShutdownSeq = shutdownSequence
         let previousCoffeeAddress = coffeeSession.address
         let previousDriverGen = coffeeDriverBridge.activeTransportGeneration
         let expectedDriverGen = coffeeDriverBridge.highestIssuedGeneration &+ 1
@@ -1482,7 +1495,7 @@ public final class LiveRuntimeBridge {
         }
         do {
             try await coordinator.validateCanConnectCoffee(address: address)
-            guard !isShutDown && !shutdownInFlight,
+            guard !isShutDown && !shutdownInFlight && shutdownSequence == startShutdownSeq,
                   !isShotUnsettled(extractionController.state),
                   DeviceConnectionGate.mayConnectCoffee(
                       state: extractionController.state,
@@ -1493,8 +1506,8 @@ public final class LiveRuntimeBridge {
                 return
             }
             try await coordinator.attachCoffeeDriver(activeDriver, address: address, generation: expectedDriverGen)
-            guard !isShutDown && !shutdownInFlight else {
-                try? await coordinator.detachCoffeeDriver()
+            guard !isShutDown && !shutdownInFlight && shutdownSequence == startShutdownSeq else {
+                try? await coordinator.detachCoffeeDriver(expectedDriver: activeDriver)
                 downlinkRecovery.onAutoReconnectStartRejected()
                 return
             }
@@ -1513,7 +1526,7 @@ public final class LiveRuntimeBridge {
                         generation: previousDriverGen
                     )
                 } else {
-                    try? await coordinator.detachCoffeeDriver()
+                    try? await coordinator.detachCoffeeDriver(expectedDriver: activeDriver)
                 }
                 downlinkRecovery.onAutoReconnectStartRejected()
                 return
@@ -1521,7 +1534,7 @@ public final class LiveRuntimeBridge {
             do {
                 try coffeeSession.connect(address: address, authentication: auth, preserveUplinkOnSyncTimeout: true)
             } catch {
-                try? await coordinator.detachCoffeeDriver()
+                try? await coordinator.detachCoffeeDriver(expectedDriver: activeDriver)
                 throw error
             }
             await coordinator.notifyDriverWaitingForScanIfNeeded()

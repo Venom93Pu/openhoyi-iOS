@@ -6,7 +6,7 @@
 The project SHALL live in a standalone private Swift repository with zero git remotes pointing to `boolean93/openhoyi`, and SHALL synchronize upstream TSV fixtures, 14 brew-feedback audio clips, `noto_sans_sc_variable.ttf`, and merged `Localizable.xcstrings` read-only with SHA-256 verification.
 
 #### Scenario: Asset sync refuses mutating upstream and verifies parity
-- **WHEN** `sync_upstream_assets.py` runs with `--out` pointing outside `../openhoyi`
+- **WHEN** `sync_upstream_assets.py` runs with `--out` pointing outside the read-only upstream `openhoyi` checkout
 - **THEN** all synced fixtures and `Localizable.xcstrings` (`%N$s` converted to `%N$@`, `formatted="false"` preserved, leading `\@`/`\?` unescaped) match SHA-256 checksums and upstream `git status` remains clean
 
 ### Requirement: HOYI Coffee Machine Protocol and Whitelist Parity

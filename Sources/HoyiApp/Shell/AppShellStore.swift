@@ -574,10 +574,11 @@ final class AppShellStore {
     }
 
     func dismissStatusBanner() {
+        let upToSeq = lastAppliedBridgeMessageSeq
         statusBannerMessage = nil
         if runtimeMode == .live, let bridge = liveBridge {
             Task {
-                await bridge.clearLastMessage()
+                await bridge.clearLastMessage(upToSeq: upToSeq)
             }
         }
     }
@@ -903,6 +904,16 @@ final class AppShellStore {
                         if let createdShotId {
                             try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
                         }
+                        return
+                    }
+                    if emergencyStopRequestedDuringStart {
+                        await mock.stop()
+                        if let createdShotId {
+                            try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
+                            guard ownsMockRuntime(mock) else { return }
+                            await refreshHistory()
+                        }
+                        await refreshMockSnapshot()
                         return
                     }
                 }
@@ -1267,9 +1278,11 @@ final class AppShellStore {
         guard let bridge = liveBridge else {
             return strings("task_shell_machine_unavailable")
         }
+        liveSnapshotEpoch &+= 1
         do {
             try await bridge.connectCoffee(address: address, password: effectivePassword)
             guard ownsLiveBridge(bridge) else { return nil }
+            liveSnapshotEpoch &+= 1
             coffeeDeviceAddress = address
             coffeeAuthFailureAddress = nil
             if let newlyProvidedPassword {
@@ -1282,6 +1295,7 @@ final class AppShellStore {
             return nil
         } catch {
             guard ownsLiveBridge(bridge) else { return nil }
+            liveSnapshotEpoch &+= 1
             let msg = String(describing: error)
             statusBannerMessage = msg
             return msg
@@ -1318,15 +1332,18 @@ final class AppShellStore {
             return
         }
         guard let bridge = liveBridge else { return }
+        liveSnapshotEpoch &+= 1
         do {
             try await bridge.disconnectCoffee()
             guard ownsLiveBridge(bridge) else { return }
+            liveSnapshotEpoch &+= 1
             coffeeDeviceAddress = nil
             pendingCoffeePasswordToPersist = nil
             coffeeAuthFailureAddress = nil
             await refreshLiveSnapshot()
         } catch {
             guard ownsLiveBridge(bridge) else { return }
+            liveSnapshotEpoch &+= 1
             statusBannerMessage = String(describing: error)
         }
     }

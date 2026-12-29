@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -17,7 +18,9 @@ from sync_upstream_assets import (  # noqa: E402
 )
 
 
-UPSTREAM_ROOT = Path("../openhoyi")
+UPSTREAM_ROOT = Path(
+    os.environ.get("OPENHOYI_UPSTREAM", str(Path(__file__).resolve().parents[2] / "openhoyi"))
+)
 
 
 class SyncUpstreamAssetsTests(unittest.TestCase):

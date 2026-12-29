@@ -1433,6 +1433,18 @@ struct LiveRuntimeBridgeTests {
         #expect(secondErrSnap.lastMessage == "gatt write error 2")
         #expect(secondErrSnap.lastMessageSeq == 2)
 
+        // Stale upToSeq (1 < 2) MUST NOT erase the newer error message.
+        await bridge.clearLastMessage(upToSeq: 1)
+        let stillVisible = await bridge.snapshot()
+        #expect(stillVisible.lastMessage == "gatt write error 2")
+        #expect(stillVisible.lastMessageSeq == 2)
+
+        // Matching upToSeq (2) clears the current error cleanly.
+        await bridge.clearLastMessage(upToSeq: 2)
+        let afterMatchingClear = await bridge.snapshot()
+        #expect(afterMatchingClear.lastMessage == nil)
+        #expect(afterMatchingClear.lastMessageSeq == 2)
+
         try await bridge.shutdown()
     }
 

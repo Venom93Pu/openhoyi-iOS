@@ -19,4 +19,4 @@
 - M2（自定义曲线与序列编辑、豆仓账本与今日豆单、海报工作台与 CSV、壁纸与语音反馈、双向与沙盒外自动备份）与 M3（Supvan BLE 纯 C LZMA1 打印、AirPrint 小票、DeviceHub、HOYI.AI、BeanShelf/Open MCP）在独立后续 OpenSpec 变更中交付。
 
 ## Impact
-- 新增独立仓库 `<repo-root>`（`as-built` 记录已完成并验收的 Task 1–2，驱动后续 Task 3–10 实施与验收）。
+- 新增独立仓库 `openhoyi-iOS`（`as-built` 记录已完成并验收的 Task 1–2，驱动后续 Task 3–10 实施与验收）。

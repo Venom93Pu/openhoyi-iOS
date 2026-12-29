@@ -435,8 +435,12 @@ public actor CentralManagerCoordinator {
     }
 
     /// Closes and detaches the current coffee driver without permanently closing the coordinator.
-    public func detachCoffeeDriver() throws {
+    /// When `expectedDriver` is provided, detaches only if it still owns the coffee slot.
+    public func detachCoffeeDriver(expectedDriver: (any GattTransportDriver)? = nil) throws {
         guard let owner = coffeeOwner else { return }
+        if let expectedDriver, (owner.driver as AnyObject) !== (expectedDriver as AnyObject) {
+            return
+        }
         coffeeOwner = nil
         stopConnectFallbackScanIfIdle()
         do {
@@ -450,7 +454,14 @@ public actor CentralManagerCoordinator {
     }
 
     /// Closes and detaches the current scale driver without permanently closing the coordinator.
-    public func detachScaleDriver() throws {
+    /// When `expectedDriver` is provided, detaches only if it still owns the scale slot.
+    public func detachScaleDriver(expectedDriver: (any GattTransportDriver)? = nil) throws {
+        if let expectedDriver {
+            guard let current = scaleSlot.current,
+                  (current.driver as AnyObject) === (expectedDriver as AnyObject) else {
+                return
+            }
+        }
         defer { stopConnectFallbackScanIfIdle() }
         do {
             try scaleSlot.closeCurrent()
