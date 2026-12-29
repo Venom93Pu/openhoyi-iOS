@@ -55,8 +55,24 @@ public extension CurveSequenceDocument {
     func buildRuns() -> [PlannedRun] {
         switch mode {
         case .autoPour:
-            guard let c = autoPour else { return [] }
-            return (0..<c.pours).map { index in
+            guard customGroup == nil,
+                  let c = autoPour,
+                  (2...10).contains(c.pours),
+                  (10...200).contains(c.waterPerPourMl),
+                  (c.firstPourMl.map { (10...200).contains($0) } ?? true),
+                  (10...100).contains(c.flowTenthsMlPerSecond),
+                  (10...180).contains(c.cycleEverySeconds),
+                  (c.firstCycleSeconds.map { (10...180).contains($0) } ?? true),
+                  CustomCurveDocument.temperatureRange.contains(c.startTemperatureC),
+                  (c.laterTemperatureC.map { CustomCurveDocument.temperatureRange.contains($0) } ?? true),
+                  (2...c.pours).contains(c.changeAtPour),
+                  (50...500).contains(c.doseTenthsGram),
+                  (20...1600).contains(c.totalWaterMl) else {
+                return []
+            }
+            var built: [PlannedRun] = []
+            built.reserveCapacity(c.pours)
+            for index in 0..<c.pours {
                 let waterMl = c.pourWaterMl(indexZeroBased: index)
                 let firstMl = max(1, waterMl / 2)
                 let secondMl = max(1, waterMl - firstMl)
@@ -89,7 +105,8 @@ public extension CurveSequenceDocument {
                     thirdFlowTenths: 0,
                     fourthFlowTenths: 0
                 )
-                return PlannedRun(
+                guard CustomCurveStartPolicy.permits(params) else { return [] }
+                built.append(PlannedRun(
                     index: index,
                     totalRuns: c.pours,
                     title: "\(index + 1)/\(c.pours)",
@@ -101,11 +118,17 @@ public extension CurveSequenceDocument {
                     minRestAfterSeconds: minRest,
                     cyclePeriodSeconds: cycleSec,
                     maxPressureTenthsBar: 0
-                )
+                ))
             }
+            return built
 
         case .customGroup:
-            guard let g = customGroup else { return [] }
+            guard autoPour == nil,
+                  let g = customGroup,
+                  (1...Self.maxGroupSteps).contains(g.steps.count),
+                  (1...5).contains(g.groupRepeatCount) else {
+                return []
+            }
             struct RawStep {
                 let name: String
                 let curve: CustomCurveDocument
@@ -114,28 +137,31 @@ public extension CurveSequenceDocument {
             var expanded: [RawStep] = []
             for _ in 0..<g.groupRepeatCount {
                 for step in g.steps {
+                    guard (1...10).contains(step.repeatCount),
+                          (Self.minSettleSeconds...180).contains(step.restAfterSeconds) else {
+                        return []
+                    }
                     for _ in 0..<step.repeatCount {
+                        guard expanded.count < 20 else { return [] }
                         expanded.append(RawStep(name: step.stepName, curve: step.curve, restAfter: step.restAfterSeconds))
                     }
                 }
             }
-            return expanded.enumerated().map { index, raw in
-                let params = Self.compileSlot7Parameters(for: raw.curve)
-                let maxPressure: Int
-                if raw.curve.controlMode == .flowRaw {
-                    maxPressure = 0
-                } else {
-                    maxPressure = raw.curve.stages.enumerated()
-                        .filter { !raw.curve.isFlowStage(index: $0.offset) }
-                        .map(\.element.target)
-                        .max() ?? 0
-                }
+            guard (2...20).contains(expanded.count) else { return [] }
+            var built: [PlannedRun] = []
+            built.reserveCapacity(expanded.count)
+            for (index, raw) in expanded.enumerated() {
+                guard let params = Self.compileSlot7Parameters(for: raw.curve) else { return [] }
+                let maxPressure = raw.curve.stages.enumerated()
+                    .filter { !raw.curve.isFlowStage(index: $0.offset) }
+                    .map(\.element.target)
+                    .max() ?? 0
                 let waterMl = raw.curve.totalWaterLimitMl ?? max(1, raw.curve.assignedWaterTenthsMl / 10)
                 let estimatedSec = Self.estimateCurveDurationSeconds(raw.curve)
                 let prevTemp = index == 0 ? raw.curve.temperatureC : expanded[index - 1].curve.temperatureC
                 let stepTempTo = (index > 0 && raw.curve.temperatureC != prevTemp) ? raw.curve.temperatureC : nil
                 let rest = index < expanded.count - 1 ? raw.restAfter : 0
-                return PlannedRun(
+                built.append(PlannedRun(
                     index: index,
                     totalRuns: expanded.count,
                     title: "\(index + 1)/\(expanded.count) · \(raw.name)",
@@ -147,16 +173,28 @@ public extension CurveSequenceDocument {
                     minRestAfterSeconds: rest,
                     cyclePeriodSeconds: nil,
                     maxPressureTenthsBar: maxPressure
-                )
+                ))
             }
+            return built
         }
     }
 
-    private static func compileSlot7Parameters(for doc: CustomCurveDocument) -> StartParameters {
+    private static func compileSlot7Parameters(for doc: CustomCurveDocument) -> StartParameters? {
+        guard doc.controlMode != .flowRaw, (1...4).contains(doc.stages.count) else {
+            return nil
+        }
         if let c = doc.configuration {
-            let totalMl = doc.totalWaterLimitMl ?? (doc.assignedWaterTenthsMl / 10)
+            guard c.inactiveStages.count == 4 - doc.stages.count,
+                  doc.targetHundredthsGram % 10 == 0,
+                  c.compensationHundredthsGram % 10 == 0,
+                  doc.stages.allSatisfy({ $0.waterTenthsMl % 10 == 0 }),
+                  !(doc.targetHundredthsGram > 0 && c.compensationHundredthsGram >= doc.targetHundredthsGram) else {
+                return nil
+            }
             let s = doc.allStages
-            return StartParameters(
+            guard s.count == 4 else { return nil }
+            let totalMl = doc.totalWaterLimitMl ?? (doc.assignedWaterTenthsMl / 10)
+            let p = StartParameters(
                 pressureLogic: c.pressureLogic,
                 variableFlowLogic: c.variableFlowLogic,
                 segmentCount: doc.stages.count,
@@ -172,11 +210,18 @@ public extension CurveSequenceDocument {
                 thirdFlowTenths: s[2].waterTenthsMl,
                 fourthFlowTenths: s[3].waterTenthsMl
             )
+            return CustomCurveStartPolicy.permits(p) ? p : nil
         } else {
+            guard doc.controlMode == .pressure,
+                  doc.targetHundredthsGram % 10 == 0,
+                  doc.stages.allSatisfy({ $0.waterTenthsMl % 10 == 0 }) else {
+                return nil
+            }
             let totalMl = doc.totalWaterLimitMl ?? doc.stages.reduce(0) { $0 + $1.waterTenthsMl / 10 }
-            let targets = doc.stages.map(\.target) + Array(repeating: 0, count: max(0, 4 - doc.stages.count))
-            let water = doc.stages.map(\.waterTenthsMl) + Array(repeating: 0, count: max(0, 4 - doc.stages.count))
-            return StartParameters(
+            let targets = doc.stages.map(\.target) + Array(repeating: 0, count: 4 - doc.stages.count)
+            let water = doc.stages.map(\.waterTenthsMl) + Array(repeating: 0, count: 4 - doc.stages.count)
+            guard targets.count == 4, water.count == 4 else { return nil }
+            let p = StartParameters(
                 pressureLogic: false,
                 variableFlowLogic: false,
                 segmentCount: doc.stages.count,
@@ -192,6 +237,7 @@ public extension CurveSequenceDocument {
                 thirdFlowTenths: water[2],
                 fourthFlowTenths: water[3]
             )
+            return CustomPressureStartPolicy.permits(p) ? p : nil
         }
     }
 
@@ -374,9 +420,17 @@ public actor SequenceExecutionController {
         totalTargetHundredthsGram: Int,
         startedAtMs: Int64
     ) throws {
+        try document.validate()
         let resolvedRuns = runs ?? document.buildRuns()
-        guard !resolvedRuns.isEmpty else {
-            throw SessionError.invalidArgument("Sequence requires at least one planned run")
+        guard (2...20).contains(resolvedRuns.count) else {
+            throw SessionError.invalidArgument("Sequence requires 2...20 planned runs")
+        }
+        for run in resolvedRuns {
+            guard CustomCurveStartPolicy.permits(run.parameters) || CustomPressureStartPolicy.permits(run.parameters),
+                  (try? CoffeeCommands.start(run.parameters)) != nil,
+                  CustomCurveDocument.temperatureRange.contains(run.desiredTemperatureC) else {
+                throw SessionError.invalidArgument("Run \(run.index) violates start policy")
+            }
         }
         self.document = document
         self.runs = resolvedRuns

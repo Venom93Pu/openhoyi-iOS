@@ -738,8 +738,10 @@ public enum MockScenarioError: Error, Equatable, Sendable, CustomStringConvertib
 }
 
 /// Opt-in synthetic input driver for `ExtractionController`. Never fabricates a device acknowledgement.
-/// Contains zero CoreBluetooth/BLE transport code.
-public actor MockExtractionScenario {
+/// Isolated on `@HoyiSessionActor` alongside `ExtractionController` so `clear(owner:)` and all operations
+/// execute atomically with zero cross-actor suspension windows. Contains zero CoreBluetooth/BLE transport code.
+@HoyiSessionActor
+public final class MockExtractionScenario {
     @HoyiSessionActor
     private final class PendingCommand {
         let id: UInt64
@@ -831,6 +833,7 @@ public actor MockExtractionScenario {
         let controller: ExtractionController
         var lastFrameAt: Int64?
         var offeredFrameSerial: UInt64 = 0
+        var isCleared: Bool = false
 
         init(clock: @escaping @Sendable () -> Int64) {
             self.controller = ExtractionController(
@@ -853,7 +856,7 @@ public actor MockExtractionScenario {
 
     public var isInstalled: Bool { installedOwner != nil }
 
-    public init(
+    public nonisolated init(
         mockMode: Bool,
         clockOwned: @escaping @Sendable (MockScenarioOwner) -> Bool,
         hubAbsent: @escaping @Sendable () -> Bool,
@@ -877,71 +880,64 @@ public actor MockExtractionScenario {
 
     private func requireOwner(_ owner: MockScenarioOwner) throws -> SessionCore {
         try requireAccess(owner: owner)
-        guard installedOwner == owner, let core else {
+        guard installedOwner == owner, let core, !core.isCleared else {
             throw MockScenarioError.ownerMismatchOrNotInstalled
         }
         return core
     }
 
-    private func onSessionActor<T: Sendable>(
-        _ body: @HoyiSessionActor @Sendable () throws -> T
-    ) async rethrows -> T {
-        try await body()
-    }
-
-    public func install(owner: MockScenarioOwner) async throws {
+    public func install(owner: MockScenarioOwner) throws {
         try requireAccess(owner: owner)
         guard installedOwner == nil else { throw MockScenarioError.ownerAlreadyInstalled }
         guard clock() >= 0 else { throw MockScenarioError.negativeTimestamp }
-        let clockFn = self.clock
-        let newCore = await onSessionActor {
-            SessionCore(clock: clockFn)
-        }
-        try requireAccess(owner: owner)
-        guard installedOwner == nil else { throw MockScenarioError.ownerAlreadyInstalled }
         installedOwner = owner
-        core = newCore
+        core = SessionCore(clock: clock)
     }
 
-    public func clear(owner: MockScenarioOwner) async throws {
-        _ = try requireOwner(owner)
+    public func clear(owner: MockScenarioOwner) throws {
+        let core = try requireOwner(owner)
+        // Synchronously invalidate core and drop pending commands with zero suspension points.
+        core.isCleared = true
+        core.coffee.approved = nil
+        core.coffee.pendingStart = nil
+        core.coffee.pendingStop = nil
         installedOwner = nil
-        core = nil
+        self.core = nil
     }
 
-    public func state() async throws -> ExtractionState {
-        guard let core else { throw MockScenarioError.ownerMismatchOrNotInstalled }
-        return await onSessionActor { core.controller.state }
+    public func state() throws -> ExtractionState {
+        guard let core, !core.isCleared else { throw MockScenarioError.ownerMismatchOrNotInstalled }
+        return core.controller.state
     }
 
-    public func displayOutcomeWasUnknown() async -> Bool {
-        guard let core else { return false }
-        return await onSessionActor { core.controller.displayOutcomeWasUnknown }
+    public func displayOutcomeWasUnknown() -> Bool {
+        guard let core, !core.isCleared else { return false }
+        return core.controller.displayOutcomeWasUnknown
     }
 
-    public func stopReason() async -> StopReason? {
-        guard let core else { return nil }
-        return await onSessionActor { core.controller.stopReason }
+    public func stopReason() -> StopReason? {
+        guard let core, !core.isCleared else { return nil }
+        return core.controller.stopReason
     }
 
-    public func preparingScale() async -> Bool {
-        guard let core else { return false }
-        return await onSessionActor { core.controller.preparingScale }
+    public func preparingScale() -> Bool {
+        guard let core, !core.isCleared else { return false }
+        return core.controller.preparingScale
     }
 
-    public func pendingStartId() async -> UInt64? {
-        guard let core else { return nil }
-        return await onSessionActor { core.coffee.pendingStart?.id }
+    public func pendingStartId() -> UInt64? {
+        guard let core, !core.isCleared else { return nil }
+        return core.coffee.pendingStart?.id
     }
 
-    public func pendingStopId() async -> UInt64? {
-        guard let core else { return nil }
-        return await onSessionActor { core.coffee.pendingStop?.id }
+    public func pendingStopId() -> UInt64? {
+        guard let core, !core.isCleared else { return nil }
+        return core.coffee.pendingStop?.id
     }
 
-    public func offeredFrameSerial() async -> UInt64 {
-        guard let core else { return 0 }
-        return await onSessionActor { core.offeredFrameSerial }
+    public func offeredFrameSerial() -> UInt64 {
+        guard let core, !core.isCleared else { return 0 }
+        return core.offeredFrameSerial
     }
 
     public func start(
@@ -950,90 +946,74 @@ public actor MockExtractionScenario {
         targetHundredthsGram: Int,
         compensationHundredthsGram: Int,
         beforeDispatch: @escaping @Sendable () -> Bool = { true }
-    ) async throws -> Bool {
+    ) throws -> Bool {
         let core = try requireOwner(owner)
-        return await onSessionActor {
-            core.controller.start(
-                parameters: parameters,
-                targetHundredthsGram: targetHundredthsGram,
-                compensationHundredthsGram: compensationHundredthsGram,
-                beforeDispatch: { beforeDispatch() }
-            )
-        }
+        return core.controller.start(
+            parameters: parameters,
+            targetHundredthsGram: targetHundredthsGram,
+            compensationHundredthsGram: compensationHundredthsGram,
+            beforeDispatch: { beforeDispatch() }
+        )
     }
 
-    public func stop(owner: MockScenarioOwner) async throws {
+    public func stop(owner: MockScenarioOwner) throws {
         let core = try requireOwner(owner)
-        await onSessionActor {
-            core.controller.manualStop()
-        }
+        core.controller.manualStop()
     }
 
     public func completeStart(
         owner: MockScenarioOwner,
         requestId: UInt64,
         result: GattOperationResult
-    ) async throws {
+    ) throws {
         let core = try requireOwner(owner)
-        try await onSessionActor {
-            guard let pending = core.coffee.pendingStart,
-                  pending.id == requestId,
-                  core.controller.state == .starting else {
-                throw MockScenarioError.staleStartCompletion
-            }
-            core.coffee.pendingStart = nil
-            let allowed = pending.beforeDispatch?() ?? true
-            pending.done(allowed ? result : .cancelled(reason: "synthetic dispatch guard rejected"))
+        guard let pending = core.coffee.pendingStart,
+              pending.id == requestId,
+              core.controller.state == .starting else {
+            throw MockScenarioError.staleStartCompletion
         }
+        core.coffee.pendingStart = nil
+        let allowed = pending.beforeDispatch?() ?? true
+        pending.done(allowed ? result : .cancelled(reason: "synthetic dispatch guard rejected"))
     }
 
     public func completeStop(
         owner: MockScenarioOwner,
         requestId: UInt64,
         result: GattOperationResult
-    ) async throws {
+    ) throws {
         let core = try requireOwner(owner)
-        try await onSessionActor {
-            guard let pending = core.coffee.pendingStop,
-                  pending.id == requestId,
-                  core.controller.state == .stopRequested else {
-                throw MockScenarioError.staleStopCompletion
-            }
-            core.coffee.pendingStop = nil
-            pending.done(result)
+        guard let pending = core.coffee.pendingStop,
+              pending.id == requestId,
+              core.controller.state == .stopRequested else {
+            throw MockScenarioError.staleStopCompletion
         }
+        core.coffee.pendingStop = nil
+        pending.done(result)
     }
 
-    public func coffeeState(owner: MockScenarioOwner, state: DeviceState) async throws {
+    public func coffeeState(owner: MockScenarioOwner, state: DeviceState) throws {
         let core = try requireOwner(owner)
-        let deliver = self.deliverCoffeeState
-        await onSessionActor {
-            core.coffee.coffeeState = state
-            deliver(state)
-            core.controller.tick()
-        }
+        core.coffee.coffeeState = state
+        deliverCoffeeState(state)
+        core.controller.tick()
     }
 
     /// A tick without an offer has no telemetry or series side effect.
-    public func tick(owner: MockScenarioOwner) async throws {
+    public func tick(owner: MockScenarioOwner) throws {
         let core = try requireOwner(owner)
-        await onSessionActor {
-            core.controller.tick()
-        }
+        core.controller.tick()
     }
 
-    public func offerReadOnlySettings(owner: MockScenarioOwner, settings: CoffeeSettings) async throws {
+    public func offerReadOnlySettings(owner: MockScenarioOwner, settings: CoffeeSettings) throws {
         let core = try requireOwner(owner)
-        let deliver = self.deliverCoffeeFrame
-        try await onSessionActor {
-            guard core.coffee.coffeeState == .ready else {
-                throw MockScenarioError.coffeeNotReady
-            }
-            deliver(.settings(settings))
+        guard core.coffee.coffeeState == .ready else {
+            throw MockScenarioError.coffeeNotReady
         }
+        deliverCoffeeFrame(.settings(settings))
     }
 
-    public func offerCoffeeFrame(owner: MockScenarioOwner, frame: HoyiMessage) async throws {
+    public func offerCoffeeFrame(owner: MockScenarioOwner, frame: HoyiMessage) throws {
         let core = try requireOwner(owner)
         switch frame {
         case .extraction, .idle:
@@ -1042,18 +1022,15 @@ public actor MockExtractionScenario {
             throw MockScenarioError.invalidFrameType
         }
         let at = clock()
-        let deliver = self.deliverCoffeeFrame
-        try await onSessionActor {
-            guard at >= 0, core.lastFrameAt.map({ at > $0 }) ?? true else {
-                throw MockScenarioError.nonIncreasingTimestamp
-            }
-            core.lastFrameAt = at
-            // Device-initiated manual cups belong to the passive observer, not an IDLE app-command controller.
-            if core.controller.state != .idle {
-                core.controller.machineFrame(frame, receivedAtMs: at)
-            }
-            core.offeredFrameSerial &+= 1
-            deliver(frame)
+        guard at >= 0, core.lastFrameAt.map({ at > $0 }) ?? true else {
+            throw MockScenarioError.nonIncreasingTimestamp
         }
+        core.lastFrameAt = at
+        // Device-initiated manual cups belong to the passive observer, not an IDLE app-command controller.
+        if core.controller.state != .idle {
+            core.controller.machineFrame(frame, receivedAtMs: at)
+        }
+        core.offeredFrameSerial &+= 1
+        deliverCoffeeFrame(frame)
     }
 }

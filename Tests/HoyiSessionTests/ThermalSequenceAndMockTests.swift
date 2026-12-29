@@ -634,4 +634,280 @@ struct ThermalSequenceAndMockTests {
             requestedAddress: "AA:BB:CC:DD:EE:01"
         ))
     }
+
+    @Test
+    func mockScenarioClearPreventsPostClearCallbacksAndRaces() async throws {
+        let scenarioClock = DeterministicClock(initialMs: 1_000)
+        let owner = MockScenarioOwner()
+        let deliveredFrames = LockedBox<[HoyiMessage]>([])
+        let deliveredStates = LockedBox<[DeviceState]>([])
+        let scenario = MockExtractionScenario(
+            mockMode: true,
+            clockOwned: { $0 == owner },
+            hubAbsent: { true },
+            clock: { scenarioClock.get() },
+            deliverCoffeeFrame: { frame in deliveredFrames.mutate { $0.append(frame) } },
+            deliverCoffeeState: { state in deliveredStates.mutate { $0.append(state) } }
+        )
+        try await scenario.install(owner: owner)
+
+        let shotParams = StartParameters(
+            pressureLogic: false, variableFlowLogic: false, segmentCount: 1, slot: 7,
+            temperatureC: 93, maximumWaterMl: 120, firstSegmentFlowMode: false,
+            preinfusionSeconds: 0, target1: 0, target2: 0, target3: 0, target4: 0,
+            firstFlowTenths: 100, firstDurationSeconds: 1, secondFlowTenths: 100,
+            thirdFlowTenths: 100, fourthFlowTenths: 100
+        )
+        #expect(try await scenario.start(owner: owner, parameters: shotParams, targetHundredthsGram: 0, compensationHundredthsGram: 0))
+        let pendingId = try #require(await scenario.pendingStartId())
+        let empty = ByteFrame([])
+        let frame: HoyiMessage = .extraction(ExtractionTelemetry(
+            slotOrPhase: 8, elapsedSeconds: 1, pressureTenthsBar: 10, totalWaterTenthsMl: 10,
+            brewTemperatureHundredthsC: 9300, flowTenthsMlPerSecond: 20, statusBits: 65,
+            manualStageRaw: 0, raw: empty
+        ))
+        let sampleSettings = CoffeeSettings(
+            firmwareMajor: 1, firmwareMinor: 1, firmwarePatch: 4, flags: 0x31,
+            brewTemperatureC: 93, brewCompensationTenthsC: 0, steamTemperatureC: 120,
+            standbyMinutes: 30, standbyTemperatureC: 80, cupCount: 1, filterFlags: 0, raw: empty
+        )
+
+        // Clear immediately and confirm every subsequent operation fails with zero callbacks.
+        try await scenario.clear(owner: owner)
+        #expect(await scenario.pendingStartId() == nil)
+        #expect(await scenario.offeredFrameSerial() == 0)
+        await #expect(throws: MockScenarioError.ownerMismatchOrNotInstalled) {
+            _ = try await scenario.state()
+        }
+        await #expect(throws: MockScenarioError.ownerMismatchOrNotInstalled) {
+            _ = try await scenario.start(owner: owner, parameters: shotParams, targetHundredthsGram: 0, compensationHundredthsGram: 0)
+        }
+        await #expect(throws: MockScenarioError.ownerMismatchOrNotInstalled) {
+            try await scenario.stop(owner: owner)
+        }
+        await #expect(throws: MockScenarioError.ownerMismatchOrNotInstalled) {
+            try await scenario.completeStart(owner: owner, requestId: pendingId, result: .succeeded())
+        }
+        await #expect(throws: MockScenarioError.ownerMismatchOrNotInstalled) {
+            try await scenario.completeStop(owner: owner, requestId: pendingId, result: .succeeded())
+        }
+        await #expect(throws: MockScenarioError.ownerMismatchOrNotInstalled) {
+            try await scenario.coffeeState(owner: owner, state: .disconnected)
+        }
+        await #expect(throws: MockScenarioError.ownerMismatchOrNotInstalled) {
+            try await scenario.tick(owner: owner)
+        }
+        await #expect(throws: MockScenarioError.ownerMismatchOrNotInstalled) {
+            try await scenario.offerReadOnlySettings(owner: owner, settings: sampleSettings)
+        }
+        await #expect(throws: MockScenarioError.ownerMismatchOrNotInstalled) {
+            try await scenario.offerCoffeeFrame(owner: owner, frame: frame)
+        }
+        #expect(deliveredFrames.get().isEmpty)
+        #expect(deliveredStates.get().isEmpty)
+
+        // Concurrent clear() vs offer/state/completeStart: once clear() returns, callback counts must freeze.
+        for iteration in 0..<25 {
+            deliveredFrames.set([])
+            deliveredStates.set([])
+            scenarioClock.set(Int64(10_000 + iteration * 100))
+            try await scenario.install(owner: owner)
+            #expect(try await scenario.start(owner: owner, parameters: shotParams, targetHundredthsGram: 0, compensationHundredthsGram: 0))
+            let reqId = try #require(await scenario.pendingStartId())
+            let postClearFrames = LockedBox<Int?>(nil)
+            let postClearStates = LockedBox<Int?>(nil)
+
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    try? await scenario.completeStart(owner: owner, requestId: reqId, result: .succeeded())
+                }
+                group.addTask {
+                    scenarioClock.set(Int64(10_050 + iteration * 100))
+                    try? await scenario.offerCoffeeFrame(owner: owner, frame: frame)
+                }
+                group.addTask {
+                    try? await scenario.coffeeState(owner: owner, state: .disconnected)
+                }
+                group.addTask {
+                    try? await scenario.clear(owner: owner)
+                    postClearFrames.set(deliveredFrames.get().count)
+                    postClearStates.set(deliveredStates.get().count)
+                }
+            }
+            #expect(postClearFrames.get() == deliveredFrames.get().count)
+            #expect(postClearStates.get() == deliveredStates.get().count)
+        }
+    }
+
+    @Test
+    func unvalidatedSequenceDocumentsAreRejectedWithoutTrapping() {
+        let validDraftId = "draft-00000000-0000-4000-8000-000000000001"
+        let validFlowCurve = CustomCurveDocument(
+            id: validDraftId,
+            name: "Bad Inactive Stages",
+            temperatureC: 93,
+            targetHundredthsGram: 0,
+            controlMode: .flow,
+            stages: [
+                CustomCurveDocument.Stage(target: 40, waterTenthsMl: 200),
+                CustomCurveDocument.Stage(target: 40, waterTenthsMl: 200),
+            ],
+            totalWaterLimitMl: 40,
+            configuration: CustomCurveDocument.Configuration(
+                pressureLogic: false,
+                variableFlowLogic: true,
+                firstSegmentFlowMode: true,
+                preinfusionSeconds: 0,
+                firstDurationSeconds: 0,
+                compensationHundredthsGram: 0,
+                inactiveStages: [] // invalid: must have 4 - 2 = 2 inactive stages
+            )
+        )
+        let badInactiveSeq = CurveSequenceDocument(
+            id: "seq-preset-bad-inactive",
+            name: "Bad Inactive",
+            targetHundredthsGram: 0,
+            mode: .customGroup,
+            customGroup: CurveSequenceDocument.CustomGroupConfig(
+                steps: [CurveSequenceDocument.GroupStep(stepName: "S1", curve: validFlowCurve, repeatCount: 2, restAfterSeconds: 10)],
+                groupRepeatCount: 1
+            )
+        )
+        #expect(badInactiveSeq.buildRuns().isEmpty)
+        #expect(throws: (any Error).self) {
+            _ = try SequenceExecutionController(
+                document: badInactiveSeq,
+                shotId: "shot-bad-1",
+                scaleMode: false,
+                totalTargetHundredthsGram: 0,
+                startedAtMs: 0
+            )
+        }
+
+        // Negative pours must not trap on 0..<pours.
+        let negPoursSeq = CurveSequenceDocument(
+            id: "seq-preset-neg-pours",
+            name: "Negative Pours",
+            targetHundredthsGram: 0,
+            mode: .autoPour,
+            autoPour: CurveSequenceDocument.AutoPourConfig(pours: -2, waterPerPourMl: 40, flowTenthsMlPerSecond: 0)
+        )
+        #expect(negPoursSeq.buildRuns().isEmpty)
+        #expect(throws: (any Error).self) {
+            _ = try SequenceExecutionController(
+                document: negPoursSeq,
+                shotId: "shot-bad-2",
+                scaleMode: false,
+                totalTargetHundredthsGram: 0,
+                startedAtMs: 0
+            )
+        }
+
+        // Negative groupRepeatCount / repeatCount must not trap.
+        let validPressureCurve = CustomCurveDocument(
+            id: validDraftId,
+            name: "Pressure",
+            temperatureC: 93,
+            targetHundredthsGram: 0,
+            controlMode: .pressure,
+            stages: [CustomCurveDocument.Stage(target: 40, waterTenthsMl: 200)],
+            totalWaterLimitMl: 20
+        )
+        let negRepeatSeq = CurveSequenceDocument(
+            id: "seq-preset-neg-repeat",
+            name: "Negative Repeat",
+            targetHundredthsGram: 0,
+            mode: .customGroup,
+            customGroup: CurveSequenceDocument.CustomGroupConfig(
+                steps: [CurveSequenceDocument.GroupStep(stepName: "P", curve: validPressureCurve, repeatCount: -1, restAfterSeconds: 10)],
+                groupRepeatCount: -2
+            )
+        )
+        #expect(negRepeatSeq.buildRuns().isEmpty)
+        #expect(throws: (any Error).self) {
+            _ = try SequenceExecutionController(
+                document: negRepeatSeq,
+                shotId: "shot-bad-3",
+                scaleMode: false,
+                totalTargetHundredthsGram: 0,
+                startedAtMs: 0
+            )
+        }
+
+        // flowRaw without configuration must NOT silently compile pseudo pressure parameters.
+        let flowRawNoConfig = CustomCurveDocument(
+            id: validDraftId,
+            name: "Raw No Config",
+            temperatureC: 93,
+            targetHundredthsGram: 0,
+            controlMode: .flowRaw,
+            stages: [CustomCurveDocument.Stage(target: 40, waterTenthsMl: 200)],
+            totalWaterLimitMl: 20,
+            configuration: nil
+        )
+        let flowRawSeq = CurveSequenceDocument(
+            id: "seq-preset-flow-raw",
+            name: "Flow Raw",
+            targetHundredthsGram: 0,
+            mode: .customGroup,
+            customGroup: CurveSequenceDocument.CustomGroupConfig(
+                steps: [CurveSequenceDocument.GroupStep(stepName: "R", curve: flowRawNoConfig, repeatCount: 2, restAfterSeconds: 10)],
+                groupRepeatCount: 1
+            )
+        )
+        #expect(flowRawSeq.buildRuns().isEmpty)
+        #expect(throws: (any Error).self) {
+            _ = try SequenceExecutionController(
+                document: flowRawSeq,
+                shotId: "shot-bad-4",
+                scaleMode: false,
+                totalTargetHundredthsGram: 0,
+                startedAtMs: 0
+            )
+        }
+
+        // Out-of-policy caller-supplied PlannedRun must be rejected by SequenceExecutionController.init.
+        let validDoc = makeAutoPourSequence()
+        let forgedParams = StartParameters(
+            pressureLogic: false,
+            variableFlowLogic: true,
+            segmentCount: 2,
+            slot: 7,
+            temperatureC: 150, // violates 75...105 start policy
+            maximumWaterMl: 40,
+            firstSegmentFlowMode: true,
+            preinfusionSeconds: 0,
+            target1: 40,
+            target2: 40,
+            target3: 0,
+            target4: 0,
+            firstFlowTenths: 200,
+            firstDurationSeconds: 0,
+            secondFlowTenths: 200,
+            thirdFlowTenths: 0,
+            fourthFlowTenths: 0
+        )
+        let forgedRuns = [
+            CurveSequenceDocument.PlannedRun(
+                index: 0, totalRuns: 2, title: "1/2", parameters: forgedParams,
+                desiredTemperatureC: 150, stepBoilerTemperatureTo: nil, plannedWaterMl: 40,
+                estimatedPourSeconds: 10, minRestAfterSeconds: 10, cyclePeriodSeconds: nil, maxPressureTenthsBar: 0
+            ),
+            CurveSequenceDocument.PlannedRun(
+                index: 1, totalRuns: 2, title: "2/2", parameters: forgedParams,
+                desiredTemperatureC: 150, stepBoilerTemperatureTo: nil, plannedWaterMl: 40,
+                estimatedPourSeconds: 10, minRestAfterSeconds: 0, cyclePeriodSeconds: nil, maxPressureTenthsBar: 0
+            ),
+        ]
+        #expect(throws: (any Error).self) {
+            _ = try SequenceExecutionController(
+                document: validDoc,
+                runs: forgedRuns,
+                shotId: "shot-forged",
+                scaleMode: false,
+                totalTargetHundredthsGram: 0,
+                startedAtMs: 0
+            )
+        }
+    }
 }
