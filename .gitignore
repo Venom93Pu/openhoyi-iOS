@@ -19,5 +19,6 @@ Config/LocalSigning.xcconfig
 # macOS & tooling artifacts
 .DS_Store
 .superpowers/
+.worktrees/
 __pycache__/
 *.pyc
