@@ -97,12 +97,19 @@ struct AppSettingsM1View: View {
     @State private var exportDocument: BackupZipExportDocument?
     @State private var exportDefaultFilename: String = "openhoyi-backup.zip"
     @State private var showExportPicker: Bool = false
+    @State private var exportExpectedMode: AppRuntimeMode?
+    @State private var exportExpectedGeneration: UInt64?
     @State private var lastExportedBackupURL: URL?
     @State private var showRestoreImporter: Bool = false
+    @State private var restoreImporterExpectedMode: AppRuntimeMode?
+    @State private var restoreImporterExpectedGeneration: UInt64?
     @State private var pendingRestorePayload: StagedRestorePayload?
     @State private var stagedRestoreTempDir: URL?
     @State private var showFolderPicker: Bool = false
+    @State private var folderPickerExpectedMode: AppRuntimeMode?
+    @State private var folderPickerExpectedGeneration: UInt64?
     @State private var folderPickerError: String?
+    @State private var modeGeneration: UInt64 = 0
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -121,6 +128,10 @@ struct AppSettingsM1View: View {
 
     private var isDeviceBusyForRestore: Bool {
         store.isNavigationLocked || store.isUnknownOutcomeActive || store.isShotActiveOrUnsettled
+    }
+
+    private var isBackupBusy: Bool {
+        store.isBackupOperationInFlight || backupCoordinator.isRunningBackup
     }
 
     private var backupSummaryReloadKey: String {
@@ -178,6 +189,13 @@ struct AppSettingsM1View: View {
             await refreshBackupSummary()
         }
         .onChange(of: store.runtimeMode) { _, _ in
+            modeGeneration &+= 1
+            showFolderPicker = false
+            folderPickerExpectedMode = nil
+            folderPickerExpectedGeneration = nil
+            showRestoreImporter = false
+            restoreImporterExpectedMode = nil
+            restoreImporterExpectedGeneration = nil
             cleanupLastManualExport()
             clearPendingRestore()
             maskDraftLevel = nil
@@ -208,6 +226,17 @@ struct AppSettingsM1View: View {
             contentType: .zip,
             defaultFilename: exportDefaultFilename
         ) { result in
+            let expectedMode = exportExpectedMode
+            let expectedGeneration = exportExpectedGeneration
+            exportExpectedMode = nil
+            exportExpectedGeneration = nil
+            guard let expectedMode,
+                  let expectedGeneration,
+                  store.runtimeMode == expectedMode,
+                  modeGeneration == expectedGeneration else {
+                cleanupLastManualExport()
+                return
+            }
             switch result {
             case .success:
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
@@ -235,10 +264,26 @@ struct AppSettingsM1View: View {
             allowedContentTypes: [.zip],
             allowsMultipleSelection: false
         ) { result in
+            let expectedMode = restoreImporterExpectedMode
+            let expectedGeneration = restoreImporterExpectedGeneration
+            restoreImporterExpectedMode = nil
+            restoreImporterExpectedGeneration = nil
+            guard let expectedMode,
+                  let expectedGeneration,
+                  store.runtimeMode == expectedMode,
+                  modeGeneration == expectedGeneration else {
+                return
+            }
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                Task { await inspectSelectedRestoreArchive(url) }
+                Task {
+                    await inspectSelectedRestoreArchive(
+                        url,
+                        expectedMode: expectedMode,
+                        expectedGeneration: expectedGeneration
+                    )
+                }
             case .failure(let error):
                 let nsError = error as NSError
                 if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
@@ -251,10 +296,23 @@ struct AppSettingsM1View: View {
         }) { payload in
             restoreConfirmationSheet(payload: payload)
         }
-        .sheet(isPresented: $showFolderPicker) {
+        .sheet(isPresented: $showFolderPicker, onDismiss: {
+            folderPickerExpectedMode = nil
+            folderPickerExpectedGeneration = nil
+        }) {
             BackupFolderPickerSheet(
                 onPick: { url in
+                    let expectedMode = folderPickerExpectedMode
+                    let expectedGeneration = folderPickerExpectedGeneration
+                    folderPickerExpectedMode = nil
+                    folderPickerExpectedGeneration = nil
                     showFolderPicker = false
+                    guard let expectedMode,
+                          let expectedGeneration,
+                          store.runtimeMode == expectedMode,
+                          modeGeneration == expectedGeneration else {
+                        return
+                    }
                     do {
                         let label = try backupCoordinator.selectFolder(url: url)
                         folderPickerError = nil
@@ -264,6 +322,8 @@ struct AppSettingsM1View: View {
                     }
                 },
                 onCancel: {
+                    folderPickerExpectedMode = nil
+                    folderPickerExpectedGeneration = nil
                     showFolderPicker = false
                 }
             )
@@ -711,7 +771,7 @@ struct AppSettingsM1View: View {
                     }
 
                     Button {
-                        showFolderPicker = true
+                        openFolderPicker()
                     } label: {
                         Text(strings("backup_auto_folder_change"))
                             .hoyiTypography(.action, weightOverride: 700)
@@ -772,38 +832,40 @@ struct AppSettingsM1View: View {
                     .foregroundStyle(theme.muted)
             }
 
+            let exportDisabled = isPreparingExport || isBackupBusy || store.appBackupEngine == nil
+            let restoreDisabled = isDeviceBusyForRestore || isInspectingRestore || isBackupBusy || store.appBackupEngine == nil
             HStack(spacing: 8) {
                 Button {
                     Task { await prepareManualBackupExport() }
                 } label: {
                     Text(isPreparingExport || store.isBackupOperationInFlight ? strings("backup_exporting") : strings("backup_export_action"))
                         .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(theme.onPrimary)
+                        .foregroundStyle(exportDisabled ? theme.onDisabled : theme.onPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(exportDisabled ? theme.disabled : theme.primary))
                 }
                 .buttonStyle(.plain)
-                .disabled(isPreparingExport || store.isBackupOperationInFlight || store.appBackupEngine == nil)
+                .disabled(exportDisabled)
                 .accessibilityIdentifier("settings_backup_export_button")
 
                 Button {
-                    showRestoreImporter = true
+                    openRestoreImporter()
                 } label: {
                     Text(isInspectingRestore ? strings("backup_inspecting") : strings("backup_restore_action"))
                         .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(isDeviceBusyForRestore ? theme.onDisabled : theme.ink)
+                        .foregroundStyle(restoreDisabled ? theme.onDisabled : theme.ink)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(isDeviceBusyForRestore ? theme.disabled : theme.page))
+                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(restoreDisabled ? theme.disabled : theme.page))
                         .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
-                .disabled(isDeviceBusyForRestore || isInspectingRestore || store.isBackupOperationInFlight || backupCoordinator.isRunningBackup || store.appBackupEngine == nil)
+                .disabled(restoreDisabled)
                 .accessibilityIdentifier("settings_backup_restore_button")
             }
 
@@ -847,7 +909,7 @@ struct AppSettingsM1View: View {
 
             HStack(spacing: 8) {
                 Button {
-                    showFolderPicker = true
+                    openFolderPicker()
                 } label: {
                     Text(backupCoordinator.folderDisplayName == nil ? strings("backup_auto_folder_choose") : strings("backup_auto_folder_change"))
                         .hoyiTypography(.action, weightOverride: 500)
@@ -901,29 +963,22 @@ struct AppSettingsM1View: View {
                 .hoyiTypography(.navBottomLabel)
                 .foregroundStyle(theme.muted)
 
+            let runAutoDisabled = !backupCoordinator.hasAuthorizedFolder || isDeviceBusyForRestore || isBackupBusy || store.appBackupEngine == nil
             Button {
                 Task { await runAutoBackupNow() }
             } label: {
                 Text(backupCoordinator.isRunningBackup ? strings("backup_auto_running") : strings("backup_auto_run_now"))
                     .hoyiTypography(.action, weightOverride: 500)
-                    .foregroundStyle(
-                        (!backupCoordinator.hasAuthorizedFolder || isDeviceBusyForRestore || backupCoordinator.isRunningBackup)
-                            ? theme.onDisabled
-                            : theme.ink
-                    )
+                    .foregroundStyle(runAutoDisabled ? theme.onDisabled : theme.ink)
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                     .background(
                         RoundedRectangle(cornerRadius: theme.controlRadius)
-                            .fill(
-                                (!backupCoordinator.hasAuthorizedFolder || isDeviceBusyForRestore || backupCoordinator.isRunningBackup)
-                                    ? theme.disabled
-                                    : theme.selected
-                            )
+                            .fill(runAutoDisabled ? theme.disabled : theme.selected)
                     )
             }
             .buttonStyle(.plain)
-            .disabled(!backupCoordinator.hasAuthorizedFolder || isDeviceBusyForRestore || backupCoordinator.isRunningBackup || store.appBackupEngine == nil)
+            .disabled(runAutoDisabled)
             .accessibilityIdentifier("settings_backup_run_auto_now_button")
 
             autoBackupStatusText
@@ -991,8 +1046,11 @@ struct AppSettingsM1View: View {
 
                     if isDeviceBusyForRestore {
                         inlineNoticeBanner(text: strings("backup_restore_blocked_busy"), warning: true)
+                    } else if backupCoordinator.isRunningBackup {
+                        inlineNoticeBanner(text: strings("backup_auto_running"), warning: true)
                     }
 
+                    let confirmDisabled = isDeviceBusyForRestore || isBackupBusy
                     HStack(spacing: 12) {
                         Button {
                             pendingRestorePayload = nil
@@ -1012,13 +1070,13 @@ struct AppSettingsM1View: View {
                         } label: {
                             Text(store.isBackupOperationInFlight ? strings("backup_restoring") : strings("backup_restore_confirm_action"))
                                 .hoyiTypography(.action, weightOverride: 700)
-                                .foregroundStyle(theme.onPrimary)
+                                .foregroundStyle(confirmDisabled ? theme.onDisabled : theme.onPrimary)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(isDeviceBusyForRestore ? theme.disabled : theme.alarm))
+                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(confirmDisabled ? theme.disabled : theme.alarm))
                         }
                         .buttonStyle(.plain)
-                        .disabled(isDeviceBusyForRestore || store.isBackupOperationInFlight)
+                        .disabled(confirmDisabled)
                         .accessibilityIdentifier("settings_backup_restore_confirm_button")
                     }
                 }
@@ -1036,7 +1094,22 @@ struct AppSettingsM1View: View {
         backupSummary = try? await engine.summarizeCurrent()
     }
 
+    private func openFolderPicker() {
+        folderPickerExpectedMode = store.runtimeMode
+        folderPickerExpectedGeneration = modeGeneration
+        showFolderPicker = true
+    }
+
+    private func openRestoreImporter() {
+        restoreImporterExpectedMode = store.runtimeMode
+        restoreImporterExpectedGeneration = modeGeneration
+        showRestoreImporter = true
+    }
+
     private func prepareManualBackupExport() async {
+        guard !isPreparingExport, !isBackupBusy else { return }
+        let expectedMode = store.runtimeMode
+        let expectedGeneration = modeGeneration
         isPreparingExport = true
         backupErrorMessage = nil
         backupNotice = nil
@@ -1045,7 +1118,7 @@ struct AppSettingsM1View: View {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
         let fileName = AppBackupSpec.manualFileName(createdAtMs: nowMs)
         let stagingDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("openhoyi-manual-export-\(store.runtimeMode.rawValue)", isDirectory: true)
+            .appendingPathComponent("openhoyi-manual-export-\(expectedMode.rawValue)", isDirectory: true)
         let destURL = stagingDir.appendingPathComponent(fileName)
 
         do {
@@ -1054,21 +1127,39 @@ struct AppSettingsM1View: View {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
-            if let oldURL = lastExportedBackupURL, oldURL != destURL {
+            if let oldURL = lastExportedBackupURL {
                 try? FileManager.default.removeItem(at: oldURL)
             }
+            // Clear ShareLink/exporter state before deleting/overwriting so a failed export never leaves a dangling link.
+            lastExportedBackupURL = nil
+            exportDocument = nil
+            exportExpectedMode = nil
+            exportExpectedGeneration = nil
             try? FileManager.default.removeItem(at: destURL)
             _ = try await store.exportBackup(kind: .manual, to: destURL)
+            guard store.runtimeMode == expectedMode, modeGeneration == expectedGeneration else {
+                try? FileManager.default.removeItem(at: destURL)
+                return
+            }
             lastExportedBackupURL = destURL
             exportDefaultFilename = fileName
+            exportExpectedMode = expectedMode
+            exportExpectedGeneration = expectedGeneration
             exportDocument = BackupZipExportDocument(fileURL: destURL)
             showExportPicker = true
         } catch {
+            try? FileManager.default.removeItem(at: destURL)
+            guard store.runtimeMode == expectedMode, modeGeneration == expectedGeneration else { return }
             backupErrorMessage = strings.format("backup_export_failed", error.localizedDescription)
         }
     }
 
-    private func inspectSelectedRestoreArchive(_ pickedURL: URL) async {
+    private func inspectSelectedRestoreArchive(
+        _ pickedURL: URL,
+        expectedMode: AppRuntimeMode,
+        expectedGeneration: UInt64
+    ) async {
+        guard store.runtimeMode == expectedMode, modeGeneration == expectedGeneration else { return }
         isInspectingRestore = true
         backupErrorMessage = nil
         backupNotice = nil
@@ -1090,11 +1181,16 @@ struct AppSettingsM1View: View {
             }
             try FileManager.default.copyItem(at: pickedURL, to: stagedURL)
             let manifest = try await store.inspectBackup(at: stagedURL)
+            guard store.runtimeMode == expectedMode, modeGeneration == expectedGeneration else {
+                try? FileManager.default.removeItem(at: stagingDir)
+                return
+            }
             clearPendingRestore()
             stagedRestoreTempDir = stagingDir
             pendingRestorePayload = StagedRestorePayload(archiveURL: stagedURL, manifest: manifest)
         } catch AppBackupError.unsupportedVersion(let version) {
             try? FileManager.default.removeItem(at: stagingDir)
+            guard store.runtimeMode == expectedMode, modeGeneration == expectedGeneration else { return }
             backupErrorMessage = strings.format("backup_inspect_unsupported_version", version)
         } catch AppBackupError.invalidArchive,
                 AppBackupError.checksumMismatch,
@@ -1103,9 +1199,11 @@ struct AppSettingsM1View: View {
                 AppBackupError.duplicateEntry,
                 AppBackupError.symlinkDetected {
             try? FileManager.default.removeItem(at: stagingDir)
+            guard store.runtimeMode == expectedMode, modeGeneration == expectedGeneration else { return }
             backupErrorMessage = strings("backup_inspect_invalid")
         } catch {
             try? FileManager.default.removeItem(at: stagingDir)
+            guard store.runtimeMode == expectedMode, modeGeneration == expectedGeneration else { return }
             backupErrorMessage = strings.format("backup_inspect_failed", error.localizedDescription)
         }
     }
@@ -1115,6 +1213,14 @@ struct AppSettingsM1View: View {
             backupErrorMessage = strings("backup_restore_blocked_busy")
             return
         }
+        guard !isBackupBusy else {
+            if backupCoordinator.isRunningBackup {
+                backupErrorMessage = strings("backup_auto_running")
+            }
+            return
+        }
+        let expectedMode = store.runtimeMode
+        let expectedGeneration = modeGeneration
         backupErrorMessage = nil
         backupNotice = nil
         let archiveURL = payload.archiveURL
@@ -1124,18 +1230,26 @@ struct AppSettingsM1View: View {
             pendingRestorePayload = nil
             stagedRestoreTempDir = nil
             try? FileManager.default.removeItem(at: tempDir)
+            guard store.runtimeMode == expectedMode, modeGeneration == expectedGeneration else { return }
             await refreshBackupSummary()
             backupNotice = strings("backup_restore_completed")
         } catch {
             pendingRestorePayload = nil
             stagedRestoreTempDir = nil
             try? FileManager.default.removeItem(at: tempDir)
+            guard store.runtimeMode == expectedMode, modeGeneration == expectedGeneration else { return }
             backupErrorMessage = strings.format("backup_restore_failed", error.localizedDescription)
         }
     }
 
     private func runAutoBackupNow() async {
-        guard let engine = store.appBackupEngine else { return }
+        guard let engine = store.appBackupEngine,
+              !isDeviceBusyForRestore,
+              !isBackupBusy else {
+            return
+        }
+        let expectedMode = store.runtimeMode
+        let expectedGeneration = modeGeneration
         backupErrorMessage = nil
         backupNotice = nil
         let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
@@ -1145,6 +1259,7 @@ struct AppSettingsM1View: View {
             isDeviceOperationActive: isDeviceBusyForRestore,
             nowMs: nowMs
         )
+        guard store.runtimeMode == expectedMode, modeGeneration == expectedGeneration else { return }
         switch result {
         case .succeeded:
             backupNotice = strings("backup_auto_run_success")
@@ -1176,6 +1291,8 @@ struct AppSettingsM1View: View {
         }
         lastExportedBackupURL = nil
         exportDocument = nil
+        exportExpectedMode = nil
+        exportExpectedGeneration = nil
         showExportPicker = false
     }
 

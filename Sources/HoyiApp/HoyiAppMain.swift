@@ -57,13 +57,18 @@ struct HoyiAppMain: App {
     }
 
     private func runBackupLifecycleCheck() async {
-        guard store.isBootstrapped, store.appBackupEngine != nil else { return }
+        guard store.isBootstrapped,
+              store.appBackupEngine != nil,
+              !store.isBackupOperationInFlight else {
+            return
+        }
         let coordinator = activeBackupCoordinator
         let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
         let accessible = await coordinator.refreshAccessStatus(nowMs: nowMs)
         guard accessible,
               store.isBootstrapped,
               store.runtimeMode == coordinator.mode,
+              !store.isBackupOperationInFlight,
               !store.isShotActiveOrUnsettled,
               !store.isNavigationLocked,
               !store.isUnknownOutcomeActive,
