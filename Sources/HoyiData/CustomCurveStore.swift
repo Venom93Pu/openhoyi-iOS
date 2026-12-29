@@ -30,16 +30,30 @@ public enum CustomCurveStoreError: Error, Equatable, Sendable {
 }
 
 /// Monotonic 6-second timed undo holder shared across custom curve and sequence deletions.
+/// Reference-typed and lock-protected so `CustomCurveStore`, `CurveSequenceStore`, and UI layers
+/// share a single mutually exclusive pending-undo slot without actor reentrancy gaps.
 /// Mirrors Android `PendingCurveDeletionState`.
-public struct PendingCurveDeletionState: Sendable {
+public final class PendingCurveDeletionState: @unchecked Sendable {
     public static let defaultTimeoutMs: Int64 = 6_000
 
-    public private(set) var curve: CustomCurveStore.Deletion?
-    public private(set) var sequence: CurveSequenceStore.Deletion?
-
+    private let lock = NSLock()
     private let timeoutMs: Int64
     private let clock: @Sendable () -> Int64
+    private var curveDeletion: CustomCurveStore.Deletion?
+    private var sequenceDeletion: CurveSequenceStore.Deletion?
     private var expiresAtMs: Int64 = 0
+
+    public var curve: CustomCurveStore.Deletion? {
+        lock.lock()
+        defer { lock.unlock() }
+        return curveDeletion
+    }
+
+    public var sequence: CurveSequenceStore.Deletion? {
+        lock.lock()
+        defer { lock.unlock() }
+        return sequenceDeletion
+    }
 
     public init(
         timeoutMs: Int64 = defaultTimeoutMs,
@@ -49,33 +63,97 @@ public struct PendingCurveDeletionState: Sendable {
         self.clock = clock
     }
 
-    public mutating func recordCurve(_ deletion: CustomCurveStore.Deletion) {
-        sequence = nil
-        curve = deletion
+    public func recordCurve(_ deletion: CustomCurveStore.Deletion) {
+        lock.lock()
+        sequenceDeletion = nil
+        curveDeletion = deletion
         expiresAtMs = clock() + timeoutMs
+        lock.unlock()
     }
 
-    public mutating func recordSequence(_ deletion: CurveSequenceStore.Deletion) {
-        curve = nil
-        sequence = deletion
+    public func recordSequence(_ deletion: CurveSequenceStore.Deletion) {
+        lock.lock()
+        curveDeletion = nil
+        sequenceDeletion = deletion
         expiresAtMs = clock() + timeoutMs
+        lock.unlock()
     }
 
-    public mutating func clear() {
-        curve = nil
-        sequence = nil
-        expiresAtMs = 0
+    public func clear() {
+        lock.lock()
+        clearLocked()
+        lock.unlock()
+    }
+
+    public func clearIfCurve(token: String) {
+        lock.lock()
+        if curveDeletion?.token == token {
+            clearLocked()
+        }
+        lock.unlock()
+    }
+
+    public func clearIfCurve(id: String) {
+        lock.lock()
+        if curveDeletion?.document.id == id {
+            clearLocked()
+        }
+        lock.unlock()
+    }
+
+    public func clearIfSequence(token: String) {
+        lock.lock()
+        if sequenceDeletion?.token == token {
+            clearLocked()
+        }
+        lock.unlock()
+    }
+
+    public func clearIfSequence(id: String) {
+        lock.lock()
+        if sequenceDeletion?.document.id == id {
+            clearLocked()
+        }
+        lock.unlock()
+    }
+
+    /// Atomically checks expiration and returns the pending curve deletion, if still active.
+    public func activeCurve() -> CustomCurveStore.Deletion? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard remainingMsLocked() != nil else { return nil }
+        return curveDeletion
+    }
+
+    /// Atomically checks expiration and returns the pending sequence deletion, if still active.
+    public func activeSequence() -> CurveSequenceStore.Deletion? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard remainingMsLocked() != nil else { return nil }
+        return sequenceDeletion
     }
 
     /// Clears expired state and returns remaining milliseconds, or `nil` when nothing is pending.
-    public mutating func remainingMs() -> Int64? {
-        guard curve != nil || sequence != nil else { return nil }
+    public func remainingMs() -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return remainingMsLocked()
+    }
+
+    private func remainingMsLocked() -> Int64? {
+        guard curveDeletion != nil || sequenceDeletion != nil else { return nil }
         let remaining = expiresAtMs - clock()
         guard remaining > 0 else {
-            clear()
+            clearLocked()
             return nil
         }
         return remaining
+    }
+
+    private func clearLocked() {
+        curveDeletion = nil
+        sequenceDeletion = nil
+        expiresAtMs = 0
     }
 
     public static func defaultMonotonicMs() -> Int64 {
@@ -152,28 +230,31 @@ public actor CustomCurveStore {
 
     public let fileURL: URL
     public let manualEditEpoch: String = UUID().uuidString.lowercased()
+    public let pendingDeletionState: PendingCurveDeletionState
     public private(set) var revision: Int64 = 0
 
     private var state: State
     private var manualRevisions: [String: Int64] = [:]
-    private var pendingDeletionState: PendingCurveDeletionState
 
     public init(
         sandbox: StorageSandbox,
-        clock: @escaping @Sendable () -> Int64 = PendingCurveDeletionState.defaultMonotonicMs
+        clock: @escaping @Sendable () -> Int64 = PendingCurveDeletionState.defaultMonotonicMs,
+        pendingDeletionState: PendingCurveDeletionState? = nil
     ) throws {
         try self.init(
             fileURL: sandbox.filesDirectory.appendingPathComponent(Self.fileName),
-            clock: clock
+            clock: clock,
+            pendingDeletionState: pendingDeletionState
         )
     }
 
     public init(
         fileURL: URL,
-        clock: @escaping @Sendable () -> Int64 = PendingCurveDeletionState.defaultMonotonicMs
+        clock: @escaping @Sendable () -> Int64 = PendingCurveDeletionState.defaultMonotonicMs,
+        pendingDeletionState: PendingCurveDeletionState? = nil
     ) throws {
         self.fileURL = fileURL.standardizedFileURL
-        self.pendingDeletionState = PendingCurveDeletionState(clock: clock)
+        self.pendingDeletionState = pendingDeletionState ?? PendingCurveDeletionState(clock: clock)
         if let rawData = try DurableFileStore.readData(at: self.fileURL) {
             self.state = try Self.decode(rawData)
         } else {
@@ -380,16 +461,13 @@ public actor CustomCurveStore {
             }
         }
         try commit(next)
-        if pendingDeletionState.curve?.token == deletion.token {
-            pendingDeletionState.clear()
-        }
+        pendingDeletionState.clearIfCurve(token: deletion.token)
         return true
     }
 
     @discardableResult
     public func undoPending() throws -> Bool {
-        guard pendingDeletionState.remainingMs() != nil,
-              let deletion = pendingDeletionState.curve else {
+        guard let deletion = pendingDeletionState.activeCurve() else {
             return false
         }
         return try undo(deletion)
@@ -416,9 +494,7 @@ public actor CustomCurveStore {
             var next = state
             next.archived.removeValue(forKey: document.id)
             try commit(next)
-            if pendingDeletionState.curve?.document.id == document.id {
-                pendingDeletionState.clear()
-            }
+            pendingDeletionState.clearIfCurve(id: document.id)
             return ImportResult(status: .saved, document: existing)
         }
         try save(document)

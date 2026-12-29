@@ -394,15 +394,14 @@ public actor CurveLibrary {
         guard selectedId.hasPrefix("draft-"),
               parameters.slot == 7,
               CustomPressureStartPolicy.permits(parameters),
-              await find(id: selectedId)?.customDocument?.configuration == nil else {
+              enableCustomPressureExecution,
+              let document = await find(id: selectedId)?.customDocument,
+              document.configuration == nil else {
             return false
         }
-        for scaleConnected in [false, true] {
-            if await resolve(id: selectedId, scaleConnected: scaleConnected)?.parameters == parameters {
-                return true
-            }
+        return [false, true].contains { scaleConnected in
+            CustomCurveAdapter.profile(document, scaleConnected: scaleConnected, slot: 7)?.parameters == parameters
         }
-        return false
     }
 
     public func permitsCustomStart(
@@ -422,19 +421,18 @@ public actor CurveLibrary {
         }
         guard selectedId.hasPrefix("draft-"),
               parameters.slot == 7,
+              enableCustomPressureExecution,
               let document = await find(id: selectedId)?.customDocument else {
             return false
         }
         if document.configuration == nil {
-            return await permitsCustomPressureStart(selectedId: selectedId, parameters: parameters)
+            guard CustomPressureStartPolicy.permits(parameters) else { return false }
+        } else {
+            guard CustomCurveStartPolicy.permits(parameters) else { return false }
         }
-        guard CustomCurveStartPolicy.permits(parameters) else { return false }
-        for scaleConnected in [false, true] {
-            if await resolve(id: selectedId, scaleConnected: scaleConnected)?.parameters == parameters {
-                return true
-            }
+        return [false, true].contains { scaleConnected in
+            CustomCurveAdapter.profile(document, scaleConnected: scaleConnected, slot: 7)?.parameters == parameters
         }
-        return false
     }
 
     public static func categoryName(for raw: String) -> String {

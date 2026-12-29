@@ -735,7 +735,7 @@ struct CurveCatalogAndStoreTests {
         #expect((restoredRoot["storeVersion"] as? NSNumber)?.intValue == 1)
 
         // Standalone PendingCurveDeletionState expires at exactly 6000ms monotonic
-        var pending = PendingCurveDeletionState(clock: { clockBox.nowMs })
+        let pending = PendingCurveDeletionState(clock: { clockBox.nowMs })
         pending.recordCurve(deletionA)
         #expect(pending.remainingMs() == 6_000)
         clockBox.nowMs += 6_000
@@ -1046,6 +1046,164 @@ struct CurveCatalogAndStoreTests {
         cooledParams.slot = 1
         #expect(await library.permitsSequenceParameters(userSeq, parameters: cooledParams) == false)
         #expect(await library.permitsCustomStart(selectedId: userSeq.id, parameters: cooledRun.parameters))
+    }
+
+    @Test("sharedPendingCurveDeletionStateIsMutuallyExclusiveAcrossStores")
+    func sharedPendingCurveDeletionStateIsMutuallyExclusiveAcrossStores() async throws {
+        let base = try makeTempDir(prefix: "hoyi-shared-undo")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+
+        let clockBox = ClockBox(nowMs: 5_000)
+        let sharedPending = PendingCurveDeletionState(clock: { clockBox.nowMs })
+        let curveStore = try CustomCurveStore(sandbox: sandbox, pendingDeletionState: sharedPending)
+        let seqStore = try CurveSequenceStore(sandbox: sandbox, pendingDeletionState: sharedPending)
+
+        let curve = makePressureCurve()
+        let sequence = makeUserSequence()
+        try await curveStore.save(curve)
+        try await seqStore.save(sequence)
+
+        // 1. Delete curve -> curve slot active, sequence slot nil
+        _ = try await curveStore.delete(id: curve.id, bindings: [:])
+        #expect(sharedPending.curve?.document.id == curve.id)
+        #expect(sharedPending.sequence == nil)
+        #expect(await curveStore.pendingDeletionRemainingMs() == 6_000)
+        #expect(await seqStore.pendingDeletionRemainingMs() == 6_000)
+
+        // 2. Delete sequence -> replaces curve slot mutually exclusively; curveStore.undoPending() must return false
+        clockBox.nowMs = 6_000
+        _ = try await seqStore.delete(id: sequence.id, bindings: [:])
+        #expect(sharedPending.curve == nil)
+        #expect(sharedPending.sequence?.document.id == sequence.id)
+        #expect(try await curveStore.undoPending() == false)
+        #expect(await curveStore.find(id: curve.id) == nil)
+        #expect(await seqStore.pendingDeletionRemainingMs() == 6_000)
+
+        // 3. Re-importing the archived sequence clears the shared pending slot even for curveStore view
+        #expect(try await seqStore.importDocument(sequence).status == .saved)
+        #expect(sharedPending.curve == nil)
+        #expect(sharedPending.sequence == nil)
+        #expect(await seqStore.pendingDeletionRemainingMs() == nil)
+        #expect(await curveStore.pendingDeletionRemainingMs() == nil)
+        #expect(try await seqStore.undoPending() == false)
+
+        // 3b. Re-importing an unrelated archived curve does NOT clear an active sequence deletion slot
+        _ = try await seqStore.delete(id: sequence.id, bindings: [:])
+        #expect(try await curveStore.importDocument(curve).status == .saved)
+        #expect(sharedPending.sequence?.document.id == sequence.id)
+        #expect(try await seqStore.undoPending())
+        #expect(await seqStore.find(id: sequence.id) == sequence)
+
+        // 4. Delete curve again, verify undoPending via curveStore restores curve and clears shared slot
+        _ = try await curveStore.delete(id: curve.id, bindings: [:])
+        clockBox.nowMs = 11_999
+        #expect(try await curveStore.undoPending())
+        #expect(await curveStore.find(id: curve.id) == curve)
+        #expect(sharedPending.curve == nil)
+        #expect(sharedPending.sequence == nil)
+
+        // 5. Delete sequence again; deleting a curve clears sequence slot mutually exclusively
+        _ = try await seqStore.delete(id: sequence.id, bindings: [:])
+        _ = try await curveStore.delete(id: curve.id, bindings: [:])
+        #expect(sharedPending.sequence == nil)
+        #expect(sharedPending.curve?.document.id == curve.id)
+        #expect(try await seqStore.undoPending() == false)
+        #expect(await seqStore.find(id: sequence.id) == nil)
+
+        // 6. Expiry via shared clock clears active deletion cleanly
+        clockBox.nowMs += 6_000
+        #expect(await curveStore.pendingDeletionRemainingMs() == nil)
+        #expect(try await curveStore.undoPending() == false)
+    }
+
+    @Test("curveLibraryPermitsDraftStartUsesSingleConsistentSnapshot")
+    func curveLibraryPermitsDraftStartUsesSingleConsistentSnapshot() async throws {
+        let base = try makeTempDir(prefix: "hoyi-single-snapshot")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+
+        let bundled = try BundledFactoryCurveCatalog.loadBundled()
+        let customStore = try CustomCurveStore(sandbox: sandbox)
+
+        let sharedId = "draft-99999999-9999-4999-8999-999999999999"
+        let pressureV1 = makePressureCurve(id: sharedId, name: "Pressure V1", temperatureC: 92, targetHundredthsGram: 3600)
+        let flowV3 = CustomCurveDocument(
+            id: sharedId,
+            name: "Flow V3",
+            temperatureC: 94,
+            targetHundredthsGram: 0,
+            controlMode: .flow,
+            stages: [
+                CustomCurveDocument.Stage(target: 40, waterTenthsMl: 220),
+                CustomCurveDocument.Stage(target: 40, waterTenthsMl: 230),
+            ],
+            totalWaterLimitMl: 45,
+            configuration: CustomCurveDocument.Configuration(
+                pressureLogic: false,
+                variableFlowLogic: true,
+                firstSegmentFlowMode: true,
+                preinfusionSeconds: 0,
+                firstDurationSeconds: 0,
+                compensationHundredthsGram: 0,
+                inactiveStages: [
+                    CustomCurveDocument.Stage(target: 0, waterTenthsMl: 0),
+                    CustomCurveDocument.Stage(target: 0, waterTenthsMl: 0),
+                ]
+            )
+        )
+        let pressureNoScale = try #require(CustomCurveAdapter.profile(pressureV1, scaleConnected: false, slot: 7)).parameters
+        let pressureWithScale = try #require(CustomCurveAdapter.profile(pressureV1, scaleConnected: true, slot: 7)).parameters
+        let flowParams = try #require(CustomCurveAdapter.profile(flowV3, scaleConnected: false, slot: 7)).parameters
+
+        let disabledLib = CurveLibrary(
+            factoryCatalog: bundled,
+            customCurveStore: customStore,
+            enableCustomPressureExecution: false
+        )
+        let enabledLib = CurveLibrary(
+            factoryCatalog: bundled,
+            customCurveStore: customStore,
+            enableCustomPressureExecution: true
+        )
+
+        // Missing draft ID is rejected immediately
+        #expect(await enabledLib.permitsCustomPressureStart(selectedId: sharedId, parameters: pressureNoScale) == false)
+        #expect(await enabledLib.permitsCustomStart(selectedId: sharedId, parameters: pressureNoScale) == false)
+
+        // Feature flag disabled rejects draft starts even when document exists
+        try await customStore.save(pressureV1)
+        #expect(await disabledLib.permitsCustomPressureStart(selectedId: sharedId, parameters: pressureNoScale) == false)
+        #expect(await disabledLib.permitsCustomStart(selectedId: sharedId, parameters: pressureNoScale) == false)
+
+        // Enabled pressure curve permits both scaleConnected = false and true
+        #expect(await enabledLib.permitsCustomPressureStart(selectedId: sharedId, parameters: pressureNoScale))
+        #expect(await enabledLib.permitsCustomPressureStart(selectedId: sharedId, parameters: pressureWithScale))
+        #expect(await enabledLib.permitsCustomStart(selectedId: sharedId, parameters: pressureNoScale))
+        #expect(await enabledLib.permitsCustomPressureStart(selectedId: sharedId, parameters: flowParams) == false)
+
+        // Schema-3 flow curve is rejected by permitsCustomPressureStart, permitted by permitsCustomStart
+        try await customStore.save(flowV3)
+        #expect(await enabledLib.permitsCustomPressureStart(selectedId: sharedId, parameters: flowParams) == false)
+        #expect(await enabledLib.permitsCustomStart(selectedId: sharedId, parameters: flowParams))
+        #expect(await enabledLib.permitsCustomStart(selectedId: sharedId, parameters: pressureNoScale) == false)
+
+        // Concurrent schema-1 <-> schema-3 swaps must never let permitsCustomPressureStart allow flowV3 params
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for index in 0..<20 {
+                    try await customStore.save(index.isMultiple(of: 2) ? pressureV1 : flowV3)
+                }
+            }
+            group.addTask {
+                for _ in 0..<40 {
+                    #expect(await enabledLib.permitsCustomPressureStart(selectedId: sharedId, parameters: flowParams) == false)
+                }
+            }
+            try await group.waitForAll()
+        }
     }
 }
 

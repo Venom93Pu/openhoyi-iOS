@@ -55,27 +55,30 @@ public actor CurveSequenceStore {
     }
 
     public let fileURL: URL
+    public let pendingDeletionState: PendingCurveDeletionState
     public private(set) var revision: Int64 = 0
 
     private var state: State
-    private var pendingDeletionState: PendingCurveDeletionState
 
     public init(
         sandbox: StorageSandbox,
-        clock: @escaping @Sendable () -> Int64 = PendingCurveDeletionState.defaultMonotonicMs
+        clock: @escaping @Sendable () -> Int64 = PendingCurveDeletionState.defaultMonotonicMs,
+        pendingDeletionState: PendingCurveDeletionState? = nil
     ) throws {
         try self.init(
             fileURL: sandbox.filesDirectory.appendingPathComponent(Self.fileName),
-            clock: clock
+            clock: clock,
+            pendingDeletionState: pendingDeletionState
         )
     }
 
     public init(
         fileURL: URL,
-        clock: @escaping @Sendable () -> Int64 = PendingCurveDeletionState.defaultMonotonicMs
+        clock: @escaping @Sendable () -> Int64 = PendingCurveDeletionState.defaultMonotonicMs,
+        pendingDeletionState: PendingCurveDeletionState? = nil
     ) throws {
         self.fileURL = fileURL.standardizedFileURL
-        self.pendingDeletionState = PendingCurveDeletionState(clock: clock)
+        self.pendingDeletionState = pendingDeletionState ?? PendingCurveDeletionState(clock: clock)
         if let rawData = try DurableFileStore.readData(at: self.fileURL) {
             self.state = try Self.decode(rawData)
         } else {
@@ -178,9 +181,7 @@ public actor CurveSequenceStore {
             var next = state
             next.archived.removeValue(forKey: candidate.id)
             try commit(next)
-            if pendingDeletionState.sequence?.document.id == candidate.id {
-                pendingDeletionState.clear()
-            }
+            pendingDeletionState.clearIfSequence(id: candidate.id)
             return ImportResult(status: .saved, document: existing)
         }
         try save(candidate)
@@ -244,16 +245,13 @@ public actor CurveSequenceStore {
             }
         }
         try commit(next)
-        if pendingDeletionState.sequence?.token == deletion.token {
-            pendingDeletionState.clear()
-        }
+        pendingDeletionState.clearIfSequence(token: deletion.token)
         return true
     }
 
     @discardableResult
     public func undoPending() throws -> Bool {
-        guard pendingDeletionState.remainingMs() != nil,
-              let deletion = pendingDeletionState.sequence else {
+        guard let deletion = pendingDeletionState.activeSequence() else {
             return false
         }
         return try undo(deletion)
