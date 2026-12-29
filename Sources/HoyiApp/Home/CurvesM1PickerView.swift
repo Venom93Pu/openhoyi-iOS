@@ -4,12 +4,12 @@ import HoyiProtocol
 import HoyiSession
 import SwiftUI
 
-/// Unified M2 curve & sequence library:
+/// Unified M2/M3 curve & sequence library:
 /// - 100 factory curves, user custom curves (`draft-*`), 10 read-only preset sequences (`seq-preset-*`), and user sequences (`seq-*`)
+/// - Proportional Master-Detail (`360pt` / `304pt` compact) on wide screens; list-first in-tab drill-in on narrow/portrait screens
 /// - Scope/category filter pills + `RECENT` / `MOST_USED` sorting backed by `store.curveUsageStatsById`
 /// - Persistent 6-second undo bar (`store.pendingDeletionBanner`) — never transient toast
 /// - Quick-slot binding (`1...4` / `PresetSlots.userFacingSlots`)
-/// - Toolbar actions for New Custom Curve, New Sequence, Import (auto-opens on `pendingIncomingCurveImport`), and Share
 struct CurvesM1PickerView: View {
     private enum LibraryScope: String, CaseIterable, Identifiable {
         case all
@@ -52,6 +52,7 @@ struct CurvesM1PickerView: View {
     @State private var selectedCategory: String = "all"
     @State private var sortOrder: SortOrder = .defaultOrder
     @State private var inspectedItemId: String?
+    @State private var showingNarrowDetail: Bool = false
 
     @State private var customEditorRequest: CustomEditorRequest?
     @State private var sequenceEditorRequest: SequenceEditorRequest?
@@ -59,6 +60,9 @@ struct CurvesM1PickerView: View {
     @State private var shareSheetRequest: ShareSheetRequest?
     @State private var pendingShareItem: CurveLibraryItem?
     @State private var pendingDeleteItem: CurveLibraryItem?
+
+    @State private var filterHapticTrigger: Int = 0
+    @State private var slotHapticTrigger: Int = 0
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -70,6 +74,10 @@ struct CurvesM1PickerView: View {
         ("light", "curve_category_light", "浅烘"),
         ("super", "curve_category_super", "超萃"),
     ]
+
+    private var isPhotoWallpaper: Bool {
+        store.pageBackgroundConfig.isPhoto
+    }
 
     private var allLibraryItems: [CurveLibraryItem] {
         if !store.allCurveLibraryItems.isEmpty {
@@ -193,29 +201,54 @@ struct CurvesM1PickerView: View {
                 undoDeletionBanner(banner)
                     .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
                     .padding(.top, 10)
+                    .hoyiReadableContentWidth(enabled: !decision.twoPaneAllowed)
             }
 
             if decision.twoPaneAllowed {
-                HStack(alignment: .top, spacing: 16) {
+                let masterWidth: CGFloat = decision.compactHome
+                    ? CGFloat(HoyiDesignMetrics.compactMasterPaneWidthPt)
+                    : CGFloat(HoyiDesignMetrics.masterPaneWidthPt)
+                HStack(alignment: .top, spacing: decision.compactHome ? 12 : 16) {
                     listPane
-                        .frame(maxWidth: .infinity)
+                        .frame(width: masterWidth)
                     detailPane
                         .frame(maxWidth: .infinity)
                 }
-                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-            } else {
+                .padding(CGFloat(decision.compactHome ? 12 : HoyiDesignMetrics.cardPaddingPt))
+            } else if showingNarrowDetail, inspectedItem != nil {
+                // In-tab inline drill-in (never modal `.sheet`) so bottom navigation remains reachable.
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if inspectedItem != nil {
-                            detailPane
+                    VStack(alignment: .leading, spacing: 12) {
+                        Button {
+                            showingNarrowDetail = false
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 14, weight: .medium))
+                                Text(strings("curve_back"))
+                                    .hoyiTypography(.action, weightOverride: 500)
+                            }
+                            .padding(.horizontal, 14)
+                            .hoyiTouchTarget()
                         }
-                        listPane
+                        .buttonStyle(.hoyiTinted(shape: .capsule))
+
+                        detailPane
                     }
                     .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                    .hoyiReadableContentWidth(enabled: true)
+                }
+            } else {
+                ScrollView {
+                    listPane
+                        .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                        .hoyiReadableContentWidth(enabled: true)
                 }
             }
         }
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
+        .hoyiHaptic(.selection, trigger: filterHapticTrigger)
+        .hoyiHaptic(.softImpact, trigger: slotHapticTrigger)
         .onAppear {
             if store.pendingIncomingCurveImport != nil {
                 showImportSheet = true
@@ -236,6 +269,7 @@ struct CurvesM1PickerView: View {
                 },
                 onDeleted: {
                     inspectedItemId = store.activeCurveId
+                    showingNarrowDetail = false
                 }
             )
         }
@@ -253,6 +287,7 @@ struct CurvesM1PickerView: View {
                 },
                 onDeleted: {
                     inspectedItemId = store.activeCurveId
+                    showingNarrowDetail = false
                 },
                 onShare: { seq in
                     pendingShareItem = CurveLibraryItem(
@@ -303,6 +338,7 @@ struct CurvesM1PickerView: View {
         let remainingSec = max(1, Int(ceil(Double(banner.remainingMs) / 1000.0)))
         return HStack(spacing: 10) {
             Image(systemName: "arrow.uturn.backward.circle.fill")
+                .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(theme.preheatAmber)
             VStack(alignment: .leading, spacing: 2) {
                 Text(strings.bi("已归档「\(banner.name)」", "Archived \"\(banner.name)\""))
@@ -310,83 +346,102 @@ struct CurvesM1PickerView: View {
                     .foregroundStyle(theme.ink)
                     .lineLimit(1)
                 Text(strings.bi("将在 \(remainingSec) 秒后确认移除", "Undo available for \(remainingSec)s"))
-                    .hoyiTypography(.navBottomLabel)
+                    .hoyiTypography(.caption)
                     .foregroundStyle(theme.muted)
                     .monospacedDigit()
             }
             Spacer(minLength: 6)
             Button {
+                slotHapticTrigger &+= 1
                 Task { try? await store.undoPendingCurveDeletion() }
             } label: {
                 Text(strings.bi("撤销", "Undo"))
                     .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.onPrimary)
                     .padding(.horizontal, 14)
                     .hoyiTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
             .accessibilityIdentifier("curves_undo_delete_button")
 
             Button {
                 store.dismissPendingDeletionBanner()
             } label: {
                 Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(theme.ink)
                     .hoyiTouchTarget()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiChrome)
             .accessibilityLabel(strings.bi("关闭提示", "Dismiss"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.warningSurface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.warningBorder, lineWidth: 1.5))
+        .hoyiSurface(.semanticWarning)
     }
 
     // MARK: - List Pane
 
     private var listPane: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(strings("ui_curves"))
-                    .hoyiTypography(.title)
-                    .foregroundStyle(theme.ink)
-                Spacer()
-                Text("\(filteredItems.count)/\(allLibraryItems.count)")
-                    .hoyiTypography(.auxiliary)
-                    .foregroundStyle(theme.muted)
-                    .monospacedDigit()
+            if decision.navigation == .rail {
+                HStack(spacing: 8) {
+                    Text(strings("ui_curves"))
+                        .hoyiTypography(.title, weightOverride: 700)
+                        .foregroundStyle(theme.ink)
+                    Spacer()
+                    Text("\(filteredItems.count)/\(allLibraryItems.count)")
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
+                }
             }
 
-            // M2 creation & import action toolbar
+            // Creation & import toolbar (all 3 buttons remain directly reachable for fast access & UITests)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    toolbarActionButton(
-                        title: strings.bi("新建曲线", "New Curve"),
-                        systemImage: "plus.circle.fill",
-                        primary: true
-                    ) {
+                    Button {
                         customEditorRequest = CustomEditorRequest(original: nil, prefill: nil)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .bold))
+                            Text(strings.bi("新建曲线", "New Curve"))
+                                .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
+                        }
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget()
                     }
+                    .buttonStyle(.hoyiPrimary(shape: .capsule))
                     .accessibilityIdentifier("curves_new_custom_button")
 
-                    toolbarActionButton(
-                        title: strings.bi("新建序列", "New Sequence"),
-                        systemImage: "list.bullet.rectangle.portrait",
-                        primary: false
-                    ) {
+                    Button {
                         sequenceEditorRequest = SequenceEditorRequest(original: nil)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "list.bullet.rectangle.portrait")
+                                .font(.system(size: 13, weight: .medium))
+                            Text(strings.bi("新建序列", "New Sequence"))
+                                .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
+                        }
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget()
                     }
+                    .buttonStyle(.hoyiTinted(shape: .capsule))
                     .accessibilityIdentifier("curves_new_sequence_button")
 
-                    toolbarActionButton(
-                        title: strings.bi("导入", "Import"),
-                        systemImage: "qrcode.viewfinder",
-                        primary: false
-                    ) {
+                    Button {
                         showImportSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .font(.system(size: 13, weight: .medium))
+                            Text(strings.bi("导入", "Import"))
+                                .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
+                        }
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget()
                     }
+                    .buttonStyle(.hoyiTinted(shape: .capsule))
                     .accessibilityIdentifier("curves_import_button")
                 }
             }
@@ -394,6 +449,7 @@ struct CurvesM1PickerView: View {
             // Search input (preserved across font-size changes & Split View resizes)
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(theme.muted)
                 TextField(strings("curve_search_hint"), text: $searchQuery)
                     .hoyiTypography(.body)
@@ -407,16 +463,16 @@ struct CurvesM1PickerView: View {
                         searchQuery = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15, weight: .regular))
                             .foregroundStyle(theme.muted)
                             .hoyiTouchTarget()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiChrome)
                 }
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 48)
-            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+            .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
 
             // Scope filter pills + sort selector
             ScrollView(.horizontal, showsIndicators: false) {
@@ -425,22 +481,21 @@ struct CurvesM1PickerView: View {
                         let selected = selectedScope == scope
                         Button {
                             selectedScope = scope
+                            filterHapticTrigger &+= 1
                         } label: {
                             Text(scopeLabel(scope))
                                 .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500)
-                                .foregroundStyle(selected ? theme.onPrimary : theme.ink)
-                                .padding(.horizontal, 12)
+                                .padding(.horizontal, 14)
                                 .hoyiTouchTarget()
-                                .background(Capsule().fill(selected ? theme.primary : theme.surface))
-                                .overlay(Capsule().stroke(selected ? theme.primary : theme.border, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(selected ? .hoyiPrimary(shape: .capsule) : .hoyiSubtle(shape: .capsule))
                     }
 
                     Menu {
                         ForEach(SortOrder.allCases) { order in
                             Button {
                                 sortOrder = order
+                                filterHapticTrigger &+= 1
                             } label: {
                                 if sortOrder == order {
                                     Label(sortLabel(order), systemImage: "checkmark")
@@ -450,16 +505,16 @@ struct CurvesM1PickerView: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 12, weight: .medium))
                             Text(sortLabel(sortOrder))
                                 .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
                         }
                         .foregroundStyle(theme.ink)
                         .padding(.horizontal, 12)
                         .hoyiTouchTarget()
-                        .background(Capsule().fill(theme.selected))
-                        .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                        .background(Capsule(style: .continuous).fill(theme.selected))
                     }
                     .accessibilityIdentifier("curves_sort_menu")
                 }
@@ -468,21 +523,19 @@ struct CurvesM1PickerView: View {
             // Category filter pills (applicable to factory/custom curves)
             if selectedScope != .sequences {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         ForEach(categories, id: \.id) { category in
                             let selected = selectedCategory == category.id
                             Button {
                                 selectedCategory = category.id
+                                filterHapticTrigger &+= 1
                             } label: {
                                 Text(strings(category.key))
-                                    .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500)
-                                    .foregroundStyle(selected ? theme.onPrimary : theme.ink)
-                                    .padding(.horizontal, 14)
+                                    .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
+                                    .padding(.horizontal, 12)
                                     .hoyiTouchTarget()
-                                    .background(Capsule().fill(selected ? theme.primary : theme.surface))
-                                    .overlay(Capsule().stroke(selected ? theme.primary : theme.border, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(selected ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
                         }
                     }
                 }
@@ -503,7 +556,7 @@ struct CurvesM1PickerView: View {
             if filteredItems.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "tray")
-                        .font(.system(size: 24))
+                        .font(.system(size: 24, weight: .regular))
                         .foregroundStyle(theme.muted)
                     Text(strings.bi("没有匹配的曲线或序列", "No matching curves or sequences"))
                         .hoyiTypography(.auxiliary)
@@ -511,24 +564,28 @@ struct CurvesM1PickerView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(24)
-                .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
             }
 
             ForEach(filteredItems, id: \.id) { item in
                 let isActive = store.activeCurveId == item.id
-                let isInspected = inspectedItem?.id == item.id
+                let isInspected = decision.twoPaneAllowed && inspectedItem?.id == item.id
                 let assignedSlots = Array(PresetSlots.userFacingSlots).filter { store.quickSlotCurveIds[$0] == item.id }
                 let usageCount = store.curveUsageStatsById[item.id]?.count ?? 0
 
                 Button {
                     inspectedItemId = item.id
+                    if !decision.twoPaneAllowed {
+                        showingNarrowDetail = true
+                    }
                 } label: {
                     HStack(spacing: 12) {
                         itemMiniPreview(item)
-                            .frame(width: 68, height: 40)
+                            .frame(width: 64, height: 38)
+                            .padding(4)
+                            .hoyiSurface(.innerCell, cornerRadius: 8, photoWallpaper: isPhotoWallpaper)
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(item.name)
                                     .hoyiTypography(.action, weightOverride: isActive ? 700 : 500)
@@ -543,8 +600,9 @@ struct CurvesM1PickerView: View {
                                 }
                             }
                             Text(rowSummary(for: item, usageCount: usageCount))
-                                .hoyiTypography(.auxiliary)
+                                .hoyiTypography(.caption, singleLine: true)
                                 .foregroundStyle(theme.muted)
+                                .monospacedDigit()
                                 .lineLimit(1)
                         }
 
@@ -552,22 +610,24 @@ struct CurvesM1PickerView: View {
 
                         if !assignedSlots.isEmpty {
                             Text(assignedSlots.map { "S\($0)" }.joined(separator: " "))
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                                 .foregroundStyle(theme.ink)
-                                .padding(.horizontal, 6)
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .background(Capsule().fill(theme.selected))
+                                .background(Capsule(style: .continuous).fill(theme.selected))
+                        }
+
+                        if !decision.twoPaneAllowed {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(theme.muted)
                         }
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(isInspected ? theme.selected : theme.surface))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: theme.cardRadius)
-                            .stroke(isInspected ? theme.primary : theme.border, lineWidth: isInspected ? 1.5 : 1)
-                    )
+                    .hoyiSurface(isInspected ? .selectedCard : .card, photoWallpaper: isPhotoWallpaper)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiRow(cornerRadius: theme.cardRadius))
                 .accessibilityIdentifier("curve_row_\(item.id)")
             }
         }
@@ -592,7 +652,7 @@ struct CurvesM1PickerView: View {
         let isActive = store.activeCurveId == item.id
         let stats = store.curveUsageStatsById[item.id]
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 16) {
             if let factory = item.factoryCurve {
                 factoryDetailSection(factory, item: item, isActive: isActive, stats: stats)
             } else if let custom = item.customDocument {
@@ -601,51 +661,53 @@ struct CurvesM1PickerView: View {
                 sequenceDetailSection(sequence, item: item, isActive: isActive, stats: stats)
             }
 
-            // Primary Select Active Curve / Sequence action
+            HoyiHairlineDivider()
+
+            // Primary Select Active Curve / Sequence CTA (single primary CTA in detail pane)
             Button {
+                slotHapticTrigger &+= 1
                 Task { await store.selectCurve(id: item.id) }
             } label: {
                 Text(isActive ? strings.bi("已设为当前冲煮方案", "Selected as Active") : strings("home_curve_select"))
                     .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(isActive ? theme.ink : theme.onPrimary)
                     .frame(maxWidth: .infinity)
                     .hoyiPrimaryTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(isActive ? theme.selected : theme.primary))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(isActive
+                ? .hoyiTinted(shape: .rounded(theme.primaryActionRadius))
+                : .hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
             .accessibilityIdentifier("curve_select_active_button")
 
-            // Quick Slots 1–4 binding (PresetSlots.userFacingSlots)
+            // Quick Slots 1–4 binding (`PresetSlots.userFacingSlots`)
             VStack(alignment: .leading, spacing: 8) {
                 Text(strings("curve_assign_slot"))
-                    .hoyiTypography(.auxiliary, weightOverride: 500)
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                     .foregroundStyle(theme.muted)
 
                 HStack(spacing: 8) {
                     ForEach(Array(PresetSlots.userFacingSlots), id: \.self) { slot in
                         let assignedHere = store.quickSlotCurveIds[slot] == item.id
                         Button {
+                            slotHapticTrigger &+= 1
                             Task {
                                 await store.bindQuickSlot(slot, toCurveId: assignedHere ? nil : item.id)
                             }
                         } label: {
                             Text("S\(slot)")
                                 .hoyiTypography(.action, weightOverride: assignedHere ? 700 : 500)
-                                .foregroundStyle(assignedHere ? theme.onPrimary : theme.ink)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget()
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(assignedHere ? theme.primary : theme.page))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(assignedHere ? theme.primary : theme.border, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(assignedHere
+                            ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                            : .hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                         .accessibilityLabel("\(strings("curve_choose_slot")) \(slot)")
                     }
                 }
             }
         }
         .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
     }
 
     private func factoryDetailSection(
@@ -655,39 +717,26 @@ struct CurvesM1PickerView: View {
         stats: CurveUsageStats?
     ) -> some View {
         let proofPassed = store.isWireProofValid(for: curve, scaleConnected: false, slot: 7)
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(curve.name)
-                    .hoyiTypography(.title)
+                    .hoyiTypography(.title, weightOverride: 700)
                     .foregroundStyle(theme.ink)
                 HStack(spacing: 8) {
                     Text("\(curve.id) · \(curve.category.uppercased())")
-                        .hoyiTypography(.auxiliary)
+                        .hoyiTypography(.caption)
                         .foregroundStyle(theme.muted)
                     if let stats, stats.count > 0 {
-                        badgePill(strings.bi("已用 \(stats.count) 次", "Used ×\(stats.count)"), fill: theme.page, text: theme.muted)
+                        badgePill(strings.bi("已用 \(stats.count) 次", "Used ×\(stats.count)"), fill: theme.innerCellFill, text: theme.muted)
                     }
                 }
-                HStack(spacing: 6) {
-                    Image(systemName: proofPassed ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(proofPassed ? theme.success : theme.alarm)
-                    Text(proofPassed
-                        ? strings("curve_details_proof_available")
-                        : strings.bi("报文校验未通过", "Wire proof check failed"))
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.selected))
             }
 
             FactoryCurveSparklineView(curve: curve, showAxes: true)
                 .frame(maxWidth: .infinity)
-                .frame(height: 150)
+                .frame(height: 160)
                 .padding(12)
-                .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.page))
-                .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
                 paramTile(label: strings("task_chart_temperature"), value: "\(curve.temperatureC) °C", color: theme.temperature)
@@ -698,42 +747,55 @@ struct CurvesM1PickerView: View {
 
             if !curve.tips.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(curve.tips)
-                    .hoyiTypography(.body)
+                    .hoyiTypography(.auxiliary)
                     .foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            // Stage breakdown with locked 4-stage semantic color anchors
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(0..<min(max(curve.segmentCount, 1), 4), id: \.self) { index in
                     let stageColor = theme.stageColors[index % theme.stageColors.count]
                     let isFlow = curve.variableFlowLogic && index > 0
                     let unit = isFlow ? "ml/s" : "bar"
                     let targetValue = String(format: "%.1f %@", Double(curve.targets[index]) / 10.0, unit)
-                    HStack {
-                        Circle().fill(stageColor).frame(width: 8, height: 8)
+                    HStack(spacing: 10) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(stageColor)
+                            .frame(width: 4, height: 16)
                         Text(strings.bi("阶段 \(index + 1)", "Stage \(index + 1)"))
                             .hoyiTypography(.auxiliary, weightOverride: 500)
                             .foregroundStyle(theme.ink)
                         Spacer()
                         Text("\(targetValue) · \(curve.segmentFlowMl[index]) ml")
-                            .hoyiTypography(.auxiliary)
+                            .hoyiNumericReadout(.auxiliary, weightOverride: 500, rounded: false)
                             .foregroundStyle(theme.muted)
-                            .monospacedDigit()
                     }
                 }
             }
+            .padding(12)
+            .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
 
             Button {
                 customEditorRequest = CustomEditorRequest(original: nil, prefill: convertFactoryToCustomDraft(curve))
             } label: {
-                Label(strings.bi("复制为自定义曲线", "Duplicate as Custom"), systemImage: "doc.on.doc")
-                    .hoyiTypography(.action, weightOverride: 500)
-                    .foregroundStyle(theme.ink)
-                    .frame(maxWidth: .infinity)
-                    .hoyiTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 14, weight: .medium))
+                    Text(strings.bi("复制为自定义曲线", "Duplicate as Custom"))
+                        .hoyiTypography(.action, weightOverride: 500)
+                }
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+
+            HoyiInlineFooterNote(
+                text: proofPassed
+                    ? strings("curve_details_proof_available")
+                    : strings.bi("报文校验未通过", "Wire proof check failed"),
+                warning: !proofPassed
+            )
         }
     }
 
@@ -744,40 +806,27 @@ struct CurvesM1PickerView: View {
         stats: CurveUsageStats?
     ) -> some View {
         let executable = CustomCurveAdapter.profile(doc, scaleConnected: false, slot: 7) != nil
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(doc.name)
-                    .hoyiTypography(.title)
+                    .hoyiTypography(.title, weightOverride: 700)
                     .foregroundStyle(theme.ink)
                 HStack(spacing: 8) {
                     badgePill(doc.controlMode.rawValue.uppercased(), fill: theme.selected, text: theme.ink)
                     if let cat = doc.category {
-                        badgePill(cat, fill: theme.page, text: theme.muted)
+                        badgePill(cat, fill: theme.innerCellFill, text: theme.muted)
                     }
                     if let stats, stats.count > 0 {
-                        badgePill(strings.bi("已用 \(stats.count) 次", "Used ×\(stats.count)"), fill: theme.page, text: theme.muted)
+                        badgePill(strings.bi("已用 \(stats.count) 次", "Used ×\(stats.count)"), fill: theme.innerCellFill, text: theme.muted)
                     }
                 }
-                HStack(spacing: 6) {
-                    Image(systemName: executable ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(executable ? theme.success : theme.alarm)
-                    Text(executable
-                        ? strings.bi("符合槽位 7 校验规则（待真机验收）", "Slot-7 policy valid (pending hardware test)")
-                        : strings.bi("仅只读预览，不符合启动限制", "Read-only preview; start policy blocked"))
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.selected))
             }
 
             CustomCurveSparklineView(document: doc, showAxes: true)
                 .frame(maxWidth: .infinity)
-                .frame(height: 150)
+                .frame(height: 160)
                 .padding(12)
-                .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.page))
-                .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
                 paramTile(label: strings("task_chart_temperature"), value: "\(doc.temperatureC) °C", color: theme.temperature)
@@ -791,43 +840,51 @@ struct CurvesM1PickerView: View {
                     Button {
                         customEditorRequest = CustomEditorRequest(original: doc, prefill: nil)
                     } label: {
-                        Label(strings.bi("编辑", "Edit"), systemImage: "pencil")
-                            .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
-                            .frame(maxWidth: .infinity)
-                            .hoyiTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                        HStack(spacing: 6) {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 14, weight: .medium))
+                            Text(strings.bi("编辑", "Edit"))
+                                .hoyiTypography(.action, weightOverride: 500)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiTouchTarget()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                 }
 
                 Button {
                     shareSheetRequest = ShareSheetRequest(item: item)
                 } label: {
-                    Label(strings.bi("分享", "Share"), systemImage: "square.and.arrow.up")
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
-                        .frame(maxWidth: .infinity)
-                        .hoyiTouchTarget()
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 14, weight: .medium))
+                        Text(strings.bi("分享", "Share"))
+                            .hoyiTypography(.action, weightOverride: 500)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                 .accessibilityIdentifier("curves_share_button")
 
                 Button {
                     pendingDeleteItem = item
                 } label: {
                     Image(systemName: "trash")
-                        .foregroundStyle(theme.alarm)
+                        .font(.system(size: 15, weight: .medium))
                         .hoyiTouchTarget()
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.alarm, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
                 .accessibilityLabel(strings.bi("删除自定义曲线", "Delete Custom Curve"))
             }
+
+            // Demoted engineering/safety status caption (preserves exact real-hardware verification wording)
+            HoyiInlineFooterNote(
+                text: executable
+                    ? strings.bi("符合槽位 7 校验规则（待真机验收）", "Slot-7 policy valid (pending hardware test)")
+                    : strings.bi("仅只读预览，不符合启动限制", "Read-only preview; start policy blocked"),
+                warning: !executable
+            )
         }
     }
 
@@ -842,16 +899,16 @@ struct CurvesM1PickerView: View {
         let totalSec = runs.reduce(0) { $0 + $1.estimatedPourSeconds + $1.minRestAfterSeconds }
         let highPressure = SequenceSafetyInspector.hasHighPressureChannelingRisk(seq)
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(seq.name)
-                    .hoyiTypography(.title)
+                    .hoyiTypography(.title, weightOverride: 700)
                     .foregroundStyle(theme.ink)
                 HStack(spacing: 8) {
                     badgePill(seq.isPreset ? strings.bi("只读预设", "Read-Only Preset") : strings.bi("自定义序列", "User Sequence"), fill: theme.selected, text: theme.ink)
-                    badgePill(seq.mode == .autoPour ? "AUTO_POUR" : "CUSTOM_GROUP", fill: theme.page, text: theme.muted)
+                    badgePill(seq.mode == .autoPour ? "AUTO_POUR" : "CUSTOM_GROUP", fill: theme.innerCellFill, text: theme.muted)
                     if let stats, stats.count > 0 {
-                        badgePill(strings.bi("已用 \(stats.count) 次", "Used ×\(stats.count)"), fill: theme.page, text: theme.muted)
+                        badgePill(strings.bi("已用 \(stats.count) 次", "Used ×\(stats.count)"), fill: theme.innerCellFill, text: theme.muted)
                     }
                 }
             }
@@ -859,6 +916,7 @@ struct CurvesM1PickerView: View {
             if highPressure {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(theme.alarm)
                     Text(strings.bi(
                         "高压通道效应警告：序列包含 > 2.0 bar 非流量压力段。",
@@ -866,19 +924,18 @@ struct CurvesM1PickerView: View {
                     ))
                     .hoyiTypography(.auxiliary)
                     .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(10)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1.5))
+                .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius)
             }
 
             SequenceTimelinePreviewView(document: seq, showAxes: true)
                 .frame(maxWidth: .infinity)
-                .frame(height: 130)
+                .frame(height: 140)
                 .padding(12)
-                .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.page))
-                .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
                 paramTile(label: strings.bi("轮数", "Runs"), value: "\(runs.count)", color: theme.primary)
@@ -889,7 +946,7 @@ struct CurvesM1PickerView: View {
 
             if let note = CurveSequenceCatalog.preparationNote(for: seq) ?? seq.brewNote {
                 Text(note)
-                    .hoyiTypography(.body)
+                    .hoyiTypography(.auxiliary)
                     .foregroundStyle(theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -898,31 +955,30 @@ struct CurvesM1PickerView: View {
                 Button {
                     sequenceEditorRequest = SequenceEditorRequest(original: seq)
                 } label: {
-                    Label(
-                        seq.isPreset ? strings.bi("查看 / 复制", "Inspect / Duplicate") : strings.bi("编辑", "Edit"),
-                        systemImage: seq.isPreset ? "doc.on.doc" : "pencil"
-                    )
-                    .hoyiTypography(.action, weightOverride: 500)
-                    .foregroundStyle(theme.ink)
+                    HStack(spacing: 6) {
+                        Image(systemName: seq.isPreset ? "doc.on.doc" : "pencil")
+                            .font(.system(size: 14, weight: .medium))
+                        Text(seq.isPreset ? strings.bi("查看 / 复制", "Inspect / Duplicate") : strings.bi("编辑", "Edit"))
+                            .hoyiTypography(.action, weightOverride: 500)
+                    }
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
 
                 Button {
                     shareSheetRequest = ShareSheetRequest(item: item)
                 } label: {
-                    Label(strings.bi("分享", "Share"), systemImage: "square.and.arrow.up")
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
-                        .frame(maxWidth: .infinity)
-                        .hoyiTouchTarget()
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 14, weight: .medium))
+                        Text(strings.bi("分享", "Share"))
+                            .hoyiTypography(.action, weightOverride: 500)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                 .accessibilityIdentifier("curves_share_button")
 
                 if seq.isUserEditable {
@@ -930,12 +986,10 @@ struct CurvesM1PickerView: View {
                         pendingDeleteItem = item
                     } label: {
                         Image(systemName: "trash")
-                            .foregroundStyle(theme.alarm)
+                            .font(.system(size: 15, weight: .medium))
                             .hoyiTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.alarm, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
                     .accessibilityLabel(strings.bi("删除序列", "Delete Sequence"))
                 }
             }
@@ -953,7 +1007,7 @@ struct CurvesM1PickerView: View {
         } else if let seq = item.sequenceDocument {
             SequenceTimelinePreviewView(document: seq)
         } else {
-            RoundedRectangle(cornerRadius: 4).fill(theme.page)
+            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(theme.innerCellFill)
         }
     }
 
@@ -990,42 +1044,27 @@ struct CurvesM1PickerView: View {
         }
     }
 
-    private func toolbarActionButton(title: String, systemImage: String, primary: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
-                .foregroundStyle(primary ? theme.onPrimary : theme.ink)
-                .padding(.horizontal, 12)
-                .hoyiTouchTarget()
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(primary ? theme.primary : theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(primary ? theme.primary : theme.border, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-    }
-
     private func badgePill(_ text: String, fill: Color, text textColor: Color) -> some View {
         Text(text)
-            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
             .foregroundStyle(textColor)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(Capsule().fill(fill))
+            .background(Capsule(style: .continuous).fill(fill))
     }
 
     private func paramTile(label: String, value: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
             Text(label)
-                .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                 .foregroundStyle(color)
             Text(value)
-                .hoyiTypography(.compactMetric, weightOverride: 700)
+                .hoyiNumericReadout(.compactMetric, weightOverride: 700)
                 .foregroundStyle(theme.ink)
-                .monospacedDigit()
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
     }
 
     private func convertFactoryToCustomDraft(_ curve: FactoryCurve) -> CustomCurveDocument {
@@ -1072,6 +1111,7 @@ struct CurvesM1PickerView: View {
             }
             if inspectedItemId == item.id {
                 inspectedItemId = store.activeCurveId
+                showingNarrowDetail = false
             }
         } catch {
             store.statusBannerMessage = error.localizedDescription
@@ -1097,7 +1137,8 @@ private struct SequenceEditorSheetHost: View {
     }
 }
 
-/// Pure SwiftUI `Canvas` sparkline rendering factory curve stages using locked semantic colors.
+/// Pure SwiftUI `Canvas` sparkline rendering factory curve stages using locked semantic colors,
+/// subtle dashed gridlines, and clear Y/X axis labels when `showAxes` is enabled.
 struct FactoryCurveSparklineView: View {
     let curve: FactoryCurve
     var showAxes: Bool = false
@@ -1107,17 +1148,23 @@ struct FactoryCurveSparklineView: View {
     var body: some View {
         let planned = FactoryCurveSparklinePlanner.points(for: curve)
         let drawAxes = showAxes
-        let borderColor = theme.border
+        let gridColor = theme.hairlineColor
+        let mutedColor = theme.muted
         let flowColor = theme.flow
         let pressureColor = theme.pressure
+        let hasFlow = curve.variableFlowLogic
+        let totalWaterMl = curve.flowMl
 
         Canvas { context, size in
-            let inset: CGFloat = drawAxes ? 8 : 3
+            let leftGutter: CGFloat = drawAxes ? 42 : 3
+            let rightGutter: CGFloat = drawAxes ? 8 : 3
+            let topGutter: CGFloat = drawAxes ? 8 : 3
+            let bottomGutter: CGFloat = drawAxes ? 18 : 3
             let plotRect = CGRect(
-                x: inset,
-                y: inset,
-                width: max(size.width - inset * 2, 1),
-                height: max(size.height - inset * 2, 1)
+                x: leftGutter,
+                y: topGutter,
+                width: max(size.width - leftGutter - rightGutter, 1),
+                height: max(size.height - topGutter - bottomGutter, 1)
             )
 
             if drawAxes {
@@ -1126,8 +1173,39 @@ struct FactoryCurveSparklineView: View {
                     var grid = Path()
                     grid.move(to: CGPoint(x: plotRect.minX, y: y))
                     grid.addLine(to: CGPoint(x: plotRect.maxX, y: y))
-                    context.stroke(grid, with: .color(borderColor), lineWidth: 0.75)
+                    let style = step == 2
+                        ? StrokeStyle(lineWidth: 0.75)
+                        : StrokeStyle(lineWidth: 0.65, dash: [3, 3])
+                    context.stroke(grid, with: .color(gridColor), style: style)
                 }
+
+                let topLabel = hasFlow ? "10 ml/s" : "12 bar"
+                let midLabel = hasFlow ? "5" : "6"
+                context.draw(
+                    Text(topLabel).font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plotRect.minX - 5, y: plotRect.minY + 4),
+                    anchor: .trailing
+                )
+                context.draw(
+                    Text(midLabel).font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plotRect.minX - 5, y: plotRect.midY),
+                    anchor: .trailing
+                )
+                context.draw(
+                    Text("0").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plotRect.minX - 5, y: plotRect.maxY - 2),
+                    anchor: .trailing
+                )
+                context.draw(
+                    Text("0 ml").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plotRect.minX, y: plotRect.maxY + 10),
+                    anchor: .leading
+                )
+                context.draw(
+                    Text("\(totalWaterMl) ml").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plotRect.maxX, y: plotRect.maxY + 10),
+                    anchor: .trailing
+                )
             }
 
             guard !planned.isEmpty else { return }
@@ -1148,7 +1226,7 @@ struct FactoryCurveSparklineView: View {
                 context.stroke(
                     path,
                     with: .color(strokeColor),
-                    style: StrokeStyle(lineWidth: drawAxes ? 3 : 2, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: drawAxes ? 2.8 : 2, lineCap: .round, lineJoin: .round)
                 )
             }
         }

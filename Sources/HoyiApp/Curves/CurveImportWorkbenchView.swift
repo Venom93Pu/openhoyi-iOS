@@ -105,6 +105,7 @@ struct CurveImportWorkbenchView: View {
                     }
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .hoyiReadableContentWidth(enabled: true)
             }
             .background(theme.page)
             .navigationTitle(strings.bi("导入曲线 / 序列", "Import Curve / Sequence"))
@@ -144,25 +145,17 @@ struct CurveImportWorkbenchView: View {
     }
 
     private var tabSelector: some View {
-        HStack(spacing: 8) {
+        Picker(strings.bi("导入方式", "Import Method"), selection: $activeTab) {
             ForEach(ImportTab.allCases) { tab in
-                let selected = activeTab == tab
-                Button {
-                    activeTab = tab
-                    errorMessage = nil
-                    if tab == .cameraQR {
-                        requestCameraPermissionIfNeeded()
-                    }
-                } label: {
-                    Text(tabTitle(tab))
-                        .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500)
-                        .foregroundStyle(selected ? theme.onPrimary : theme.ink)
-                        .frame(maxWidth: .infinity)
-                        .hoyiTouchTarget()
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(selected ? theme.primary : theme.surface))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(selected ? theme.primary : theme.border, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
+                Text(tabTitle(tab)).tag(tab)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(minHeight: 48)
+        .onChange(of: activeTab) { _, next in
+            errorMessage = nil
+            if next == .cameraQR {
+                requestCameraPermissionIfNeeded()
             }
         }
     }
@@ -176,156 +169,147 @@ struct CurveImportWorkbenchView: View {
     }
 
     private var pasteInputCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(strings.bi(
-                    "支持 openhoyi://curve、Pages 分享链接、JSON 或 xBloom 官方链接",
-                    "Supports openhoyi://curve, Pages links, JSON, or official xBloom URLs"
-                ))
-                .hoyiTypography(.auxiliary)
-                .foregroundStyle(theme.muted)
-
-                TextField(
-                    strings.bi("粘贴分享文本、口令或链接", "Paste share text, code, or URL"),
-                    text: $rawInput,
-                    axis: .vertical
-                )
-                .lineLimit(3...6)
-                .hoyiTypography(.body)
-                .foregroundStyle(theme.ink)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.go)
-                .onSubmit {
-                    Task { await decodeCurrentInput() }
-                }
-                .onChange(of: rawInput) { _, newValue in
-                    if newValue == programmaticInputPending {
-                        programmaticInputPending = nil
-                        return
-                    }
-                    decodedShare = nil
-                    xBloomMeta = nil
-                    errorMessage = nil
-                    statusMessage = nil
-                }
-                .padding(12)
-                .frame(minHeight: 72, alignment: .topLeading)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                .accessibilityIdentifier("curve_import_text_field")
-
-                HStack(spacing: 8) {
-                    Button {
-                        if let clipboard = UIPasteboard.general.string {
-                            rawInput = clipboard
-                            errorMessage = nil
-                        } else {
-                            statusMessage = strings.bi("剪贴板为空或无文本内容", "Clipboard is empty or has no text")
-                        }
-                    } label: {
-                        Label(strings.bi("粘贴剪贴板", "Paste"), systemImage: "doc.on.clipboard")
-                            .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
-                            .frame(maxWidth: .infinity)
-                            .hoyiTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-
-                    if !rawInput.isEmpty {
-                        Button {
-                            rawInput = ""
-                            decodedShare = nil
-                            xBloomMeta = nil
-                            errorMessage = nil
-                            statusMessage = nil
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(theme.muted)
-                                .hoyiTouchTarget()
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Button {
-                    Task { await decodeCurrentInput() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if isDecoding {
-                            ProgressView().tint(theme.onPrimary)
-                        }
-                        Text(isDecoding ? strings.bi("解析中…", "Decoding…") : strings.bi("解析并预览", "Decode & Preview"))
-                            .hoyiTypography(.action, weightOverride: 700)
-                    }
-                    .foregroundStyle(!rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isDecoding ? theme.onPrimary : theme.onDisabled)
-                    .frame(maxWidth: .infinity)
-                    .hoyiPrimaryTouchTarget()
-                    .background(
-                        RoundedRectangle(cornerRadius: theme.controlRadius)
-                            .fill(!rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isDecoding ? theme.primary : theme.disabled)
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isDecoding)
-                .accessibilityIdentifier("curve_import_decode_button")
+        HoyiGroupedSection(
+            footer: strings.bi(
+                "支持 openhoyi://curve、Pages 分享链接、JSON 或 xBloom 官方链接",
+                "Supports openhoyi://curve, Pages links, JSON, or official xBloom URLs"
+            ),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            TextField(
+                strings.bi("粘贴分享文本、口令或链接", "Paste share text, code, or URL"),
+                text: $rawInput,
+                axis: .vertical
+            )
+            .lineLimit(3...6)
+            .hoyiTypography(.body)
+            .foregroundStyle(theme.ink)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(.go)
+            .onSubmit {
+                Task { await decodeCurrentInput() }
             }
+            .onChange(of: rawInput) { _, newValue in
+                if newValue == programmaticInputPending {
+                    programmaticInputPending = nil
+                    return
+                }
+                decodedShare = nil
+                xBloomMeta = nil
+                errorMessage = nil
+                statusMessage = nil
+            }
+            .padding(12)
+            .frame(minHeight: 72, alignment: .topLeading)
+            .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
+            .accessibilityIdentifier("curve_import_text_field")
+
+            HStack(spacing: 8) {
+                Button {
+                    if let clipboard = UIPasteboard.general.string {
+                        rawInput = clipboard
+                        errorMessage = nil
+                    } else {
+                        statusMessage = strings.bi("剪贴板为空或无文本内容", "Clipboard is empty or has no text")
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: 14, weight: .medium))
+                        Text(strings.bi("粘贴剪贴板", "Paste"))
+                            .hoyiTypography(.action, weightOverride: 500)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget()
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+
+                if !rawInput.isEmpty {
+                    Button {
+                        rawInput = ""
+                        decodedShare = nil
+                        xBloomMeta = nil
+                        errorMessage = nil
+                        statusMessage = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16, weight: .regular))
+                            .foregroundStyle(theme.muted)
+                            .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiChrome)
+                }
+            }
+
+            Button {
+                Task { await decodeCurrentInput() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isDecoding {
+                        ProgressView().tint(theme.onPrimary)
+                    }
+                    Text(isDecoding ? strings.bi("解析中…", "Decoding…") : strings.bi("解析并预览", "Decode & Preview"))
+                        .hoyiTypography(.action, weightOverride: 700)
+                }
+                .frame(maxWidth: .infinity)
+                .hoyiPrimaryTouchTarget()
+            }
+            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
+            .disabled(rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isDecoding)
+            .accessibilityIdentifier("curve_import_decode_button")
         }
     }
 
     private var cameraScannerCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(strings.bi("实时扫描二维码", "Live QR Scanner"))
-                    .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.ink)
-
-                if !hasCameraHardware {
-                    fallbackCameraBanner(
-                        strings.bi(
-                            "当前设备或模拟器无可用摄像头，请改用“相册二维码”或“文本 / 链接”导入。",
-                            "No camera is available on this device or simulator. Use Photo QR or Paste / Link instead."
-                        )
+        HoyiGroupedSection(
+            title: strings.bi("实时扫描二维码", "Live QR Scanner"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            if !hasCameraHardware {
+                fallbackCameraBanner(
+                    strings.bi(
+                        "当前设备或模拟器无可用摄像头，请改用“相册二维码”或“文本 / 链接”导入。",
+                        "No camera is available on this device or simulator. Use Photo QR or Paste / Link instead."
                     )
-                } else if cameraPermissionState == .authorized {
-                    QRScannerCameraView { payload in
-                        Task { @MainActor in
-                            guard activeTab == .cameraQR else { return }
-                            setRawInputProgrammatically(payload)
-                            activeTab = .paste
-                            await decodeCurrentInput()
-                        }
+                )
+            } else if cameraPermissionState == .authorized {
+                QRScannerCameraView { payload in
+                    Task { @MainActor in
+                        guard activeTab == .cameraQR else { return }
+                        setRawInputProgrammatically(payload)
+                        activeTab = .paste
+                        await decodeCurrentInput()
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 260)
-                    .clipShape(RoundedRectangle(cornerRadius: theme.controlRadius))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.primary, lineWidth: 1.5))
-
-                    Text(strings.bi("将 OpenHOYI 配方海报二维码置于取景框内", "Align an OpenHOYI recipe QR code inside the frame"))
-                        .hoyiTypography(.auxiliary)
-                        .foregroundStyle(theme.muted)
-                } else if cameraPermissionState == .denied || cameraPermissionState == .restricted {
-                    fallbackCameraBanner(
-                        strings.bi(
-                            "未获得相机权限，请在系统设置中授权相机，或改用“相册二维码”导入。",
-                            "Camera access is denied. Enable it in Settings or switch to Photo QR."
-                        )
-                    )
-                } else {
-                    Button {
-                        requestCameraPermissionIfNeeded()
-                    } label: {
-                        Text(strings.bi("授权并使用相机扫码", "Enable Camera Scanner"))
-                            .hoyiTypography(.action, weightOverride: 700)
-                            .foregroundStyle(theme.onPrimary)
-                            .frame(maxWidth: .infinity)
-                            .hoyiPrimaryTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
-                    }
-                    .buttonStyle(.plain)
                 }
+                .frame(maxWidth: .infinity)
+                .frame(height: 260)
+                .clipShape(RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                        .strokeBorder(theme.primary, lineWidth: 1.5)
+                )
+
+                HoyiInlineFooterNote(
+                    text: strings.bi("将 OpenHOYI 配方海报二维码置于取景框内", "Align an OpenHOYI recipe QR code inside the frame")
+                )
+            } else if cameraPermissionState == .denied || cameraPermissionState == .restricted {
+                fallbackCameraBanner(
+                    strings.bi(
+                        "未获得相机权限，请在系统设置中授权相机，或改用“相册二维码”导入。",
+                        "Camera access is denied. Enable it in Settings or switch to Photo QR."
+                    )
+                )
+            } else {
+                Button {
+                    requestCameraPermissionIfNeeded()
+                } label: {
+                    Text(strings.bi("授权并使用相机扫码", "Enable Camera Scanner"))
+                        .hoyiTypography(.action, weightOverride: 700)
+                        .frame(maxWidth: .infinity)
+                        .hoyiPrimaryTouchTarget()
+                }
+                .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
             }
         }
     }
@@ -334,6 +318,7 @@ struct CurveImportWorkbenchView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "camera.metering.unknown")
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(theme.preheatAmber)
                 Text(message)
                     .hoyiTypography(.auxiliary)
@@ -346,173 +331,160 @@ struct CurveImportWorkbenchView: View {
                 } label: {
                     Text(strings.bi("从相册选择", "Photo QR"))
                         .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
-                        .foregroundStyle(theme.onPrimary)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget()
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
 
                 Button {
                     activeTab = .paste
                 } label: {
                     Text(strings.bi("粘贴链接", "Paste Link"))
                         .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget()
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
             }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+        .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius)
     }
 
     private var photoPickerCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(strings.bi("从相册图片识别二维码", "Decode QR from Photo Library"))
-                    .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.ink)
-                Text(strings.bi(
-                    "图片将在本地按 ≤ 2048px 降采样并用 Vision 离线识别，不会上传至服务器。",
-                    "Selected images are downsampled locally to <= 2048px and scanned offline with Vision."
-                ))
-                .hoyiTypography(.auxiliary)
-                .foregroundStyle(theme.muted)
-
-                let decodingNow = isDecoding
-                PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
-                    PhotoPickerTriggerLabel(isDecoding: decodingNow)
-                }
+        HoyiGroupedSection(
+            title: strings.bi("从相册图片识别二维码", "Decode QR from Photo Library"),
+            footer: strings.bi(
+                "图片将在本地按 ≤ 2048px 降采样并用 Vision 离线识别，不会上传至服务器。",
+                "Selected images are downsampled locally to <= 2048px and scanned offline with Vision."
+            ),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            let decodingNow = isDecoding
+            PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
+                PhotoPickerTriggerLabel(isDecoding: decodingNow)
             }
         }
     }
 
     private func previewCard(_ share: DecodedCurveShare) -> some View {
         let conflict = conflictState
-        return cardContainer {
-            VStack(alignment: .leading, spacing: 12) {
-                switch share {
-                case .singleCurve(let doc):
-                    HStack {
-                        Text(doc.name)
-                            .hoyiTypography(.section, weightOverride: 700)
-                            .foregroundStyle(theme.ink)
-                        Spacer()
-                        Text(doc.controlMode.rawValue.uppercased())
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                            .foregroundStyle(theme.primary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(theme.selected))
-                    }
-                    CustomCurveSparklineView(document: doc, showAxes: true)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 120)
-                        .padding(8)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                    Text("\(doc.temperatureC)°C · \(doc.assignedWaterTenthsMl / 10) ml · \(doc.stages.count) \(strings.bi("段", "stages"))")
-                        .hoyiTypography(.auxiliary)
-                        .foregroundStyle(theme.muted)
-
-                case .sequence(let seq):
-                    HStack {
-                        Text(seq.name)
-                            .hoyiTypography(.section, weightOverride: 700)
-                            .foregroundStyle(theme.ink)
-                        Spacer()
-                        Text(seq.mode.rawValue.uppercased())
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                            .foregroundStyle(theme.primary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(theme.selected))
-                    }
-                    SequenceTimelinePreviewView(document: seq, showAxes: true)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 110)
-                        .padding(8)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                    let runs = seq.buildRuns()
-                    let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }
-                    Text("\(runs.count) \(strings.bi("轮", "runs")) · \(totalMl) ml")
-                        .hoyiTypography(.auxiliary)
-                        .foregroundStyle(theme.muted)
-                    if SequenceSafetyInspector.hasHighPressureChannelingRisk(seq) {
-                        alertBanner(
-                            title: strings.bi("高压通道效应警告 (> 2.0 bar)", "High-Pressure Warning (> 2.0 bar)"),
-                            message: strings.bi("此导入序列包含高于 2.0 bar 的压力段，请谨慎使用。", "Imported sequence contains non-flow stages above 2.0 bar."),
-                            color: theme.preheatAmber
-                        )
-                    }
+        return HoyiGroupedSection(
+            title: strings.bi("解析预览", "Decoded Preview"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            switch share {
+            case .singleCurve(let doc):
+                HStack {
+                    Text(doc.name)
+                        .hoyiTypography(.section, weightOverride: 700)
+                        .foregroundStyle(theme.ink)
+                    Spacer()
+                    Text(doc.controlMode.rawValue.uppercased())
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule(style: .continuous).fill(theme.selected))
                 }
+                CustomCurveSparklineView(document: doc, showAxes: true)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 130)
+                    .padding(10)
+                    .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+                Text("\(doc.temperatureC)°C · \(doc.assignedWaterTenthsMl / 10) ml · \(doc.stages.count) \(strings.bi("段", "stages"))")
+                    .hoyiTypography(.auxiliary)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
 
-                if let xBloomMeta {
-                    xBloomMetaCard(xBloomMeta)
+            case .sequence(let seq):
+                HStack {
+                    Text(seq.name)
+                        .hoyiTypography(.section, weightOverride: 700)
+                        .foregroundStyle(theme.ink)
+                    Spacer()
+                    Text(seq.mode.rawValue.uppercased())
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule(style: .continuous).fill(theme.selected))
                 }
-
-                if conflict == .conflictingContent {
+                SequenceTimelinePreviewView(document: seq, showAxes: true)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 120)
+                    .padding(10)
+                    .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+                let runs = seq.buildRuns()
+                let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }
+                Text("\(runs.count) \(strings.bi("轮", "runs")) · \(totalMl) ml")
+                    .hoyiTypography(.auxiliary)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
+                if SequenceSafetyInspector.hasHighPressureChannelingRisk(seq) {
                     alertBanner(
-                        title: strings.bi("检测到 ID 冲突", "ID Conflict Detected"),
-                        message: strings.bi(
-                            "本地已存在同 ID 但内容不同的配方。为保护原记录，请点击“另存为副本”。",
-                            "A different recipe with the same ID already exists locally. Save as a copy to avoid overwriting it."
-                        ),
+                        title: strings.bi("高压通道效应警告 (> 2.0 bar)", "High-Pressure Warning (> 2.0 bar)"),
+                        message: strings.bi("此导入序列包含高于 2.0 bar 的压力段，请谨慎使用。", "Imported sequence contains non-flow stages above 2.0 bar."),
                         color: theme.preheatAmber
                     )
-                } else if conflict == .alreadyExists {
-                    alertBanner(
-                        title: strings.bi("配方已存在", "Already Imported"),
-                        message: strings.bi(
-                            "本地已存在内容完全相同的配方，可直接返回或另存为副本。",
-                            "An identical recipe is already saved locally. You may also save a separate copy."
-                        ),
-                        color: theme.primary
-                    )
                 }
+            }
 
-                HStack(spacing: 10) {
-                    if conflict != .conflictingContent {
-                        Button {
-                            Task { await saveShare(share, asCopy: false) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if isSaving { ProgressView().tint(theme.onPrimary) }
-                                Text(strings.bi("保存导入", "Save"))
-                                    .hoyiTypography(.action, weightOverride: 700)
-                            }
-                            .foregroundStyle(theme.onPrimary)
-                            .frame(maxWidth: .infinity)
-                            .hoyiPrimaryTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isSaving)
-                        .accessibilityIdentifier("curve_import_save_button")
-                    }
+            if let xBloomMeta {
+                xBloomMetaCard(xBloomMeta)
+            }
 
+            if conflict == .conflictingContent {
+                alertBanner(
+                    title: strings.bi("检测到 ID 冲突", "ID Conflict Detected"),
+                    message: strings.bi(
+                        "本地已存在同 ID 但内容不同的配方。为保护原记录，请点击“另存为副本”。",
+                        "A different recipe with the same ID already exists locally. Save as a copy to avoid overwriting it."
+                    ),
+                    color: theme.preheatAmber
+                )
+            } else if conflict == .alreadyExists {
+                alertBanner(
+                    title: strings.bi("配方已存在", "Already Imported"),
+                    message: strings.bi(
+                        "本地已存在内容完全相同的配方，可直接返回或另存为副本。",
+                        "An identical recipe is already saved locally. You may also save a separate copy."
+                    ),
+                    color: theme.primary
+                )
+            }
+
+            HStack(spacing: 10) {
+                if conflict != .conflictingContent {
                     Button {
-                        Task { await saveShare(share, asCopy: true) }
+                        Task { await saveShare(share, asCopy: false) }
                     } label: {
-                        Text(strings.bi("另存为副本", "Save Copy"))
-                            .hoyiTypography(.action, weightOverride: conflict == .conflictingContent ? 700 : 500)
-                            .foregroundStyle(conflict == .conflictingContent ? theme.onPrimary : theme.ink)
-                            .frame(maxWidth: .infinity)
-                            .hoyiPrimaryTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(conflict == .conflictingContent ? theme.primary : theme.page))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(conflict == .conflictingContent ? theme.primary : theme.border, lineWidth: 1))
+                        HStack(spacing: 6) {
+                            if isSaving { ProgressView().tint(theme.onPrimary) }
+                            Text(strings.bi("保存导入", "Save"))
+                                .hoyiTypography(.action, weightOverride: 700)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiPrimaryTouchTarget()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
                     .disabled(isSaving)
-                    .accessibilityIdentifier(conflict == .conflictingContent ? "curve_import_save_button" : "curve_import_save_copy_button")
+                    .accessibilityIdentifier("curve_import_save_button")
                 }
+
+                Button {
+                    Task { await saveShare(share, asCopy: true) }
+                } label: {
+                    Text(strings.bi("另存为副本", "Save Copy"))
+                        .hoyiTypography(.action, weightOverride: conflict == .conflictingContent ? 700 : 500)
+                        .frame(maxWidth: .infinity)
+                        .hoyiPrimaryTouchTarget()
+                }
+                .buttonStyle(conflict == .conflictingContent
+                    ? .hoyiPrimary(shape: .rounded(theme.primaryActionRadius))
+                    : .hoyiSubtle(shape: .rounded(theme.primaryActionRadius)))
+                .disabled(isSaving)
+                .accessibilityIdentifier(conflict == .conflictingContent ? "curve_import_save_button" : "curve_import_save_copy_button")
             }
         }
     }
@@ -523,26 +495,29 @@ struct CurveImportWorkbenchView: View {
                 .hoyiTypography(.auxiliary, weightOverride: 700)
                 .foregroundStyle(theme.ink)
             Text(meta.persistedNote)
-                .hoyiTypography(.navBottomLabel)
+                .hoyiTypography(.caption)
                 .foregroundStyle(theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if meta.hasPatternOrAgitation {
-                Text(strings.bi(
-                    "提示：原配方包含画圈/震荡动作，HOYI 将以固定分水网执行。",
-                    "Note: Original recipe includes pattern/agitation; HOYI runs with a fixed shower screen."
-                ))
-                .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                .foregroundStyle(theme.preheatAmber)
+                HoyiInlineFooterNote(
+                    text: strings.bi(
+                        "提示：原配方包含画圈/震荡动作，HOYI 将以固定分水网执行。",
+                        "Note: Original recipe includes pattern/agitation; HOYI runs with a fixed shower screen."
+                    ),
+                    warning: true
+                )
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
     }
 
     private func alertBanner(title: String, message: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let level: HoyiSurfaceLevel = (color == theme.alarm)
+            ? .semanticAlarm
+            : (color == theme.preheatAmber ? .semanticWarning : .selectedCard)
+        return VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .hoyiTypography(.auxiliary, weightOverride: 700)
                 .foregroundStyle(color)
@@ -553,19 +528,7 @@ struct CurveImportWorkbenchView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(color, lineWidth: 1.5))
-    }
-
-    private func cardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: theme.cardRadius)
-                    .fill(isPhotoWallpaper ? theme.surface.opacity(0.98) : theme.surface)
-            )
-            .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(level, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
     }
 
     private func requestCameraPermissionIfNeeded() {
@@ -734,7 +697,10 @@ private struct PhotoPickerTriggerLabel: View {
         .foregroundStyle(theme.onPrimary)
         .frame(maxWidth: .infinity)
         .hoyiPrimaryTouchTarget()
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
+        .background(
+            RoundedRectangle(cornerRadius: theme.primaryActionRadius, style: .continuous)
+                .fill(theme.primary)
+        )
     }
 }
 

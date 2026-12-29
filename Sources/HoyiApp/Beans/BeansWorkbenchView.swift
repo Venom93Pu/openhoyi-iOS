@@ -27,23 +27,13 @@ struct BeansWorkbenchView: View {
     @State private var actionError: String?
     @State private var statusNotice: String?
     @State private var isBusy: Bool = false
+    @State private var actionHapticTrigger: Int = 0
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
     private var isPhotoWallpaper: Bool {
-        if case .photo = store.pageBackgroundConfig.choice {
-            return true
-        }
-        return false
-    }
-
-    private var cardBackground: Color {
-        isPhotoWallpaper ? theme.surface.opacity(0.95) : theme.surface
-    }
-
-    private var elevatedBackground: Color {
-        isPhotoWallpaper ? theme.page.opacity(0.94) : theme.page
+        store.pageBackgroundConfig.isPhoto
     }
 
     private var todayEpochDay: Int64 {
@@ -137,6 +127,7 @@ struct BeansWorkbenchView: View {
             contentArea
         }
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
+        .hoyiHaptic(.softImpact, trigger: actionHapticTrigger)
         .task(id: selectedBalance?.batch.id) {
             syncDoseDraftIfNeeded()
         }
@@ -206,35 +197,34 @@ struct BeansWorkbenchView: View {
 
     // MARK: - Top Header
 
-    private var headerStripBackground: Color {
-        if isPhotoWallpaper {
-            return theme.surface.opacity(0.76)
-        }
-        return store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.surface
-    }
-
     private var headerBar: some View {
-        let showHeading = layout.navigation == .rail || todayMenuMode
+        let showHeading = layout.navigation == .rail
         return HStack(spacing: 10) {
             if showHeading {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(todayMenuMode ? strings("today_menu_title") : strings("ui_beans"))
+                    Text(strings("ui_beans"))
                         .hoyiTypography(layout.compactHome ? .section : .title, weightOverride: 700)
                         .foregroundStyle(theme.ink)
                         .lineLimit(1)
                     if todayMenuMode {
                         Text(store.todayMenuSnapshot.barSignature)
-                            .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                             .foregroundStyle(theme.muted)
                             .lineLimit(1)
                     }
                 }
+            } else if todayMenuMode {
+                Text(store.todayMenuSnapshot.barSignature)
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 8)
 
             Button {
                 todayMenuMode.toggle()
+                actionHapticTrigger &+= 1
                 if todayMenuMode {
                     signatureDraft = store.todayMenuSnapshot.customBarSignature ?? store.todayMenuSnapshot.barSignature
                 }
@@ -243,44 +233,40 @@ struct BeansWorkbenchView: View {
                     Image(systemName: todayMenuMode ? "menucard.fill" : "menucard")
                         .font(.system(size: 14, weight: .medium))
                     Text(strings("today_menu_title"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: todayMenuMode ? 700 : 500)
+                        .hoyiTypography(.caption, weightOverride: todayMenuMode ? 700 : 500, singleLine: true)
                         .lineLimit(1)
                 }
-                .foregroundStyle(todayMenuMode ? theme.onPrimary : theme.ink)
                 .padding(.horizontal, 12)
                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                .background(Capsule().fill(todayMenuMode ? theme.primary : cardBackground))
-                .overlay(Capsule().stroke(todayMenuMode ? theme.primary : theme.border, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(todayMenuMode ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
+            .accessibilityAddTraits(todayMenuMode ? .isSelected : [])
             .accessibilityIdentifier("beans_today_menu_toggle")
 
             Button {
                 showingAddSheet = true
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 13, weight: .bold))
                     if layout.twoPaneAllowed || !layout.compactHome {
                         Text(strings.bi("入库", "Add"))
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                             .lineLimit(1)
                     }
                 }
-                .foregroundStyle(theme.onPrimary)
                 .padding(.horizontal, 14)
                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                .background(Capsule().fill(theme.primary))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiPrimary(shape: .capsule))
             .accessibilityLabel(strings("beans_add"))
             .accessibilityIdentifier("beans_add_batch_button")
         }
         .padding(.horizontal, CGFloat(layout.compactHome ? 12 : HoyiDesignMetrics.cardPaddingPt))
         .padding(.vertical, 8)
-        .background(headerStripBackground)
+        .hoyiChromeMaterial(photoWallpaper: isPhotoWallpaper, backdropActive: store.pageBackgroundConfig.isBackdropActive)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(theme.border).frame(height: 1)
+            HoyiHairlineDivider()
         }
     }
 
@@ -291,6 +277,7 @@ struct BeansWorkbenchView: View {
         if let actionError {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(theme.alarm)
                 Text(actionError)
                     .hoyiTypography(.auxiliary, weightOverride: 500)
@@ -301,20 +288,22 @@ struct BeansWorkbenchView: View {
                     self.actionError = nil
                 } label: {
                     Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(theme.ink)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiChrome)
             }
             .padding(.leading, 16)
             .padding(.trailing, 4)
             .background(theme.warningSurface)
             .overlay(alignment: .bottom) {
-                Rectangle().fill(theme.warningBorder).frame(height: 1)
+                HoyiHairlineDivider(colorOverride: theme.warningBorder)
             }
         } else if let statusNotice {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(theme.success)
                 Text(statusNotice)
                     .hoyiTypography(.auxiliary, weightOverride: 500)
@@ -325,16 +314,17 @@ struct BeansWorkbenchView: View {
                     self.statusNotice = nil
                 } label: {
                     Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(theme.muted)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiChrome)
             }
             .padding(.leading, 16)
             .padding(.trailing, 4)
-            .background(cardBackground)
+            .background(isPhotoWallpaper ? theme.surface.opacity(0.95) : theme.surface)
             .overlay(alignment: .bottom) {
-                Rectangle().fill(theme.border).frame(height: 1)
+                HoyiHairlineDivider()
             }
         }
     }
@@ -344,6 +334,7 @@ struct BeansWorkbenchView: View {
         if let dose = store.beanPreparationState {
             HStack(spacing: 10) {
                 Image(systemName: "cup.and.saucer.fill")
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(theme.primary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(strings.bi(
@@ -359,30 +350,28 @@ struct BeansWorkbenchView: View {
                             "已关联萃取 \(shotId.prefix(8)) · 待结算",
                             "Linked to shot \(shotId.prefix(8)) · settling"
                         ))
-                        .hoyiTypography(.navBottomLabel)
+                        .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
                     } else {
                         Text(strings.bi(
                             "未扣减库存 · 完成有效萃取后自动扣减",
                             "Deferred deduction · deducted after a real extraction"
                         ))
-                        .hoyiTypography(.navBottomLabel)
+                        .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
                     }
                 }
                 Spacer(minLength: 8)
                 Button {
+                    actionHapticTrigger &+= 1
                     Task { await clearPreparedDose() }
                 } label: {
                     Text(strings.bi("清除", "Clear"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                        .foregroundStyle(theme.alarm)
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                         .padding(.horizontal, 12)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(Capsule().fill(elevatedBackground))
-                        .overlay(Capsule().stroke(theme.alarm.opacity(0.45), lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiDestructive(prominent: false, shape: .capsule))
                 .disabled(isBusy)
                 .accessibilityIdentifier("beans_clear_prepared_button")
             }
@@ -390,7 +379,7 @@ struct BeansWorkbenchView: View {
             .padding(.vertical, 8)
             .background(theme.selected.opacity(isPhotoWallpaper ? 0.96 : 1.0))
             .overlay(alignment: .bottom) {
-                Rectangle().fill(theme.primary.opacity(0.35)).frame(height: 1)
+                HoyiHairlineDivider()
             }
         }
     }
@@ -410,60 +399,59 @@ struct BeansWorkbenchView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(theme.alarm)
                                 Text(actionError)
                                     .lineLimit(1)
                                 Image(systemName: "xmark")
                                     .font(.system(size: 11, weight: .medium))
                             }
-                            .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .padding(.horizontal, 10)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(Capsule().fill(theme.warningSurface))
-                            .overlay(Capsule().stroke(theme.warningBorder, lineWidth: 1))
+                            .background(Capsule(style: .continuous).fill(theme.warningSurface))
+                            .overlay(Capsule(style: .continuous).strokeBorder(theme.warningBorder, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiChrome)
                     } else if let statusNotice {
                         Button {
                             self.statusNotice = nil
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(theme.success)
                                 Text(statusNotice)
                                     .lineLimit(1)
                             }
-                            .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                             .padding(.horizontal, 10)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(Capsule().fill(cardBackground))
-                            .overlay(Capsule().stroke(theme.border, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiSubtle(shape: .capsule))
                     }
 
                     if let dose = store.beanPreparationState {
                         Button {
+                            actionHapticTrigger &+= 1
                             Task { await clearPreparedDose() }
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "cup.and.saucer.fill")
+                                    .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(theme.primary)
                                 Text("\(dose.beanName) · \(BeanQuantity.formatGrams(dose.amountMg))g")
                                     .lineLimit(1)
                                 Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(theme.alarm)
                             }
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                            .foregroundStyle(theme.ink)
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                             .padding(.horizontal, 10)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(Capsule().fill(theme.selected))
-                            .overlay(Capsule().stroke(theme.primary.opacity(0.4), lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiTinted(shape: .capsule))
                         .disabled(isBusy)
                         .accessibilityIdentifier("beans_clear_prepared_button")
                     }
@@ -476,28 +464,26 @@ struct BeansWorkbenchView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 12, weight: .medium))
                                 Text(strings.bi(
                                     "在架 \(visibleBalances.count) · 管理",
                                     "On Menu \(visibleBalances.count) · Manage"
                                 ))
                                 .lineLimit(1)
                             }
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                            .foregroundStyle(theme.primary)
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                             .padding(.horizontal, 10)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(Capsule().fill(elevatedBackground))
-                            .overlay(Capsule().stroke(theme.border, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiSubtle(shape: .capsule))
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 2)
             }
-            .background(headerStripBackground)
+            .hoyiChromeMaterial(photoWallpaper: isPhotoWallpaper, backdropActive: store.pageBackgroundConfig.isBackdropActive)
             .overlay(alignment: .bottom) {
-                Rectangle().fill(theme.border).frame(height: 1)
+                HoyiHairlineDivider()
             }
         }
     }
@@ -517,18 +503,16 @@ struct BeansWorkbenchView: View {
                     }
                     showingSignatureEditor.toggle()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: "pencil")
+                            .font(.system(size: 12, weight: .medium))
                         Text(strings.bi("吧台署名", "Bar Sign"))
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                     }
-                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                    .foregroundStyle(theme.primary)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 12)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    .background(Capsule().fill(elevatedBackground))
-                    .overlay(Capsule().stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiSubtle(shape: .capsule))
             }
 
             if showingSignatureEditor {
@@ -539,8 +523,7 @@ struct BeansWorkbenchView: View {
                         .foregroundStyle(theme.ink)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 48)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                        .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
                         .onChange(of: signatureDraft) { _, newValue in
                             let capped = capUTF16(newValue, maxUnits: TodayBeanMenuStore.maxSignatureChars)
                             if capped != newValue {
@@ -549,7 +532,7 @@ struct BeansWorkbenchView: View {
                         }
 
                     Text("\(signatureDraft.utf16.count)/\(TodayBeanMenuStore.maxSignatureChars)")
-                        .hoyiTypography(.navBottomLabel)
+                        .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .monospacedDigit()
 
@@ -557,13 +540,11 @@ struct BeansWorkbenchView: View {
                         Task { await saveBarSignature() }
                     } label: {
                         Text(strings("today_menu_manage_done"))
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                            .foregroundStyle(theme.onPrimary)
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                             .padding(.horizontal, 14)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(Capsule().fill(theme.primary))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiPrimary(shape: .capsule))
                     .disabled(isBusy)
                 }
             }
@@ -572,7 +553,7 @@ struct BeansWorkbenchView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         Text(strings.bi("已隐藏：", "Hidden:"))
-                            .hoyiTypography(.navBottomLabel)
+                            .hoyiTypography(.caption, singleLine: true)
                             .foregroundStyle(theme.muted)
                         ForEach(store.beanBalances.filter { store.todayMenuSnapshot.hiddenBatchIds.contains($0.batch.id) }, id: \.batch.id) { hidden in
                             Button {
@@ -582,15 +563,13 @@ struct BeansWorkbenchView: View {
                                     Text(displayName(for: hidden.batch))
                                         .lineLimit(1)
                                     Image(systemName: "eye")
+                                        .font(.system(size: 12, weight: .medium))
                                 }
-                                .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
+                                .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                                 .padding(.horizontal, 10)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(Capsule().fill(elevatedBackground))
-                                .overlay(Capsule().stroke(theme.border, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.hoyiSubtle(shape: .capsule))
                         }
                     }
                 }
@@ -604,7 +583,7 @@ struct BeansWorkbenchView: View {
                             holdBalancesInMenu.count,
                             store.todayMenuSnapshot.shownHoldBatchIds.count
                         ))
-                        .hoyiTypography(.navBottomLabel)
+                        .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
                         ForEach(holdBalancesInMenu, id: \.batch.id) { hold in
                             let shown = store.todayMenuSnapshot.shownHoldBatchIds.contains(hold.batch.id)
@@ -613,17 +592,15 @@ struct BeansWorkbenchView: View {
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: shown ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 12, weight: .medium))
                                     Text(displayName(for: hold.batch))
                                         .lineLimit(1)
                                 }
-                                .hoyiTypography(.navBottomLabel, weightOverride: shown ? 700 : 500)
-                                .foregroundStyle(shown ? theme.onPrimary : theme.ink)
+                                .hoyiTypography(.caption, weightOverride: shown ? 700 : 500, singleLine: true)
                                 .padding(.horizontal, 10)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(Capsule().fill(shown ? theme.primary : elevatedBackground))
-                                .overlay(Capsule().stroke(shown ? theme.primary : theme.border, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(shown ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
                         }
                     }
                 }
@@ -631,9 +608,9 @@ struct BeansWorkbenchView: View {
         }
         .padding(.horizontal, CGFloat(layout.compactHome ? 12 : HoyiDesignMetrics.cardPaddingPt))
         .padding(.vertical, 8)
-        .background(headerStripBackground)
+        .hoyiChromeMaterial(photoWallpaper: isPhotoWallpaper, backdropActive: store.pageBackgroundConfig.isBackdropActive)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(theme.border).frame(height: 1)
+            HoyiHairlineDivider()
         }
     }
 
@@ -644,9 +621,12 @@ struct BeansWorkbenchView: View {
         if store.beanBalances.isEmpty {
             emptyState
         } else if layout.twoPaneAllowed {
+            let masterWidth: CGFloat = layout.compactHome
+                ? CGFloat(HoyiDesignMetrics.compactMasterPaneWidthPt)
+                : CGFloat(HoyiDesignMetrics.masterPaneWidthPt)
             HStack(alignment: .top, spacing: layout.compactHome ? 12 : 16) {
                 listPane
-                    .frame(maxWidth: layout.compactHome ? 270 : 380)
+                    .frame(width: masterWidth)
                 detailPane
                     .frame(maxWidth: .infinity)
             }
@@ -660,25 +640,25 @@ struct BeansWorkbenchView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.left")
+                                .font(.system(size: 14, weight: .medium))
                             Text(strings("beans_back_to_list"))
+                                .hoyiTypography(.action, weightOverride: 500)
                         }
-                        .hoyiTypography(.action, weightOverride: 500)
-                        .foregroundStyle(theme.ink)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(Capsule().fill(cardBackground))
-                        .overlay(Capsule().stroke(theme.border, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiTinted(shape: .capsule))
 
                     detailPane
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .hoyiReadableContentWidth(enabled: true)
             }
         } else {
             ScrollView {
                 listPane
                     .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                    .hoyiReadableContentWidth(enabled: true)
             }
         }
     }
@@ -700,12 +680,10 @@ struct BeansWorkbenchView: View {
             } label: {
                 Text(strings("beans_add"))
                     .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.onPrimary)
                     .padding(.horizontal, 24)
                     .hoyiPrimaryTouchTarget()
-                    .background(Capsule().fill(theme.primary))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiPrimary(shape: .capsule))
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -741,8 +719,7 @@ struct BeansWorkbenchView: View {
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity)
-                .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
             }
 
             ForEach(visibleBalances, id: \.batch.id) { balance in
@@ -755,24 +732,22 @@ struct BeansWorkbenchView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: showArchived ? "chevron.up" : "archivebox")
+                            .font(.system(size: 13, weight: .medium))
                         Text(showArchived
                             ? strings("beans_archived_toggle_hide")
                             : strings.format("beans_archived_toggle_show", hiddenCount))
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                     }
-                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                    .foregroundStyle(theme.muted)
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(cardBackground))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
             }
         }
     }
 
     private func batchRowCard(_ balance: BatchBalance) -> some View {
-        let isSelected = selectedBalance?.batch.id == balance.batch.id
+        let isSelected = layout.twoPaneAllowed && selectedBalance?.batch.id == balance.batch.id
         let beanMeta = store.beanMetadataSnapshot.beans[balance.batch.bean.id]
         let batchMeta = store.beanMetadataSnapshot.batches[balance.batch.id]
         let phase = BeanMetadataStore.beanPhase(
@@ -801,7 +776,7 @@ struct BeansWorkbenchView: View {
                 HStack(spacing: 6) {
                     if beanMeta?.pinned == true {
                         Image(systemName: "pin.fill")
-                            .font(.system(size: 11))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(theme.primary)
                     }
                     Text(displayName(for: balance.batch))
@@ -810,14 +785,18 @@ struct BeansWorkbenchView: View {
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Text("\(BeanQuantity.formatGrams(balance.balanceMg)) g")
-                        .hoyiTypography(.action, weightOverride: 700)
+                        .hoyiNumericReadout(.action, weightOverride: 700)
                         .foregroundStyle(balance.balanceMg > 0 ? theme.ink : theme.muted)
-                        .monospacedDigit()
+                    if !layout.twoPaneAllowed {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(theme.muted)
+                    }
                 }
 
                 if !subtitleParts.isEmpty {
                     Text(subtitleParts.joined(separator: " · "))
-                        .hoyiTypography(.navBottomLabel)
+                        .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .lineLimit(1)
                 }
@@ -835,13 +814,9 @@ struct BeansWorkbenchView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(isSelected ? theme.selected : cardBackground))
-            .overlay(
-                RoundedRectangle(cornerRadius: theme.cardRadius)
-                    .stroke(isSelected ? theme.primary : theme.border, lineWidth: isSelected ? 1.5 : 1)
-            )
+            .hoyiSurface(isSelected ? .selectedCard : .card, photoWallpaper: isPhotoWallpaper)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hoyiRow(cornerRadius: theme.cardRadius))
         .accessibilityIdentifier("beans_row_\(balance.batch.id)")
     }
 
@@ -873,10 +848,10 @@ struct BeansWorkbenchView: View {
                 .sorted { $0.observation.startedAtMs > $1.observation.startedAtMs }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     // Header
                     HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 6) {
                             Text(displayName(for: balance.batch))
                                 .hoyiTypography(layout.compactHome ? .section : .title, weightOverride: 700)
                                 .foregroundStyle(theme.ink)
@@ -892,9 +867,8 @@ struct BeansWorkbenchView: View {
                         }
                         Spacer(minLength: 8)
                         Text(strings.format("beans_balance", BeanQuantity.formatGrams(balance.balanceMg)))
-                            .hoyiTypography(.compactMetric, weightOverride: 700)
+                            .hoyiNumericReadout(.section, weightOverride: 700)
                             .foregroundStyle(theme.ink)
-                            .monospacedDigit()
                     }
 
                     // Key facts grid
@@ -904,17 +878,17 @@ struct BeansWorkbenchView: View {
                             ForEach(infoItems, id: \.0) { label, value in
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(label)
-                                        .hoyiTypography(.navBottomLabel)
+                                        .hoyiTypography(.caption, singleLine: true)
                                         .foregroundStyle(theme.muted)
                                     Text(value)
                                         .hoyiTypography(.auxiliary, weightOverride: 500)
                                         .foregroundStyle(theme.ink)
+                                        .monospacedDigit()
                                         .lineLimit(2)
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
                             }
                         }
                     }
@@ -922,7 +896,7 @@ struct BeansWorkbenchView: View {
                     if !beanMeta.flavorNotes.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(strings("beans_flavor"))
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                                 .foregroundStyle(theme.muted)
                             Text(beanMeta.flavorNotes)
                                 .hoyiTypography(.body)
@@ -936,44 +910,34 @@ struct BeansWorkbenchView: View {
                         Text(strings("dose_title"))
                             .hoyiTypography(.action, weightOverride: 700)
                             .foregroundStyle(theme.ink)
-                        Text(strings("dose_subtitle"))
-                            .hoyiTypography(.navBottomLabel)
-                            .foregroundStyle(theme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
 
                         HStack(spacing: 10) {
                             HStack(spacing: 6) {
                                 TextField("18", text: $doseDraftGrams)
                                     .keyboardType(.decimalPad)
                                     .textFieldStyle(.plain)
-                                    .hoyiTypography(.action, weightOverride: 700)
+                                    .hoyiNumericReadout(.action, weightOverride: 700)
                                     .foregroundStyle(theme.ink)
-                                    .monospacedDigit()
                                     .multilineTextAlignment(.trailing)
-                                    .frame(width: 72)
+                                    .frame(width: 68)
                                     .frame(minHeight: 48)
                                 Text("g")
                                     .hoyiTypography(.action, weightOverride: 500)
                                     .foregroundStyle(theme.muted)
                             }
                             .padding(.horizontal, 12)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                            .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
 
                             Button {
+                                actionHapticTrigger &+= 1
                                 Task { await prepareDose(for: balance) }
                             } label: {
-                                Text(strings.bi("备豆（不提前扣库）", "Prepare Dose"))
+                                Text(strings.bi("备豆", "Prepare Dose"))
                                     .hoyiTypography(.action, weightOverride: 700)
-                                    .foregroundStyle(canPrepareDose(balance) ? theme.onPrimary : theme.onDisabled)
                                     .frame(maxWidth: .infinity)
                                     .hoyiPrimaryTouchTarget()
-                                    .background(
-                                        RoundedRectangle(cornerRadius: theme.controlRadius)
-                                            .fill(canPrepareDose(balance) ? theme.primary : theme.disabled)
-                                    )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
                             .disabled(!canPrepareDose(balance) || isBusy)
                             .accessibilityIdentifier("beans_prepare_dose_button")
                         }
@@ -985,14 +949,20 @@ struct BeansWorkbenchView: View {
                                 BeanQuantity.formatGrams(balance.balanceMg),
                                 BeanQuantity.formatGrams(max(0, projected))
                             ))
-                            .hoyiTypography(.navBottomLabel)
+                            .hoyiTypography(.caption, singleLine: true)
                             .foregroundStyle(projected >= 0 ? theme.muted : theme.alarm)
                             .monospacedDigit()
                         }
+
+                        HoyiInlineFooterNote(
+                            text: strings.bi(
+                                "不提前扣减库存，完成有效萃取后自动按实际粉量结算。",
+                                strings("dose_subtitle")
+                            )
+                        )
                     }
                     .padding(12)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                    .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
 
                     // Action Buttons Grid
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
@@ -1029,9 +999,10 @@ struct BeansWorkbenchView: View {
                     }
 
                     if !beanMeta.brewNotes.isEmpty || !batchMeta.remark.isEmpty {
+                        HoyiHairlineDivider()
                         VStack(alignment: .leading, spacing: 6) {
                             Text(strings("bean_v3_brew_notes"))
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                                 .foregroundStyle(theme.muted)
                             if !beanMeta.brewNotes.isEmpty {
                                 Text(beanMeta.brewNotes)
@@ -1041,12 +1012,14 @@ struct BeansWorkbenchView: View {
                             }
                             if !batchMeta.remark.isEmpty {
                                 Text(batchMeta.remark)
-                                    .hoyiTypography(.navBottomLabel)
+                                    .hoyiTypography(.caption)
                                     .foregroundStyle(theme.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
+
+                    HoyiHairlineDivider()
 
                     // Recent associated shots (supports revert)
                     VStack(alignment: .leading, spacing: 8) {
@@ -1065,8 +1038,7 @@ struct BeansWorkbenchView: View {
                     }
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-                .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
             }
         }
     }
@@ -1076,23 +1048,23 @@ struct BeansWorkbenchView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(formattedTimestamp(item.observation.startedAtMs))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.ink)
                     if let doseMg = item.notes.doseMg {
                         Text("\(BeanQuantity.formatGrams(doseMg)) g")
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.primary)
                             .monospacedDigit()
                     }
                     if let rating = item.notes.rating {
                         Text(String(repeating: "★", count: min(max(rating, 0), 5)))
-                            .hoyiTypography(.navBottomLabel)
+                            .hoyiTypography(.caption, singleLine: true)
                             .foregroundStyle(theme.preheatAmber)
                     }
                 }
                 if !item.notes.taste.isEmpty {
                     Text(item.notes.taste)
-                        .hoyiTypography(.navBottomLabel)
+                        .hoyiTypography(.caption)
                         .foregroundStyle(theme.muted)
                         .lineLimit(1)
                 }
@@ -1103,19 +1075,15 @@ struct BeansWorkbenchView: View {
                     pendingRevertShotId = item.observation.id
                 } label: {
                     Text(strings.bi("退回豆子", "Revert"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                        .foregroundStyle(theme.alarm)
-                        .padding(.horizontal, 10)
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .padding(.horizontal, 12)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(Capsule().fill(elevatedBackground))
-                        .overlay(Capsule().stroke(theme.alarm.opacity(0.4), lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiDestructive(prominent: false, shape: .capsule))
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
     }
 
     // MARK: - Subviews & Formatting
@@ -1126,18 +1094,15 @@ struct BeansWorkbenchView: View {
                 Image(systemName: icon)
                     .font(.system(size: 14, weight: .medium))
                 Text(title)
-                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
-            .foregroundStyle(theme.ink)
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity)
             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
     }
 
     private func phaseBadge(_ info: BeanPhaseInfo) -> some View {
@@ -1172,13 +1137,12 @@ struct BeansWorkbenchView: View {
 
     private func badgePill(text: String, tint: Color) -> some View {
         Text(text)
-            .hoyiTypography(.navBottomLabel, weightOverride: 700)
+            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
             .foregroundStyle(tint)
             .lineLimit(1)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(Capsule().fill(tint.opacity(theme.isDark ? 0.22 : 0.12)))
-            .overlay(Capsule().stroke(tint.opacity(0.45), lineWidth: 1))
+            .background(Capsule(style: .continuous).fill(tint.opacity(theme.isDark ? 0.22 : 0.12)))
     }
 
     private func detailFacts(

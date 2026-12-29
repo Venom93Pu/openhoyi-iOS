@@ -4,8 +4,9 @@ import HoyiSession
 import SwiftUI
 
 /// Dual-shot comparison sheet rendering:
-/// - Strictly 5 stacked comparison `Canvas` charts (`ComparisonMetric.allCases`: pressure, water,
-///   temperature, weight, yield; never `FLOW`).
+/// - Strictly 5 stacked/adaptive-2-column comparison `Canvas` charts (`ComparisonMetric.allCases`:
+///   pressure, water, temperature, weight, yield; strictly excluding `FLOW`).
+/// - Sticky compact `Shot A / Shot B` legend + compact Δ summary strip at top.
 /// - Shot A solid stroke vs Shot B dashed stroke with fixed semantic metric colors.
 /// - Interactive zero-interpolation scrub bar (`"—"` when unavailable or outside 300ms edge tolerance).
 /// - 4-metric delta summary card surfacing `Unavailable.netSegments` and other honest reasons.
@@ -25,6 +26,7 @@ struct DualShotComparisonView: View {
     @State private var samplesB: [ShotPoint] = []
     @State private var isLoading: Bool = false
     @State private var scrubbedTimeMs: Int64?
+    @State private var swapHapticTrigger: Int = 0
 
     init(
         store: AppShellStore,
@@ -41,18 +43,7 @@ struct DualShotComparisonView: View {
     }
 
     private var isPhotoWallpaper: Bool {
-        if case .photo = store.pageBackgroundConfig.choice {
-            return true
-        }
-        return false
-    }
-
-    private var cardBackground: Color {
-        isPhotoWallpaper ? theme.surface.opacity(0.96) : theme.surface
-    }
-
-    private var elevatedBackground: Color {
-        isPhotoWallpaper ? theme.page.opacity(0.95) : theme.page
+        store.pageBackgroundConfig.isPhoto
     }
 
     private var entryA: ShotHistoryEntry? {
@@ -95,44 +86,63 @@ struct DualShotComparisonView: View {
         let summaryB = entryB.map { ComparisonDifferences.summarize(status: $0.status, points: samplesB) } ?? [:]
 
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    shotSelectorsCard
-                    originNotice(pairA: pair.a, pairB: pair.b, invalid: pair.invalid)
+            GeometryReader { outerGeo in
+                let useTwoColumnMetrics = outerGeo.size.width >= 640
 
-                    if let entryA, let entryB {
-                        differencesCard(entryA: entryA, entryB: entryB, summaryA: summaryA, summaryB: summaryB)
-                    } else if entryB == nil {
-                        infoBanner(strings("history_cup_second_pending"))
-                    }
-
-                    scrubControlBar(
-                        projection: projection,
-                        alignedA: pair.a.points,
-                        alignedB: pair.b.points
+                VStack(spacing: 0) {
+                    // Sticky compact Shot A / Shot B legend + Δ summary bar
+                    stickyLegendAndDeltaBar(
+                        entryA: entryA,
+                        entryB: entryB,
+                        summaryA: summaryA,
+                        summaryB: summaryB
                     )
 
-                    // Strictly 5 stacked comparison Canvas charts (NEVER FLOW).
-                    VStack(spacing: 12) {
-                        ForEach(ComparisonMetric.allCases, id: \.self) { metric in
-                            let series = projection?.series(for: metric)
-                            comparisonMetricCard(
-                                metric: metric,
-                                series: series,
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            shotSelectorsCard
+                            originNotice(pairA: pair.a, pairB: pair.b, invalid: pair.invalid)
+
+                            if let entryA, let entryB {
+                                differencesCard(entryA: entryA, entryB: entryB, summaryA: summaryA, summaryB: summaryB)
+                            } else if entryB == nil {
+                                infoBanner(strings("history_cup_second_pending"))
+                            }
+
+                            scrubControlBar(
                                 projection: projection,
                                 alignedA: pair.a.points,
                                 alignedB: pair.b.points
                             )
+
+                            // Strictly 5 comparison Canvas charts (NEVER FLOW / 流速 / ml/s).
+                            // Adaptive 2-column grid on wide iPad landscape, single column on narrow screens.
+                            let metricColumns = useTwoColumnMetrics
+                                ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+                                : [GridItem(.flexible())]
+                            LazyVGrid(columns: metricColumns, spacing: 12) {
+                                ForEach(ComparisonMetric.allCases, id: \.self) { metric in
+                                    let series = projection?.series(for: metric)
+                                    comparisonMetricCard(
+                                        metric: metric,
+                                        series: series,
+                                        projection: projection,
+                                        alignedA: pair.a.points,
+                                        alignedB: pair.b.points
+                                    )
+                                }
+                            }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("comparison_5_metrics_container")
                         }
+                        .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                        .padding(.top, 14)
+                        .padding(.bottom, 24)
                     }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("comparison_5_metrics_container")
                 }
-                .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
-                .padding(.top, 16)
-                .padding(.bottom, 24)
             }
             .background(isPhotoWallpaper ? theme.page.opacity(0.92) : theme.page)
+            .hoyiHaptic(.selection, trigger: swapHapticTrigger)
             .navigationTitle(strings("journal_compare_title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -154,6 +164,7 @@ struct DualShotComparisonView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 13, weight: .medium))
                             Text(strings("task_comparison_swap"))
                         }
                     }
@@ -167,16 +178,133 @@ struct DualShotComparisonView: View {
         }
     }
 
+    // MARK: - Sticky Legend & Compact Delta Summary Bar
+
+    private func stickyLegendAndDeltaBar(
+        entryA: ShotHistoryEntry?,
+        entryB: ShotHistoryEntry?,
+        summaryA: [ComparisonDifferences.Metric: ComparisonDifferences.Reading],
+        summaryB: [ComparisonDifferences.Metric: ComparisonDifferences.Reading]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    strokeSample(dashed: false, color: theme.pressure)
+                    Text("A")
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                    Text(entryA.map(shortCurveTitle(for:)) ?? "—")
+                        .hoyiTypography(.caption, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 6) {
+                    strokeSample(dashed: true, color: theme.weight)
+                    Text("B")
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                    Text(entryB.map(shortCurveTitle(for:)) ?? strings.bi("未选", "None"))
+                        .hoyiTypography(.caption, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+
+            if entryA != nil, entryB != nil {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(ComparisonDifferences.Metric.allCases, id: \.self) { metric in
+                            let a = summaryA[metric] ?? .missing(.noSamples)
+                            let b = summaryB[metric] ?? .missing(.noSamples)
+                            compactDeltaChip(metric: metric, a: a, b: b)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
+        .padding(.vertical, 8)
+        .hoyiChromeMaterial(photoWallpaper: isPhotoWallpaper)
+        .overlay(alignment: .bottom) {
+            HoyiHairlineDivider()
+        }
+    }
+
+    private func compactDeltaChip(
+        metric: ComparisonDifferences.Metric,
+        a: ComparisonDifferences.Reading,
+        b: ComparisonDifferences.Reading
+    ) -> some View {
+        let chipColor: Color = {
+            switch metric {
+            case .pressure: return theme.pressure
+            case .water: return theme.water
+            case .temperature: return theme.temperature
+            case .netWeight: return theme.weight
+            }
+        }()
+        let shortLabel: String = {
+            switch metric {
+            case .pressure: return strings.bi("峰值压", "Peak P")
+            case .water: return strings.bi("注水", "Water")
+            case .temperature: return strings.bi("温度", "Temp")
+            case .netWeight: return strings.bi("净液重", "Yield")
+            }
+        }()
+        let valueText: String = {
+            if let diff = ComparisonDifferences.difference(a, b) {
+                if diff.displayUnits == 0 { return "±0" }
+                let sign = diff.firstHigher ? "A+" : "B+"
+                return "\(sign)\(compactDeltaAmount(metric: metric, units: diff.displayUnits))"
+            }
+            if case .missing(.netSegments) = a { return "NET_SEG" }
+            if case .missing(.netSegments) = b { return "NET_SEG" }
+            return "—"
+        }()
+
+        return HStack(spacing: 4) {
+            Circle().fill(chipColor).frame(width: 6, height: 6)
+            Text(shortLabel)
+                .hoyiTypography(.caption, singleLine: true)
+                .foregroundStyle(theme.muted)
+            Text(valueText)
+                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                .foregroundStyle(differenceColor(a: a, b: b))
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+    }
+
+    private func compactDeltaAmount(metric: ComparisonDifferences.Metric, units: Int64) -> String {
+        switch metric {
+        case .pressure: return String(format: "%.1fbar", Double(units) / 10.0)
+        case .water: return String(format: "%.1fml", Double(units) / 10.0)
+        case .temperature: return String(format: "%.1f°C", Double(units) / 10.0)
+        case .netWeight: return String(format: "%.1fg", Double(units) / 100.0)
+        }
+    }
+
     // MARK: - Selectors & Origin Notice
 
     private var shotSelectorsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        HoyiGroupedSection(photoWallpaper: isPhotoWallpaper, contentPadding: 12, spacing: 10) {
             selectorRow(
                 badge: "A",
                 isDashed: false,
                 selectedId: shotAId,
                 onSelect: { shotAId = $0 }
             )
+            HoyiHairlineDivider()
             selectorRow(
                 badge: "B",
                 isDashed: true,
@@ -184,9 +312,6 @@ struct DualShotComparisonView: View {
                 onSelect: { shotBId = $0 }
             )
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 
     private func selectorRow(
@@ -221,14 +346,13 @@ struct DualShotComparisonView: View {
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 12))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(theme.muted)
                 }
                 .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity)
                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
             }
         }
     }
@@ -260,22 +384,8 @@ struct DualShotComparisonView: View {
         } else {
             text = strings("task_comparison_record_origin")
         }
-        return HStack(spacing: 8) {
-            Image(systemName: "info.circle")
-                .foregroundStyle(theme.muted)
-            Text(text)
-                .hoyiTypography(.navBottomLabel)
-                .foregroundStyle(theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if isLoading {
-                ProgressView()
-                    .controlSize(.small)
-            }
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+        return HoyiInlineFooterNote(text: text)
+            .padding(.horizontal, 4)
     }
 
     // MARK: - 4-Metric Delta Card
@@ -286,32 +396,31 @@ struct DualShotComparisonView: View {
         summaryA: [ComparisonDifferences.Metric: ComparisonDifferences.Reading],
         summaryB: [ComparisonDifferences.Metric: ComparisonDifferences.Reading]
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(strings("comparison_difference_title"))
-                .hoyiTypography(.action, weightOverride: 700)
-                .foregroundStyle(theme.ink)
-
-            ForEach(ComparisonDifferences.Metric.allCases, id: \.self) { metric in
-                let readingA = summaryA[metric] ?? .missing(.noSamples)
-                let readingB = summaryB[metric] ?? .missing(.noSamples)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(differenceMetricLabel(metric))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                        .foregroundStyle(theme.muted)
-                    Text(differenceDescription(metric: metric, a: readingA, b: readingB))
-                        .hoyiTypography(.auxiliary, weightOverride: 500)
-                        .foregroundStyle(differenceColor(a: readingA, b: readingB))
-                        .fixedSize(horizontal: false, vertical: true)
+        HoyiGroupedSection(
+            title: strings("comparison_difference_title"),
+            photoWallpaper: isPhotoWallpaper,
+            contentPadding: 12,
+            spacing: 8
+        ) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], spacing: 8) {
+                ForEach(ComparisonDifferences.Metric.allCases, id: \.self) { metric in
+                    let readingA = summaryA[metric] ?? .missing(.noSamples)
+                    let readingB = summaryB[metric] ?? .missing(.noSamples)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(differenceMetricLabel(metric))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                        Text(differenceDescription(metric: metric, a: readingA, b: readingB))
+                            .hoyiTypography(.auxiliary, weightOverride: 500)
+                            .foregroundStyle(differenceColor(a: readingA, b: readingB))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 
     private func scrubControlBar(
@@ -325,21 +434,21 @@ struct DualShotComparisonView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Image(systemName: "scope")
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(scrubbedTimeMs != nil ? theme.primary : theme.muted)
                 if let scrubMs = scrubbedTimeMs {
                     Text(strings.bi(
                         "对齐时刻：\(ChartScrubMath.formatSeconds(scrubMs))（无插值）",
                         "Aligned: \(ChartScrubMath.formatSeconds(scrubMs)) (no interpolation)"
                     ))
-                    .hoyiTypography(.auxiliary, weightOverride: 700)
+                    .hoyiNumericReadout(.auxiliary, weightOverride: 700, rounded: false)
                     .foregroundStyle(theme.ink)
-                    .monospacedDigit()
                 } else {
                     Text(strings.bi(
                         "拖动时间轴或横向轻滑图表对比时刻（无插值）",
                         "Drag the timeline or swipe horizontally on a chart to inspect (no interpolation)"
                     ))
-                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                    .hoyiTypography(.caption, weightOverride: 500)
                     .foregroundStyle(theme.muted)
                 }
                 Spacer(minLength: 4)
@@ -348,14 +457,11 @@ struct DualShotComparisonView: View {
                         scrubbedTimeMs = nil
                     } label: {
                         Text(strings.bi("清除", "Clear"))
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                            .foregroundStyle(theme.primary)
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                             .padding(.horizontal, 10)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(Capsule().fill(elevatedBackground))
-                            .overlay(Capsule().stroke(theme.border, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiSubtle(shape: .capsule))
                 }
             }
 
@@ -383,11 +489,7 @@ struct DualShotComparisonView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(cardBackground))
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.controlRadius)
-                .stroke(scrubbedTimeMs != nil ? theme.primary.opacity(0.45) : theme.border, lineWidth: 1)
-        )
+        .hoyiSurface(scrubbedTimeMs != nil ? .selectedCard : .card, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
     }
 
     // MARK: - Single Metric Comparison Canvas Card (Strictly 5 Cards Total)
@@ -406,7 +508,7 @@ struct DualShotComparisonView: View {
         let timeStartMs = projection?.timeStartMs ?? 0
         let timeEndMs = max(projection?.timeEndMs ?? 30_000, 1_000)
         let range = series?.range ?? ChartRange(low: metric.emptyLow, high: metric.emptyHigh)
-        let borderColor = theme.border
+        let gridColor = theme.hairlineColor
         let mutedColor = theme.muted
         let crosshairColor = theme.ink.opacity(0.55)
 
@@ -433,7 +535,7 @@ struct DualShotComparisonView: View {
                                 .foregroundStyle(theme.muted)
                         }
                     }
-                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -461,15 +563,17 @@ struct DualShotComparisonView: View {
                             height: plotBottom - plotTop
                         )
 
-                        // Horizontal gridlines (4 divisions)
+                        // Subtle dashed horizontal gridlines + baseline
                         for idx in 0...4 {
                             let y = plot.minY + plot.height * CGFloat(idx) / 4.0
                             var grid = Path()
                             grid.move(to: CGPoint(x: plot.minX, y: y))
                             grid.addLine(to: CGPoint(x: plot.maxX, y: y))
-                            context.stroke(grid, with: .color(borderColor), lineWidth: 0.75)
+                            let style = idx == 4
+                                ? StrokeStyle(lineWidth: 0.8)
+                                : StrokeStyle(lineWidth: 0.65, dash: [3, 3])
+                            context.stroke(grid, with: .color(gridColor), style: style)
                         }
-                        context.stroke(Path(plot), with: .color(borderColor), lineWidth: 1)
 
                         // Y-axis ticks
                         let fmt = metric.scrubDecimals == 2 ? "%.1f" : "%.0f"
@@ -477,12 +581,12 @@ struct DualShotComparisonView: View {
                         let bottomText = String(format: fmt, range.low)
                         context.draw(
                             Text(topText).font(.system(size: 10, weight: .medium)).foregroundStyle(mutedColor),
-                            at: CGPoint(x: plot.minX - 4, y: plot.minY + 6),
+                            at: CGPoint(x: plot.minX - 5, y: plot.minY + 6),
                             anchor: .trailing
                         )
                         context.draw(
                             Text(bottomText).font(.system(size: 10, weight: .medium)).foregroundStyle(mutedColor),
-                            at: CGPoint(x: plot.minX - 4, y: plot.maxY - 4),
+                            at: CGPoint(x: plot.minX - 5, y: plot.maxY - 4),
                             anchor: .trailing
                         )
 
@@ -568,7 +672,7 @@ struct DualShotComparisonView: View {
 
                     if series == nil || (series?.current.isEmpty == true && series?.reference.isEmpty == true) {
                         Text(emptyMetricHint(metric))
-                            .hoyiTypography(.navBottomLabel)
+                            .hoyiTypography(.caption)
                             .foregroundStyle(theme.muted)
                             .padding(.horizontal, 12)
                     }
@@ -598,11 +702,10 @@ struct DualShotComparisonView: View {
                         }
                 )
             }
-            .frame(height: 126)
+            .frame(height: 132)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
     }
 
     nonisolated private static func drawSegments(
@@ -650,6 +753,7 @@ struct DualShotComparisonView: View {
     private func infoBanner(_ text: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "info.circle")
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(theme.muted)
             Text(text)
                 .hoyiTypography(.auxiliary)
@@ -657,8 +761,7 @@ struct DualShotComparisonView: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
     }
 
     private func metricColor(_ metric: ComparisonMetric) -> Color {
@@ -671,13 +774,14 @@ struct DualShotComparisonView: View {
         }
     }
 
+    /// Friendly labels strictly covering the 5 allowed metrics (never FLOW / 流速 / ml/s).
     private func comparisonMetricTitle(_ metric: ComparisonMetric) -> String {
         switch metric {
-        case .pressure: return strings("task_comparison_pressure")
-        case .water: return strings("task_comparison_water")
-        case .temperature: return strings("task_comparison_temperature")
-        case .weight: return strings("task_comparison_weight")
-        case .yield: return strings("task_comparison_yield")
+        case .pressure: return strings.bi("压力 (bar)", "Pressure (bar)")
+        case .water: return strings.bi("累计注水 (ml)", "Cumulative Water (ml)")
+        case .temperature: return strings.bi("温度 (°C)", "Temperature (°C)")
+        case .weight: return strings.bi("秤读数 (g)", "Scale Reading (g)")
+        case .yield: return strings.bi("液重 (g)", "Liquid Yield (g)")
         }
     }
 
@@ -759,10 +863,14 @@ struct DualShotComparisonView: View {
         }
     }
 
-    private func optionLabel(for entry: ShotHistoryEntry) -> String {
-        let curveName = store.factoryCurveCatalog?.curve(id: entry.curveId)?.name
+    private func shortCurveTitle(for entry: ShotHistoryEntry) -> String {
+        store.factoryCurveCatalog?.curve(id: entry.curveId)?.name
             ?? store.allCurveLibraryItems.first(where: { $0.id == entry.curveId })?.name
             ?? entry.curveId
+    }
+
+    private func optionLabel(for entry: ShotHistoryEntry) -> String {
+        let curveName = shortCurveTitle(for: entry)
         let formatter = DateFormatter()
         formatter.dateFormat = "MM-dd HH:mm"
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -779,6 +887,7 @@ struct DualShotComparisonView: View {
         samplesA = oldB
         samplesB = oldA
         scrubbedTimeMs = nil
+        swapHapticTrigger &+= 1
     }
 
     private func loadSelectedShots() async {

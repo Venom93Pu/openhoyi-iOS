@@ -40,56 +40,55 @@ struct AddBeanBatchSheet: View {
                         inlineErrorBanner(errorMessage)
                     }
 
-                    if !existingBeans.isEmpty {
-                        Picker(strings("beans_identity"), selection: $useExistingBean) {
-                            Text(strings("beans_new_identity")).tag(false)
-                            Text(strings("beans_existing_identity")).tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(minHeight: 48)
-                    }
-
-                    if useExistingBean, !existingBeans.isEmpty {
-                        Picker(strings("beans_existing_identity"), selection: $selectedExistingBeanId) {
-                            ForEach(existingBeans, id: \.id) { bean in
-                                Text(bean.name).tag(bean.id)
+                    HoyiGroupedSection(title: strings("beans_identity")) {
+                        if !existingBeans.isEmpty {
+                            Picker(strings("beans_identity"), selection: $useExistingBean) {
+                                Text(strings("beans_new_identity")).tag(false)
+                                Text(strings("beans_existing_identity")).tag(true)
                             }
+                            .pickerStyle(.segmented)
+                            .frame(minHeight: 48)
                         }
-                        .frame(minHeight: 48)
-                    } else {
+
+                        if useExistingBean, !existingBeans.isEmpty {
+                            Picker(strings("beans_existing_identity"), selection: $selectedExistingBeanId) {
+                                ForEach(existingBeans, id: \.id) { bean in
+                                    Text(bean.name).tag(bean.id)
+                                }
+                            }
+                            .frame(minHeight: 48)
+                        } else {
+                            labeledTextField(
+                                label: strings("beans_name"),
+                                placeholder: strings.bi("例如：埃塞俄比亚 耶加雪菲", "e.g. Ethiopia Yirgacheffe"),
+                                text: $beanName,
+                                identifier: "beans_batch_name_field"
+                            )
+                        }
+
                         labeledTextField(
-                            label: strings("beans_name"),
-                            placeholder: strings.bi("例如：埃塞俄比亚 耶加雪菲", "e.g. Ethiopia Yirgacheffe"),
-                            text: $beanName,
-                            identifier: "beans_batch_name_field"
+                            label: strings("beans_initial_input"),
+                            placeholder: "250",
+                            text: $weightGrams,
+                            keyboard: .decimalPad,
+                            identifier: "beans_batch_weight_field"
+                        )
+
+                        labeledTextField(
+                            label: strings.bi("批次编号（选填，留空自动生成）", "Batch ID (optional)"),
+                            placeholder: "batch-2026-01",
+                            text: $customBatchId
                         )
                     }
 
-                    labeledTextField(
-                        label: strings("beans_initial_input"),
-                        placeholder: "250",
-                        text: $weightGrams,
-                        keyboard: .decimalPad,
-                        identifier: "beans_batch_weight_field"
-                    )
-
-                    labeledTextField(
-                        label: strings.bi("批次编号（选填，留空自动生成）", "Batch ID (optional)"),
-                        placeholder: "batch-2026-01",
-                        text: $customBatchId
-                    )
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(strings("beans_dates_optional"))
-                            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                            .foregroundStyle(theme.muted)
-
+                    HoyiGroupedSection(title: strings("beans_dates_optional")) {
                         dateFieldRow(label: strings.bi("烘焙日期", "Roasted"), text: $roastedDateISO)
                         dateFieldRow(label: strings("beans_purchased"), text: $purchasedDateISO)
                         dateFieldRow(label: strings("beans_opened"), text: $openedDateISO)
                     }
                 }
                 .padding(16)
+                .hoyiReadableContentWidth(enabled: true)
             }
             .background(theme.page)
             .navigationTitle(strings("beans_entry_title"))
@@ -120,7 +119,7 @@ struct AddBeanBatchSheet: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(label)
-                    .hoyiTypography(.navBottomLabel)
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                     .foregroundStyle(theme.muted)
                 TextField("yyyy-MM-dd", text: text)
                     .textFieldStyle(.plain)
@@ -129,21 +128,17 @@ struct AddBeanBatchSheet: View {
                     .monospacedDigit()
                     .padding(.horizontal, 12)
                     .frame(minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                    .hoyiSurface(.inputField)
             }
             Button {
                 text.wrappedValue = BeanCalendarDay.formatISO(epochDay: BeanCalendarDay.todayEpochDay())
             } label: {
                 Text(strings.bi("今天", "Today"))
-                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                    .foregroundStyle(theme.primary)
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                     .padding(.horizontal, 12)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
             .padding(.top, 18)
         }
     }
@@ -273,68 +268,62 @@ struct AdjustBeanStockSheet: View {
                         inlineErrorBanner(errorMessage)
                     }
 
-                    Text(balance.batch.bean.name)
-                        .hoyiTypography(.section, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
+                    HoyiGroupedSection(
+                        title: balance.batch.bean.name,
+                        footer: strings("beans_adjust_hint")
+                    ) {
+                        Text(strings.format("beans_balance", BeanQuantity.formatGrams(balance.balanceMg)))
+                            .hoyiNumericReadout(.auxiliary, weightOverride: 500, rounded: false)
+                            .foregroundStyle(theme.muted)
 
-                    Text(strings.format("beans_balance", BeanQuantity.formatGrams(balance.balanceMg)))
-                        .hoyiTypography(.auxiliary, weightOverride: 500)
-                        .foregroundStyle(theme.muted)
-                        .monospacedDigit()
-
-                    Picker(strings("beans_adjust"), selection: $mode) {
-                        Text(strings("beans_event_add")).tag(BeanStockAdjustMode.add)
-                        Text(strings("beans_event_consume")).tag(BeanStockAdjustMode.consume)
-                        Text(strings("beans_event_adjust")).tag(BeanStockAdjustMode.adjust)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(minHeight: 48)
-                    .onChange(of: mode) { _, newMode in
-                        if newMode == .adjust {
-                            gramsInput = BeanQuantity.formatGrams(balance.balanceMg)
-                        } else {
-                            gramsInput = ""
+                        Picker(strings("beans_adjust"), selection: $mode) {
+                            Text(strings("beans_event_add")).tag(BeanStockAdjustMode.add)
+                            Text(strings("beans_event_consume")).tag(BeanStockAdjustMode.consume)
+                            Text(strings("beans_event_adjust")).tag(BeanStockAdjustMode.adjust)
                         }
-                    }
-
-                    labeledTextField(
-                        label: mode == .adjust
-                            ? strings.bi("实际剩余重量（g）", "Actual remaining (g)")
-                            : (mode == .add ? strings.bi("补入克数（g）", "Grams to add (g)") : strings.bi("消耗克数（g）", "Grams consumed (g)")),
-                        placeholder: mode == .adjust ? BeanQuantity.formatGrams(balance.balanceMg) : "18",
-                        text: $gramsInput,
-                        keyboard: .decimalPad
-                    )
-
-                    if let delta = previewDeltaMg, let after = previewAfterMg {
-                        let signedDelta = delta > 0 ? "+\(BeanQuantity.formatGrams(delta))" : BeanQuantity.formatGrams(delta)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(strings.bi("变动预览", "Preview"))
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                                .foregroundStyle(theme.muted)
-                            Text("\(BeanQuantity.formatGrams(balance.balanceMg)) g → \(BeanQuantity.formatGrams(after)) g (\(signedDelta) g)")
-                                .hoyiTypography(.action, weightOverride: 700)
-                                .foregroundStyle(after >= 0 ? theme.ink : theme.alarm)
-                                .monospacedDigit()
+                        .pickerStyle(.segmented)
+                        .frame(minHeight: 48)
+                        .onChange(of: mode) { _, newMode in
+                            if newMode == .adjust {
+                                gramsInput = BeanQuantity.formatGrams(balance.balanceMg)
+                            } else {
+                                gramsInput = ""
+                            }
                         }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+
+                        labeledTextField(
+                            label: mode == .adjust
+                                ? strings.bi("实际剩余重量（g）", "Actual remaining (g)")
+                                : (mode == .add ? strings.bi("补入克数（g）", "Grams to add (g)") : strings.bi("消耗克数（g）", "Grams consumed (g)")),
+                            placeholder: mode == .adjust ? BeanQuantity.formatGrams(balance.balanceMg) : "18",
+                            text: $gramsInput,
+                            keyboard: .decimalPad
+                        )
+
+                        if let delta = previewDeltaMg, let after = previewAfterMg {
+                            let signedDelta = delta > 0 ? "+\(BeanQuantity.formatGrams(delta))" : BeanQuantity.formatGrams(delta)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(strings.bi("变动预览", "Preview"))
+                                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                    .foregroundStyle(theme.muted)
+                                Text("\(BeanQuantity.formatGrams(balance.balanceMg)) g → \(BeanQuantity.formatGrams(after)) g (\(signedDelta) g)")
+                                    .hoyiNumericReadout(.action, weightOverride: 700)
+                                    .foregroundStyle(after >= 0 ? theme.ink : theme.alarm)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .hoyiSurface(.innerCell)
+                        }
+
+                        labeledTextField(
+                            label: strings("beans_reason"),
+                            placeholder: defaultReasonPlaceholder,
+                            text: $reason
+                        )
                     }
-
-                    labeledTextField(
-                        label: strings("beans_reason"),
-                        placeholder: defaultReasonPlaceholder,
-                        text: $reason
-                    )
-
-                    Text(strings("beans_adjust_hint"))
-                        .hoyiTypography(.navBottomLabel)
-                        .foregroundStyle(theme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(16)
+                .hoyiReadableContentWidth(enabled: true)
             }
             .background(theme.page)
             .navigationTitle(strings("beans_adjust"))
@@ -476,6 +465,7 @@ struct EditBeanMetadataSheet: View {
                         }
                     }
                     .padding(16)
+                    .hoyiReadableContentWidth(enabled: true)
                 }
             }
             .background(theme.page)
@@ -499,217 +489,249 @@ struct EditBeanMetadataSheet: View {
     }
 
     private var beanFields: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            labeledTextField(
-                label: strings.bi("展示别名", "Display Name"),
-                placeholder: balance.batch.bean.name,
-                text: $displayName
-            )
-            labeledTextField(label: strings("bean_v3_roaster"), placeholder: strings("bean_v3_roaster_hint"), text: $roaster)
+        VStack(alignment: .leading, spacing: 14) {
+            HoyiGroupedSection(title: strings.bi("基础与产地", "Identity & Origin")) {
+                labeledTextField(
+                    label: strings.bi("展示别名", "Display Name"),
+                    placeholder: balance.batch.bean.name,
+                    text: $displayName
+                )
+                labeledTextField(label: strings("bean_v3_roaster"), placeholder: strings("bean_v3_roaster_hint"), text: $roaster)
 
-            HStack(spacing: 10) {
-                labeledTextField(label: strings("bean_v3_country"), placeholder: strings("bean_v3_country_hint"), text: $country)
-                labeledTextField(label: strings("bean_v3_region"), placeholder: strings("bean_v3_region_hint"), text: $region)
-            }
-            HStack(spacing: 10) {
-                labeledTextField(label: strings("bean_v3_farm"), placeholder: strings("bean_v3_farm_hint"), text: $farm)
-                labeledTextField(label: strings("bean_v3_altitude"), placeholder: strings("bean_v3_altitude_hint"), text: $altitude)
-            }
-            HStack(spacing: 10) {
-                labeledTextField(label: strings("bean_v3_process"), placeholder: strings("bean_v3_process_hint"), text: $process)
-                labeledTextField(label: strings("bean_v3_variety"), placeholder: strings("bean_v3_variety_hint"), text: $variety)
-            }
-            HStack(spacing: 10) {
-                labeledTextField(label: strings("bean_v3_roast_level"), placeholder: strings("bean_v3_roast_light"), text: $roastLevel)
-                labeledTextField(label: strings("bean_v3_agtron"), placeholder: strings("bean_v3_agtron_hint"), text: $agtronText, keyboard: .numberPad)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(strings("bean_v3_brew_style"))
-                    .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                    .foregroundStyle(theme.muted)
-                Picker(strings("bean_v3_brew_style"), selection: $brewStyle) {
-                    Text(strings.bi("不限", "Any")).tag("")
-                    Text(strings("bean_v3_brew_style_esp")).tag(BeanMetadataStore.styleEsp)
-                    Text(strings("bean_v3_brew_style_hand")).tag(BeanMetadataStore.styleHand)
-                    Text(strings("bean_v3_brew_style_omni")).tag(BeanMetadataStore.styleOmni)
+                HStack(spacing: 10) {
+                    labeledTextField(label: strings("bean_v3_country"), placeholder: strings("bean_v3_country_hint"), text: $country)
+                    labeledTextField(label: strings("bean_v3_region"), placeholder: strings("bean_v3_region_hint"), text: $region)
                 }
-                .pickerStyle(.segmented)
-                .frame(minHeight: 48)
+                HStack(spacing: 10) {
+                    labeledTextField(label: strings("bean_v3_farm"), placeholder: strings("bean_v3_farm_hint"), text: $farm)
+                    labeledTextField(label: strings("bean_v3_altitude"), placeholder: strings("bean_v3_altitude_hint"), text: $altitude)
+                }
+                HStack(spacing: 10) {
+                    labeledTextField(label: strings("bean_v3_process"), placeholder: strings("bean_v3_process_hint"), text: $process)
+                    labeledTextField(label: strings("bean_v3_variety"), placeholder: strings("bean_v3_variety_hint"), text: $variety)
+                }
+                HStack(spacing: 10) {
+                    labeledTextField(label: strings("bean_v3_roast_level"), placeholder: strings("bean_v3_roast_light"), text: $roastLevel)
+                    labeledTextField(label: strings("bean_v3_agtron"), placeholder: strings("bean_v3_agtron_hint"), text: $agtronText, keyboard: .numberPad)
+                }
             }
 
-            HStack(spacing: 10) {
-                labeledTextField(label: strings("bean_v3_rest_days"), placeholder: "7", text: $restDaysText, keyboard: .numberPad)
-                labeledTextField(label: strings("bean_v3_peak_days"), placeholder: "30", text: $peakDaysText, keyboard: .numberPad)
-            }
-            HStack(spacing: 10) {
-                labeledTextField(label: strings("bean_v3_default_dose"), placeholder: "18", text: $defaultDoseText, keyboard: .decimalPad)
-                labeledTextField(label: strings("bean_v3_last_grind"), placeholder: "3.2", text: $lastGrind)
-            }
-
-            labeledTextField(label: strings("beans_flavor"), placeholder: strings("beans_flavor_hint"), text: $flavorNotes)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(strings("bean_v3_rating"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
+            HoyiGroupedSection(title: strings.bi("冲煮与养豆参数", "Brew & Resting")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(strings("bean_v3_brew_style"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.muted)
-                    Spacer()
-                    if rating != nil {
-                        Button(strings("bean_v3_rating_clear")) {
-                            rating = nil
+                    Picker(strings("bean_v3_brew_style"), selection: $brewStyle) {
+                        Text(strings.bi("不限", "Any")).tag("")
+                        Text(strings("bean_v3_brew_style_esp")).tag(BeanMetadataStore.styleEsp)
+                        Text(strings("bean_v3_brew_style_hand")).tag(BeanMetadataStore.styleHand)
+                        Text(strings("bean_v3_brew_style_omni")).tag(BeanMetadataStore.styleOmni)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(minHeight: 48)
+                }
+
+                HStack(spacing: 10) {
+                    labeledTextField(label: strings("bean_v3_rest_days"), placeholder: "7", text: $restDaysText, keyboard: .numberPad)
+                    labeledTextField(label: strings("bean_v3_peak_days"), placeholder: "30", text: $peakDaysText, keyboard: .numberPad)
+                }
+                HStack(spacing: 10) {
+                    labeledTextField(label: strings("bean_v3_default_dose"), placeholder: "18", text: $defaultDoseText, keyboard: .decimalPad)
+                    labeledTextField(label: strings("bean_v3_last_grind"), placeholder: "3.2", text: $lastGrind)
+                }
+
+                labeledTextField(label: strings("beans_flavor"), placeholder: strings("beans_flavor_hint"), text: $flavorNotes)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(strings("bean_v3_rating"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                        Spacer()
+                        if rating != nil {
+                            Button(strings("bean_v3_rating_clear")) {
+                                rating = nil
+                            }
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .foregroundStyle(theme.primary)
+                            .frame(minWidth: 48, minHeight: 48)
                         }
-                        .hoyiTypography(.navBottomLabel, weightOverride: 500)
-                        .foregroundStyle(theme.primary)
-                        .frame(minWidth: 48, minHeight: 48)
+                    }
+                    HStack(spacing: 8) {
+                        ForEach(1...5, id: \.self) { star in
+                            Button {
+                                rating = star
+                            } label: {
+                                Image(systemName: (rating ?? 0) >= star ? "star.fill" : "star")
+                                    .font(.system(size: 20, weight: .regular))
+                                    .foregroundStyle((rating ?? 0) >= star ? theme.preheatAmber : theme.muted)
+                                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            }
+                            .buttonStyle(.hoyiChrome)
+                        }
+                        Spacer()
                     }
                 }
-                HStack(spacing: 8) {
-                    ForEach(1...5, id: \.self) { star in
-                        Button {
-                            rating = star
-                        } label: {
-                            Image(systemName: (rating ?? 0) >= star ? "star.fill" : "star")
-                                .font(.system(size: 20))
-                                .foregroundStyle((rating ?? 0) >= star ? theme.preheatAmber : theme.muted)
-                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Spacer()
-                }
-            }
 
-            Toggle(strings.bi("置顶豆款", "Pin Bean"), isOn: $pinned)
-                .hoyiTypography(.action, weightOverride: 500)
-                .foregroundStyle(theme.ink)
-                .frame(minHeight: 48)
+                HoyiHairlineDivider()
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(strings("bean_v3_brew_notes"))
-                    .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                    .foregroundStyle(theme.muted)
-                TextEditor(text: $brewNotes)
-                    .hoyiTypography(.body)
+                Toggle(strings.bi("置顶豆款", "Pin Bean"), isOn: $pinned)
+                    .hoyiTypography(.auxiliary, weightOverride: 500)
                     .foregroundStyle(theme.ink)
-                    .frame(minHeight: 96)
-                    .padding(6)
-                    .scrollContentBackground(.hidden)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                    .tint(theme.switchOn)
+                    .frame(minHeight: 48)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(strings("bean_v3_brew_notes"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                    TextEditor(text: $brewNotes)
+                        .hoyiTypography(.body)
+                        .foregroundStyle(theme.ink)
+                        .frame(minHeight: 96)
+                        .padding(6)
+                        .scrollContentBackground(.hidden)
+                        .hoyiSurface(.inputField)
+                }
             }
         }
     }
 
     private var batchFields: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            labeledTextField(label: strings("bean_v3_lot_code"), placeholder: strings("bean_v3_lot_code_hint"), text: $lotCode)
+        VStack(alignment: .leading, spacing: 14) {
+            HoyiGroupedSection(title: strings.bi("批次与成本", "Batch & Cost")) {
+                labeledTextField(label: strings("bean_v3_lot_code"), placeholder: strings("bean_v3_lot_code_hint"), text: $lotCode)
 
-            HStack(spacing: 10) {
-                labeledTextField(label: strings("bean_v3_price"), placeholder: strings("bean_v3_price_hint"), text: $priceText, keyboard: .decimalPad)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(strings.bi("币种", "Currency"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                HStack(spacing: 10) {
+                    labeledTextField(label: strings("bean_v3_price"), placeholder: strings("bean_v3_price_hint"), text: $priceText, keyboard: .decimalPad)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(strings.bi("币种", "Currency"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                        Picker(strings.bi("币种", "Currency"), selection: $currency) {
+                            Text("CNY").tag("CNY")
+                            Text("USD").tag("USD")
+                            Text("EUR").tag("EUR")
+                            Text("JPY").tag("JPY")
+                        }
+                        .frame(minHeight: 48)
+                        .frame(maxWidth: .infinity)
+                        .hoyiSurface(.inputField)
+                    }
+                    .frame(width: 100)
+                }
+
+                if let previewCost = computedPreviewCost {
+                    let perGram = String(format: "%.2f", previewCost.pricePerGramYuan)
+                    let previewText: String = {
+                        if let perCup = previewCost.costPerCupYuan, let dose = previewCost.doseMg {
+                            return "\(previewCost.currency) \(perGram)/g · \(String(format: "%.2f", perCup))/\(strings.bi("杯", "cup")) (\(BeanQuantity.formatGrams(dose)) g)"
+                        }
+                        return "\(previewCost.currency) \(perGram)/g"
+                    }()
+                    Text(previewText)
+                        .hoyiNumericReadout(.auxiliary, weightOverride: 500, rounded: false)
+                        .foregroundStyle(theme.primary)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(strings("bean_v3_storage_status"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.muted)
-                    Picker(strings.bi("币种", "Currency"), selection: $currency) {
-                        Text("CNY").tag("CNY")
-                        Text("USD").tag("USD")
-                        Text("EUR").tag("EUR")
-                        Text("JPY").tag("JPY")
+                    Picker(strings("bean_v3_storage_status"), selection: $storageStatus) {
+                        Text(strings("bean_v3_status_stock")).tag(BeanMetadataStore.statusStock)
+                        Text(strings("bean_v3_status_chilled")).tag(BeanMetadataStore.statusChilled)
+                        Text(strings("bean_v3_status_frozen")).tag(BeanMetadataStore.statusFrozen)
+                        Text(strings("bean_v3_status_transit")).tag(BeanMetadataStore.statusTransit)
+                        Text(strings("bean_v3_status_done")).tag(BeanMetadataStore.statusDone)
                     }
-                    .frame(minHeight: 48)
-                    .frame(maxWidth: .infinity)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .hoyiSurface(.inputField)
+                    .onChange(of: storageStatus) { _, newValue in
+                        if newValue == BeanMetadataStore.statusDone || newValue == BeanMetadataStore.statusFrozen {
+                            archived = true
+                        } else if newValue == BeanMetadataStore.statusStock {
+                            archived = false
+                        }
+                    }
                 }
-                .frame(width: 100)
-            }
 
-            if let previewCost = computedPreviewCost {
-                let perGram = String(format: "%.2f", previewCost.pricePerGramYuan)
-                let previewText: String = {
-                    if let perCup = previewCost.costPerCupYuan, let dose = previewCost.doseMg {
-                        return "\(previewCost.currency) \(perGram)/g · \(String(format: "%.2f", perCup))/\(strings.bi("杯", "cup")) (\(BeanQuantity.formatGrams(dose)) g)"
-                    }
-                    return "\(previewCost.currency) \(perGram)/g"
-                }()
-                Text(previewText)
+                HoyiHairlineDivider()
+
+                Toggle(strings("beans_archive_batch"), isOn: $archived)
                     .hoyiTypography(.auxiliary, weightOverride: 500)
-                    .foregroundStyle(theme.primary)
-                    .monospacedDigit()
+                    .foregroundStyle(theme.ink)
+                    .tint(theme.switchOn)
+                    .frame(minHeight: 48)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(strings("bean_v3_storage_status"))
-                    .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                    .foregroundStyle(theme.muted)
-                Picker(strings("bean_v3_storage_status"), selection: $storageStatus) {
-                    Text(strings("bean_v3_status_stock")).tag(BeanMetadataStore.statusStock)
-                    Text(strings("bean_v3_status_chilled")).tag(BeanMetadataStore.statusChilled)
-                    Text(strings("bean_v3_status_frozen")).tag(BeanMetadataStore.statusFrozen)
-                    Text(strings("bean_v3_status_transit")).tag(BeanMetadataStore.statusTransit)
-                    Text(strings("bean_v3_status_done")).tag(BeanMetadataStore.statusDone)
-                }
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                .padding(.horizontal, 12)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                .onChange(of: storageStatus) { _, newValue in
-                    if newValue == BeanMetadataStore.statusDone || newValue == BeanMetadataStore.statusFrozen {
-                        archived = true
-                    } else if newValue == BeanMetadataStore.statusStock {
-                        archived = false
+            HoyiGroupedSection(title: strings.bi("日期与备注", "Dates & Remark")) {
+                labeledTextField(label: strings("bean_v3_roast_date_edit"), placeholder: "yyyy-MM-dd", text: $roastedOnOverride)
+                    .onChange(of: roastedOnOverride) { _, newValue in
+                        if !newValue.isEmpty { roastedOnCleared = false }
                     }
+                HStack(spacing: 8) {
+                    Button {
+                        roastedOnOverride = BeanCalendarDay.formatISO(epochDay: BeanCalendarDay.todayEpochDay())
+                        roastedOnCleared = false
+                    } label: {
+                        Text(strings("bean_v3_roast_date_today"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .padding(.horizontal, 12)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .capsule))
+
+                    Button {
+                        roastedOnOverride = ""
+                        roastedOnCleared = true
+                    } label: {
+                        Text(strings("bean_v3_roast_date_clear"))
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                            .padding(.horizontal, 12)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .capsule))
+                    Spacer()
                 }
+
+                HoyiHairlineDivider()
+
+                labeledTextField(label: strings("beans_opened"), placeholder: "yyyy-MM-dd", text: $openedOn)
+                    .onChange(of: openedOn) { _, newValue in
+                        if !newValue.isEmpty { openedOnCleared = false }
+                    }
+                HStack(spacing: 8) {
+                    Button {
+                        openedOn = BeanCalendarDay.formatISO(epochDay: BeanCalendarDay.todayEpochDay())
+                        openedOnCleared = false
+                    } label: {
+                        Text(strings("beans_opened_today"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .padding(.horizontal, 12)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .capsule))
+
+                    Button {
+                        openedOn = ""
+                        openedOnCleared = true
+                    } label: {
+                        Text(strings("beans_opened_clear"))
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                            .padding(.horizontal, 12)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .capsule))
+                    Spacer()
+                }
+
+                HoyiHairlineDivider()
+
+                labeledTextField(label: strings("bean_v3_remark"), placeholder: strings("bean_v3_remark_hint"), text: $remark)
             }
-
-            Toggle(strings("beans_archive_batch"), isOn: $archived)
-                .hoyiTypography(.action, weightOverride: 500)
-                .foregroundStyle(theme.ink)
-                .frame(minHeight: 48)
-
-            labeledTextField(label: strings("bean_v3_roast_date_edit"), placeholder: "yyyy-MM-dd", text: $roastedOnOverride)
-                .onChange(of: roastedOnOverride) { _, newValue in
-                    if !newValue.isEmpty { roastedOnCleared = false }
-                }
-            HStack(spacing: 8) {
-                Button(strings("bean_v3_roast_date_today")) {
-                    roastedOnOverride = BeanCalendarDay.formatISO(epochDay: BeanCalendarDay.todayEpochDay())
-                    roastedOnCleared = false
-                }
-                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                Button(strings("bean_v3_roast_date_clear")) {
-                    roastedOnOverride = ""
-                    roastedOnCleared = true
-                }
-                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                Spacer()
-            }
-            .hoyiTypography(.navBottomLabel, weightOverride: 500)
-            .foregroundStyle(theme.primary)
-
-            labeledTextField(label: strings("beans_opened"), placeholder: "yyyy-MM-dd", text: $openedOn)
-                .onChange(of: openedOn) { _, newValue in
-                    if !newValue.isEmpty { openedOnCleared = false }
-                }
-            HStack(spacing: 8) {
-                Button(strings("beans_opened_today")) {
-                    openedOn = BeanCalendarDay.formatISO(epochDay: BeanCalendarDay.todayEpochDay())
-                    openedOnCleared = false
-                }
-                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                Button(strings("beans_opened_clear")) {
-                    openedOn = ""
-                    openedOnCleared = true
-                }
-                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                Spacer()
-            }
-            .hoyiTypography(.navBottomLabel, weightOverride: 500)
-            .foregroundStyle(theme.primary)
-
-            labeledTextField(label: strings("bean_v3_remark"), placeholder: strings("bean_v3_remark_hint"), text: $remark)
         }
     }
 
@@ -988,6 +1010,7 @@ private struct SheetInlineErrorBanner: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(theme.alarm)
             Text(message)
                 .hoyiTypography(.auxiliary, weightOverride: 500)
@@ -996,8 +1019,7 @@ private struct SheetInlineErrorBanner: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+        .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius)
     }
 }
 
@@ -1013,7 +1035,7 @@ private struct LabeledSheetField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
-                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                 .foregroundStyle(theme.muted)
             TextField(placeholder, text: $text)
                 .keyboardType(keyboard)
@@ -1022,8 +1044,7 @@ private struct LabeledSheetField: View {
                 .foregroundStyle(theme.ink)
                 .padding(.horizontal, 12)
                 .frame(minHeight: 48)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.inputField)
                 .accessibilityIdentifier(identifier ?? "")
         }
     }

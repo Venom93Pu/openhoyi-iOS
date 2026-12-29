@@ -3,9 +3,9 @@ import HoyiPresentation
 import SwiftUI
 
 /// History list/detail view with:
-/// - Two-pane list/detail on `>=840pt` (`decision.twoPaneAllowed`).
-/// - Clearly distinguishes `ENDED_OBSERVED` vs `UNKNOWN`.
-/// - Saved TSV sample curve replay via `LiveExtractionCanvasChart` + persistent uncalibrated scale notice.
+/// - Proportional two-pane list/detail (`360pt` / `304pt` compact) on `>=840pt` (`decision.twoPaneAllowed`).
+/// - Clean localized status pill + subtle raw status code & sample count metadata (de-duplicated).
+/// - Auto-scaled saved TSV sample curve replay via `HistoryReplayCanvasChart` + persistent uncalibrated scale notice.
 /// - Inline `BrewJournal` tasting review (7 quick flavor chips, 3-tier 1/3/5 rating preserving synced 2/4),
 ///   one-tap bean deduction revert, dual-shot comparison, and ShotShare/CSV workbench triggers.
 struct HistoryListAndDetailView: View {
@@ -31,6 +31,8 @@ struct HistoryListAndDetailView: View {
     @State private var reviewStatusMessage: String?
     @State private var reviewStatusIsError: Bool = false
     @State private var isSavingReview: Bool = false
+    @State private var selectionHapticTrigger: Int = 0
+    @State private var saveHapticTrigger: Int = 0
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -46,18 +48,7 @@ struct HistoryListAndDetailView: View {
     ]
 
     private var isPhotoWallpaper: Bool {
-        if case .photo = store.pageBackgroundConfig.choice {
-            return true
-        }
-        return false
-    }
-
-    private var cardBackground: Color {
-        isPhotoWallpaper ? theme.surface.opacity(0.95) : theme.surface
-    }
-
-    private var elevatedBackground: Color {
-        isPhotoWallpaper ? theme.page.opacity(0.94) : theme.page
+        store.pageBackgroundConfig.isPhoto
     }
 
     private var sampleReloadKey: String {
@@ -75,9 +66,12 @@ struct HistoryListAndDetailView: View {
             if store.historyEntries.isEmpty {
                 emptyState
             } else if decision.twoPaneAllowed {
+                let masterWidth: CGFloat = decision.compactHome
+                    ? CGFloat(HoyiDesignMetrics.compactMasterPaneWidthPt)
+                    : CGFloat(HoyiDesignMetrics.masterPaneWidthPt)
                 HStack(alignment: .top, spacing: decision.compactHome ? 12 : 16) {
                     listPane
-                        .frame(maxWidth: decision.compactHome ? 240 : 360)
+                        .frame(width: masterWidth)
                     detailPane
                         .frame(maxWidth: .infinity)
                 }
@@ -90,29 +84,31 @@ struct HistoryListAndDetailView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "chevron.left")
+                                    .font(.system(size: 14, weight: .medium))
                                 Text(strings("history_back_to_list"))
+                                    .hoyiTypography(.action, weightOverride: 500)
                             }
-                            .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 14)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(Capsule().fill(theme.surface))
-                            .overlay(Capsule().stroke(theme.border, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiTinted(shape: .capsule))
 
                         detailPane
                     }
                     .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                    .hoyiReadableContentWidth(enabled: true)
                 }
             } else {
                 ScrollView {
                     listPane
                         .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                        .hoyiReadableContentWidth(enabled: true)
                 }
             }
         }
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
+        .hoyiHaptic(.selection, trigger: selectionHapticTrigger)
+        .hoyiHaptic(.success, trigger: saveHapticTrigger)
         .onChange(of: selectedEntry?.id) { _, _ in
             syncReviewDraftIfNeeded(force: false)
         }
@@ -122,11 +118,7 @@ struct HistoryListAndDetailView: View {
         }
         .sheet(isPresented: $showingComparison) {
             if let entry = selectedEntry {
-                DualShotComparisonView(
-                    store: store,
-                    initialShotA: entry,
-                    initialShotB: suggestedComparisonPartner(for: entry)
-                )
+                comparisonSheetContent(for: entry)
             }
         }
         .sheet(isPresented: $showingShareWorkbench) {
@@ -180,6 +172,20 @@ struct HistoryListAndDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func comparisonSheetContent(for entry: ShotHistoryEntry) -> some View {
+        let view = DualShotComparisonView(
+            store: store,
+            initialShotA: entry,
+            initialShotB: suggestedComparisonPartner(for: entry)
+        )
+        if #available(iOS 18.0, *) {
+            view.presentationSizing(.page)
+        } else {
+            view
+        }
+    }
+
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "clock.arrow.circlepath")
@@ -198,17 +204,21 @@ struct HistoryListAndDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // MARK: - List Pane
+
     private var listPane: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(strings("ui_history"))
-                    .hoyiTypography(.title)
-                    .foregroundStyle(theme.ink)
-                Spacer()
-                Text("\(store.historyEntries.count)")
-                    .hoyiTypography(.auxiliary)
-                    .foregroundStyle(theme.muted)
-                    .monospacedDigit()
+        VStack(alignment: .leading, spacing: 10) {
+            if decision.navigation == .rail {
+                HStack {
+                    Text(strings("ui_history"))
+                        .hoyiTypography(.title, weightOverride: 700)
+                        .foregroundStyle(theme.ink)
+                    Spacer()
+                    Text("\(store.historyEntries.count)")
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
+                }
             }
 
             if decision.twoPaneAllowed {
@@ -224,8 +234,9 @@ struct HistoryListAndDetailView: View {
     private var historyRows: some View {
         LazyVStack(spacing: 8) {
             ForEach(store.historyEntries, id: \.id) { entry in
-                let isSelected = selectedEntry?.id == entry.id
-                let curveName = store.factoryCurveCatalog?.curve(id: entry.curveId)?.name ?? entry.curveId
+                let isSelected = decision.twoPaneAllowed && selectedEntry?.id == entry.id
+                let curveName = resolvedCurveName(for: entry)
+                let notes = store.brewJournalEntries[entry.id]?.notes
 
                 Button {
                     store.selectedHistoryId = entry.id
@@ -234,72 +245,101 @@ struct HistoryListAndDetailView: View {
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(curveName)
-                            .hoyiTypography(.action, weightOverride: isSelected ? 700 : 500)
-                            .foregroundStyle(theme.ink)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
                         HStack(spacing: 6) {
-                            Text(formattedTimestamp(entry.startedAtMs))
-                                .hoyiTypography(.navBottomLabel)
-                                .foregroundStyle(theme.muted)
+                            Text(curveName)
+                                .hoyiTypography(.action, weightOverride: isSelected ? 700 : 500)
+                                .foregroundStyle(theme.ink)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                            Spacer(minLength: 4)
+                            if let rating = notes?.rating, rating > 0 {
+                                HStack(spacing: 2) {
+                                    Image(systemName: "star.fill")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(theme.preheatAmber)
+                                    Text("\(rating)")
+                                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                        .foregroundStyle(theme.muted)
+                                        .monospacedDigit()
+                                }
+                                .fixedSize()
+                            }
+                            if !decision.twoPaneAllowed {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(theme.muted)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Text(formattedCompactTimestamp(entry.startedAtMs))
+                                .hoyiTypography(.caption, singleLine: true)
+                                .foregroundStyle(theme.muted)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+
                             if let elapsed = entry.elapsedMs {
                                 Text(String(format: "%.1fs", Double(elapsed) / 1_000.0))
-                                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                                     .foregroundStyle(theme.ink)
                                     .monospacedDigit()
+                                    .fixedSize()
                             }
+
                             if let weight = entry.weightHundredthsGram {
                                 Text(String(format: "%.1f g", Double(weight) / 100.0))
-                                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                                     .foregroundStyle(theme.weight)
                                     .monospacedDigit()
+                                    .fixedSize()
                             }
+
                             Spacer(minLength: 4)
-                            statusBadge(for: entry.status)
+                            compactStatusPill(for: entry.status)
                         }
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(isSelected ? theme.selected : theme.surface))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: theme.cardRadius)
-                            .stroke(isSelected ? theme.primary : theme.border, lineWidth: isSelected ? 1.5 : 1)
-                    )
+                    .hoyiSurface(isSelected ? .selectedCard : .card, photoWallpaper: isPhotoWallpaper)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiRow(cornerRadius: theme.cardRadius))
                 .accessibilityIdentifier("history_row_\(entry.id)")
             }
         }
     }
 
+    // MARK: - Detail Pane
+
     @ViewBuilder
     private var detailPane: some View {
         if let entry = selectedEntry {
-            let curveName = store.factoryCurveCatalog?.curve(id: entry.curveId)?.name ?? entry.curveId
+            let curveName = resolvedCurveName(for: entry)
+            let notes = store.brewJournalEntries[entry.id]?.notes
+            let rawCode = entry.status == .ended ? "ENDED_OBSERVED" : entry.status.rawValue
+
             ScrollView {
-                VStack(alignment: .leading, spacing: decision.compactLandscapeExtraction ? 10 : 14) {
+                VStack(alignment: .leading, spacing: decision.compactLandscapeExtraction ? 12 : 16) {
+                    // Header with single localized status pill (de-duplicated)
                     HStack(alignment: .top, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(curveName)
-                                .hoyiTypography(decision.compactLandscapeExtraction ? .section : .title)
+                                .hoyiTypography(decision.compactLandscapeExtraction ? .section : .title, weightOverride: 700)
                                 .foregroundStyle(theme.ink)
-                                .lineLimit(1)
-                            Text(formattedTimestamp(entry.startedAtMs))
-                                .hoyiTypography(decision.compactLandscapeExtraction ? .navBottomLabel : .auxiliary)
+                                .lineLimit(2)
+                            Text(formattedFullTimestamp(entry.startedAtMs))
+                                .hoyiTypography(.caption, singleLine: true)
                                 .foregroundStyle(theme.muted)
+                                .monospacedDigit()
                         }
                         Spacer(minLength: 8)
-                        statusBadge(for: entry.status)
+                        localizedStatusPill(for: entry.status)
                     }
 
                     // Mandatory distinction warning when outcome is UNKNOWN
                     if entry.status == .unknown {
-                        HStack(spacing: 8) {
+                        HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(theme.preheatAmber)
                             Text(strings("history_unknown_warning"))
                                 .hoyiTypography(.auxiliary, weightOverride: 500)
@@ -308,89 +348,79 @@ struct HistoryListAndDetailView: View {
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.warningSurface))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.warningBorder, lineWidth: 1))
+                        .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius)
                     }
 
-                    // Summary stats (weighted single row on compact landscape so ENDED_OBSERVED never truncates)
-                    if decision.compactLandscapeExtraction {
-                        HStack(spacing: 6) {
+                    // Focused KPI tiles (duration + yield + optional dose, zero status duplication)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
+                        statTile(
+                            label: strings("history_duration"),
+                            value: entry.elapsedMs.map { String(format: "%.1f s", Double($0) / 1_000.0) } ?? "—",
+                            accent: theme.ink
+                        )
+                        statTile(
+                            label: strings("history_end_scale"),
+                            value: entry.weightHundredthsGram.map { String(format: "%.1f g", Double($0) / 100.0) } ?? "—",
+                            accent: theme.weight
+                        )
+                        if let doseMg = notes?.doseMg {
                             statTile(
-                                label: strings("history_duration"),
-                                value: entry.elapsedMs.map { String(format: "%.1f s", Double($0) / 1_000.0) } ?? "—",
-                                compact: true
-                            )
-                            .frame(maxWidth: .infinity)
-                            statTile(
-                                label: strings("history_end_scale"),
-                                value: entry.weightHundredthsGram.map { String(format: "%.1f g", Double($0) / 100.0) } ?? "—",
-                                compact: true
-                            )
-                            .frame(maxWidth: .infinity)
-                            statTile(
-                                label: strings.bi("状态编码", "Outcome"),
-                                value: entry.status == .ended ? "ENDED_OBSERVED" : entry.status.rawValue,
-                                compact: true
-                            )
-                            .layoutPriority(1)
-                            .frame(minWidth: 136)
-                            statTile(
-                                label: strings.bi("采样点数", "Samples"),
-                                value: loadedShotId == entry.id ? "\(loadedSamples.count)" : "…",
-                                valueIdentifier: "history_sample_count_value",
-                                compact: true
-                            )
-                            .frame(maxWidth: .infinity)
-                        }
-                    } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
-                            statTile(
-                                label: strings("history_duration"),
-                                value: entry.elapsedMs.map { String(format: "%.1f s", Double($0) / 1_000.0) } ?? "—"
-                            )
-                            statTile(
-                                label: strings("history_end_scale"),
-                                value: entry.weightHundredthsGram.map { String(format: "%.1f g", Double($0) / 100.0) } ?? "—"
-                            )
-                            statTile(
-                                label: strings.bi("状态编码", "Outcome"),
-                                value: entry.status == .ended ? "ENDED_OBSERVED" : entry.status.rawValue
-                            )
-                            statTile(
-                                label: strings.bi("采样点数", "Samples"),
-                                value: loadedShotId == entry.id ? "\(loadedSamples.count)" : "…",
-                                valueIdentifier: "history_sample_count_value"
+                                label: strings("journal_dose"),
+                                value: "\(BeanQuantity.formatGrams(doseMg)) g",
+                                accent: theme.coffee
                             )
                         }
                     }
 
-                    // Saved TSV sample curve replay
-                    LiveExtractionCanvasChart(
+                    // Auto-scaled saved TSV sample curve replay (locked 4-metric colors)
+                    HistoryReplayCanvasChart(
                         points: loadedShotId == entry.id ? loadedSamples : [],
                         axisMode: decision.compactHome ? decision.fullWidthChartAxisMode : decision.chartAxisMode,
-                        height: decision.compactLandscapeExtraction ? 168 : 220
+                        height: decision.compactLandscapeExtraction ? 176 : 228,
+                        photoWallpaper: isPhotoWallpaper
                     )
 
-                    // Mandatory persistent uncalibrated scale weight notice
-                    HStack(spacing: 8) {
-                        Image(systemName: "scalemass")
+                    // Subtle raw status code & sample count metadata strip (preserves `history_sample_count_value` UITest ID)
+                    HStack(spacing: 10) {
+                        Text(rawCode)
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                             .foregroundStyle(theme.muted)
+                            .monospacedDigit()
+                        Text("·")
+                            .foregroundStyle(theme.muted)
+                        HStack(spacing: 4) {
+                            Text(strings.bi("采样点", "Samples"))
+                                .hoyiTypography(.caption, singleLine: true)
+                                .foregroundStyle(theme.muted)
+                            Text(loadedShotId == entry.id ? "\(loadedSamples.count)" : "…")
+                                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                .foregroundStyle(theme.ink)
+                                .monospacedDigit()
+                                .accessibilityIdentifier("history_sample_count_value")
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 4)
+
+                    // Mandatory persistent uncalibrated scale weight notice (preserves UITest ID)
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "scalemass")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(theme.muted)
+                            .padding(.top, 2)
                         Text(strings("history_scale_disclaimer"))
-                            .hoyiTypography(.auxiliary)
+                            .hoyiTypography(.caption)
                             .foregroundStyle(theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                    .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("history_scale_disclaimer_banner")
 
                     if let reason = entry.reason, !reason.isEmpty {
-                        Text(reason)
-                            .hoyiTypography(.auxiliary)
-                            .foregroundStyle(theme.muted)
+                        HoyiInlineFooterNote(text: reason)
                     }
 
                     if entry.status == .ended {
@@ -400,18 +430,16 @@ struct HistoryListAndDetailView: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "chart.xyaxis.line")
+                                        .font(.system(size: 14, weight: .medium))
                                     Text(strings("journal_compare"))
+                                        .hoyiTypography(.action, weightOverride: 500)
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.85)
                                 }
-                                .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
                             .accessibilityIdentifier("history_compare_button")
 
                             Button {
@@ -419,20 +447,21 @@ struct HistoryListAndDetailView: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "square.and.arrow.up")
+                                        .font(.system(size: 14, weight: .medium))
                                     Text(strings.bi("海报 / CSV", "Poster / CSV"))
+                                        .hoyiTypography(.action, weightOverride: 700)
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.85)
                                 }
-                                .hoyiTypography(.action, weightOverride: 700)
-                                .foregroundStyle(theme.onPrimary)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
                             .accessibilityIdentifier("history_share_button")
                         }
                     }
+
+                    HoyiHairlineDivider()
 
                     inlineBrewJournalCard(for: entry)
 
@@ -441,17 +470,13 @@ struct HistoryListAndDetailView: View {
                     } label: {
                         Text(strings("history_action_delete_shot"))
                             .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.alarm)
                             .frame(maxWidth: .infinity)
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(cardBackground))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.alarm.opacity(0.45), lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-                .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
             }
         }
     }
@@ -462,7 +487,7 @@ struct HistoryListAndDetailView: View {
         let journal = store.brewJournalEntries[entry.id]
         let notes = journal?.notes
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(strings("history_preview_personal_review"))
                     .hoyiTypography(.action, weightOverride: 700)
@@ -470,18 +495,18 @@ struct HistoryListAndDetailView: View {
                 Spacer()
                 if let rating = reviewRating, rating == 2 || rating == 4 {
                     Text(strings.bi("已同步评分 \(rating)/5", "Synced \(rating)/5"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                        .foregroundStyle(theme.primary)
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.ink)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Capsule().fill(theme.selected))
-                        .overlay(Capsule().stroke(theme.primary.opacity(0.4), lineWidth: 1))
+                        .background(Capsule(style: .continuous).fill(theme.selected))
                 }
             }
 
             if let beanName = notes?.beanName, !beanName.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "leaf.fill")
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(theme.primary)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(beanName)
@@ -489,7 +514,7 @@ struct HistoryListAndDetailView: View {
                             .foregroundStyle(theme.ink)
                         if let doseMg = notes?.doseMg {
                             Text("\(strings("journal_dose")) \(BeanQuantity.formatGrams(doseMg)) g")
-                                .hoyiTypography(.navBottomLabel)
+                                .hoyiTypography(.caption, singleLine: true)
                                 .foregroundStyle(theme.muted)
                                 .monospacedDigit()
                         }
@@ -500,25 +525,21 @@ struct HistoryListAndDetailView: View {
                             pendingRevertEntry = entry
                         } label: {
                             Text(strings("completion_card_bean_revert"))
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                                .foregroundStyle(theme.alarm)
-                                .padding(.horizontal, 10)
+                                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                .padding(.horizontal, 12)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(Capsule().fill(cardBackground))
-                                .overlay(Capsule().stroke(theme.alarm.opacity(0.45), lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiDestructive(prominent: false, shape: .capsule))
                         .accessibilityIdentifier("history_revert_bean_button")
                     }
                 }
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.card, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
             }
 
             if let reviewStatusMessage {
                 Text(reviewStatusMessage)
-                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                    .hoyiTypography(.caption, weightOverride: 500)
                     .foregroundStyle(reviewStatusIsError ? theme.alarm : theme.success)
             }
 
@@ -526,14 +547,14 @@ struct HistoryListAndDetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(strings("review_rating_label"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.muted)
                     Spacer()
                     if reviewRating != nil {
                         Button(strings("bean_v3_rating_clear")) {
                             reviewRating = nil
                         }
-                        .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.primary)
                         .frame(minWidth: 48, minHeight: 48)
                     }
@@ -548,7 +569,7 @@ struct HistoryListAndDetailView: View {
             // 7 quick flavor chips (multi-select toggle)
             VStack(alignment: .leading, spacing: 6) {
                 Text(strings("review_quick_tags_label"))
-                    .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                     .foregroundStyle(theme.muted)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
                     ForEach(Self.quickFlavorTagKeys, id: \.self) { tagKey in
@@ -556,16 +577,14 @@ struct HistoryListAndDetailView: View {
                         let selected = tasteContainsToken(label)
                         Button {
                             toggleFlavorTag(label)
+                            selectionHapticTrigger &+= 1
                         } label: {
                             Text(label)
-                                .hoyiTypography(.navBottomLabel, weightOverride: selected ? 700 : 500)
-                                .foregroundStyle(selected ? theme.onPrimary : theme.ink)
+                                .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                                .background(Capsule().fill(selected ? theme.primary : elevatedBackground))
-                                .overlay(Capsule().stroke(selected ? theme.primary : theme.border, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(selected ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
                     }
                 }
             }
@@ -580,12 +599,12 @@ struct HistoryListAndDetailView: View {
                 Text(showExpectationField
                     ? strings("review_expectation_toggle_hide")
                     : strings("review_expectation_toggle_show"))
-                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                     .foregroundStyle(theme.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiChrome(scaleOnPress: false))
 
             if showExpectationField {
                 reviewField(label: strings("journal_expectation"), placeholder: strings("journal_expectation_hint"), text: $reviewExpectation)
@@ -596,39 +615,36 @@ struct HistoryListAndDetailView: View {
             } label: {
                 Text(strings("journal_save"))
                     .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.onPrimary)
                     .frame(maxWidth: .infinity)
                     .hoyiPrimaryTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiTinted(shape: .rounded(theme.primaryActionRadius)))
             .disabled(isSavingReview)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
     }
 
     private func ratingTierButton(score: Int, title: String) -> some View {
         let selected = reviewRating == score
         return Button {
             reviewRating = score
+            selectionHapticTrigger &+= 1
         } label: {
             Text(title)
-                .hoyiTypography(.navBottomLabel, weightOverride: selected ? 700 : 500)
-                .foregroundStyle(selected ? theme.onPrimary : theme.ink)
+                .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
                 .frame(maxWidth: .infinity)
                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(selected ? theme.primary : cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(selected ? theme.primary : theme.border, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(selected
+            ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+            : .hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
     }
 
     private func reviewField(label: String, placeholder: String, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
-                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                 .foregroundStyle(theme.muted)
             TextField(placeholder, text: text)
                 .textFieldStyle(.plain)
@@ -636,9 +652,16 @@ struct HistoryListAndDetailView: View {
                 .foregroundStyle(theme.ink)
                 .padding(.horizontal, 12)
                 .frame(minHeight: 48)
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                .hoyiSurface(.card, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
         }
+    }
+
+    // MARK: - Helpers
+
+    private func resolvedCurveName(for entry: ShotHistoryEntry) -> String {
+        store.factoryCurveCatalog?.curve(id: entry.curveId)?.name
+            ?? store.allCurveLibraryItems.first(where: { $0.id == entry.curveId })?.name
+            ?? entry.curveId
     }
 
     private func tasteSeparator() -> String {
@@ -727,6 +750,7 @@ struct HistoryListAndDetailView: View {
             }
             reviewStatusMessage = strings.bi("已保存冲煮笔记", "Brew notes saved")
             reviewStatusIsError = false
+            saveHapticTrigger &+= 1
         } catch {
             reviewStatusMessage = error.localizedDescription
             reviewStatusIsError = true
@@ -756,55 +780,78 @@ struct HistoryListAndDetailView: View {
         }
     }
 
-    private func statusBadge(for status: ShotStatus) -> some View {
-        let isUnknown = status == .unknown
-        let isEnded = status == .ended
-        let text: String
-        let tint: Color
-        if isUnknown {
-            text = "UNKNOWN"
-            tint = theme.preheatAmber
-        } else if isEnded {
-            text = "ENDED_OBSERVED"
-            tint = theme.success
-        } else {
-            text = status.rawValue
-            tint = theme.muted
-        }
+    private func localizedStatusPill(for status: ShotStatus) -> some View {
+        let (text, tint): (String, Color) = {
+            switch status {
+            case .unknown:
+                return (strings.bi("结果未知", "Unknown"), theme.preheatAmber)
+            case .ended:
+                return (strings("history_status_ended"), theme.success)
+            default:
+                return (status.rawValue, theme.muted)
+            }
+        }()
 
-        return Text(text)
-            .hoyiTypography(.navBottomLabel, weightOverride: 700)
-            .foregroundStyle(tint)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(tint.opacity(theme.isDark ? 0.20 : 0.12)))
-            .overlay(Capsule().stroke(tint.opacity(0.5), lineWidth: 1))
+        return HStack(spacing: 5) {
+            Circle()
+                .fill(tint)
+                .frame(width: 7, height: 7)
+            Text(text)
+                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                .foregroundStyle(tint)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule(style: .continuous).fill(tint.opacity(theme.isDark ? 0.20 : 0.12)))
     }
 
-    private func statTile(label: String, value: String, valueIdentifier: String? = nil, compact: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func compactStatusPill(for status: ShotStatus) -> some View {
+        let (text, tint): (String, Color) = {
+            switch status {
+            case .unknown:
+                return (strings.bi("未知", "Unknown"), theme.preheatAmber)
+            case .ended:
+                return (strings.bi("已结束", "Ended"), theme.success)
+            default:
+                return (status.rawValue, theme.muted)
+            }
+        }()
+
+        return Text(text)
+            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+            .foregroundStyle(tint)
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule(style: .continuous).fill(tint.opacity(theme.isDark ? 0.20 : 0.12)))
+    }
+
+    private func statTile(label: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             Text(label)
-                .hoyiTypography(.navBottomLabel)
+                .hoyiTypography(.caption, singleLine: true)
                 .foregroundStyle(theme.muted)
                 .lineLimit(1)
             Text(value)
-                .hoyiTypography(.compactMetric, weightOverride: 700)
-                .foregroundStyle(theme.ink)
-                .monospacedDigit()
+                .hoyiNumericReadout(.section, weightOverride: 700)
+                .foregroundStyle(accent)
                 .lineLimit(1)
-                .allowsTightening(true)
-                .minimumScaleFactor(0.55)
-                .accessibilityIdentifier(valueIdentifier ?? "")
+                .minimumScaleFactor(0.65)
         }
-        .padding(compact ? 8 : 10)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+        .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
     }
 
-    private func formattedTimestamp(_ ms: Int64) -> String {
+    private func formattedCompactTimestamp(_ ms: Int64) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: Date(timeIntervalSince1970: Double(ms) / 1_000.0))
+    }
+
+    private func formattedFullTimestamp(_ ms: Int64) -> String {
         let date = Date(timeIntervalSince1970: Double(ms) / 1_000.0)
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
@@ -824,5 +871,290 @@ struct HistoryListAndDetailView: View {
         guard !Task.isCancelled, selectedEntry?.id == targetId else { return }
         loadedSamples = samples
         loadedShotId = targetId
+    }
+}
+
+// MARK: - Auto-Scaled History Replay Canvas Chart (Locked 4-Metric Colors)
+
+/// Saved-shot 4-metric replay chart that auto-scales its X-axis cleanly to the recorded shot
+/// duration (`max(10s, ceil(maxElapsed/5)*5)`) with subtle dashed gridlines and unit labels,
+/// never interpolating missing scale gaps, while preserving the 4 immutable metric colors.
+private struct HistoryReplayCanvasChart: View {
+    private enum Metric: String, CaseIterable, Identifiable {
+        case pressure
+        case flow
+        case temperature
+        case weight
+
+        var id: String { rawValue }
+    }
+
+    let points: [ShotPoint]
+    let axisMode: TaskChartAxisMode
+    var height: CGFloat = 228
+    var photoWallpaper: Bool = false
+
+    @State private var focusedMetric: Metric = .pressure
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private var autoScaledMaxTimeMs: Double {
+        let rawMaxMs = Double(points.map(\.elapsedMs).max() ?? 0)
+        guard rawMaxMs > 0 else { return 30_000.0 }
+        let stepped = ceil(rawMaxMs / 5_000.0) * 5_000.0
+        return max(10_000.0, stepped)
+    }
+
+    var body: some View {
+        let pointsSnapshot = points
+        let mode = axisMode
+        let activeMetric = focusedMetric
+        let gridColor = theme.hairlineColor
+        let pressureColor = theme.pressure
+        let flowColor = theme.flow
+        let tempColor = theme.temperature
+        let weightColor = theme.weight
+        let mutedColor = theme.muted
+        let maxTimeMs = autoScaledMaxTimeMs
+
+        VStack(alignment: .leading, spacing: 8) {
+            if mode == .focusedScale {
+                focusedMetricSelector
+            } else {
+                legendRow
+            }
+
+            Canvas(rendersAsynchronously: true) { context, size in
+                let leftGutter: CGFloat = mode == .allScales ? 44 : 42
+                let rightGutter: CGFloat = mode == .allScales ? 44 : 12
+                let topGutter: CGFloat = 12
+                let bottomGutter: CGFloat = 22
+                let plot = CGRect(
+                    x: leftGutter,
+                    y: topGutter,
+                    width: max(size.width - leftGutter - rightGutter, 1),
+                    height: max(size.height - topGutter - bottomGutter, 1)
+                )
+
+                // Subtle dashed horizontal gridlines + crisp baseline (no hard wireframe box)
+                for step in 0...4 {
+                    let y = plot.minY + plot.height * CGFloat(step) / 4.0
+                    var grid = Path()
+                    grid.move(to: CGPoint(x: plot.minX, y: y))
+                    grid.addLine(to: CGPoint(x: plot.maxX, y: y))
+                    let style = step == 4
+                        ? StrokeStyle(lineWidth: 0.85)
+                        : StrokeStyle(lineWidth: 0.65, dash: [3, 3])
+                    context.stroke(grid, with: .color(gridColor), style: style)
+                }
+
+                // Y-axis tick labels with units
+                if mode == .allScales {
+                    Self.drawAxisLabel(context: &context, text: "12 bar", color: pressureColor, point: CGPoint(x: leftGutter - 5, y: plot.minY + 4), anchor: .trailing)
+                    Self.drawAxisLabel(context: &context, text: "6 bar", color: mutedColor, point: CGPoint(x: leftGutter - 5, y: plot.midY), anchor: .trailing)
+                    Self.drawAxisLabel(context: &context, text: "0 bar", color: pressureColor, point: CGPoint(x: leftGutter - 5, y: plot.maxY - 3), anchor: .trailing)
+                    Self.drawAxisLabel(context: &context, text: "60 g", color: weightColor, point: CGPoint(x: plot.maxX + 5, y: plot.minY + 4), anchor: .leading)
+                    Self.drawAxisLabel(context: &context, text: "30 g", color: mutedColor, point: CGPoint(x: plot.maxX + 5, y: plot.midY), anchor: .leading)
+                    Self.drawAxisLabel(context: &context, text: "0 g", color: weightColor, point: CGPoint(x: plot.maxX + 5, y: plot.maxY - 3), anchor: .leading)
+                } else {
+                    let range = Self.axisRange(for: activeMetric)
+                    let metricColor = Self.metricColor(
+                        for: activeMetric,
+                        pressure: pressureColor,
+                        flow: flowColor,
+                        temperature: tempColor,
+                        weight: weightColor
+                    )
+                    Self.drawAxisLabel(context: &context, text: range.topLabel, color: metricColor, point: CGPoint(x: leftGutter - 5, y: plot.minY + 4), anchor: .trailing)
+                    Self.drawAxisLabel(context: &context, text: range.midLabel, color: mutedColor, point: CGPoint(x: leftGutter - 5, y: plot.midY), anchor: .trailing)
+                    Self.drawAxisLabel(context: &context, text: range.bottomLabel, color: metricColor, point: CGPoint(x: leftGutter - 5, y: plot.maxY - 3), anchor: .trailing)
+                }
+
+                // Auto-scaled time axis labels
+                let totalSec = Int(maxTimeMs / 1_000.0)
+                Self.drawAxisLabel(context: &context, text: "0s", color: mutedColor, point: CGPoint(x: plot.minX, y: plot.maxY + 12), anchor: .leading)
+                Self.drawAxisLabel(context: &context, text: "\(totalSec / 2)s", color: mutedColor, point: CGPoint(x: plot.midX, y: plot.maxY + 12), anchor: .center)
+                Self.drawAxisLabel(context: &context, text: "\(totalSec)s", color: mutedColor, point: CGPoint(x: plot.maxX, y: plot.maxY + 12), anchor: .trailing)
+
+                guard !pointsSnapshot.isEmpty else { return }
+
+                let visibleMetrics: [Metric] = mode == .allScales ? Metric.allCases : [activeMetric]
+                for metric in visibleMetrics {
+                    let seriesColor = Self.metricColor(
+                        for: metric,
+                        pressure: pressureColor,
+                        flow: flowColor,
+                        temperature: tempColor,
+                        weight: weightColor
+                    )
+                    Self.drawSeries(
+                        metric: metric,
+                        points: pointsSnapshot,
+                        color: seriesColor,
+                        in: &context,
+                        plot: plot,
+                        maxTimeMs: maxTimeMs,
+                        lineWidth: mode == .focusedScale ? 2.6 : 2.2
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .padding(.vertical, 6)
+            .padding(.horizontal, 4)
+            .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: photoWallpaper)
+        }
+    }
+
+    private var legendRow: some View {
+        HStack(spacing: 14) {
+            ForEach(Metric.allCases) { metric in
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(color(for: metric))
+                        .frame(width: 8, height: 8)
+                    Text(label(for: metric))
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var focusedMetricSelector: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Metric.allCases) { metric in
+                    let selected = focusedMetric == metric
+                    Button {
+                        focusedMetric = metric
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(color(for: metric))
+                                .frame(width: 8, height: 8)
+                            Text(label(for: metric))
+                                .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
+                        }
+                        .padding(.horizontal, 12)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(selected ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
+                }
+            }
+        }
+    }
+
+    private func color(for metric: Metric) -> Color {
+        switch metric {
+        case .pressure: return theme.pressure
+        case .flow: return theme.flow
+        case .temperature: return theme.temperature
+        case .weight: return theme.weight
+        }
+    }
+
+    private func label(for metric: Metric) -> String {
+        switch metric {
+        case .pressure: return strings("task_chart_pressure")
+        case .flow: return strings("task_chart_flow")
+        case .temperature: return strings("task_chart_temperature")
+        case .weight: return strings("task_chart_weight")
+        }
+    }
+
+    nonisolated private static func drawSeries(
+        metric: Metric,
+        points: [ShotPoint],
+        color: Color,
+        in context: inout GraphicsContext,
+        plot: CGRect,
+        maxTimeMs: Double,
+        lineWidth: CGFloat
+    ) {
+        var path = Path()
+        var hasOpenSegment = false
+
+        for sample in points {
+            guard let normalizedY = normalizedValue(for: metric, in: sample) else {
+                // Break line across missing scale samples (zero interpolation across gaps).
+                hasOpenSegment = false
+                continue
+            }
+            let xRatio = min(max(Double(sample.elapsedMs) / maxTimeMs, 0), 1)
+            let clampedY = min(max(normalizedY, 0), 1)
+            let pt = CGPoint(
+                x: plot.minX + CGFloat(xRatio) * plot.width,
+                y: plot.maxY - CGFloat(clampedY) * plot.height
+            )
+            if !hasOpenSegment {
+                path.move(to: pt)
+                hasOpenSegment = true
+            } else {
+                path.addLine(to: pt)
+            }
+        }
+
+        context.stroke(
+            path,
+            with: .color(color),
+            style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+        )
+    }
+
+    nonisolated private static func normalizedValue(for metric: Metric, in sample: ShotPoint) -> Double? {
+        switch metric {
+        case .pressure:
+            return Double(sample.pressureTenthsBar) / 120.0
+        case .flow:
+            return Double(sample.machineFlowTenthsMlPerSecond) / 100.0
+        case .temperature:
+            return (Double(sample.temperatureHundredthsC) / 100.0 - 70.0) / 35.0
+        case .weight:
+            guard let weightHundredths = sample.weightHundredthsGram else { return nil }
+            return Double(weightHundredths) / 6_000.0
+        }
+    }
+
+    nonisolated private static func axisRange(for metric: Metric) -> (topLabel: String, midLabel: String, bottomLabel: String) {
+        switch metric {
+        case .pressure: return ("12 bar", "6 bar", "0 bar")
+        case .flow: return ("10 ml/s", "5 ml/s", "0 ml/s")
+        case .temperature: return ("105 °C", "88 °C", "70 °C")
+        case .weight: return ("60 g", "30 g", "0 g")
+        }
+    }
+
+    nonisolated private static func metricColor(
+        for metric: Metric,
+        pressure: Color,
+        flow: Color,
+        temperature: Color,
+        weight: Color
+    ) -> Color {
+        switch metric {
+        case .pressure: return pressure
+        case .flow: return flow
+        case .temperature: return temperature
+        case .weight: return weight
+        }
+    }
+
+    nonisolated private static func drawAxisLabel(
+        context: inout GraphicsContext,
+        text: String,
+        color: Color,
+        point: CGPoint,
+        anchor: UnitPoint
+    ) {
+        context.draw(
+            Text(text)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(color),
+            at: point,
+            anchor: anchor
+        )
     }
 }

@@ -53,6 +53,7 @@ struct ShotShareWorkbenchView: View {
     @State private var showingFullPreview: Bool = false
     @State private var feedbackMessage: String?
     @State private var feedbackIsError: Bool = false
+    @State private var copyHapticTrigger: Int = 0
 
     init(
         store: AppShellStore,
@@ -75,18 +76,7 @@ struct ShotShareWorkbenchView: View {
     }
 
     private var isPhotoWallpaper: Bool {
-        if case .photo = store.pageBackgroundConfig.choice {
-            return true
-        }
-        return false
-    }
-
-    private var cardBackground: Color {
-        isPhotoWallpaper ? theme.surface.opacity(0.96) : theme.surface
-    }
-
-    private var elevatedBackground: Color {
-        isPhotoWallpaper ? theme.page.opacity(0.95) : theme.page
+        store.pageBackgroundConfig.isPhoto
     }
 
     private var journalEntry: BrewJournalEntry? {
@@ -141,8 +131,10 @@ struct ShotShareWorkbenchView: View {
                 .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .padding(.top, CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .padding(.bottom, 28)
+                .hoyiReadableContentWidth(enabled: true)
             }
             .background(isPhotoWallpaper ? theme.page.opacity(0.92) : theme.page)
+            .hoyiHaptic(.success, trigger: copyHapticTrigger)
             .navigationTitle(strings("shot_share_title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -211,17 +203,14 @@ struct ShotShareWorkbenchView: View {
     // MARK: - Live Poster Preview
 
     private var previewCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(strings("share_workbench_preview_label"))
-                    .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                    .foregroundStyle(theme.muted)
-                Spacer()
-                if samples.isEmpty {
-                    Text(strings("shot_share_no_samples_card"))
-                        .hoyiTypography(.navBottomLabel)
-                        .foregroundStyle(theme.preheatAmber)
-                }
+        HoyiGroupedSection(
+            title: strings("share_workbench_preview_label"),
+            photoWallpaper: isPhotoWallpaper,
+            contentPadding: 12,
+            spacing: 8
+        ) {
+            if samples.isEmpty {
+                HoyiInlineFooterNote(text: strings("shot_share_no_samples_card"), warning: true)
             }
 
             Button {
@@ -235,44 +224,42 @@ struct ShotShareWorkbenchView: View {
                             .resizable()
                             .scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: 320)
-                            .clipShape(RoundedRectangle(cornerRadius: theme.controlRadius))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                    .strokeBorder(theme.cardBorderStroke, lineWidth: 0.5)
+                            )
                     } else {
                         ProgressView()
                             .frame(maxWidth: .infinity, minHeight: 220)
                     }
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiChrome(scaleOnPress: false))
             .accessibilityLabel(strings("share_workbench_full_preview_title"))
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 
     // MARK: - Primary Actions (Copy Note / Share PNG / Export CSV)
 
     private var actionsCard: some View {
-        VStack(spacing: 10) {
+        HoyiGroupedSection(photoWallpaper: isPhotoWallpaper, contentPadding: 12, spacing: 10) {
             HStack(spacing: 10) {
                 Button {
                     copyNoteText()
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "doc.on.doc")
+                            .font(.system(size: 14, weight: .medium))
                         Text(strings("shot_share_action_copy_note"))
+                            .hoyiTypography(.action, weightOverride: 550)
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
-                    .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.ink)
                     .frame(maxWidth: .infinity)
                     .hoyiPrimaryTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.primaryActionRadius)))
                 .accessibilityIdentifier("shot_share_copy_note_button")
 
                 if let pngURL = renderedPngURL {
@@ -282,15 +269,19 @@ struct ShotShareWorkbenchView: View {
                     ) {
                         HStack(spacing: 6) {
                             Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 14, weight: .medium))
                             Text(strings("shot_share_action_card"))
+                                .hoyiTypography(.action, weightOverride: 700)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                         }
-                        .hoyiTypography(.action, weightOverride: 700)
                         .foregroundStyle(theme.onPrimary)
                         .frame(maxWidth: .infinity)
                         .hoyiPrimaryTouchTarget()
-                        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
+                        .background(
+                            RoundedRectangle(cornerRadius: theme.primaryActionRadius, style: .continuous)
+                                .fill(theme.primary)
+                        )
                     }
                 }
             }
@@ -301,42 +292,39 @@ struct ShotShareWorkbenchView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "tablecells")
+                            .font(.system(size: 14, weight: .medium))
                         Text(strings("shot_share_more_csv"))
+                            .hoyiTypography(.action, weightOverride: 500)
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
-                    .hoyiTypography(.action, weightOverride: 500)
-                    .foregroundStyle(samples.isEmpty ? theme.onDisabled : theme.ink)
                     .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(samples.isEmpty ? theme.disabled : elevatedBackground))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .disabled(samples.isEmpty)
                 .accessibilityIdentifier("shot_share_csv_button")
 
                 Text("\(csvBaseFilename).csv")
-                    .hoyiTypography(.navBottomLabel)
+                    .hoyiTypography(.caption, singleLine: true)
                     .foregroundStyle(theme.muted)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 
     // MARK: - Style, Signature & Toggle Cards
 
     private var styleAndContentCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(strings("share_workbench_section_style"))
-                .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                .foregroundStyle(theme.muted)
-
+        HoyiGroupedSection(
+            title: strings("share_workbench_section_style"),
+            photoWallpaper: isPhotoWallpaper,
+            contentPadding: 12,
+            spacing: 12
+        ) {
             Picker(strings("share_workbench_section_style"), selection: Binding(
                 get: { options.theme },
                 set: { newTheme in
@@ -355,11 +343,11 @@ struct ShotShareWorkbenchView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(strings("shot_share_signature_label"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.muted)
                     Spacer()
                     Text("\(shopSignature.count)/\(ShotShareRenderInput.maxShopSignatureLength)")
-                        .hoyiTypography(.navBottomLabel)
+                        .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .monospacedDigit()
                 }
@@ -369,8 +357,7 @@ struct ShotShareWorkbenchView: View {
                     .foregroundStyle(theme.ink)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(elevatedBackground))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                    .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
                     .onChange(of: shopSignature) { _, newValue in
                         if newValue.count > ShotShareRenderInput.maxShopSignatureLength {
                             shopSignature = String(newValue.prefix(ShotShareRenderInput.maxShopSignatureLength))
@@ -379,8 +366,10 @@ struct ShotShareWorkbenchView: View {
                     }
             }
 
+            HoyiHairlineDivider()
+
             Text(strings("share_workbench_section_content"))
-                .hoyiTypography(.navBottomLabel, weightOverride: 700)
+                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                 .foregroundStyle(theme.muted)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
@@ -398,17 +387,15 @@ struct ShotShareWorkbenchView: View {
                 }
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 
     private var curvesToggleCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(strings("share_workbench_section_curves"))
-                .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                .foregroundStyle(theme.muted)
-
+        HoyiGroupedSection(
+            title: strings("share_workbench_section_curves"),
+            photoWallpaper: isPhotoWallpaper,
+            contentPadding: 12,
+            spacing: 10
+        ) {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
                 optionChip(title: strings("shot_share_curve_pressure"), isOn: options.showPressure) {
                     var next = options; next.showPressure.toggle(); persistOptions(next)
@@ -424,35 +411,32 @@ struct ShotShareWorkbenchView: View {
                 }
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 
     private func optionChip(title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 15))
+                    .font(.system(size: 15, weight: .medium))
                 Text(title)
+                    .hoyiTypography(.caption, weightOverride: isOn ? 700 : 500, singleLine: true)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
             }
-            .hoyiTypography(.navBottomLabel, weightOverride: isOn ? 700 : 500)
-            .foregroundStyle(isOn ? theme.onPrimary : theme.ink)
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity)
             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(isOn ? theme.primary : elevatedBackground))
-            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(isOn ? theme.primary : theme.border, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(isOn
+            ? .hoyiTinted(shape: .rounded(theme.innerCellRadius))
+            : .hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
     }
 
     private func feedbackBanner(message: String, isError: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(isError ? theme.alarm : theme.success)
             Text(message)
                 .hoyiTypography(.auxiliary, weightOverride: 500)
@@ -460,8 +444,7 @@ struct ShotShareWorkbenchView: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(isError ? theme.warningSurface : cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(isError ? theme.warningBorder : theme.border, lineWidth: 1))
+        .hoyiSurface(isError ? .semanticWarning : .card, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
     }
 
     private var fullPreviewSheet: some View {
@@ -499,6 +482,7 @@ struct ShotShareWorkbenchView: View {
         UIPasteboard.general.string = text
         feedbackMessage = strings("shot_share_note_copied")
         feedbackIsError = false
+        copyHapticTrigger &+= 1
     }
 
     private func triggerCsvExport() {

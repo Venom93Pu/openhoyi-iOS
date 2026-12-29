@@ -15,34 +15,63 @@ struct SequenceTimelinePreviewView: View {
     var body: some View {
         let runs = document.buildRuns()
         let drawAxes = showAxes
-        let borderColor = theme.border
+        let gridColor = theme.hairlineColor
         let mutedColor = theme.muted
         let flowColor = theme.flow
         let pressureColor = theme.pressure
         let stageColors = theme.stageColors
+        let maxWaterInt = max(runs.map(\.plannedWaterMl).max() ?? 0, 1)
+        let totalSecInt = max(runs.reduce(0) { $0 + max($1.estimatedPourSeconds, 1) + max($1.minRestAfterSeconds, 0) }, 1)
 
         Canvas { context, size in
-            let inset: CGFloat = drawAxes ? 8 : 3
+            let leftGutter: CGFloat = drawAxes ? 38 : 3
+            let rightGutter: CGFloat = drawAxes ? 8 : 3
+            let topGutter: CGFloat = drawAxes ? 8 : 3
+            let bottomGutter: CGFloat = drawAxes ? 18 : 3
             let plot = CGRect(
-                x: inset,
-                y: inset,
-                width: max(size.width - inset * 2, 1),
-                height: max(size.height - inset * 2, 1)
+                x: leftGutter,
+                y: topGutter,
+                width: max(size.width - leftGutter - rightGutter, 1),
+                height: max(size.height - topGutter - bottomGutter, 1)
             )
 
             if drawAxes {
-                var base = Path()
-                base.move(to: CGPoint(x: plot.minX, y: plot.maxY))
-                base.addLine(to: CGPoint(x: plot.maxX, y: plot.maxY))
-                context.stroke(base, with: .color(borderColor), lineWidth: 1)
+                for step in 0...2 {
+                    let y = plot.minY + plot.height * CGFloat(step) / 2.0
+                    var grid = Path()
+                    grid.move(to: CGPoint(x: plot.minX, y: y))
+                    grid.addLine(to: CGPoint(x: plot.maxX, y: y))
+                    let style = step == 2
+                        ? StrokeStyle(lineWidth: 0.75)
+                        : StrokeStyle(lineWidth: 0.65, dash: [3, 3])
+                    context.stroke(grid, with: .color(gridColor), style: style)
+                }
+
+                context.draw(
+                    Text("\(maxWaterInt)ml").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plot.minX - 4, y: plot.minY + 4),
+                    anchor: .trailing
+                )
+                context.draw(
+                    Text("0").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plot.minX - 4, y: plot.maxY - 2),
+                    anchor: .trailing
+                )
+                context.draw(
+                    Text("0s").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plot.minX, y: plot.maxY + 10),
+                    anchor: .leading
+                )
+                context.draw(
+                    Text("\(totalSecInt)s").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plot.maxX, y: plot.maxY + 10),
+                    anchor: .trailing
+                )
             }
 
             guard !runs.isEmpty else { return }
-            let totalSeconds = max(
-                Double(runs.reduce(0) { $0 + max($1.estimatedPourSeconds, 1) + max($1.minRestAfterSeconds, 0) }),
-                1.0
-            )
-            let maxWater = max(Double(runs.map(\.plannedWaterMl).max() ?? 1), 1.0)
+            let totalSeconds = Double(totalSecInt)
+            let maxWater = Double(maxWaterInt)
             var cursor = 0.0
 
             for (index, run) in runs.enumerated() {
@@ -176,6 +205,7 @@ struct CurveSequenceEditorView: View {
     @State private var isSaving: Bool = false
     @State private var errorMessage: String?
     @State private var confirmDelete: Bool = false
+    @State private var stepperHapticTrigger: Int = 0
 
     init(
         store: AppShellStore,
@@ -393,16 +423,14 @@ struct CurveSequenceEditorView: View {
                         }
                         noteCard
                     } else if let note = CurveSequenceCatalog.preparationNote(for: doc) ?? doc.brewNote {
-                        cardContainer {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(strings.bi("冲煮说明", "Brewing Notes"))
-                                    .hoyiTypography(.action, weightOverride: 700)
-                                    .foregroundStyle(theme.ink)
-                                Text(note)
-                                    .hoyiTypography(.body)
-                                    .foregroundStyle(theme.muted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                        HoyiGroupedSection(
+                            title: strings.bi("冲煮说明", "Brewing Notes"),
+                            photoWallpaper: isPhotoWallpaper
+                        ) {
+                            Text(note)
+                                .hoyiTypography(.auxiliary)
+                                .foregroundStyle(theme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
 
@@ -410,8 +438,10 @@ struct CurveSequenceEditorView: View {
                     actionBar(doc: doc)
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .hoyiReadableContentWidth(enabled: true)
             }
             .background(theme.page)
+            .hoyiHaptic(.selection, trigger: stepperHapticTrigger)
             .navigationTitle(
                 isReadOnlyPreset
                     ? strings.bi("预设序列详情", "Preset Sequence")
@@ -461,6 +491,7 @@ struct CurveSequenceEditorView: View {
     private func presetReadOnlyCard(_ doc: CurveSequenceDocument) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "lock.shield.fill")
+                .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(theme.primary)
             VStack(alignment: .leading, spacing: 4) {
                 Text(strings.bi("内置只读预设 · \(doc.id)", "Built-in Read-Only Preset · \(doc.id)"))
@@ -477,13 +508,13 @@ struct CurveSequenceEditorView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.primary, lineWidth: 1))
+        .hoyiSurface(.selectedCard, photoWallpaper: isPhotoWallpaper)
     }
 
     private func highPressureWarningBanner(maxPressureTenths: Int) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(theme.alarm)
             VStack(alignment: .leading, spacing: 4) {
                 Text(strings.bi("高压通道效应警告 (> 2.0 bar)", "High-Pressure Channeling Warning (> 2.0 bar)"))
@@ -500,8 +531,7 @@ struct CurveSequenceEditorView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.warningSurface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.warningBorder, lineWidth: 1.5))
+        .hoyiSurface(.semanticWarning)
         .accessibilityIdentifier("sequence_high_pressure_warning")
     }
 
@@ -509,279 +539,275 @@ struct CurveSequenceEditorView: View {
         let totalWater = runs.reduce(0) { $0 + $1.plannedWaterMl }
         let totalSec = runs.reduce(0) { $0 + $1.estimatedPourSeconds + $1.minRestAfterSeconds }
 
-        return cardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(strings.bi("序列时间线预览", "Sequence Timeline"))
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
-                    Spacer()
-                    Text("\(runs.count) \(strings.bi("段", "runs")) · \(totalWater) ml · ~\(totalSec)s")
-                        .hoyiTypography(.auxiliary, weightOverride: 500)
-                        .foregroundStyle(theme.muted)
-                        .monospacedDigit()
-                }
-
-                SequenceTimelinePreviewView(document: doc, showAxes: true)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 120)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+        return HoyiGroupedSection(
+            title: strings.bi("序列时间线预览", "Sequence Timeline"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            HStack {
+                Spacer()
+                Text("\(runs.count) \(strings.bi("段", "runs")) · \(totalWater) ml · ~\(totalSec)s")
+                    .hoyiNumericReadout(.caption, weightOverride: 500, rounded: false)
+                    .foregroundStyle(theme.muted)
             }
+
+            SequenceTimelinePreviewView(document: doc, showAxes: true)
+                .frame(maxWidth: .infinity)
+                .frame(height: 130)
+                .padding(10)
+                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
         }
     }
 
     private var basicsCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(strings.bi("基础设置", "Basics"))
-                    .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.ink)
-
-                TextField(strings.bi("序列名称", "Sequence Name"), text: $name)
-                    .hoyiTypography(.body)
-                    .foregroundStyle(theme.ink)
-                    .submitLabel(.done)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-
-                Picker(strings.bi("编排模式", "Mode"), selection: $mode) {
-                    Text("AUTO_POUR").tag(CurveSequenceDocument.Mode.autoPour)
-                    Text("CUSTOM_GROUP").tag(CurveSequenceDocument.Mode.customGroup)
-                }
-                .pickerStyle(.segmented)
+        HoyiGroupedSection(
+            title: strings.bi("基础设置", "Basics"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            TextField(strings.bi("序列名称", "Sequence Name"), text: $name)
+                .hoyiTypography(.body)
+                .foregroundStyle(theme.ink)
+                .submitLabel(.done)
+                .padding(.horizontal, 12)
                 .frame(minHeight: 48)
+                .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
 
-                stepperRow(
-                    title: strings.bi("总目标液重（0 为关闭）", "Total Target Weight (0 = off)"),
-                    valueText: targetWeightTenthsG == 0 ? "—" : String(format: "%.1f g", Double(targetWeightTenthsG) / 10.0),
-                    value: $targetWeightTenthsG,
-                    range: 0...6000,
-                    step: 10,
-                    accent: theme.weight
-                )
+            Picker(strings.bi("编排模式", "Mode"), selection: $mode) {
+                Text("AUTO_POUR").tag(CurveSequenceDocument.Mode.autoPour)
+                Text("CUSTOM_GROUP").tag(CurveSequenceDocument.Mode.customGroup)
             }
+            .pickerStyle(.segmented)
+            .frame(minHeight: 48)
+
+            HoyiHairlineDivider()
+
+            stepperRow(
+                title: strings.bi("总目标液重（0 为关闭）", "Total Target Weight (0 = off)"),
+                valueText: targetWeightTenthsG == 0 ? "—" : String(format: "%.1f g", Double(targetWeightTenthsG) / 10.0),
+                value: $targetWeightTenthsG,
+                range: 0...6000,
+                step: 10,
+                accent: theme.weight
+            )
         }
     }
 
     private var autoPourCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("AUTO_POUR")
-                    .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.ink)
-
-                stepperRow(title: strings.bi("注水段数", "Pours"), valueText: "\(pours)", value: $pours, range: 2...10, step: 1, accent: theme.flow)
-                    .onChange(of: pours) { _, next in
-                        if changeAtPour > next { changeAtPour = next }
-                    }
-                stepperRow(title: strings.bi("常规每段水量", "Water / Pour"), valueText: "\(waterPerPourMl) ml", value: $waterPerPourMl, range: 10...200, step: 5, accent: theme.water)
-                Toggle(strings.bi("单独设置首段水量", "Custom First Pour Volume"), isOn: $useFirstPourMl)
-                    .frame(minHeight: 48)
-                    .tint(theme.primary)
-                if useFirstPourMl {
-                    stepperRow(title: strings.bi("首段水量", "First Pour"), valueText: "\(firstPourMl) ml", value: $firstPourMl, range: 10...200, step: 5, accent: theme.water)
+        HoyiGroupedSection(
+            title: "AUTO_POUR",
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            stepperRow(title: strings.bi("注水段数", "Pours"), valueText: "\(pours)", value: $pours, range: 2...10, step: 1, accent: theme.flow)
+                .onChange(of: pours) { _, next in
+                    if changeAtPour > next { changeAtPour = next }
                 }
-                stepperRow(title: strings.bi("注水流速", "Flow Rate"), valueText: String(format: "%.1f ml/s", Double(flowTenthsMlPerSec) / 10.0), value: $flowTenthsMlPerSec, range: 10...100, step: 1, accent: theme.flow)
-                stepperRow(title: strings.bi("循环间隔 (秒)", "Cycle Interval"), valueText: "\(cycleEverySeconds) s", value: $cycleEverySeconds, range: 10...180, step: 5, accent: theme.ink)
-                Toggle(strings.bi("单独设置首段间隔", "Custom First Cycle"), isOn: $useFirstCycleSeconds)
-                    .frame(minHeight: 48)
-                    .tint(theme.primary)
-                if useFirstCycleSeconds {
-                    stepperRow(title: strings.bi("首段间隔 (秒)", "First Cycle"), valueText: "\(firstCycleSeconds) s", value: $firstCycleSeconds, range: 10...180, step: 5, accent: theme.ink)
-                }
-                stepperRow(title: strings.bi("起始温度", "Start Temp"), valueText: "\(startTempC) °C", value: $startTempC, range: 75...105, step: 1, accent: theme.temperature)
-                Toggle(strings.bi("后段变温", "Step-Down Later Temp"), isOn: $useLaterTempC)
-                    .frame(minHeight: 48)
-                    .tint(theme.primary)
-                if useLaterTempC {
-                    stepperRow(title: strings.bi("后段温度", "Later Temp"), valueText: "\(laterTempC) °C", value: $laterTempC, range: 75...105, step: 1, accent: theme.temperature)
-                    stepperRow(title: strings.bi("从第几段开始变温", "Change at Pour"), valueText: "#\(changeAtPour)", value: $changeAtPour, range: 2...max(pours, 2), step: 1, accent: theme.temperature)
-                }
-                stepperRow(title: strings.bi("参考粉量", "Dose"), valueText: String(format: "%.1f g", Double(doseTenthsG) / 10.0), value: $doseTenthsG, range: 50...500, step: 5, accent: theme.weight)
+            HoyiHairlineDivider()
+            stepperRow(title: strings.bi("常规每段水量", "Water / Pour"), valueText: "\(waterPerPourMl) ml", value: $waterPerPourMl, range: 10...200, step: 5, accent: theme.water)
+            HoyiHairlineDivider()
+            Toggle(strings.bi("单独设置首段水量", "Custom First Pour Volume"), isOn: $useFirstPourMl)
+                .hoyiTypography(.auxiliary, weightOverride: 500)
+                .frame(minHeight: 48)
+                .tint(theme.switchOn)
+            if useFirstPourMl {
+                stepperRow(title: strings.bi("首段水量", "First Pour"), valueText: "\(firstPourMl) ml", value: $firstPourMl, range: 10...200, step: 5, accent: theme.water)
             }
+            HoyiHairlineDivider()
+            stepperRow(title: strings.bi("注水流速", "Flow Rate"), valueText: String(format: "%.1f ml/s", Double(flowTenthsMlPerSec) / 10.0), value: $flowTenthsMlPerSec, range: 10...100, step: 1, accent: theme.flow)
+            HoyiHairlineDivider()
+            stepperRow(title: strings.bi("循环间隔 (秒)", "Cycle Interval"), valueText: "\(cycleEverySeconds) s", value: $cycleEverySeconds, range: 10...180, step: 5, accent: theme.ink)
+            HoyiHairlineDivider()
+            Toggle(strings.bi("单独设置首段间隔", "Custom First Cycle"), isOn: $useFirstCycleSeconds)
+                .hoyiTypography(.auxiliary, weightOverride: 500)
+                .frame(minHeight: 48)
+                .tint(theme.switchOn)
+            if useFirstCycleSeconds {
+                stepperRow(title: strings.bi("首段间隔 (秒)", "First Cycle"), valueText: "\(firstCycleSeconds) s", value: $firstCycleSeconds, range: 10...180, step: 5, accent: theme.ink)
+            }
+            HoyiHairlineDivider()
+            stepperRow(title: strings.bi("起始温度", "Start Temp"), valueText: "\(startTempC) °C", value: $startTempC, range: 75...105, step: 1, accent: theme.temperature)
+            HoyiHairlineDivider()
+            Toggle(strings.bi("后段变温", "Step-Down Later Temp"), isOn: $useLaterTempC)
+                .hoyiTypography(.auxiliary, weightOverride: 500)
+                .frame(minHeight: 48)
+                .tint(theme.switchOn)
+            if useLaterTempC {
+                stepperRow(title: strings.bi("后段温度", "Later Temp"), valueText: "\(laterTempC) °C", value: $laterTempC, range: 75...105, step: 1, accent: theme.temperature)
+                stepperRow(title: strings.bi("从第几段开始变温", "Change at Pour"), valueText: "#\(changeAtPour)", value: $changeAtPour, range: 2...max(pours, 2), step: 1, accent: theme.temperature)
+            }
+            HoyiHairlineDivider()
+            stepperRow(title: strings.bi("参考粉量", "Dose"), valueText: String(format: "%.1f g", Double(doseTenthsG) / 10.0), value: $doseTenthsG, range: 50...500, step: 5, accent: theme.weight)
         }
     }
 
     private var customGroupCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("CUSTOM_GROUP (\(steps.count)/10)")
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
+        HoyiGroupedSection(
+            title: "CUSTOM_GROUP (\(steps.count)/10)",
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            if steps.count < CurveSequenceDocument.maxGroupSteps {
+                HStack(spacing: 8) {
                     Spacer()
-                    if steps.count < CurveSequenceDocument.maxGroupSteps {
-                        Button {
-                            showCloneFromCurveSheet = true
-                        } label: {
-                            Label(strings.bi("引入曲线", "From Library"), systemImage: "square.and.arrow.down")
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                                .foregroundStyle(theme.ink)
-                                .padding(.horizontal, 10)
-                                .hoyiTouchTarget()
-                                .background(Capsule().fill(theme.page))
-                                .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                    Button {
+                        showCloneFromCurveSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.system(size: 13, weight: .medium))
+                            Text(strings.bi("引入曲线", "From Library"))
+                                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            let nextNum = steps.count + 1
-                            steps.append(EditableStep(
-                                stepName: "Pour \(nextNum) (60 mL)",
-                                curve: Self.makeStepFlowCurve(name: "Pour \(nextNum)", tempC: 93, flowTenths: 35, volumeMl: 60),
-                                repeatCount: 1,
-                                restAfterSeconds: 12
-                            ))
-                        } label: {
-                            Image(systemName: "plus")
-                                .foregroundStyle(theme.onPrimary)
-                                .hoyiTouchTarget()
-                                .background(Circle().fill(theme.primary))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(strings.bi("添加步骤", "Add Step"))
+                        .padding(.horizontal, 12)
+                        .hoyiTouchTarget()
                     }
+                    .buttonStyle(.hoyiSubtle(shape: .capsule))
+
+                    Button {
+                        let nextNum = steps.count + 1
+                        steps.append(EditableStep(
+                            stepName: "Pour \(nextNum) (60 mL)",
+                            curve: Self.makeStepFlowCurve(name: "Pour \(nextNum)", tempC: 93, flowTenths: 35, volumeMl: 60),
+                            repeatCount: 1,
+                            restAfterSeconds: 12
+                        ))
+                        stepperHapticTrigger &+= 1
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 14, weight: .bold))
+                            .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .circle))
+                    .accessibilityLabel(strings.bi("添加步骤", "Add Step"))
                 }
+            }
 
-                stepperRow(
-                    title: strings.bi("整组重复次数", "Group Repeat"),
-                    valueText: "×\(groupRepeatCount)",
-                    value: $groupRepeatCount,
-                    range: 1...5,
-                    step: 1,
-                    accent: theme.primary
-                )
+            stepperRow(
+                title: strings.bi("整组重复次数", "Group Repeat"),
+                valueText: "×\(groupRepeatCount)",
+                value: $groupRepeatCount,
+                range: 1...5,
+                step: 1,
+                accent: theme.primary
+            )
 
-                ForEach($steps) { $step in
-                    let stepId = step.id
-                    let currentIndex = steps.firstIndex(where: { $0.id == stepId })
-                    let canMoveUp = (currentIndex ?? 0) > 0
-                    let canMoveDown = currentIndex.map { $0 < steps.count - 1 } ?? false
+            ForEach($steps) { $step in
+                let stepId = step.id
+                let currentIndex = steps.firstIndex(where: { $0.id == stepId })
+                let canMoveUp = (currentIndex ?? 0) > 0
+                let canMoveDown = currentIndex.map { $0 < steps.count - 1 } ?? false
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
-                            TextField(strings.bi("步骤名", "Step Name"), text: $step.stepName)
-                                .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
-                                .padding(.horizontal, 10)
-                                .frame(minHeight: 48)
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        TextField(strings.bi("步骤名", "Step Name"), text: $step.stepName)
+                            .hoyiTypography(.action, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 48)
+                            .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
 
-                            if canMoveUp {
-                                Button {
-                                    guard let idx = steps.firstIndex(where: { $0.id == stepId }), idx > 0 else { return }
-                                    steps.swapAt(idx, idx - 1)
-                                } label: {
-                                    Image(systemName: "arrow.up")
-                                        .foregroundStyle(theme.ink)
-                                        .hoyiTouchTarget()
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            if canMoveDown {
-                                Button {
-                                    guard let idx = steps.firstIndex(where: { $0.id == stepId }), idx < steps.count - 1 else { return }
-                                    steps.swapAt(idx, idx + 1)
-                                } label: {
-                                    Image(systemName: "arrow.down")
-                                        .foregroundStyle(theme.ink)
-                                        .hoyiTouchTarget()
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            if steps.count > 1 {
-                                Button {
-                                    guard let idx = steps.firstIndex(where: { $0.id == stepId }), steps.count > 1 else { return }
-                                    steps.remove(at: idx)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .foregroundStyle(theme.alarm)
-                                        .hoyiTouchTarget()
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        HStack(spacing: 10) {
-                            CustomCurveSparklineView(document: step.curve)
-                                .frame(width: 68, height: 38)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(step.curve.temperatureC)°C · \(step.curve.assignedWaterTenthsMl / 10) ml · \(step.curve.controlMode.rawValue)")
-                                    .hoyiTypography(.auxiliary)
-                                    .foregroundStyle(theme.muted)
-                            }
-                            Spacer()
+                        if canMoveUp {
                             Button {
-                                editingStepId = stepId
+                                guard let idx = steps.firstIndex(where: { $0.id == stepId }), idx > 0 else { return }
+                                steps.swapAt(idx, idx - 1)
                             } label: {
-                                Text(strings.bi("编辑曲线", "Edit Curve"))
-                                    .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
-                                    .foregroundStyle(theme.primary)
-                                    .padding(.horizontal, 10)
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(theme.ink)
                                     .hoyiTouchTarget()
-                                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.primary, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.hoyiChrome)
                         }
-
-                        stepperRow(
-                            title: strings.bi("步骤重复", "Repeat"),
-                            valueText: "×\(step.repeatCount)",
-                            value: $step.repeatCount,
-                            range: 1...10,
-                            step: 1,
-                            accent: theme.ink
-                        )
-
-                        stepperRow(
-                            title: strings.bi("段后静置（4–180s）", "Rest After (4–180s)"),
-                            valueText: "\(step.restAfterSeconds) s",
-                            value: $step.restAfterSeconds,
-                            range: CurveSequenceDocument.minSettleSeconds...180,
-                            step: 1,
-                            accent: theme.flow
-                        )
+                        if canMoveDown {
+                            Button {
+                                guard let idx = steps.firstIndex(where: { $0.id == stepId }), idx < steps.count - 1 else { return }
+                                steps.swapAt(idx, idx + 1)
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(theme.ink)
+                                    .hoyiTouchTarget()
+                            }
+                            .buttonStyle(.hoyiChrome)
+                        }
+                        if steps.count > 1 {
+                            Button {
+                                guard let idx = steps.firstIndex(where: { $0.id == stepId }), steps.count > 1 else { return }
+                                steps.remove(at: idx)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .hoyiTouchTarget()
+                            }
+                            .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
+                        }
                     }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+
+                    HStack(spacing: 10) {
+                        CustomCurveSparklineView(document: step.curve)
+                            .frame(width: 68, height: 38)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(step.curve.temperatureC)°C · \(step.curve.assignedWaterTenthsMl / 10) ml · \(step.curve.controlMode.rawValue)")
+                                .hoyiTypography(.caption, singleLine: true)
+                                .foregroundStyle(theme.muted)
+                                .monospacedDigit()
+                        }
+                        Spacer()
+                        Button {
+                            editingStepId = stepId
+                        } label: {
+                            Text(strings.bi("编辑曲线", "Edit Curve"))
+                                .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
+                                .padding(.horizontal, 12)
+                                .hoyiTouchTarget()
+                        }
+                        .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                    }
+
+                    stepperRow(
+                        title: strings.bi("步骤重复", "Repeat"),
+                        valueText: "×\(step.repeatCount)",
+                        value: $step.repeatCount,
+                        range: 1...10,
+                        step: 1,
+                        accent: theme.ink
+                    )
+
+                    stepperRow(
+                        title: strings.bi("段后静置（4–180s）", "Rest After (4–180s)"),
+                        valueText: "\(step.restAfterSeconds) s",
+                        value: $step.restAfterSeconds,
+                        range: CurveSequenceDocument.minSettleSeconds...180,
+                        step: 1,
+                        accent: theme.flow
+                    )
                 }
+                .padding(12)
+                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
             }
         }
     }
 
     private var noteCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(strings.bi("冲煮备注（可选）", "Brew Note (Optional)"))
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
-                    Spacer()
-                    Text("\(brewNote.utf16.count)/\(CurveSequenceDocument.maxBrewNoteChars)")
-                        .hoyiTypography(.navBottomLabel)
-                        .foregroundStyle(brewNote.utf16.count > CurveSequenceDocument.maxBrewNoteChars ? theme.alarm : theme.muted)
-                        .monospacedDigit()
-                }
-                TextField(strings.bi("研磨度、滤杯与萃取提示", "Grind, dripper, or tasting hints"), text: $brewNote, axis: .vertical)
-                    .lineLimit(2...5)
-                    .hoyiTypography(.body)
-                    .foregroundStyle(theme.ink)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                    .onChange(of: brewNote) { _, newValue in
-                        if newValue.utf16.count > CurveSequenceDocument.maxBrewNoteChars {
-                            brewNote = Self.truncateUTF16(newValue, maxUnits: CurveSequenceDocument.maxBrewNoteChars)
-                        }
-                    }
+        HoyiGroupedSection(
+            title: strings.bi("冲煮备注（可选）", "Brew Note (Optional)"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            HStack {
+                Spacer()
+                Text("\(brewNote.utf16.count)/\(CurveSequenceDocument.maxBrewNoteChars)")
+                    .hoyiTypography(.caption, singleLine: true)
+                    .foregroundStyle(brewNote.utf16.count > CurveSequenceDocument.maxBrewNoteChars ? theme.alarm : theme.muted)
+                    .monospacedDigit()
             }
+            TextField(strings.bi("研磨度、滤杯与萃取提示", "Grind, dripper, or tasting hints"), text: $brewNote, axis: .vertical)
+                .lineLimit(2...5)
+                .hoyiTypography(.body)
+                .foregroundStyle(theme.ink)
+                .padding(10)
+                .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
+                .onChange(of: brewNote) { _, newValue in
+                    if newValue.utf16.count > CurveSequenceDocument.maxBrewNoteChars {
+                        brewNote = Self.truncateUTF16(newValue, maxUnits: CurveSequenceDocument.maxBrewNoteChars)
+                    }
+                }
         }
     }
 
@@ -799,32 +825,28 @@ struct CurveSequenceEditorView: View {
     }
 
     private func runBreakdownCard(runs: [CurveSequenceDocument.PlannedRun]) -> some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(strings.bi("展开执行明细 (\(runs.count) 轮)", "Expanded Runs (\(runs.count))"))
-                    .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.ink)
-
-                if runs.isEmpty {
-                    Text(strings.bi("当前参数无法生成有效执行序列", "Current parameters cannot build valid runs"))
-                        .hoyiTypography(.auxiliary)
-                        .foregroundStyle(theme.muted)
-                } else {
-                    ForEach(runs, id: \.index) { run in
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(run.maxPressureTenthsBar > 0 ? theme.pressure : theme.stageColors[run.index % theme.stageColors.count])
-                                .frame(width: 8, height: 8)
-                            Text("#\(run.index + 1) \(run.title)")
-                                .hoyiTypography(.auxiliary, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(run.desiredTemperatureC)°C · \(run.plannedWaterMl) ml · ~\(run.estimatedPourSeconds)s\(run.minRestAfterSeconds > 0 ? " + \(run.minRestAfterSeconds)s" : "")")
-                                .hoyiTypography(.navBottomLabel)
-                                .foregroundStyle(run.maxPressureTenthsBar > 20 ? theme.alarm : theme.muted)
-                                .monospacedDigit()
-                        }
+        HoyiGroupedSection(
+            title: strings.bi("展开执行明细 (\(runs.count) 轮)", "Expanded Runs (\(runs.count))"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            if runs.isEmpty {
+                Text(strings.bi("当前参数无法生成有效执行序列", "Current parameters cannot build valid runs"))
+                    .hoyiTypography(.auxiliary)
+                    .foregroundStyle(theme.muted)
+            } else {
+                ForEach(runs, id: \.index) { run in
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(run.maxPressureTenthsBar > 0 ? theme.pressure : theme.stageColors[run.index % theme.stageColors.count])
+                            .frame(width: 4, height: 16)
+                        Text("#\(run.index + 1) \(run.title)")
+                            .hoyiTypography(.auxiliary, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(run.desiredTemperatureC)°C · \(run.plannedWaterMl) ml · ~\(run.estimatedPourSeconds)s\(run.minRestAfterSeconds > 0 ? " + \(run.minRestAfterSeconds)s" : "")")
+                            .hoyiNumericReadout(.caption, weightOverride: 500, rounded: false)
+                            .foregroundStyle(run.maxPressureTenthsBar > 20 ? theme.alarm : theme.muted)
                     }
                 }
             }
@@ -842,12 +864,10 @@ struct CurveSequenceEditorView: View {
                         Text(strings.bi("复制为自定义序列", "Duplicate as Custom Sequence"))
                             .hoyiTypography(.action, weightOverride: 700)
                     }
-                    .foregroundStyle(theme.onPrimary)
                     .frame(maxWidth: .infinity)
                     .hoyiPrimaryTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
                 .disabled(isSaving)
 
                 if let onShare {
@@ -856,13 +876,10 @@ struct CurveSequenceEditorView: View {
                     } label: {
                         Text(strings.bi("分享此预设海报", "Share Preset Poster"))
                             .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
                             .frame(maxWidth: .infinity)
                             .hoyiTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
                 }
             } else {
                 Button {
@@ -873,12 +890,10 @@ struct CurveSequenceEditorView: View {
                         Text(strings.bi("保存序列", "Save Sequence"))
                             .hoyiTypography(.action, weightOverride: 700)
                     }
-                    .foregroundStyle(validationIssues.isEmpty && !isSaving ? theme.onPrimary : theme.onDisabled)
                     .frame(maxWidth: .infinity)
                     .hoyiPrimaryTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(validationIssues.isEmpty && !isSaving ? theme.primary : theme.disabled))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
                 .disabled(!validationIssues.isEmpty || isSaving)
                 .accessibilityIdentifier("sequence_save_button")
 
@@ -889,13 +904,10 @@ struct CurveSequenceEditorView: View {
                         } label: {
                             Text(strings.bi("另存为副本", "Save Copy"))
                                 .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget()
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
                         .disabled(!validationIssues.isEmpty || isSaving)
 
                         Button {
@@ -903,13 +915,10 @@ struct CurveSequenceEditorView: View {
                         } label: {
                             Text(strings.bi("删除", "Delete"))
                                 .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(theme.alarm)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget()
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.alarm, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
                         .disabled(isSaving)
                     }
                 }
@@ -977,6 +986,7 @@ struct CurveSequenceEditorView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(theme.alarm)
                 Text(strings.bi("序列校验未通过", "Validation Issues"))
                     .hoyiTypography(.action, weightOverride: 700)
@@ -990,19 +1000,22 @@ struct CurveSequenceEditorView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.alarm, lineWidth: 1.5))
+        .hoyiSurface(.semanticAlarm)
     }
 
     private func inlineErrorBanner(_ message: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "xmark.octagon.fill").foregroundStyle(theme.alarm)
-            Text(message).hoyiTypography(.auxiliary).foregroundStyle(theme.ink)
+            Image(systemName: "xmark.octagon.fill")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(theme.alarm)
+            Text(message)
+                .hoyiTypography(.auxiliary)
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.alarm, lineWidth: 1.5))
+        .hoyiSurface(.semanticAlarm)
     }
 
     private func stepperRow(
@@ -1016,52 +1029,36 @@ struct CurveSequenceEditorView: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .hoyiTypography(.auxiliary, weightOverride: 500)
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                     .foregroundStyle(theme.muted)
                     .lineLimit(1)
                 Text(valueText)
-                    .hoyiTypography(.compactMetric, weightOverride: 700)
+                    .hoyiNumericReadout(.compactMetric, weightOverride: 700)
                     .foregroundStyle(accent)
-                    .monospacedDigit()
             }
             Spacer(minLength: 8)
             Button {
                 value.wrappedValue = max(range.lowerBound, value.wrappedValue - step)
+                stepperHapticTrigger &+= 1
             } label: {
                 Image(systemName: "minus")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(theme.ink)
+                    .font(.system(size: 15, weight: .medium))
                     .hoyiTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiTinted(shape: .circle))
             .disabled(value.wrappedValue <= range.lowerBound)
 
             Button {
                 value.wrappedValue = min(range.upperBound, value.wrappedValue + step)
+                stepperHapticTrigger &+= 1
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(theme.ink)
+                    .font(.system(size: 15, weight: .medium))
                     .hoyiTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiTinted(shape: .circle))
             .disabled(value.wrappedValue >= range.upperBound)
         }
-    }
-
-    private func cardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: theme.cardRadius)
-                    .fill(isPhotoWallpaper ? theme.surface.opacity(0.98) : theme.surface)
-            )
-            .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 
     private func saveSequence() async {

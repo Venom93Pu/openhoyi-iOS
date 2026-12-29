@@ -42,6 +42,7 @@ struct CurveShareWorkbenchView: View {
     @State private var encodeWarning: String?
     @State private var copiedLabel: String?
     @State private var brewNoteDebounceTask: Task<Void, Never>?
+    @State private var copyHapticTrigger: Int = 0
 
     init(store: AppShellStore, item: CurveLibraryItem) {
         self.store = store
@@ -79,15 +80,16 @@ struct CurveShareWorkbenchView: View {
                     if let encodeWarning {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(theme.preheatAmber)
                             Text(encodeWarning)
                                 .hoyiTypography(.auxiliary)
                                 .foregroundStyle(theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.warningSurface))
-                        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.warningBorder, lineWidth: 1))
+                        .hoyiSurface(.semanticWarning)
                     }
 
                     previewCard
@@ -95,8 +97,10 @@ struct CurveShareWorkbenchView: View {
                     exportActionsCard
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .hoyiReadableContentWidth(enabled: true)
             }
             .background(theme.page)
+            .hoyiHaptic(.success, trigger: copyHapticTrigger)
             .navigationTitle(strings.bi("分享曲线海报", "Share Recipe Poster"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -136,161 +140,158 @@ struct CurveShareWorkbenchView: View {
     }
 
     private var previewCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(strings.bi("1080px 离线海报预览", "1080px Poster Preview"))
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
-                    Spacer()
-                    Text(selectedTheme == .porcelain ? "Porcelain" : "Obsidian")
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                        .foregroundStyle(theme.muted)
-                }
+        HoyiGroupedSection(
+            title: strings.bi("1080px 离线海报预览", "1080px Poster Preview"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            HStack {
+                Text(item.name)
+                    .hoyiTypography(.action, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
+                    .lineLimit(1)
+                Spacer()
+                Text(selectedTheme == .porcelain ? "Porcelain" : "Obsidian")
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+            }
 
-                if let renderedPoster {
-                    Image(uiImage: renderedPoster)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: theme.controlRadius))
-                        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                } else {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, minHeight: 220)
-                }
+            if let renderedPoster {
+                Image(uiImage: renderedPoster)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                            .strokeBorder(theme.cardBorderStroke, lineWidth: 0.5)
+                    )
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 220)
             }
         }
     }
 
     private var controlsCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(strings.bi("海报样式", "Poster Style"))
-                    .hoyiTypography(.action, weightOverride: 700)
+        HoyiGroupedSection(
+            title: strings.bi("海报样式", "Poster Style"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            Picker(strings.bi("主题", "Theme"), selection: $selectedTheme) {
+                Text(strings.bi("白瓷 Porcelain", "Porcelain")).tag(ShareCardTheme.porcelain)
+                Text(strings.bi("黑曜 Obsidian", "Obsidian")).tag(ShareCardTheme.obsidian)
+            }
+            .pickerStyle(.segmented)
+            .frame(minHeight: 48)
+            .accessibilityIdentifier("curve_share_theme_picker")
+
+            HoyiHairlineDivider()
+
+            Toggle(isOn: $includeQR) {
+                Text(strings.bi("包含扫码导入二维码 (ECC-L)", "Include QR Code (ECC-L)"))
+                    .hoyiTypography(.auxiliary, weightOverride: 500)
                     .foregroundStyle(theme.ink)
+            }
+            .frame(minHeight: 48)
+            .tint(theme.switchOn)
+            .disabled(shareURLString == nil)
 
-                Picker(strings.bi("主题", "Theme"), selection: $selectedTheme) {
-                    Text(strings.bi("白瓷 Porcelain", "Porcelain")).tag(ShareCardTheme.porcelain)
-                    Text(strings.bi("黑曜 Obsidian", "Obsidian")).tag(ShareCardTheme.obsidian)
-                }
-                .pickerStyle(.segmented)
-                .frame(minHeight: 48)
-                .accessibilityIdentifier("curve_share_theme_picker")
+            HoyiHairlineDivider()
 
-                Toggle(isOn: $includeQR) {
-                    Text(strings.bi("包含扫码导入二维码 (ECC-L)", "Include QR Code (ECC-L)"))
-                        .hoyiTypography(.body)
-                        .foregroundStyle(theme.ink)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(strings.bi("冲煮备注（可选）", "Brew Note (Optional)"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                    Spacer()
+                    Text("\(brewNote.count)/\(CurveShareRenderInput.maxBrewNoteLength)")
+                        .hoyiTypography(.caption, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
                 }
-                .frame(minHeight: 48)
-                .tint(theme.primary)
-                .disabled(shareURLString == nil)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(strings.bi("冲煮备注（可选）", "Brew Note (Optional)"))
-                            .hoyiTypography(.auxiliary, weightOverride: 500)
-                            .foregroundStyle(theme.muted)
-                        Spacer()
-                        Text("\(brewNote.count)/\(CurveShareRenderInput.maxBrewNoteLength)")
-                            .hoyiTypography(.navBottomLabel)
-                            .foregroundStyle(theme.muted)
-                            .monospacedDigit()
-                    }
-                    TextField(
-                        strings.bi("例如：C40 24格 / 浅烘水洗埃塞", "e.g. C40 24 clicks / Washed Ethiopia"),
-                        text: $brewNote,
-                        axis: .vertical
-                    )
-                    .lineLimit(2...4)
-                    .hoyiTypography(.body)
-                    .foregroundStyle(theme.ink)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                }
+                TextField(
+                    strings.bi("例如：C40 24格 / 浅烘水洗埃塞", "e.g. C40 24 clicks / Washed Ethiopia"),
+                    text: $brewNote,
+                    axis: .vertical
+                )
+                .lineLimit(2...4)
+                .hoyiTypography(.body)
+                .foregroundStyle(theme.ink)
+                .padding(10)
+                .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
             }
         }
     }
 
     private var exportActionsCard: some View {
-        cardContainer {
-            VStack(spacing: 10) {
-                if let pngData = renderedPNGData, let renderedPoster {
-                    let payload = ShareablePosterPNG(data: pngData, filename: shareFilename)
-                    ShareLink(
-                        item: payload,
-                        preview: SharePreview(item.name, image: Image(uiImage: renderedPoster))
-                    ) {
-                        Label(strings.bi("导出 / 分享 PNG 海报", "Share PNG Poster"), systemImage: "square.and.arrow.up")
+        HoyiGroupedSection(photoWallpaper: isPhotoWallpaper) {
+            if let pngData = renderedPNGData, let renderedPoster {
+                let payload = ShareablePosterPNG(data: pngData, filename: shareFilename)
+                ShareLink(
+                    item: payload,
+                    preview: SharePreview(item.name, image: Image(uiImage: renderedPoster))
+                ) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 15, weight: .medium))
+                        Text(strings.bi("导出 / 分享 PNG 海报", "Share PNG Poster"))
                             .hoyiTypography(.action, weightOverride: 700)
-                            .foregroundStyle(theme.onPrimary)
-                            .frame(maxWidth: .infinity)
-                            .hoyiPrimaryTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.primary))
                     }
-                    .accessibilityIdentifier("curve_share_export_png")
+                    .foregroundStyle(theme.onPrimary)
+                    .frame(maxWidth: .infinity)
+                    .hoyiPrimaryTouchTarget()
+                    .background(
+                        RoundedRectangle(cornerRadius: theme.primaryActionRadius, style: .continuous)
+                            .fill(theme.primary)
+                    )
                 }
+                .accessibilityIdentifier("curve_share_export_png")
+            }
 
-                if let shareURLString {
-                    HStack(spacing: 8) {
-                        Button {
-                            let message = CurveShareCodec.formatShareMessage(
-                                headerLine: "☕ \(item.name)",
-                                summaryLine: buildSummaryLine(),
-                                brewNote: brewNote,
-                                footerLine: strings.bi("复制整段在 OpenHOYI 打开即可导入", "Copy & open in OpenHOYI to import"),
-                                shareUrl: shareURLString
-                            )
-                            copyToClipboard(message, label: "msg")
-                        } label: {
-                            Text(copiedLabel == "msg"
-                                ? strings.bi("已复制口令 ✓", "Copied Text ✓")
-                                : strings.bi("复制分享口令", "Copy Share Text"))
-                                .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
-                                .frame(maxWidth: .infinity)
-                                .hoyiTouchTarget()
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            copyToClipboard(deepLinkString ?? shareURLString, label: "link")
-                        } label: {
-                            Text(copiedLabel == "link"
-                                ? strings.bi("已复制链接 ✓", "Copied Link ✓")
-                                : strings.bi("复制深链", "Copy Deep Link"))
-                                .hoyiTypography(.action, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
-                                .frame(maxWidth: .infinity)
-                                .hoyiTouchTarget()
-                                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                                .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
+            if let shareURLString {
+                HStack(spacing: 8) {
+                    Button {
+                        let message = CurveShareCodec.formatShareMessage(
+                            headerLine: "☕ \(item.name)",
+                            summaryLine: buildSummaryLine(),
+                            brewNote: brewNote,
+                            footerLine: strings.bi("复制整段在 OpenHOYI 打开即可导入", "Copy & open in OpenHOYI to import"),
+                            shareUrl: shareURLString
+                        )
+                        copyToClipboard(message, label: "msg")
+                    } label: {
+                        Text(copiedLabel == "msg"
+                            ? strings.bi("已复制口令 ✓", "Copied Text ✓")
+                            : strings.bi("复制分享口令", "Copy Share Text"))
+                            .hoyiTypography(.action, weightOverride: 500)
+                            .frame(maxWidth: .infinity)
+                            .hoyiTouchTarget()
                     }
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+
+                    Button {
+                        copyToClipboard(deepLinkString ?? shareURLString, label: "link")
+                    } label: {
+                        Text(copiedLabel == "link"
+                            ? strings.bi("已复制链接 ✓", "Copied Link ✓")
+                            : strings.bi("复制深链", "Copy Deep Link"))
+                            .hoyiTypography(.action, weightOverride: 500)
+                            .frame(maxWidth: .infinity)
+                            .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                 }
             }
         }
     }
 
-    private func cardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: theme.cardRadius)
-                    .fill(isPhotoWallpaper ? theme.surface.opacity(0.98) : theme.surface)
-            )
-            .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
-    }
-
     private func copyToClipboard(_ value: String, label: String) {
         UIPasteboard.general.string = value
         copiedLabel = label
+        copyHapticTrigger &+= 1
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
             if copiedLabel == label {

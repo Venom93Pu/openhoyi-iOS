@@ -14,17 +14,23 @@ struct CustomCurveSparklineView: View {
     var body: some View {
         let doc = document
         let drawAxes = showAxes
-        let borderColor = theme.border
+        let gridColor = theme.hairlineColor
+        let mutedColor = theme.muted
         let pressureColor = theme.pressure
         let flowColor = theme.flow
+        let isFlowPrimary = doc.controlMode == .flow || doc.controlMode == .flowRaw
+        let totalWaterMl = doc.assignedWaterTenthsMl / 10
 
         Canvas { context, size in
-            let inset: CGFloat = drawAxes ? 8 : 3
+            let leftGutter: CGFloat = drawAxes ? 42 : 3
+            let rightGutter: CGFloat = drawAxes ? 8 : 3
+            let topGutter: CGFloat = drawAxes ? 8 : 3
+            let bottomGutter: CGFloat = drawAxes ? 18 : 3
             let plot = CGRect(
-                x: inset,
-                y: inset,
-                width: max(size.width - inset * 2, 1),
-                height: max(size.height - inset * 2, 1)
+                x: leftGutter,
+                y: topGutter,
+                width: max(size.width - leftGutter - rightGutter, 1),
+                height: max(size.height - topGutter - bottomGutter, 1)
             )
 
             if drawAxes {
@@ -33,8 +39,39 @@ struct CustomCurveSparklineView: View {
                     var grid = Path()
                     grid.move(to: CGPoint(x: plot.minX, y: y))
                     grid.addLine(to: CGPoint(x: plot.maxX, y: y))
-                    context.stroke(grid, with: .color(borderColor), lineWidth: 0.75)
+                    let style = step == 2
+                        ? StrokeStyle(lineWidth: 0.75)
+                        : StrokeStyle(lineWidth: 0.65, dash: [3, 3])
+                    context.stroke(grid, with: .color(gridColor), style: style)
                 }
+
+                let topLabel = isFlowPrimary ? "10 ml/s" : "12 bar"
+                let midLabel = isFlowPrimary ? "5" : "6"
+                context.draw(
+                    Text(topLabel).font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plot.minX - 5, y: plot.minY + 4),
+                    anchor: .trailing
+                )
+                context.draw(
+                    Text(midLabel).font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plot.minX - 5, y: plot.midY),
+                    anchor: .trailing
+                )
+                context.draw(
+                    Text("0").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plot.minX - 5, y: plot.maxY - 2),
+                    anchor: .trailing
+                )
+                context.draw(
+                    Text("0 ml").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plot.minX, y: plot.maxY + 10),
+                    anchor: .leading
+                )
+                context.draw(
+                    Text("\(totalWaterMl) ml").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                    at: CGPoint(x: plot.maxX, y: plot.maxY + 10),
+                    anchor: .trailing
+                )
             }
 
             let stages = doc.stages
@@ -70,8 +107,8 @@ struct CustomCurveSparklineView: View {
                     connector.addLine(to: startPoint)
                     context.stroke(
                         connector,
-                        with: .color(borderColor),
-                        style: StrokeStyle(lineWidth: drawAxes ? 1.5 : 1, dash: [3, 3])
+                        with: .color(gridColor),
+                        style: StrokeStyle(lineWidth: drawAxes ? 1.25 : 1, dash: [3, 3])
                     )
                 }
 
@@ -81,7 +118,7 @@ struct CustomCurveSparklineView: View {
                 context.stroke(
                     seg,
                     with: .color(isFlow ? flowColor : pressureColor),
-                    style: StrokeStyle(lineWidth: drawAxes ? 3 : 2, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: drawAxes ? 2.8 : 2, lineCap: .round, lineJoin: .round)
                 )
                 previousEnd = endPoint
             }
@@ -142,6 +179,7 @@ struct CustomCurveEditorView: View {
     @State private var isSaving: Bool = false
     @State private var errorMessage: String?
     @State private var confirmDelete: Bool = false
+    @State private var stepperHapticTrigger: Int = 0
 
     private let categoryOptions: [String] = ["", "深烘", "中烘", "浅烘", "超萃"]
 
@@ -402,8 +440,10 @@ struct CustomCurveEditorView: View {
                     }
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .hoyiReadableContentWidth(enabled: true)
             }
             .background(theme.page)
+            .hoyiHaptic(.selection, trigger: stepperHapticTrigger)
             .navigationTitle(
                 original == nil
                     ? strings.bi("新建自定义曲线", "New Custom Curve")
@@ -434,6 +474,7 @@ struct CustomCurveEditorView: View {
     private var readOnlyNoticeCard: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "lock.fill")
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(theme.preheatAmber)
             Text(strings.bi(
                 "此曲线为原始流量格式（flow-raw），仅支持只读预览与分享，不能直接修改保存。",
@@ -445,44 +486,40 @@ struct CustomCurveEditorView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.warningSurface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.warningBorder, lineWidth: 1))
+        .hoyiSurface(.semanticWarning)
     }
 
     private var previewCard: some View {
         let doc = candidateDocument
-        return cardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(strings.bi("曲线实时预览", "Live Profile Preview"))
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
-                    Spacer()
-                    Text(validationIssues.isEmpty ? strings.bi("校验通过", "Valid") : strings.bi("待修正", "Needs Fix"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700)
-                        .foregroundStyle(validationIssues.isEmpty ? theme.success : theme.alarm)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(theme.page))
-                        .overlay(Capsule().stroke(validationIssues.isEmpty ? theme.success : theme.alarm, lineWidth: 1))
-                }
-
-                CustomCurveSparklineView(document: doc, showAxes: true)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 150)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-
+        return HoyiGroupedSection(
+            title: strings.bi("曲线实时预览", "Live Profile Preview"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            HStack {
                 HStack(spacing: 12) {
                     legendChip(label: strings.bi("压力 (bar)", "Pressure (bar)"), color: theme.pressure)
                     legendChip(label: strings.bi("流速 (ml/s)", "Flow (ml/s)"), color: theme.flow)
-                    Spacer()
-                    Text("\(temperatureC)°C · \(assignedWaterMl) ml")
-                        .hoyiTypography(.auxiliary, weightOverride: 500)
-                        .foregroundStyle(theme.muted)
-                        .monospacedDigit()
                 }
+                Spacer()
+                Text(validationIssues.isEmpty ? strings.bi("校验通过", "Valid") : strings.bi("待修正", "Needs Fix"))
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(validationIssues.isEmpty ? theme.success : theme.alarm)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule(style: .continuous).fill((validationIssues.isEmpty ? theme.success : theme.alarm).opacity(theme.isDark ? 0.20 : 0.12)))
+            }
+
+            CustomCurveSparklineView(document: doc, showAxes: true)
+                .frame(maxWidth: .infinity)
+                .frame(height: 156)
+                .padding(10)
+                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+
+            HStack {
+                Spacer()
+                Text("\(temperatureC)°C · \(assignedWaterMl) ml")
+                    .hoyiNumericReadout(.auxiliary, weightOverride: 500, rounded: false)
+                    .foregroundStyle(theme.muted)
             }
         }
     }
@@ -491,6 +528,7 @@ struct CustomCurveEditorView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(theme.alarm)
                 Text(strings.bi("参数校验未通过", "Validation Issues"))
                     .hoyiTypography(.action, weightOverride: 700)
@@ -505,282 +543,278 @@ struct CustomCurveEditorView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.alarm, lineWidth: 1.5))
+        .hoyiSurface(.semanticAlarm)
     }
 
     private func inlineErrorBanner(_ message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "xmark.octagon.fill")
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(theme.alarm)
             Text(message)
                 .hoyiTypography(.auxiliary)
                 .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: theme.cardRadius).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.alarm, lineWidth: 1.5))
+        .hoyiSurface(.semanticAlarm)
     }
 
     private var basicsCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(strings.bi("基础参数", "Basics"))
-                    .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.ink)
+        HoyiGroupedSection(
+            title: strings.bi("基础参数", "Basics"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            TextField(strings.bi("曲线名称", "Curve Name"), text: $name)
+                .hoyiTypography(.body)
+                .foregroundStyle(theme.ink)
+                .submitLabel(.done)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 48)
+                .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
 
-                TextField(strings.bi("曲线名称", "Curve Name"), text: $name)
-                    .hoyiTypography(.body)
-                    .foregroundStyle(theme.ink)
-                    .submitLabel(.done)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
-
-                if !isEmbeddedStepEditor {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(categoryOptions, id: \.self) { cat in
-                                let selected = category == cat
-                                let label = cat.isEmpty ? strings.bi("无分类", "None") : cat
-                                Button {
-                                    category = cat
-                                } label: {
-                                    Text(label)
-                                        .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500)
-                                        .foregroundStyle(selected ? theme.onPrimary : theme.ink)
-                                        .padding(.horizontal, 12)
-                                        .hoyiTouchTarget()
-                                        .background(Capsule().fill(selected ? theme.primary : theme.page))
-                                        .overlay(Capsule().stroke(selected ? theme.primary : theme.border, lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
+            if !isEmbeddedStepEditor {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(categoryOptions, id: \.self) { cat in
+                            let selected = category == cat
+                            let label = cat.isEmpty ? strings.bi("无分类", "None") : cat
+                            Button {
+                                category = cat
+                                stepperHapticTrigger &+= 1
+                            } label: {
+                                Text(label)
+                                    .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500)
+                                    .padding(.horizontal, 12)
+                                    .hoyiTouchTarget()
                             }
+                            .buttonStyle(selected ? .hoyiPrimary(shape: .capsule) : .hoyiSubtle(shape: .capsule))
                         }
                     }
                 }
-
-                stepperRow(
-                    title: strings.bi("冲煮温度", "Temperature"),
-                    valueText: "\(temperatureC) °C",
-                    value: $temperatureC,
-                    range: CustomCurveDocument.temperatureRange,
-                    step: 1,
-                    accent: theme.temperature
-                )
-
-                stepperRow(
-                    title: strings.bi("目标液重（0 为关闭）", "Target Weight (0 = off)"),
-                    valueText: targetWeightTenthsG == 0 ? "—" : String(format: "%.1f g", Double(targetWeightTenthsG) / 10.0),
-                    value: $targetWeightTenthsG,
-                    range: 0...2000,
-                    step: 5,
-                    accent: theme.weight
-                )
             }
+
+            HoyiHairlineDivider()
+
+            stepperRow(
+                title: strings.bi("冲煮温度", "Temperature"),
+                valueText: "\(temperatureC) °C",
+                value: $temperatureC,
+                range: CustomCurveDocument.temperatureRange,
+                step: 1,
+                accent: theme.temperature
+            )
+
+            HoyiHairlineDivider()
+
+            stepperRow(
+                title: strings.bi("目标液重（0 为关闭）", "Target Weight (0 = off)"),
+                valueText: targetWeightTenthsG == 0 ? "—" : String(format: "%.1f g", Double(targetWeightTenthsG) / 10.0),
+                value: $targetWeightTenthsG,
+                range: 0...2000,
+                step: 5,
+                accent: theme.weight
+            )
         }
     }
 
     private var modeCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(strings.bi("协议模式", "Control Schema"))
-                    .hoyiTypography(.action, weightOverride: 700)
-                    .foregroundStyle(theme.ink)
-
-                Picker(strings.bi("模式", "Mode"), selection: $mode) {
-                    Text(strings.bi("压力 (v1/v2)", "Pressure (v1/v2)")).tag(EditorMode.pressureLegacy)
-                    Text(strings.bi("压力进阶 (v3)", "Pressure (v3)")).tag(EditorMode.pressureAdvanced)
-                    Text(strings.bi("流量 (v3)", "Flow (v3)")).tag(EditorMode.flow)
-                }
-                .pickerStyle(.segmented)
-                .frame(minHeight: 48)
-                .onChange(of: mode) { _, next in
-                    applyModeChange(next)
-                }
-
-                Text(
-                    mode == .flow
-                        ? strings.bi("Schema 3 流量模式需 2–4 段，固定使用槽位 7 启动。", "Schema-3 flow curves require 2–4 stages and run on slot 7.")
-                        : (mode == .pressureAdvanced
-                            ? strings.bi("Schema 3 压力进阶需 2–4 段（首段 0.5–12.0 bar，后续段 1.0–12.0 bar，每段 1–999 ml），支持预浸泡、首段时长与停秤补偿，固定槽位 7。", "Schema-3 pressure requires 2–4 stages (stage 1: 0.5–12.0 bar, later: 1.0–12.0 bar, 1–999 ml each) on slot 7.")
-                            : strings.bi("Schema 1/2 纯压力曲线支持 1–4 段，兼容槽位 1–5 与 7。", "Schema-1/2 pressure curves support 1–4 stages on slots 1–5 & 7."))
-                )
-                .hoyiTypography(.auxiliary)
-                .foregroundStyle(theme.muted)
+        let modeDescription = mode == .flow
+            ? strings.bi("Schema 3 流量模式需 2–4 段，固定使用槽位 7 启动。", "Schema-3 flow curves require 2–4 stages and run on slot 7.")
+            : (mode == .pressureAdvanced
+                ? strings.bi("Schema 3 压力进阶需 2–4 段（首段 0.5–12.0 bar，后续段 1.0–12.0 bar，每段 1–999 ml），支持预浸泡、首段时长与停秤补偿，固定槽位 7。", "Schema-3 pressure requires 2–4 stages (stage 1: 0.5–12.0 bar, later: 1.0–12.0 bar, 1–999 ml each) on slot 7.")
+                : strings.bi("Schema 1/2 纯压力曲线支持 1–4 段，兼容槽位 1–5 与 7。", "Schema-1/2 pressure curves support 1–4 stages on slots 1–5 & 7."))
+        return HoyiGroupedSection(
+            title: strings.bi("协议模式", "Control Schema"),
+            footer: modeDescription,
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            Picker(strings.bi("模式", "Mode"), selection: $mode) {
+                Text(strings.bi("压力 (v1/v2)", "Pressure (v1/v2)")).tag(EditorMode.pressureLegacy)
+                Text(strings.bi("压力进阶 (v3)", "Pressure (v3)")).tag(EditorMode.pressureAdvanced)
+                Text(strings.bi("流量 (v3)", "Flow (v3)")).tag(EditorMode.flow)
+            }
+            .pickerStyle(.segmented)
+            .frame(minHeight: 48)
+            .onChange(of: mode) { _, next in
+                applyModeChange(next)
             }
         }
     }
 
     private var stagesCard: some View {
         let minStages = (mode == .pressureLegacy) ? 1 : 2
-        return cardContainer {
-            VStack(alignment: .leading, spacing: 12) {
+        return HoyiGroupedSection(
+            title: strings.bi("分段参数 (\(stages.count)/4)", "Stages (\(stages.count)/4)"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            if stages.count < 4 {
                 HStack {
-                    Text(strings.bi("分段参数 (\(stages.count)/4)", "Stages (\(stages.count)/4)"))
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
                     Spacer()
-                    if stages.count < 4 {
-                        Button {
-                            let flowNext = mode == .flow
-                            stages.append(EditableStage(target: flowNext ? 35 : 60, waterMl: 30))
-                        } label: {
-                            Label(strings.bi("添加段", "Add Stage"), systemImage: "plus")
+                    Button {
+                        let flowNext = mode == .flow
+                        stages.append(EditableStage(target: flowNext ? 35 : 60, waterMl: 30))
+                        stepperHapticTrigger &+= 1
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .bold))
+                            Text(strings.bi("添加段", "Add Stage"))
                                 .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
-                                .foregroundStyle(theme.onPrimary)
-                                .padding(.horizontal, 12)
-                                .hoyiTouchTarget()
-                                .background(Capsule().fill(theme.primary))
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget()
                     }
+                    .buttonStyle(.hoyiTinted(shape: .capsule))
                 }
+            }
 
-                ForEach($stages) { $stage in
-                    let stageId = stage.id
-                    let index = stages.firstIndex(where: { $0.id == stageId }) ?? 0
-                    let isFlow = isFlowStage(index)
-                    let targetRange: ClosedRange<Int> = {
-                        if isFlow { return 10...100 }
-                        if mode == .flow { return 5...100 }
-                        if mode == .pressureAdvanced { return index == 0 ? 5...120 : 10...120 }
-                        return 0...120
-                    }()
-                    let unit = isFlow ? "ml/s" : "bar"
-                    let stageColor = theme.stageColors[index % theme.stageColors.count]
-                    let waterMin = (mode == .flow) ? 0 : 1
-                    let waterMax = (mode == .pressureLegacy) ? 2000 : 999
+            ForEach($stages) { $stage in
+                let stageId = stage.id
+                let index = stages.firstIndex(where: { $0.id == stageId }) ?? 0
+                let isFlow = isFlowStage(index)
+                let targetRange: ClosedRange<Int> = {
+                    if isFlow { return 10...100 }
+                    if mode == .flow { return 5...100 }
+                    if mode == .pressureAdvanced { return index == 0 ? 5...120 : 10...120 }
+                    return 0...120
+                }()
+                let unit = isFlow ? "ml/s" : "bar"
+                let stageColor = theme.stageColors[index % theme.stageColors.count]
+                let waterMin = (mode == .flow) ? 0 : 1
+                let waterMax = (mode == .pressureLegacy) ? 2000 : 999
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Circle().fill(stageColor).frame(width: 10, height: 10)
-                            Text(strings.bi("阶段 \(index + 1) · \(isFlow ? "流速" : "压力")", "Stage \(index + 1) · \(isFlow ? "Flow" : "Pressure")"))
-                                .hoyiTypography(.auxiliary, weightOverride: 700)
-                                .foregroundStyle(theme.ink)
-                            Spacer()
-                            if stages.count > minStages {
-                                Button {
-                                    guard let idx = stages.firstIndex(where: { $0.id == stageId }), stages.count > minStages else { return }
-                                    stages.remove(at: idx)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .foregroundStyle(theme.alarm)
-                                        .hoyiTouchTarget()
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(strings.bi("删除阶段 \(index + 1)", "Remove Stage \(index + 1)"))
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(stageColor)
+                            .frame(width: 4, height: 16)
+                        Text(strings.bi("阶段 \(index + 1) · \(isFlow ? "流速" : "压力")", "Stage \(index + 1) · \(isFlow ? "Flow" : "Pressure")"))
+                            .hoyiTypography(.auxiliary, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                        Spacer()
+                        if stages.count > minStages {
+                            Button {
+                                guard let idx = stages.firstIndex(where: { $0.id == stageId }), stages.count > minStages else { return }
+                                stages.remove(at: idx)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .hoyiTouchTarget()
                             }
+                            .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
+                            .accessibilityLabel(strings.bi("删除阶段 \(index + 1)", "Remove Stage \(index + 1)"))
                         }
-
-                        stepperRow(
-                            title: isFlow ? strings.bi("目标流速", "Target Flow") : strings.bi("目标压力", "Target Pressure"),
-                            valueText: String(format: "%.1f %@", Double(stage.target) / 10.0, unit),
-                            value: $stage.target,
-                            range: targetRange,
-                            step: 1,
-                            accent: isFlow ? theme.flow : theme.pressure
-                        )
-
-                        stepperRow(
-                            title: strings.bi("阶段水量", "Stage Water"),
-                            valueText: "\(stage.waterMl) ml",
-                            value: $stage.waterMl,
-                            range: waterMin...waterMax,
-                            step: 5,
-                            accent: theme.water
-                        )
                     }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.page))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
+
+                    stepperRow(
+                        title: isFlow ? strings.bi("目标流速", "Target Flow") : strings.bi("目标压力", "Target Pressure"),
+                        valueText: String(format: "%.1f %@", Double(stage.target) / 10.0, unit),
+                        value: $stage.target,
+                        range: targetRange,
+                        step: 1,
+                        accent: isFlow ? theme.flow : theme.pressure
+                    )
+
+                    stepperRow(
+                        title: strings.bi("阶段水量", "Stage Water"),
+                        valueText: "\(stage.waterMl) ml",
+                        value: $stage.waterMl,
+                        range: waterMin...waterMax,
+                        step: 5,
+                        accent: theme.water
+                    )
                 }
+                .padding(12)
+                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
             }
         }
     }
 
     private var advancedCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(strings.bi("水量上限与高级选项", "Water Limit & Advanced"))
-                    .hoyiTypography(.action, weightOverride: 700)
+        HoyiGroupedSection(
+            title: strings.bi("水量上限与高级选项", "Water Limit & Advanced"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            Toggle(isOn: $useExplicitWaterLimit) {
+                Text(strings.bi("指定总水量上限", "Override Total Water Limit"))
+                    .hoyiTypography(.auxiliary, weightOverride: 500)
                     .foregroundStyle(theme.ink)
+            }
+            .frame(minHeight: 48)
+            .tint(theme.switchOn)
 
-                Toggle(isOn: $useExplicitWaterLimit) {
-                    Text(strings.bi("指定总水量上限", "Override Total Water Limit"))
-                        .hoyiTypography(.body)
-                        .foregroundStyle(theme.ink)
-                }
-                .frame(minHeight: 48)
-                .tint(theme.primary)
+            if useExplicitWaterLimit {
+                HoyiHairlineDivider()
+                stepperRow(
+                    title: strings.bi("总水量上限", "Max Water"),
+                    valueText: "\(totalWaterLimitMl) ml",
+                    value: $totalWaterLimitMl,
+                    range: 1...maxSupportedWaterLimitMl,
+                    step: 5,
+                    accent: theme.water
+                )
+            }
 
-                if useExplicitWaterLimit {
-                    stepperRow(
-                        title: strings.bi("总水量上限", "Max Water"),
-                        valueText: "\(totalWaterLimitMl) ml",
-                        value: $totalWaterLimitMl,
-                        range: 1...maxSupportedWaterLimitMl,
-                        step: 5,
-                        accent: theme.water
-                    )
-                }
-
-                if mode != .pressureLegacy {
-                    if mode == .flow {
-                        Toggle(isOn: $firstSegmentFlowMode) {
-                            Text(strings.bi("首段使用流速控制", "Stage 1 Flow Control"))
-                                .hoyiTypography(.body)
-                                .foregroundStyle(theme.ink)
-                        }
-                        .frame(minHeight: 48)
-                        .tint(theme.primary)
-                        .onChange(of: firstSegmentFlowMode) { _, isFlow in
-                            guard !stages.isEmpty else { return }
-                            if isFlow {
-                                stages[0].target = min(max(stages[0].target, 10), 100)
-                            } else {
-                                stages[0].target = min(max(stages[0].target, 5), 100)
-                            }
-                        }
-                    }
-
-                    Toggle(isOn: $pressureLogic) {
-                        Text(strings.bi("压力逻辑标志 (pressureLogic)", "Pressure Logic Flag"))
-                            .hoyiTypography(.body)
+            if mode != .pressureLegacy {
+                if mode == .flow {
+                    HoyiHairlineDivider()
+                    Toggle(isOn: $firstSegmentFlowMode) {
+                        Text(strings.bi("首段使用流速控制", "Stage 1 Flow Control"))
+                            .hoyiTypography(.auxiliary, weightOverride: 500)
                             .foregroundStyle(theme.ink)
                     }
                     .frame(minHeight: 48)
-                    .tint(theme.primary)
-
-                    stepperRow(
-                        title: strings.bi("预浸泡时长", "Preinfusion"),
-                        valueText: "\(preinfusionSeconds) s",
-                        value: $preinfusionSeconds,
-                        range: 0...127,
-                        step: 1,
-                        accent: theme.flow
-                    )
-
-                    stepperRow(
-                        title: strings.bi("首段时长上限", "Stage 1 Duration"),
-                        valueText: "\(firstDurationSeconds) s",
-                        value: $firstDurationSeconds,
-                        range: 0...254,
-                        step: 1,
-                        accent: theme.flow
-                    )
-
-                    stepperRow(
-                        title: strings.bi("停秤补偿", "Scale Compensation"),
-                        valueText: String(format: "%.1f g", Double(compensationTenthsG) / 10.0),
-                        value: $compensationTenthsG,
-                        range: -1000...1000,
-                        step: 1,
-                        accent: theme.weight
-                    )
+                    .tint(theme.switchOn)
+                    .onChange(of: firstSegmentFlowMode) { _, isFlow in
+                        guard !stages.isEmpty else { return }
+                        if isFlow {
+                            stages[0].target = min(max(stages[0].target, 10), 100)
+                        } else {
+                            stages[0].target = min(max(stages[0].target, 5), 100)
+                        }
+                    }
                 }
+
+                HoyiHairlineDivider()
+                Toggle(isOn: $pressureLogic) {
+                    Text(strings.bi("压力逻辑标志 (pressureLogic)", "Pressure Logic Flag"))
+                        .hoyiTypography(.auxiliary, weightOverride: 500)
+                        .foregroundStyle(theme.ink)
+                }
+                .frame(minHeight: 48)
+                .tint(theme.switchOn)
+
+                HoyiHairlineDivider()
+                stepperRow(
+                    title: strings.bi("预浸泡时长", "Preinfusion"),
+                    valueText: "\(preinfusionSeconds) s",
+                    value: $preinfusionSeconds,
+                    range: 0...127,
+                    step: 1,
+                    accent: theme.flow
+                )
+
+                HoyiHairlineDivider()
+                stepperRow(
+                    title: strings.bi("首段时长上限", "Stage 1 Duration"),
+                    valueText: "\(firstDurationSeconds) s",
+                    value: $firstDurationSeconds,
+                    range: 0...254,
+                    step: 1,
+                    accent: theme.flow
+                )
+
+                HoyiHairlineDivider()
+                stepperRow(
+                    title: strings.bi("停秤补偿", "Scale Compensation"),
+                    valueText: String(format: "%.1f g", Double(compensationTenthsG) / 10.0),
+                    value: $compensationTenthsG,
+                    range: -1000...1000,
+                    step: 1,
+                    accent: theme.weight
+                )
             }
         }
     }
@@ -799,12 +833,10 @@ struct CustomCurveEditorView: View {
                         : strings.bi("保存曲线", "Save Curve"))
                         .hoyiTypography(.action, weightOverride: 700)
                 }
-                .foregroundStyle(validationIssues.isEmpty && !isSaving ? theme.onPrimary : theme.onDisabled)
                 .frame(maxWidth: .infinity)
                 .hoyiPrimaryTouchTarget()
-                .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(validationIssues.isEmpty && !isSaving ? theme.primary : theme.disabled))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
             .disabled(!validationIssues.isEmpty || isSaving)
             .accessibilityIdentifier("custom_curve_save_button")
 
@@ -815,13 +847,10 @@ struct CustomCurveEditorView: View {
                     } label: {
                         Text(strings.bi("另存为副本", "Save Copy"))
                             .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
                             .frame(maxWidth: .infinity)
                             .hoyiTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
                     .disabled(!validationIssues.isEmpty || isSaving)
 
                     Button {
@@ -829,13 +858,10 @@ struct CustomCurveEditorView: View {
                     } label: {
                         Text(strings.bi("删除", "Delete"))
                             .hoyiTypography(.action, weightOverride: 500)
-                            .foregroundStyle(theme.alarm)
                             .frame(maxWidth: .infinity)
                             .hoyiTouchTarget()
-                            .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.alarm, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
                     .disabled(isSaving)
                 }
             }
@@ -853,39 +879,34 @@ struct CustomCurveEditorView: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .hoyiTypography(.auxiliary, weightOverride: 500)
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                     .foregroundStyle(theme.muted)
                     .lineLimit(1)
                 Text(valueText)
-                    .hoyiTypography(.compactMetric, weightOverride: 700)
+                    .hoyiNumericReadout(.compactMetric, weightOverride: 700)
                     .foregroundStyle(accent)
-                    .monospacedDigit()
             }
             Spacer(minLength: 8)
             Button {
                 value.wrappedValue = max(range.lowerBound, value.wrappedValue - step)
+                stepperHapticTrigger &+= 1
             } label: {
                 Image(systemName: "minus")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(theme.ink)
+                    .font(.system(size: 15, weight: .medium))
                     .hoyiTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiTinted(shape: .circle))
             .disabled(value.wrappedValue <= range.lowerBound)
 
             Button {
                 value.wrappedValue = min(range.upperBound, value.wrappedValue + step)
+                stepperHapticTrigger &+= 1
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(theme.ink)
+                    .font(.system(size: 15, weight: .medium))
                     .hoyiTouchTarget()
-                    .background(RoundedRectangle(cornerRadius: theme.controlRadius).fill(theme.surface))
-                    .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(theme.border, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hoyiTinted(shape: .circle))
             .disabled(value.wrappedValue >= range.upperBound)
         }
     }
@@ -894,20 +915,9 @@ struct CustomCurveEditorView: View {
         HStack(spacing: 5) {
             Circle().fill(color).frame(width: 8, height: 8)
             Text(label)
-                .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                 .foregroundStyle(theme.ink)
         }
-    }
-
-    private func cardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: theme.cardRadius)
-                    .fill(isPhotoWallpaper ? theme.surface.opacity(0.98) : theme.surface)
-            )
-            .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).stroke(theme.border, lineWidth: 1))
     }
 
     private func applyModeChange(_ next: EditorMode) {
