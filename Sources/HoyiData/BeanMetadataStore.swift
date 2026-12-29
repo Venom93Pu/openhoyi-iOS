@@ -505,6 +505,9 @@ public actor BeanMetadataStore {
     }
 
     public func setOpenedOn(batchId: String, epochDay: Int64?) throws {
+        if let epochDay, !BeanCalendarDay.isValidEpochDay(epochDay) {
+            throw BeanMetadataError.invalidArgument("Date epochDay out of range: \(epochDay)")
+        }
         try updateBatch(batchId) { cur in
             var next = cur
             if let epochDay {
@@ -545,6 +548,9 @@ public actor BeanMetadataStore {
     }
 
     public func setRoastedOnOverride(batchId: String, epochDay: Int64?, updatedAtMs: Int64?) throws {
+        if let epochDay, !BeanCalendarDay.isValidEpochDay(epochDay) {
+            throw BeanMetadataError.invalidArgument("Date epochDay out of range: \(epochDay)")
+        }
         try updateBatch(batchId) { cur in
             var next = cur
             // LWW key is "roastDateIso" (not "roastedOnOverride") matching upstream BeanShelf schema.

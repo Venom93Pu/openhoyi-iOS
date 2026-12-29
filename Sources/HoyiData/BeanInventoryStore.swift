@@ -80,7 +80,16 @@ public struct BeanQuantity: Sendable {
 
 /// Timezone-free proleptic Gregorian calendar date <-> `epochDay` (`LocalDate.toEpochDay()`) converter.
 public enum BeanCalendarDay {
+    /// Exact Java `LocalDate.MIN` (`-999999999-01-01`) and `LocalDate.MAX` (`+999999999-12-31`).
+    public static let minEpochDay: Int64 = -365_243_219_162
+    public static let maxEpochDay: Int64 = 365_241_780_471
+    public static let validEpochDayRange: ClosedRange<Int64> = minEpochDay...maxEpochDay
+
     private static let isoRegex = try! NSRegularExpression(pattern: #"\A(\d{4})-(\d{2})-(\d{2})\z"#)
+
+    public static func isValidEpochDay(_ epochDay: Int64) -> Bool {
+        validEpochDayRange.contains(epochDay)
+    }
 
     public static func parseISO(_ string: String) -> Int64? {
         let range = NSRange(string.startIndex..<string.endIndex, in: string)
@@ -136,8 +145,20 @@ public enum BeanCalendarDay {
         return era * 146_097 + doe - 719_468
     }
 
+    /// Howard Hinnant's `civil_from_days` algorithm, returning `nil` outside `LocalDate` bounds.
+    public static func checkedCivilFromDays(_ z: Int64) -> (year: Int, month: Int, day: Int)? {
+        guard isValidEpochDay(z) else { return nil }
+        return computeCivilFromDays(z)
+    }
+
     /// Howard Hinnant's `civil_from_days` algorithm (exact inverse of `daysFromCivil`).
+    /// Clamps out-of-range inputs to `minEpochDay...maxEpochDay` so arithmetic never traps.
     public static func civilFromDays(_ z: Int64) -> (year: Int, month: Int, day: Int) {
+        let clamped = min(max(z, minEpochDay), maxEpochDay)
+        return computeCivilFromDays(clamped)
+    }
+
+    private static func computeCivilFromDays(_ z: Int64) -> (year: Int, month: Int, day: Int) {
         let shifted = z + 719_468
         let era = (shifted >= 0 ? shifted : shifted - 146_096) / 146_097
         let doe = shifted - era * 146_097
@@ -567,6 +588,11 @@ public actor BeanInventoryStore {
             }
             try validateText(batch.bean.id, maxUTF16: maxIdLengthUTF16, label: "Bean ID")
             try validateText(batch.bean.name, maxUTF16: maxTextLengthUTF16, label: "Bean name")
+            for optionalDay in [batch.purchasedOnEpochDay, batch.roastedOnEpochDay, batch.openedOnEpochDay] {
+                if let day = optionalDay, !BeanCalendarDay.isValidEpochDay(day) {
+                    throw BeanInventoryError.invalidArgument("Date epochDay out of range: \(day)")
+                }
+            }
             guard batch.initialMg > 0 else {
                 throw BeanInventoryError.invalidArgument("Initial stock must be positive mg")
             }
@@ -728,9 +754,9 @@ public actor BeanInventoryStore {
             if kind == .add {
                 let beanId = try reader.readUTF()
                 let beanName = try reader.readUTF()
-                let purchased = try reader.readOptionalInt64(label: "date")
-                let roasted = try reader.readOptionalInt64(label: "date")
-                let opened = try reader.readOptionalInt64(label: "date")
+                let purchased = try reader.readOptionalDate()
+                let roasted = try reader.readOptionalDate()
+                let opened = try reader.readOptionalDate()
                 batch = BeanBatch(
                     id: batchId,
                     bean: Bean(id: beanId, name: beanName),
@@ -905,6 +931,14 @@ public actor BeanInventoryStore {
             case 1: return try readInt64()
             default: throw InventoryCorruptionError("Invalid \(label) marker")
             }
+        }
+
+        mutating func readOptionalDate() throws -> Int64? {
+            guard let day = try readOptionalInt64(label: "date") else { return nil }
+            guard BeanCalendarDay.isValidEpochDay(day) else {
+                throw InventoryCorruptionError("Invalid date")
+            }
+            return day
         }
     }
 }

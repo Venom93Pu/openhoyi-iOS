@@ -107,6 +107,111 @@ struct BeanInventoryAndMetadataTests {
         #expect(BeanCalendarDay.formatISO(epochDay: d1) == "2026-12-01")
     }
 
+    @Test("epochDay bounds match Java LocalDate, reject out-of-range dates in ledger/metadata, and prevent civilFromDays overflow")
+    func epochDayBoundsAndOverflowGuards() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let minDay: Int64 = -365_243_219_162
+        let maxDay: Int64 = 365_241_780_471
+        let outOfRange: [Int64] = [Int64.min, minDay - 1, maxDay + 1, Int64.max]
+
+        // Legal boundary checks.
+        #expect(BeanCalendarDay.isValidEpochDay(minDay))
+        #expect(BeanCalendarDay.isValidEpochDay(maxDay))
+        #expect(BeanCalendarDay.checkedCivilFromDays(minDay).map { "\($0.year)-\($0.month)-\($0.day)" } == "-999999999-1-1")
+        #expect(BeanCalendarDay.checkedCivilFromDays(maxDay).map { "\($0.year)-\($0.month)-\($0.day)" } == "999999999-12-31")
+        #expect(BeanCalendarDay.formatISO(epochDay: minDay) == "-999999999-01-01")
+        #expect(BeanCalendarDay.formatISO(epochDay: maxDay) == "999999999-12-31")
+
+        // Out-of-range checks must never trap in civilFromDays / formatISO.
+        for badDay in outOfRange {
+            #expect(!BeanCalendarDay.isValidEpochDay(badDay))
+            #expect(BeanCalendarDay.checkedCivilFromDays(badDay) == nil)
+            let clampedISO = BeanCalendarDay.formatISO(epochDay: badDay)
+            #expect(clampedISO == "-999999999-01-01" || clampedISO == "999999999-12-31")
+        }
+
+        // Legal boundaries round-trip through BeanInventoryStore.
+        let validURL = dir.appendingPathComponent("boundary-valid.bin")
+        let validStore = try BeanInventoryStore(fileURL: validURL, clock: { 1_765_000_000_000 })
+        let boundaryBatch = BeanBatch(
+            id: "boundary-b",
+            bean: Bean(id: "boundary-bean", name: "Boundary"),
+            initialMg: 250_000,
+            purchasedOnEpochDay: minDay,
+            roastedOnEpochDay: maxDay,
+            openedOnEpochDay: nil
+        )
+        _ = try await validStore.addBatch(eventId: "ev-boundary", batch: boundaryBatch)
+        let reopenedValid = try BeanInventoryStore(fileURL: validURL)
+        #expect(await reopenedValid.batches().first?.batch == boundaryBatch)
+
+        // addBatch rejects out-of-range epochDay without writing file.
+        let rejectedURL = dir.appendingPathComponent("boundary-rejected.bin")
+        let rejectedStore = try BeanInventoryStore(fileURL: rejectedURL, clock: { 1_765_000_000_000 })
+        for (idx, badDay) in outOfRange.enumerated() {
+            await #expect(throws: BeanInventoryError.self) {
+                _ = try await rejectedStore.addBatch(
+                    eventId: "bad-\(idx)",
+                    batch: BeanBatch(
+                        id: "b-\(idx)",
+                        bean: Bean(id: "bean-\(idx)", name: "Bad"),
+                        initialMg: 100_000,
+                        purchasedOnEpochDay: badDay
+                    )
+                )
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: rejectedURL.path))
+
+        // Valid-SHA-256 binary ledger with out-of-range epochDay in any date slot throws InventoryCorruptionError and preserves disk bytes.
+        for (idx, badDay) in outOfRange.enumerated() {
+            for slot in 0..<3 {
+                var payload = Data()
+                writeBE(Int32(bitPattern: 0x484F5949), to: &payload)
+                writeBE(Int32(2), to: &payload)
+                writeBE(Int32(1), to: &payload)
+                payload.append(0) // ADD
+                try writeMUTF8("ev-corrupt", to: &payload)
+                try writeMUTF8("batch-corrupt", to: &payload)
+                writeBE(Int64(100_000), to: &payload)
+                writeBE(Int64(100_000), to: &payload)
+                try writeMUTF8("bean-corrupt", to: &payload)
+                try writeMUTF8("Corrupt Date", to: &payload)
+                for currentSlot in 0..<3 {
+                    if currentSlot == slot {
+                        payload.append(1)
+                        writeBE(badDay, to: &payload)
+                    } else {
+                        payload.append(0)
+                    }
+                }
+                payload.append(0) // occurredAtEpochMs = nil
+                let signed = payload + sha256(payload)
+                let corruptURL = dir.appendingPathComponent("bad-date-\(idx)-\(slot).bin")
+                try signed.write(to: corruptURL)
+
+                #expect(throws: InventoryCorruptionError.self) {
+                    _ = try BeanInventoryStore(fileURL: corruptURL)
+                }
+                #expect(try Data(contentsOf: corruptURL) == signed)
+            }
+        }
+
+        // BeanMetadataStore setters reject out-of-range epochDay.
+        let metaURL = dir.appendingPathComponent("meta-boundary.json")
+        let metaStore = try BeanMetadataStore(fileURL: metaURL, clock: { 1_766_210_000_000 })
+        for badDay in outOfRange {
+            await #expect(throws: BeanMetadataError.self) {
+                try await metaStore.setOpenedOn(batchId: "b1", epochDay: badDay)
+            }
+            await #expect(throws: BeanMetadataError.self) {
+                try await metaStore.setRoastedOnOverride(batchId: "b1", epochDay: badDay, updatedAtMs: 1_766_210_000_000)
+            }
+        }
+    }
+
     // MARK: - BeanInventoryStore Binary Parity (Review Focus #1)
 
     @Test("Binary v2 ledger encodes exact BE magic, MUTF-8 6-byte emoji surrogate, embedded NUL, and trailing SHA-256")
