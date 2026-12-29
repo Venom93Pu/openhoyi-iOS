@@ -586,4 +586,487 @@ struct CurveCatalogAndStoreTests {
         #expect(persistedAfterDowngrade.timingEvidenceTSV != nil)
         #expect(persistedAfterDowngrade.entriesTSV.contains("\tUNKNOWN\t"))
     }
+
+    // MARK: - Task 2: CustomCurveStore, CurveSequenceStore, CurveUsageLedger, PresetSlots & CurveLibrary
+
+    private func makePressureCurve(
+        id: String = "draft-11111111-1111-4111-8111-111111111111",
+        name: String = "日常意式",
+        temperatureC: Int = 92,
+        targetHundredthsGram: Int = 3600,
+        firstTarget: Int = 30,
+        secondTarget: Int = 90
+    ) -> CustomCurveDocument {
+        CustomCurveDocument(
+            id: id,
+            name: name,
+            temperatureC: temperatureC,
+            targetHundredthsGram: targetHundredthsGram,
+            controlMode: .pressure,
+            stages: [
+                CustomCurveDocument.Stage(target: firstTarget, waterTenthsMl: 150),
+                CustomCurveDocument.Stage(target: secondTarget, waterTenthsMl: 300),
+            ]
+        )
+    }
+
+    private func makeUserSequence(
+        id: String = "seq-11111111-1111-4111-8111-111111111111",
+        name: String = "我的五段手冲",
+        pours: Int = 5,
+        laterTemperatureC: Int? = 90
+    ) -> CurveSequenceDocument {
+        CurveSequenceDocument(
+            id: id,
+            name: name,
+            targetHundredthsGram: 0,
+            mode: .autoPour,
+            autoPour: .init(
+                pours: pours,
+                waterPerPourMl: 45,
+                firstPourMl: 50,
+                flowTenthsMlPerSecond: 40,
+                cycleEverySeconds: 30,
+                firstCycleSeconds: 35,
+                startTemperatureC: 95,
+                laterTemperatureC: laterTemperatureC,
+                changeAtPour: 3,
+                doseTenthsGram: 150
+            )
+        )
+    }
+
+    @Test("customCurveStoreDynamicVersionSoftDeleteUndoAndRebindSafety")
+    func customCurveStoreDynamicVersionSoftDeleteUndoAndRebindSafety() async throws {
+        let base = try makeTempDir(prefix: "hoyi-curve-store")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+        let fileURL = sandbox.filesDirectory.appendingPathComponent("custom_curves_v1.json")
+
+        let clockBox = ClockBox(nowMs: 1_000)
+        let store = try CustomCurveStore(sandbox: sandbox, clock: { clockBox.nowMs })
+        let curveA = makePressureCurve(
+            id: "draft-11111111-1111-4111-8111-111111111111",
+            name: "耶加雪菲 🫘"
+        )
+        let curveB = makePressureCurve(
+            id: "draft-22222222-2222-4222-8222-222222222222",
+            name: "哥伦比亚",
+            temperatureC: 94
+        )
+
+        let initialEpoch = await store.manualEditEpoch
+        #expect(!initialEpoch.isEmpty)
+        #expect(await store.revision == 0)
+
+        try await store.save(curveA)
+        try await store.save(curveB)
+        #expect(await store.revision == 2)
+        // Saving identical curve is a no-op
+        try await store.save(curveA)
+        #expect(await store.revision == 2)
+
+        // storeVersion == 1 when archived & clearedBindings are empty
+        let v1Root = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any]
+        )
+        #expect((v1Root["storeVersion"] as? NSNumber)?.intValue == 1)
+        #expect(v1Root["archived"] == nil)
+        #expect(v1Root["clearedBindings"] == nil)
+        let v1Docs = try #require(v1Root["documents"] as? [Any])
+        #expect(try v1Root["checksum"] as? String == CanonicalJSONChecksum.sha256Hex(v1Docs))
+
+        // Bind slots 2 and 3 to curveA using PresetSlots UUID suffix
+        let slot2A = PresetSlots.bind(id: curveA.id)
+        let slot3A = PresetSlots.bind(id: curveA.id)
+        #expect(slot2A.hasPrefix("\(curveA.id)#"))
+        #expect(slot2A != slot3A)
+
+        // Soft delete curveA atomically upgrades storeVersion to 2
+        let deletionA = try await store.delete(
+            id: curveA.id,
+            bindings: [2: slot2A, 3: slot3A]
+        )
+        let v2Root = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any]
+        )
+        #expect((v2Root["storeVersion"] as? NSNumber)?.intValue == 2)
+        let v2Docs = try #require(v2Root["documents"] as? [Any])
+        let v2Archived = try #require(v2Root["archived"] as? [String: Any])
+        let v2Cleared = try #require(v2Root["clearedBindings"] as? [String: Any])
+        #expect(
+            try v2Root["checksum"] as? String
+                == CanonicalJSONChecksum.sha256Hex([v2Docs, v2Archived, v2Cleared])
+        )
+
+        // Deleted curve hidden from list/find but historicalName preserved
+        #expect(await store.find(id: curveA.id) == nil)
+        #expect(await store.list() == [curveB])
+        #expect(await store.historicalName(id: curveA.id) == curveA.name)
+        #expect(await store.presetBinding(slot: 2, stored: slot2A) == PresetSlots.empty)
+        #expect(await store.presetBinding(slot: 3, stored: slot3A) == PresetSlots.empty)
+
+        // Reopen from disk preserves v2 archive state and cleared bindings
+        let reopened = try CustomCurveStore(sandbox: sandbox, clock: { clockBox.nowMs })
+        #expect(await reopened.find(id: curveA.id) == nil)
+        #expect(await reopened.historicalName(id: curveA.id) == curveA.name)
+        #expect(await reopened.presetBinding(slot: 2, stored: slot2A) == PresetSlots.empty)
+
+        // Rebind slot 2 to curveB (slot 3 stays bound to slot3A)
+        let slot2B = PresetSlots.bind(id: curveB.id)
+        #expect(await store.presetBinding(slot: 2, stored: slot2B) == slot2B)
+
+        // Pending 6s monotonic undo window
+        #expect(await store.pendingDeletionRemainingMs() == 6_000)
+        clockBox.nowMs = 6_999
+        #expect(await store.pendingDeletionRemainingMs() == 1)
+
+        // Undo restores curveA and unaffected slot 3 while never overwriting rebound slot 2
+        #expect(try await store.undoPending())
+        #expect(await store.find(id: curveA.id) == curveA)
+        #expect(await store.presetBinding(slot: 3, stored: slot3A) == slot3A)
+        #expect(await store.presetBinding(slot: 2, stored: slot2B) == slot2B)
+
+        // storeVersion returns to 1 once archived and clearedBindings are empty
+        let restoredRoot = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any]
+        )
+        #expect((restoredRoot["storeVersion"] as? NSNumber)?.intValue == 1)
+
+        // Standalone PendingCurveDeletionState expires at exactly 6000ms monotonic
+        var pending = PendingCurveDeletionState(clock: { clockBox.nowMs })
+        pending.recordCurve(deletionA)
+        #expect(pending.remainingMs() == 6_000)
+        clockBox.nowMs += 6_000
+        #expect(pending.remainingMs() == nil)
+        #expect(pending.curve == nil)
+
+        // If slot 2 was rebound to curveB and curveB was later deleted, undoing curveA must NOT clear curveB's slot 2 tombstone
+        let delA2 = try await store.delete(id: curveA.id, bindings: [2: slot2A, 3: slot3A])
+        let delB = try await store.delete(id: curveB.id, bindings: [2: slot2B])
+        #expect(try await store.undo(delA2))
+        #expect(await store.presetBinding(slot: 3, stored: slot3A) == slot3A)
+        #expect(await store.presetBinding(slot: 2, stored: slot2B) == PresetSlots.empty)
+        #expect(try await store.undo(delB))
+        #expect(await store.presetBinding(slot: 2, stored: slot2B) == slot2B)
+    }
+
+    @Test("customCurveStoreReimportConflictAndCorruptionRetainsFile")
+    func customCurveStoreReimportConflictAndCorruptionRetainsFile() async throws {
+        let base = try makeTempDir(prefix: "hoyi-curve-import")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+        let fileURL = sandbox.filesDirectory.appendingPathComponent("custom_curves_v1.json")
+
+        let store = try CustomCurveStore(sandbox: sandbox)
+        let original = makePressureCurve()
+        let slot1Raw = PresetSlots.bind(id: original.id)
+
+        // First import -> saved; second identical import -> alreadyExists
+        #expect(try await store.importDocument(original) == .init(status: .saved, document: original))
+        #expect(try await store.importDocument(original) == .init(status: .alreadyExists, document: original))
+
+        // Different content same ID -> conflict
+        let modified = makePressureCurve(name: "改名版", temperatureC: 95)
+        #expect(try await store.importDocument(modified) == .init(status: .conflict, document: original))
+        #expect(await store.find(id: original.id) == original)
+
+        // Delete then same-content re-import unarchives WITHOUT restoring clearedBindings
+        let deletion = try await store.delete(id: original.id, bindings: [1: slot1Raw])
+        #expect(try await store.importDocument(original) == .init(status: .saved, document: original))
+        #expect(await store.find(id: original.id) == original)
+        #expect(await store.presetBinding(slot: 1, stored: slot1Raw) == PresetSlots.empty)
+        #expect(try await store.undo(deletion) == false)
+
+        // storeVersion remains 2 because clearedBindings is non-empty
+        let rootAfterReimport = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any]
+        )
+        #expect((rootAfterReimport["storeVersion"] as? NSNumber)?.intValue == 2)
+
+        // Corrupted JSON throws without overwriting or deleting original disk file
+        let corruptPayload = Data("{corrupted-curve-json".utf8)
+        try corruptPayload.write(to: fileURL)
+        #expect(throws: CustomCurveStoreError.self) {
+            _ = try CustomCurveStore(sandbox: sandbox)
+        }
+        #expect(try Data(contentsOf: fileURL) == corruptPayload)
+
+        // Checksum mismatch also throws without overwriting or deleting original disk file
+        let tampered = Data(#"{"storeVersion":1,"documents":[],"checksum":"0000000000000000000000000000000000000000000000000000000000000000"}"#.utf8)
+        try tampered.write(to: fileURL)
+        #expect(throws: CustomCurveStoreError.self) {
+            _ = try CustomCurveStore(sandbox: sandbox)
+        }
+        #expect(try Data(contentsOf: fileURL) == tampered)
+    }
+
+    @Test("customCurveStoreManualEditEpochAndAiRevisionGuard")
+    func customCurveStoreManualEditEpochAndAiRevisionGuard() async throws {
+        let base = try makeTempDir(prefix: "hoyi-curve-guard")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+
+        let store = try CustomCurveStore(sandbox: sandbox)
+        let doc = makePressureCurve()
+        try await store.save(doc)
+        let snap = try #require(await store.manualEditSnapshot(id: doc.id))
+        #expect(snap.epoch == (await store.manualEditEpoch))
+
+        // Reopened store has a fresh manualEditEpoch so old snapshot is stale
+        let reopened = try CustomCurveStore(sandbox: sandbox)
+        let edited = makePressureCurve(name: "编辑后")
+        #expect(try await reopened.saveManualEdit(edited, expected: snap) == .stale)
+
+        // In-use guard prevents save
+        #expect(try await store.saveManualEdit(edited, expected: snap, permitted: { false }) == .inUse)
+        #expect(try await store.saveManualEdit(edited, expected: snap, permitted: { true }) == .saved)
+
+        // AI revision snapshot detects ABA change
+        let aiSnap = await store.aiWriteSnapshot(id: doc.id)
+        try await store.save(makePressureCurve(name: "中间变更"), expected: edited)
+        try await store.save(edited)
+        await #expect(throws: CustomCurveStoreError.self) {
+            try await store.saveAiConfirmed(
+                makePressureCurve(name: "AI 提案"),
+                expected: edited,
+                expectedRevision: aiSnap.revision
+            )
+        }
+    }
+
+    @Test("curveSequenceStoreRejectsPresetsClonesOnImportAndSupportsSoftDeleteUndo")
+    func curveSequenceStoreRejectsPresetsClonesOnImportAndSupportsSoftDeleteUndo() async throws {
+        let base = try makeTempDir(prefix: "hoyi-seq-store")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+        let fileURL = sandbox.filesDirectory.appendingPathComponent("curve_sequences_v1.json")
+
+        let clockBox = ClockBox(nowMs: 10_000)
+        let store = try CurveSequenceStore(sandbox: sandbox, clock: { clockBox.nowMs })
+        let preset = try #require(CurveSequenceCatalog.find(id: "seq-preset-light-five-pour"))
+
+        // Direct save of preset ID must be rejected
+        await #expect(throws: CurveSequenceStoreError.self) {
+            try await store.save(preset)
+        }
+
+        // importDocument clones preset to a fresh seq-<uuid>
+        let imported = try await store.importDocument(preset)
+        #expect(imported.status == .saved)
+        #expect(CurveSequenceDocument.isUserId(imported.document.id))
+        #expect(!imported.document.isPreset)
+        #expect(imported.document.name == preset.name)
+
+        // storeVersion is always 1 even with empty archived & clearedBindings
+        let root = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any]
+        )
+        #expect((root["storeVersion"] as? NSNumber)?.intValue == 1)
+        #expect(root["archived"] is [String: Any])
+        #expect(root["clearedBindings"] is [String: Any])
+
+        // Soft delete + 6s undo
+        let slot4Raw = PresetSlots.bind(id: imported.document.id)
+        #expect(slot4Raw.hasPrefix("\(imported.document.id)#"))
+        let deletion = try await store.delete(id: imported.document.id, bindings: [4: slot4Raw])
+        #expect(await store.find(id: imported.document.id) == nil)
+        #expect(await store.historicalName(id: imported.document.id) == preset.name)
+        #expect(await store.presetBinding(slot: 4, stored: slot4Raw) == PresetSlots.empty)
+        clockBox.nowMs += 5_999
+        #expect(try await store.undoPending())
+        #expect(await store.find(id: imported.document.id) == imported.document)
+        #expect(await store.presetBinding(slot: 4, stored: slot4Raw) == slot4Raw)
+
+        // Same-content re-import after delete unarchives without restoring clearedBindings
+        let del2 = try await store.delete(id: imported.document.id, bindings: [4: slot4Raw])
+        #expect(try await store.importDocument(imported.document).status == .saved)
+        #expect(await store.presetBinding(slot: 4, stored: slot4Raw) == PresetSlots.empty)
+        #expect(try await store.undo(del2) == false)
+        _ = deletion
+
+        // Disk file containing seq-preset-* in documents MUST be rejected without overwriting file
+        let presetJSON = try #require(
+            try JSONSerialization.jsonObject(with: Data(preset.encode().utf8)) as? [String: Any]
+        )
+        let docsArray: [Any] = [presetJSON]
+        let emptyMap: [String: Any] = [:]
+        let badChecksum = try CanonicalJSONChecksum.sha256Hex([docsArray, emptyMap, emptyMap])
+        let badStoreObj: [String: Any] = [
+            "storeVersion": 1,
+            "documents": docsArray,
+            "archived": emptyMap,
+            "clearedBindings": emptyMap,
+            "checksum": badChecksum,
+        ]
+        let badData = try JSONSerialization.data(withJSONObject: badStoreObj, options: [])
+        try badData.write(to: fileURL)
+        #expect(throws: CurveSequenceStoreError.self) {
+            _ = try CurveSequenceStore(sandbox: sandbox)
+        }
+        #expect(try Data(contentsOf: fileURL) == badData)
+    }
+
+    @Test("curveUsageLedgerRoundtripsBase64URLRowsAndRejectsConflictingFingerprint")
+    func curveUsageLedgerRoundtripsBase64URLRowsAndRejectsConflictingFingerprint() async throws {
+        let base = try makeTempDir(prefix: "hoyi-usage-ledger")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+        let fileURL = sandbox.filesDirectory.appendingPathComponent("curve_usage_v1.tsv")
+
+        let ledger = try CurveUsageLedger(sandbox: sandbox)
+        let curveId = "draft-11111111-1111-4111-8111-111111111111"
+        let fp1 = String(repeating: "a", count: 64)
+        let fp2 = String(repeating: "b", count: 64)
+
+        #expect(try await ledger.record(shotId: "shot-001", curveId: curveId, startedAtMs: 1_000))
+        #expect(try await ledger.record(shotId: "shot-001", curveId: curveId, startedAtMs: 1_000) == false)
+        #expect(try await ledger.record(shotId: "shot-002", curveId: "factory-v3-005", startedAtMs: 2_000))
+        await #expect(throws: CurveUsageLedgerError.self) {
+            try await ledger.record(shotId: "shot-003", curveId: "manual", startedAtMs: 3_000)
+        }
+        await #expect(throws: CurveUsageLedgerError.self) {
+            try await ledger.record(shotId: "shot-001", curveId: "factory-v3-005", startedAtMs: 1_000)
+        }
+
+        // Attach immutable fingerprint
+        #expect(try await ledger.attachFingerprint(shotId: "shot-001", fingerprint: fp1))
+        #expect(try await ledger.attachFingerprint(shotId: "shot-001", fingerprint: fp1) == false)
+        await #expect(throws: CurveUsageLedgerError.self) {
+            try await ledger.attachFingerprint(shotId: "shot-001", fingerprint: fp2)
+        }
+        // Factory curve cannot carry fingerprint
+        await #expect(throws: CurveUsageLedgerError.self) {
+            try await ledger.attachFingerprint(shotId: "shot-002", fingerprint: fp1)
+        }
+
+        // Verify wire header & Base64URL no-pad format
+        let raw = try String(contentsOf: fileURL, encoding: .utf8)
+        let lines = raw.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        #expect(lines.first == "OPENHOYI_CURVE_USES_1")
+        #expect(lines.count == 3)
+        #expect(!raw.contains("="))
+
+        // Reopen roundtrip
+        let reopened = try CurveUsageLedger(sandbox: sandbox)
+        let stats = await reopened.stats(curveId: curveId)
+        #expect(stats == CurveUsageStats(count: 1, lastUsedAtMs: 1_000))
+        #expect(await reopened.latest() == CurveUsage(shotId: "shot-002", curveId: "factory-v3-005", startedAtMs: 2_000))
+        let rowWithFp = await reopened.allEntries().first { $0.shotId == "shot-001" }
+        #expect(rowWithFp?.fingerprint == fp1)
+
+        // Corruption leaves file untouched
+        let corrupt = Data("BAD_HEADER\nfoo\tbar\t1\n".utf8)
+        try corrupt.write(to: fileURL)
+        #expect(throws: CurveUsageLedgerError.self) {
+            _ = try CurveUsageLedger(sandbox: sandbox)
+        }
+        #expect(try Data(contentsOf: fileURL) == corrupt)
+    }
+
+    @Test("presetSlotsAndCurveLibraryUnifyCatalogMigrateLegacySelectionAndPermitSequenceParams")
+    func presetSlotsAndCurveLibraryUnifyCatalogMigrateLegacySelectionAndPermitSequenceParams() async throws {
+        let base = try makeTempDir(prefix: "hoyi-curve-library")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+        try sandbox.prepareDirectories()
+
+        let bundled = try BundledFactoryCurveCatalog.loadBundled()
+        let customStore = try CustomCurveStore(sandbox: sandbox)
+        let seqStore = try CurveSequenceStore(sandbox: sandbox)
+        let prefs = PreferencesStore(sandbox: sandbox)
+
+        let custom = makePressureCurve()
+        let userSeq = makeUserSequence()
+        try await customStore.save(custom)
+        try await seqStore.save(userSeq)
+
+        // Seed legacy presets.active_curve_id before reading CurveLibrary.selectedCurveId()
+        try await prefs.writeEntries(["active_curve_id": .string(custom.id)], group: .presets)
+
+        let library = CurveLibrary(
+            factoryCatalog: bundled,
+            customCurveStore: customStore,
+            sequenceStore: seqStore,
+            preferencesStore: prefs,
+            enableCustomPressureExecution: true
+        )
+
+        // One-way migration delegated to PreferencesStore.migrateLegacyActiveCurveIfNeeded()
+        #expect(try await library.selectedCurveId() == custom.id)
+        #expect(try await prefs.readEntries(group: .curves)["selected"] == .string(custom.id))
+        #expect(try await prefs.readEntries(group: .presets)["active_curve_id"] == nil)
+
+        // Unified items: 100 factory + 1 custom + 10 preset sequences + 1 user sequence = 112
+        let allItems = await library.items()
+        #expect(allItems.count == 112)
+        #expect(await library.find(id: "factory-v3-001") != nil)
+        #expect(await library.find(id: custom.id)?.customDocument == custom)
+        #expect(await library.find(id: "seq-preset-light-five-pour")?.sequenceDocument != nil)
+        #expect(await library.find(id: userSeq.id)?.sequenceDocument == userSeq)
+
+        // PresetSlots binding & routing rules
+        #expect(PresetSlots.bind(id: "factory-v3-005") == "factory-v3-005")
+        #expect(PresetSlots.bind(id: "seq-preset-light-five-pour") == "seq-preset-light-five-pour")
+        let customBound = PresetSlots.bind(id: custom.id)
+        let seqBound = PresetSlots.bind(id: userSeq.id)
+        #expect(customBound.hasPrefix("\(custom.id)#"))
+        #expect(seqBound.hasPrefix("\(userSeq.id)#"))
+        #expect(try PresetSlots.curveId(slot: 2, raw: "unknown-legacy") == "factory-v3-002")
+        #expect(try PresetSlots.curveId(slot: 2, raw: "draft-00000000-0000-4000-8000-000000000099") == "draft-00000000-0000-4000-8000-000000000099")
+        #expect(throws: PresetSlotError.invalidSlot(6)) {
+            _ = try PresetSlots.curveId(slot: 6, raw: nil)
+        }
+
+        #expect(try await PresetSlots.route(slot: 1, stored: "factory-v3-001", library: library) == .ready(curveId: "factory-v3-001", wireSlot: 1, selectCurve: false))
+        #expect(try await PresetSlots.route(slot: 2, stored: customBound, library: library) == .ready(curveId: custom.id, wireSlot: 7, selectCurve: true))
+        #expect(try await PresetSlots.route(slot: 3, stored: seqBound, library: library) == .ready(curveId: userSeq.id, wireSlot: 7, selectCurve: true))
+        #expect(try await PresetSlots.route(slot: 4, stored: "draft-00000000-0000-4000-8000-000000000099", library: library) == .missing)
+
+        // Deleting custom curve clears slot routing through unified library presetBinding
+        _ = try await customStore.delete(id: custom.id, bindings: [2: customBound])
+        #expect(try await PresetSlots.route(slot: 2, stored: customBound, library: library) == .missing)
+
+        // permitsSequenceParameters allows step-down temperature within [desired, initial + 2]
+        let runs = userSeq.buildRuns()
+        let cooledRun = try #require(runs.last)
+        #expect(cooledRun.desiredTemperatureC == 90)
+        var cooledParams = cooledRun.parameters
+        #expect(await library.permitsSequenceParameters(userSeq, parameters: cooledParams))
+        cooledParams.temperatureC = 97 // initial 95 + 2
+        #expect(await library.permitsSequenceParameters(userSeq, parameters: cooledParams))
+        cooledParams.temperatureC = 98 // above initial + 2
+        #expect(await library.permitsSequenceParameters(userSeq, parameters: cooledParams) == false)
+        cooledParams.temperatureC = 90
+        cooledParams.slot = 1
+        #expect(await library.permitsSequenceParameters(userSeq, parameters: cooledParams) == false)
+        #expect(await library.permitsCustomStart(selectedId: userSeq.id, parameters: cooledRun.parameters))
+    }
+}
+
+private final class ClockBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Int64
+
+    init(nowMs: Int64) {
+        self.value = nowMs
+    }
+
+    var nowMs: Int64 {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+        set {
+            lock.lock()
+            value = newValue
+            lock.unlock()
+        }
+    }
 }
