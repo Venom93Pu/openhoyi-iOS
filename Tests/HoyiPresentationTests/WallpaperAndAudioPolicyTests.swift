@@ -184,6 +184,11 @@ struct WallpaperAndAudioPolicyTests {
         high.observe(shotId: "high", frame: makeTelemetry(seconds: 5, water: 100), atElapsedMs: 1_000)
         high.observe(shotId: "high", frame: makeTelemetry(seconds: 20, water: 321), atElapsedMs: 2_000)
         #expect(high.finish(shotId: "high", observedEnd: true)?.level == .highFlow)
+
+        // Non-finite heuristics never fall through to .bravo or .highFlow.
+        #expect(BrewFeedbackTracker.classify(flowHeuristic: .nan) == .lowFlow)
+        #expect(BrewFeedbackTracker.classify(flowHeuristic: .infinity) == .lowFlow)
+        #expect(BrewFeedbackTracker.classify(flowHeuristic: -.infinity) == .lowFlow)
     }
 
     @Test("brewFeedbackTrackerHandlesShortBeanSettledFallbackAndEndCount")

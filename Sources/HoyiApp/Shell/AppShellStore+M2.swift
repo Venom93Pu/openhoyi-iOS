@@ -238,6 +238,10 @@ extension AppShellStore {
         }
     }
 
+    private var canClearLiveCustomAuthorization: Bool {
+        !isShotActiveOrUnsettled && !isStartingExtraction && activeSequenceStatus == nil
+    }
+
     func selectCurve(id: String) async {
         let validFactory = factoryCurveCatalog?.curve(id: id) != nil
         let validLibrary = allCurveLibraryItems.contains { $0.id == id }
@@ -250,7 +254,7 @@ extension AppShellStore {
                 statusBannerMessage = error.localizedDescription
             }
         }
-        if runtimeMode == .live, let bridge = liveBridge {
+        if runtimeMode == .live, let bridge = liveBridge, canClearLiveCustomAuthorization {
             // Clear stale single-curve custom authorization whenever selection changes.
             await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
         }
@@ -281,7 +285,7 @@ extension AppShellStore {
             throw CustomCurveStoreError.persistenceFailed("CustomCurveStore unavailable")
         }
         try await store.save(document, expected: expected)
-        if runtimeMode == .live, let bridge = liveBridge, !isShotActiveOrUnsettled && activeSequenceStatus == nil {
+        if runtimeMode == .live, let bridge = liveBridge, canClearLiveCustomAuthorization {
             await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
         }
         await refreshCurveLibrarySnapshots()
@@ -304,14 +308,16 @@ extension AppShellStore {
         guard let store = customCurveStore else {
             throw CustomCurveStoreError.persistenceFailed("CustomCurveStore unavailable")
         }
-        let isBusy = isShotActiveOrUnsettled && (activeShotCurveId == id || activeCurveId == id)
+        let isBusy = isStartingExtraction
+            || ((isShotActiveOrUnsettled || activeSequenceStatus != nil)
+                && (activeShotCurveId == id || activeCurveId == id || activeShotSequenceDoc?.id == id))
         let deletion = try await store.delete(
             id: id,
             bindings: quickSlotBindings,
             expected: expected,
             permitted: { !isBusy }
         )
-        if runtimeMode == .live, let bridge = liveBridge, !isShotActiveOrUnsettled && activeSequenceStatus == nil {
+        if runtimeMode == .live, let bridge = liveBridge, canClearLiveCustomAuthorization {
             await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
         }
         if activeCurveId == id {
@@ -335,7 +341,7 @@ extension AppShellStore {
             throw CurveSequenceStoreError.persistenceFailed("CurveSequenceStore unavailable")
         }
         try await store.save(document, expected: expected)
-        if runtimeMode == .live, let bridge = liveBridge, !isShotActiveOrUnsettled && activeSequenceStatus == nil {
+        if runtimeMode == .live, let bridge = liveBridge, canClearLiveCustomAuthorization {
             await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
         }
         await refreshCurveLibrarySnapshots()
@@ -358,14 +364,16 @@ extension AppShellStore {
         guard let store = curveSequenceStore else {
             throw CurveSequenceStoreError.persistenceFailed("CurveSequenceStore unavailable")
         }
-        let isBusy = isShotActiveOrUnsettled && (activeShotCurveId == id || activeCurveId == id)
+        let isBusy = isStartingExtraction
+            || ((isShotActiveOrUnsettled || activeSequenceStatus != nil)
+                && (activeShotCurveId == id || activeCurveId == id || activeShotSequenceDoc?.id == id))
         let deletion = try await store.delete(
             id: id,
             bindings: quickSlotBindings,
             expected: expected,
             permitted: { !isBusy }
         )
-        if runtimeMode == .live, let bridge = liveBridge, !isShotActiveOrUnsettled && activeSequenceStatus == nil {
+        if runtimeMode == .live, let bridge = liveBridge, canClearLiveCustomAuthorization {
             await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
         }
         if activeCurveId == id {
@@ -660,8 +668,9 @@ extension AppShellStore {
                 return
             }
 
+            let history = shotHistoryStore
             var createdShotId: String?
-            if let history = shotHistoryStore {
+            if let history {
                 do {
                     createdShotId = try await history.begin(curveId: document.id, atMs: startWallMs, slot: 7)
                 } catch {
@@ -677,11 +686,12 @@ extension AppShellStore {
                 }
             }
             if isEmergencyStopRequestedDuringStartInternal {
-                if let history = shotHistoryStore, let createdShotId {
+                if let history, let createdShotId {
                     try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
                     guard ownsLiveBridgeInternal(bridge) else { return }
                     await refreshHistory()
                 }
+                guard ownsLiveBridgeInternal(bridge) else { return }
                 bumpLiveSnapshotEpochInternal()
                 await refreshLiveSnapshotFromExtension()
                 return
@@ -691,13 +701,21 @@ extension AppShellStore {
                 pressureParameters: pressureAllowed,
                 curveParameters: curveAllowed
             )
+            guard ownsLiveBridgeInternal(bridge) else {
+                await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+                if let history, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                }
+                return
+            }
             if isEmergencyStopRequestedDuringStartInternal {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
-                if let history = shotHistoryStore, let createdShotId {
+                if let history, let createdShotId {
                     try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
                     guard ownsLiveBridgeInternal(bridge) else { return }
                     await refreshHistory()
                 }
+                guard ownsLiveBridgeInternal(bridge) else { return }
                 bumpLiveSnapshotEpochInternal()
                 await refreshLiveSnapshotFromExtension()
                 return
@@ -709,16 +727,18 @@ extension AppShellStore {
                 scaleMode: scaleEligible && resolvedTarget > 0
             )
             guard ownsLiveBridgeInternal(bridge) else {
-                if let history = shotHistoryStore, let createdShotId {
+                await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+                if let history, let createdShotId {
                     try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
                 }
                 return
             }
             if let err {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
-                if let history = shotHistoryStore, let createdShotId {
+                if let history, let createdShotId {
                     try? await history.abandon(id: createdShotId, reason: err, atMs: wallNowMsInternal())
                 }
+                guard ownsLiveBridgeInternal(bridge) else { return }
                 statusBannerMessage = err
                 bumpLiveSnapshotEpochInternal()
                 await refreshLiveSnapshotFromExtension()
@@ -752,6 +772,7 @@ extension AppShellStore {
                         sequenceDocument: document
                     )
                     await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: sequenceItem, slot: 8)
+                    guard ownsLiveBridgeInternal(bridge) else { return }
                 }
             }
             bumpLiveSnapshotEpochInternal()
@@ -1473,7 +1494,7 @@ extension AppShellStore {
         defer { isBackupOperationInFlight = false }
         let manifest = try await engine.restoreBackup(
             from: archiveURL,
-            isDeviceOperationActive: isNavigationLocked || isUnknownOutcomeActive || isShotActiveOrUnsettled || isStartingOrStopping
+            isDeviceOperationActive: isDeviceBusyForBackup
         )
         lastBackupManifest = manifest
         await reloadAllM2StoresAfterRestore()

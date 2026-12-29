@@ -494,4 +494,20 @@ struct ComparisonAndShareTests {
             "",
         ])
     }
+
+    @Test("chartAxisScaleGuardsNonFiniteInputsWithoutTrapping")
+    func chartAxisScaleGuardsNonFiniteInputsWithoutTrapping() {
+        #expect(ChartAxisScale.niceStep(.nan) == 1.0)
+        #expect(ChartAxisScale.niceStep(.infinity) == 1.0)
+        #expect(ChartAxisScale.niceStep(-.infinity) == 1.0)
+
+        let nanAxis = ChartAxisScale.yAxis(low: .nan, high: 10.0, targetDivisions: 5)
+        #expect(nanAxis == ChartAxisScale.YAxis(range: ChartRange(low: 0, high: 5), step: 1.0))
+
+        let infAxis = ChartAxisScale.yAxis(low: 0, high: .infinity, targetDivisions: 4)
+        #expect(infAxis == ChartAxisScale.YAxis(range: ChartRange(low: 0, high: 4), step: 1.0))
+
+        let overflowSpanAxis = ChartAxisScale.yAxis(low: -.greatestFiniteMagnitude, high: .greatestFiniteMagnitude, targetDivisions: 5)
+        #expect(overflowSpanAxis == ChartAxisScale.YAxis(range: ChartRange(low: 0, high: 5), step: 1.0))
+    }
 }

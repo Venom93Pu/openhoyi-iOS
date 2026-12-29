@@ -131,6 +131,7 @@ public struct BrewFeedbackTracker: Sendable {
     public init() {}
 
     public static func classify(flowHeuristic: Double) -> BrewFeedbackLevel {
+        guard flowHeuristic.isFinite else { return .lowFlow }
         if flowHeuristic > 2.2 {
             return .highFlow
         } else if flowHeuristic <= 1.5 {

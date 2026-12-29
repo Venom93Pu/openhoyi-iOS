@@ -184,30 +184,46 @@ public enum ChartAxisScale {
     }
 
     public static func niceStep(_ rawStep: Double) -> Double {
+        guard rawStep.isFinite else { return 1.0 }
         let safeRaw = max(rawStep, 1e-6)
         var exponent = Int(floor(log10(safeRaw)))
-        while true {
+        while exponent <= 308 {
             let scale = pow(10.0, Double(exponent))
-            if let match = niceMantissas.map({ $0 * scale }).first(where: { $0 >= safeRaw }) {
+            if let match = niceMantissas.map({ $0 * scale }).first(where: { $0.isFinite && $0 >= safeRaw }) {
                 return match
             }
             exponent += 1
         }
+        return safeRaw
     }
 
     public static func yAxis(low: Double, high: Double, targetDivisions: Int = 5) -> YAxis {
         let divisionsLimit = max(targetDivisions, 2)
+        guard low.isFinite, high.isFinite else {
+            return YAxis(range: ChartRange(low: 0, high: Double(divisionsLimit)), step: 1.0)
+        }
         let observedLow = min(low, high)
         let observedHigh = max(low, high)
-        if observedHigh - observedLow <= 0 {
-            let pad = max(abs(observedLow) * 0.1, 1.0)
-            return yAxis(low: observedLow - pad, high: observedHigh + pad, targetDivisions: divisionsLimit)
+        let span = observedHigh - observedLow
+        guard span.isFinite else {
+            return YAxis(range: ChartRange(low: 0, high: Double(divisionsLimit)), step: 1.0)
         }
-        var step = niceStep((observedHigh - observedLow) / Double(divisionsLimit))
+        if span <= 0 {
+            let pad = max(abs(observedLow) * 0.1, 1.0)
+            let paddedLow = observedLow - pad
+            let paddedHigh = observedHigh + pad
+            guard paddedLow.isFinite, paddedHigh.isFinite, (paddedHigh - paddedLow).isFinite else {
+                return YAxis(range: ChartRange(low: 0, high: Double(divisionsLimit)), step: 1.0)
+            }
+            return yAxis(low: paddedLow, high: paddedHigh, targetDivisions: divisionsLimit)
+        }
+        var step = niceStep(span / Double(divisionsLimit))
         for _ in 0..<16 {
             let niceLow = noNegativeZero(floor(observedLow / step) * step)
             let niceHigh = noNegativeZero(ceil(observedHigh / step) * step)
-            let divisions = Int(((niceHigh - niceLow) / step).rounded())
+            let rawDivisions = (niceHigh - niceLow) / step
+            guard niceLow.isFinite, niceHigh.isFinite, rawDivisions.isFinite else { break }
+            let divisions = Int(rawDivisions.rounded())
             if (2...(divisionsLimit + 1)).contains(divisions) {
                 return YAxis(range: ChartRange(low: niceLow, high: niceHigh), step: step)
             }
@@ -261,6 +277,7 @@ public enum ChartAxisScale {
     }
 
     private static func previousNiceStep(_ step: Double) -> Double {
+        guard step.isFinite else { return 1.0 }
         let boundary = step - step * 1e-4
         let exponent = Int(floor(log10(max(step, 1e-6))))
         let scale = pow(10.0, Double(exponent))

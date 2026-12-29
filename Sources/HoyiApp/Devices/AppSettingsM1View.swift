@@ -127,7 +127,7 @@ struct AppSettingsM1View: View {
     }
 
     private var isDeviceBusyForRestore: Bool {
-        store.isNavigationLocked || store.isUnknownOutcomeActive || store.isShotActiveOrUnsettled
+        store.isDeviceBusyForBackup
     }
 
     private var isBackupBusy: Bool {

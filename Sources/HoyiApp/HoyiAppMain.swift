@@ -69,16 +69,14 @@ struct HoyiAppMain: App {
               store.isBootstrapped,
               store.runtimeMode == coordinator.mode,
               !store.isBackupOperationInFlight,
-              !store.isShotActiveOrUnsettled,
-              !store.isNavigationLocked,
-              !store.isUnknownOutcomeActive,
+              !store.isDeviceBusyForBackup,
               let engine = store.appBackupEngine else {
             return
         }
         _ = await coordinator.runAutoBackupIfDue(
             engine: engine,
             appInfo: store.makeTraceAppInfoInternal(),
-            isDeviceOperationActive: store.isNavigationLocked || store.isUnknownOutcomeActive || store.isShotActiveOrUnsettled,
+            isDeviceOperationActive: store.isDeviceBusyForBackup,
             nowMs: nowMs
         )
     }

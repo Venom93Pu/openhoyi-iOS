@@ -220,6 +220,10 @@ final class AppShellStore {
         shotState == .outcomeUnknown || unknownWriteKind != nil || liveShotRecoveryPending
     }
 
+    var isDeviceBusyForBackup: Bool {
+        isNavigationLocked || isUnknownOutcomeActive || isShotActiveOrUnsettled || isStartingOrStopping
+    }
+
     var preheatSnapshot: PreheatShellSnapshot {
         PreheatShellPolicy.resolve(
             running: isBootstrapped,
@@ -1113,6 +1117,10 @@ final class AppShellStore {
                     guard ownsMockRuntime(mock) else { return }
                 }
                 activeShotId = nil
+                activeShotCurveId = nil
+                activeShotSequenceDoc = nil
+                activeFeedbackShotId = nil
+                brewFeedbackTracker = BrewFeedbackTracker()
                 activeShotStartWallMs = nil
                 activeShotStartMonotonicMs = nil
                 activeShotObservedRunning = false
@@ -1148,23 +1156,45 @@ final class AppShellStore {
                     guard ownsLiveBridge(bridge) else { return }
                     await refreshHistory()
                 }
+                guard ownsLiveBridge(bridge) else { return }
                 liveSnapshotEpoch &+= 1
                 await refreshLiveSnapshot()
                 return
             }
             await authorizeBridgeForCurveIfNeeded(bridge: bridge, item: item, profile: profile)
+            guard ownsLiveBridge(bridge) else {
+                await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+                if let history, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                }
+                return
+            }
+            if emergencyStopRequestedDuringStart {
+                await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
+                if let history, let createdShotId {
+                    try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
+                    guard ownsLiveBridge(bridge) else { return }
+                    await refreshHistory()
+                }
+                guard ownsLiveBridge(bridge) else { return }
+                liveSnapshotEpoch &+= 1
+                await refreshLiveSnapshot()
+                return
+            }
             let err = await bridge.startExtraction(profile: profile)
             guard ownsLiveBridge(bridge) else {
+                await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
                     try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
                 }
                 return
             }
             if let err {
+                await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
                     try? await history.abandon(id: createdShotId, reason: err, atMs: Self.wallNowMs())
-                    guard ownsLiveBridge(bridge) else { return }
                 }
+                guard ownsLiveBridge(bridge) else { return }
                 statusBannerMessage = err
                 liveSnapshotEpoch &+= 1
                 await refreshLiveSnapshot()
@@ -1182,6 +1212,7 @@ final class AppShellStore {
             lastStopReasonText = nil
             if let createdShotId {
                 await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: item, slot: 8)
+                guard ownsLiveBridge(bridge) else { return }
             }
             liveSnapshotEpoch &+= 1
             if emergencyStopRequestedDuringStart {
@@ -1252,8 +1283,13 @@ final class AppShellStore {
     private func finalizeActiveShotIfNeeded(status: ShotStatus, reason: String?) async {
         guard let shotId = activeShotId, let history = shotHistoryStore else {
             activeShotId = nil
+            activeShotCurveId = nil
+            activeShotSequenceDoc = nil
+            activeFeedbackShotId = nil
+            brewFeedbackTracker = BrewFeedbackTracker()
             activeShotStartWallMs = nil
             activeShotStartMonotonicMs = nil
+            activeShotObservedRunning = false
             return
         }
         let expectedMode = runtimeMode
@@ -2135,17 +2171,22 @@ final class AppShellStore {
             lastStopReasonText = reason
             await finalizeActiveShotIfNeeded(status: .unknown, reason: reason)
             guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
-        } else if snap.shotState == .idle && !snap.shotRecoveryUnknown && activeShotId != nil {
+        } else if snap.shotState == .idle && !snap.shotRecoveryUnknown && (activeShotId != nil || activeShotCurveId != nil || activeShotSequenceDoc != nil || activeFeedbackShotId != nil) {
             // Preflight tare/precondition abort (including before first poll) returned controller to .idle — abandon cleanly.
             let reason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue ?? "aborted before start"
             lastStopReasonText = reason
-            if let history = shotHistoryStore, let shotId = activeShotId {
+            let abandonedShotId = activeShotId
+            activeShotId = nil
+            activeShotCurveId = nil
+            activeShotSequenceDoc = nil
+            activeFeedbackShotId = nil
+            brewFeedbackTracker = BrewFeedbackTracker()
+            activeShotStartWallMs = nil
+            activeShotStartMonotonicMs = nil
+            activeShotObservedRunning = false
+            if let history = shotHistoryStore, let shotId = abandonedShotId {
                 try? await history.abandon(id: shotId, reason: reason, atMs: Self.wallNowMs())
                 guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
-                activeShotId = nil
-                activeShotStartWallMs = nil
-                activeShotStartMonotonicMs = nil
-                activeShotObservedRunning = false
                 await refreshHistory()
                 guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
             }
