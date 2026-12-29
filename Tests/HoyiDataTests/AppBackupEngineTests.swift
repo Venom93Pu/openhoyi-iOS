@@ -951,6 +951,183 @@ final class AppBackupEngineTests: XCTestCase {
         XCTAssertEqual(restoredShotIds, [beforeShotId])
     }
 
+    func testRollbackRestoresRawShotHistoryTSVWhenImportBackupTSVThrows() async throws {
+        // Source backup carries a real shot + timing sidecar so applyRestore mutates timingURL first.
+        let sourceSandbox = try makeSandbox()
+        let sourcePrefs = PreferencesStore(sandbox: sourceSandbox)
+        let sourceShotStore = try ShotHistoryStore(sandbox: sourceSandbox, nowMs: { 1_733_810_100_000 })
+        let backupShotId = try await sourceShotStore.begin(curveId: "manual", atMs: 1_733_810_000_000, slot: 6)
+        try await sourceShotStore.transition(
+            status: .ended,
+            reason: "done",
+            atMs: 1_733_810_020_000,
+            timing: ShotTimingEvidence(shotId: backupShotId, seconds: 20, sampleCoverageMs: 20_000, interrupted: false)
+        )
+        let dir = try makeTempDir("rollback-raw-tsv")
+        let archiveURL = dir.appendingPathComponent("source-with-timing.zip")
+        _ = try await AppBackupEngine(
+            sandbox: sourceSandbox,
+            preferencesStore: sourcePrefs,
+            shotHistoryStore: sourceShotStore
+        ).exportBackup(kind: .manual, appInfo: sampleAppInfo(), to: archiveURL)
+
+        // Target sandbox has an unrecognized row in entries_v1.tsv and no timing sidecar.
+        // During rollback, shotHistoryStore.importBackupTSV throws unrecognizedHistoryRows;
+        // raw TSV rollback must still restore entries_v1.tsv and remove the backup's timing sidecar.
+        let targetSandbox = try makeSandbox()
+        let targetShotStore = try ShotHistoryStore(sandbox: targetSandbox, nowMs: { 1_733_810_200_000 })
+        let histURL = targetSandbox.historyDirectory.appendingPathComponent("entries_v1.tsv")
+        let timingURL = targetSandbox.historyDirectory.appendingPathComponent("machine_timing_evidence_v1.tsv")
+        let originalRawHistory = Data("unrecognized-legacy-row\n".utf8)
+        XCTAssertTrue(DurableFileStore.writeAtomicDurable(data: originalRawHistory, to: histURL))
+        XCTAssertNil(try DurableFileStore.readData(at: timingURL))
+
+        let failedHistoryWriteOnce = LockedFlag()
+        let hooks = AppBackupRestoreHooks(
+            writeData: { url, data in
+                if url.lastPathComponent == "entries_v1.tsv", failedHistoryWriteOnce.tripOnce() {
+                    return false
+                }
+                return DurableFileStore.writeAtomicDurable(data: data, to: url)
+            },
+            removeFile: { url in
+                DurableFileStore.removeDurable(at: url)
+            }
+        )
+        let targetEngine = AppBackupEngine(
+            sandbox: targetSandbox,
+            shotHistoryStore: targetShotStore,
+            restoreHooks: hooks
+        )
+
+        do {
+            _ = try await targetEngine.restoreBackup(from: archiveURL, isDeviceOperationActive: false)
+            XCTFail("Expected restore failure")
+        } catch let error as AppBackupError {
+            if case .restoreFailed(let detail) = error {
+                XCTAssertTrue(detail.contains("unrecognizedHistoryRows"), "Expected importBackupTSV error detail: \(detail)")
+            } else {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+
+        // Disk TSV files must be rolled back verbatim despite importBackupTSV throwing.
+        XCTAssertEqual(try DurableFileStore.readData(at: histURL), originalRawHistory)
+        XCTAssertNil(try DurableFileStore.readData(at: timingURL))
+    }
+
+    func testInspectRollbackRemovesAbsentShotHistoryFilesInsteadOfLeavingEmptyFile() async throws {
+        let sourceSandbox = try makeSandbox()
+        let sourcePrefs = PreferencesStore(sandbox: sourceSandbox)
+        let sourceShotStore = try ShotHistoryStore(sandbox: sourceSandbox, nowMs: { 1_733_810_100_000 })
+        let backupShotId = try await sourceShotStore.begin(curveId: "manual", atMs: 1_733_810_000_000, slot: 6)
+        try await sourceShotStore.transition(
+            status: .ended,
+            reason: "done",
+            atMs: 1_733_810_020_000,
+            timing: ShotTimingEvidence(shotId: backupShotId, seconds: 20, sampleCoverageMs: 20_000, interrupted: false)
+        )
+        let dir = try makeTempDir("rollback-absent-tsv")
+        let archiveURL = dir.appendingPathComponent("source.zip")
+        _ = try await AppBackupEngine(
+            sandbox: sourceSandbox,
+            preferencesStore: sourcePrefs,
+            shotHistoryStore: sourceShotStore
+        ).exportBackup(kind: .manual, appInfo: sampleAppInfo(), to: archiveURL)
+
+        let targetSandbox = try makeSandbox()
+        let targetShotStore = try ShotHistoryStore(sandbox: targetSandbox, nowMs: { 1_733_810_200_000 })
+        let histURL = targetSandbox.historyDirectory.appendingPathComponent("entries_v1.tsv")
+        let timingURL = targetSandbox.historyDirectory.appendingPathComponent("machine_timing_evidence_v1.tsv")
+        XCTAssertNil(try DurableFileStore.readData(at: histURL))
+        XCTAssertNil(try DurableFileStore.readData(at: timingURL))
+
+        let failedHistoryWriteOnce = LockedFlag()
+        let hooks = AppBackupRestoreHooks(
+            writeData: { url, data in
+                if url.lastPathComponent == "entries_v1.tsv", failedHistoryWriteOnce.tripOnce() {
+                    return false
+                }
+                return DurableFileStore.writeAtomicDurable(data: data, to: url)
+            },
+            removeFile: { url in
+                DurableFileStore.removeDurable(at: url)
+            }
+        )
+        let targetEngine = AppBackupEngine(
+            sandbox: targetSandbox,
+            shotHistoryStore: targetShotStore,
+            restoreHooks: hooks
+        )
+
+        do {
+            _ = try await targetEngine.restoreBackup(from: archiveURL, isDeviceOperationActive: false)
+            XCTFail("Expected restore failure")
+        } catch let error as AppBackupError {
+            if case .restoreFailed = error {
+                // expected
+            } else {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+
+        XCTAssertNil(try DurableFileStore.readData(at: histURL))
+        XCTAssertNil(try DurableFileStore.readData(at: timingURL))
+        let remaining = await targetShotStore.entries()
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
+    func testInspectRejectsOversizedAndMismatchedCentralDirectoryWithoutBulkAllocation() async throws {
+        let dir = try makeTempDir("bad-cd")
+        let engine = AppBackupEngine(sandbox: try makeSandbox())
+
+        // 1. Sparse archive claiming a 32 MiB central directory (> 16 MiB cap) with 0 entries.
+        let hugeCdURL = dir.appendingPathComponent("huge-cd.zip")
+        let hugeCdSize: UInt32 = 32 * 1024 * 1024
+        FileManager.default.createFile(atPath: hugeCdURL.path, contents: nil)
+        let hugeHandle = try FileHandle(forWritingTo: hugeCdURL)
+        var hugeEOCD = Data()
+        appendU32(0x06054B50, to: &hugeEOCD)
+        appendU16(0, to: &hugeEOCD)
+        appendU16(0, to: &hugeEOCD)
+        appendU16(0, to: &hugeEOCD)
+        appendU16(0, to: &hugeEOCD)
+        appendU32(hugeCdSize, to: &hugeEOCD)
+        appendU32(0, to: &hugeEOCD)
+        appendU16(0, to: &hugeEOCD)
+        try hugeHandle.seek(toOffset: UInt64(hugeCdSize))
+        try hugeHandle.write(contentsOf: hugeEOCD)
+        try hugeHandle.close()
+
+        do {
+            _ = try await engine.inspectBackup(at: hugeCdURL)
+            XCTFail("Expected oversized central directory rejection")
+        } catch let error as AppBackupError {
+            XCTAssertEqual(error, .invalidArchive("central directory exceeds size limit"))
+        }
+
+        // 2. Archive claiming 0 entries with 128 KiB of central directory padding (under 16 MiB cap).
+        let mismatchCdURL = dir.appendingPathComponent("mismatch-cd.zip")
+        let paddedCdSize: UInt32 = 128 * 1024
+        var mismatchData = Data(count: Int(paddedCdSize))
+        appendU32(0x06054B50, to: &mismatchData)
+        appendU16(0, to: &mismatchData)
+        appendU16(0, to: &mismatchData)
+        appendU16(0, to: &mismatchData)
+        appendU16(0, to: &mismatchData)
+        appendU32(paddedCdSize, to: &mismatchData)
+        appendU32(0, to: &mismatchData)
+        appendU16(0, to: &mismatchData)
+        try mismatchData.write(to: mismatchCdURL, options: .atomic)
+
+        do {
+            _ = try await engine.inspectBackup(at: mismatchCdURL)
+            XCTFail("Expected mismatched central directory rejection")
+        } catch let error as AppBackupError {
+            XCTAssertEqual(error, .invalidArchive("trailing garbage in central directory"))
+        }
+    }
+
     // MARK: - 5-Copy Auto-Rotation & PERMISSION_LOST Schedule
 
     func testPruneAutoBackupsKeepsFiveNewestAndIgnoresManualAndUnrelatedFiles() throws {

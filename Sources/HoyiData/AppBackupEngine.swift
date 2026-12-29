@@ -665,35 +665,77 @@ public actor AppBackupEngine {
             }
         }
 
-        do {
-            let hooks = restoreHooks
-            let writeFile: @Sendable (Data, URL) -> Bool = { data, url in hooks.writeData(url, data) }
-            let removeFile: @Sendable (URL) -> Bool = { url in hooks.removeFile(url) }
-            if let shotHistoryStore {
+        let hooks = restoreHooks
+        let writeFile: @Sendable (Data, URL) -> Bool = { data, url in hooks.writeData(url, data) }
+        let removeFile: @Sendable (URL) -> Bool = { url in hooks.removeFile(url) }
+        let histURL = sandbox.historyDirectory.appendingPathComponent(Self.historyFileName)
+        let timingURL = sandbox.historyDirectory.appendingPathComponent(Self.timingSidecarFileName)
+
+        var historyImportSucceeded = false
+        if let shotHistoryStore {
+            do {
                 try await shotHistoryStore.importBackupTSV(
                     previousHistoryTSV,
                     writeFile: writeFile,
                     removeFile: removeFile
                 )
+                historyImportSucceeded = true
+            } catch {
+                record(error)
             }
-            let histURL = sandbox.historyDirectory.appendingPathComponent(Self.historyFileName)
-            let timingURL = sandbox.historyDirectory.appendingPathComponent(Self.timingSidecarFileName)
-            if let historyBytes = previous.historyFileBytes {
-                if !restoreHooks.writeData(histURL, historyBytes) {
-                    record(AppBackupError.ioError("rollback failed writing shot history"))
+        }
+
+        if historyImportSucceeded {
+            // Preserve memory/disk consistency when importBackupTSV succeeded (including any
+            // cold-restart downgrade of unsettled rows), while ensuring originally absent files
+            // are removed instead of leaving 0-byte placeholders.
+            if previous.historyFileBytes == nil {
+                do {
+                    try BackupFS.rejectSymlinkIfPresent(at: histURL)
+                    if !restoreHooks.removeFile(histURL) {
+                        record(AppBackupError.ioError("rollback failed removing shot history"))
+                    }
+                } catch {
+                    record(error)
                 }
-            } else if !restoreHooks.removeFile(histURL) {
-                record(AppBackupError.ioError("rollback failed removing shot history"))
             }
-            if let timingBytes = previous.timingFileBytes {
-                if !restoreHooks.writeData(timingURL, timingBytes) {
-                    record(AppBackupError.ioError("rollback failed writing timing sidecar"))
+            if previous.timingFileBytes == nil {
+                do {
+                    try BackupFS.rejectSymlinkIfPresent(at: timingURL)
+                    if !restoreHooks.removeFile(timingURL) {
+                        record(AppBackupError.ioError("rollback failed removing timing sidecar"))
+                    }
+                } catch {
+                    record(error)
                 }
-            } else if !restoreHooks.removeFile(timingURL) {
-                record(AppBackupError.ioError("rollback failed removing timing sidecar"))
             }
-        } catch {
-            record(error)
+        } else {
+            // Independently restore exact pre-restore TSV bytes even if importBackupTSV threw
+            // or no ShotHistoryStore instance was injected.
+            do {
+                try BackupFS.rejectSymlinkIfPresent(at: histURL)
+                if let historyBytes = previous.historyFileBytes {
+                    if !restoreHooks.writeData(histURL, historyBytes) {
+                        record(AppBackupError.ioError("rollback failed writing shot history"))
+                    }
+                } else if !restoreHooks.removeFile(histURL) {
+                    record(AppBackupError.ioError("rollback failed removing shot history"))
+                }
+            } catch {
+                record(error)
+            }
+            do {
+                try BackupFS.rejectSymlinkIfPresent(at: timingURL)
+                if let timingBytes = previous.timingFileBytes {
+                    if !restoreHooks.writeData(timingURL, timingBytes) {
+                        record(AppBackupError.ioError("rollback failed writing timing sidecar"))
+                    }
+                } else if !restoreHooks.removeFile(timingURL) {
+                    record(AppBackupError.ioError("rollback failed removing timing sidecar"))
+                }
+            } catch {
+                record(error)
+            }
         }
 
         if let firstError {
@@ -1105,6 +1147,9 @@ private enum ZipArchiveCodec {
     private static let unixSymlinkMode: UInt32 = 0o120000
     private static let unixTypeMask: UInt32 = 0o170000
     private static let unixRegularFileAttrs: UInt32 = UInt32(0o100644) << 16
+    private static let centralHeaderFixedSize: UInt64 = 46
+    private static let maxCentralDirectoryBytes: UInt64 = 16 * 1024 * 1024
+    private static let maxEntryNameBytes = 1_024
 
     struct EntryInfo {
         let name: String
@@ -1531,37 +1576,49 @@ private enum ZipArchiveCodec {
         guard cdOffset <= eocdPos, cdSize <= eocdPos - cdOffset else {
             throw AppBackupError.invalidArchive("central directory bounds exceed archive size")
         }
+        guard cdSize <= maxCentralDirectoryBytes else {
+            throw AppBackupError.invalidArchive("central directory exceeds size limit")
+        }
 
-        let cdData = try BackupFS.preadExact(fd: fd, count: Int(cdSize), at: cdOffset)
-        var pos = 0
+        // Stream central directory entries one header at a time to avoid allocating `cdSize`.
+        let cdEnd = cdOffset + cdSize
+        var cdCursor = cdOffset
         var seenNames = Set<String>()
         var manifestEntry: EntryInfo?
         var payloadEntries: [EntryInfo] = []
         var nonDirCount = 0
 
         for _ in 0..<Int(totalEntries) {
-            guard pos + 46 <= cdData.count else {
+            guard centralHeaderFixedSize <= cdEnd - cdCursor else {
                 throw AppBackupError.invalidArchive("truncated central directory entry")
             }
-            guard readU32(cdData, at: pos) == centralHeaderSig else {
+            let header = try BackupFS.preadExact(fd: fd, count: Int(centralHeaderFixedSize), at: cdCursor)
+            guard readU32(header, at: 0) == centralHeaderSig else {
                 throw AppBackupError.invalidArchive("invalid central directory signature")
             }
-            let flags = readU16(cdData, at: pos + 8)
-            let method = readU16(cdData, at: pos + 10)
-            let crc = readU32(cdData, at: pos + 16)
-            let compSize32 = readU32(cdData, at: pos + 20)
-            let uncompSize32 = readU32(cdData, at: pos + 24)
-            let nameLen = Int(readU16(cdData, at: pos + 28))
-            let extraLen = Int(readU16(cdData, at: pos + 30))
-            let commentLen = Int(readU16(cdData, at: pos + 32))
-            let externalAttrs = readU32(cdData, at: pos + 38)
-            let localOffset32 = readU32(cdData, at: pos + 42)
-            let nextPos = pos + 46 + nameLen + extraLen + commentLen
-            guard nextPos <= cdData.count else {
+            let flags = readU16(header, at: 8)
+            let method = readU16(header, at: 10)
+            let crc = readU32(header, at: 16)
+            let compSize32 = readU32(header, at: 20)
+            let uncompSize32 = readU32(header, at: 24)
+            let nameLen = Int(readU16(header, at: 28))
+            let extraLen = Int(readU16(header, at: 30))
+            let commentLen = Int(readU16(header, at: 32))
+            let externalAttrs = readU32(header, at: 38)
+            let localOffset32 = readU32(header, at: 42)
+            guard nameLen > 0, nameLen <= maxEntryNameBytes else {
+                throw AppBackupError.invalidArchive("invalid central directory filename length")
+            }
+            let variableLen = UInt64(nameLen) + UInt64(extraLen) + UInt64(commentLen)
+            guard variableLen <= cdEnd - cdCursor - centralHeaderFixedSize else {
                 throw AppBackupError.invalidArchive("truncated central directory variable fields")
             }
-            let nameBytes = Data(cdData[(pos + 46)..<(pos + 46 + nameLen)])
-            pos = nextPos
+            let nameBytes = try BackupFS.preadExact(
+                fd: fd,
+                count: nameLen,
+                at: cdCursor + centralHeaderFixedSize
+            )
+            cdCursor += centralHeaderFixedSize + variableLen
 
             guard let name = String(data: nameBytes, encoding: .utf8), !name.isEmpty else {
                 throw AppBackupError.invalidArchive("invalid UTF-8 entry name")
@@ -1661,7 +1718,7 @@ private enum ZipArchiveCodec {
                 payloadEntries.append(info)
             }
         }
-        guard pos == cdData.count else {
+        guard cdCursor == cdEnd else {
             throw AppBackupError.invalidArchive("trailing garbage in central directory")
         }
 
