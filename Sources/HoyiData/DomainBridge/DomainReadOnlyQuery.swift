@@ -1,0 +1,1255 @@
+import Foundation
+import HoyiProtocol
+import HoyiSession
+
+// MARK: - Sequence & Factory Extensions Shared by M5b HoyiAI & M5c HoyiNetwork
+
+public extension CurveSequenceDocument {
+    static var highPressureWarningTenthsBar: Int { 20 }
+
+    var initialTemperatureC: Int {
+        buildRuns().first?.desiredTemperatureC ?? 93
+    }
+
+    var finalTemperatureC: Int {
+        buildRuns().last?.desiredTemperatureC ?? 93
+    }
+
+    var minTemperatureC: Int {
+        buildRuns().map(\.desiredTemperatureC).min() ?? 93
+    }
+
+    var maxTemperatureC: Int {
+        buildRuns().map(\.desiredTemperatureC).max() ?? 93
+    }
+
+    var estimatedTotalSeconds: Int {
+        let runs = buildRuns()
+        var seconds = 0
+        for (index, run) in runs.enumerated() {
+            if index < runs.count - 1 {
+                seconds += run.cyclePeriodSeconds ?? (run.estimatedPourSeconds + run.minRestAfterSeconds)
+            } else {
+                seconds += run.estimatedPourSeconds
+            }
+        }
+        return max(1, seconds)
+    }
+
+    /// Highest pressure target in tenths of a bar across all runs (0 for pure flow pour-over).
+    var maxPressureTenthsBar: Int {
+        buildRuns().map(\.maxPressureTenthsBar).max() ?? 0
+    }
+
+    /// HOYI opens the 3-way solenoid valve after every sub-curve; any step > 2.0 bar risks channeling.
+    var hasHighPressureChannelingRisk: Bool {
+        maxPressureTenthsBar > Self.highPressureWarningTenthsBar
+    }
+}
+
+public extension CustomCurveDocument {
+    /// Materializes a schema-3 editable copy of a bundled factory curve with all 4 slots preserved.
+    static func fromFactory(
+        _ factory: FactoryCurve,
+        id: String = CustomCurveDocument.newId()
+    ) throws -> CustomCurveDocument {
+        let count = min(max(factory.segmentCount, 1), 4)
+        let waterTenths = factory.segmentFlowMl.map { $0 * 10 }
+        let activeStages = (0..<count).map { idx in
+            Stage(target: factory.targets[idx], waterTenthsMl: waterTenths[idx])
+        }
+        let inactiveStages = (count..<4).map { idx in
+            Stage(target: factory.targets[idx], waterTenthsMl: waterTenths[idx])
+        }
+        let mappedCategory = CurveLibrary.categoryName(for: factory.category)
+        let category = CustomCurveDocument.allowedCategories.contains(mappedCategory) ? mappedCategory : nil
+        let doc = CustomCurveDocument(
+            id: id,
+            name: factory.name,
+            temperatureC: factory.temperatureC,
+            targetHundredthsGram: factory.weightTenthsGram * 10,
+            controlMode: factory.variableFlowLogic ? .flow : .pressure,
+            stages: activeStages,
+            totalWaterLimitMl: factory.flowMl,
+            configuration: Configuration(
+                pressureLogic: factory.pressureLogic,
+                variableFlowLogic: factory.variableFlowLogic,
+                firstSegmentFlowMode: false,
+                preinfusionSeconds: factory.preinfusionSeconds,
+                firstDurationSeconds: factory.firstDurationSeconds,
+                compensationHundredthsGram: factory.weightCompensationTenthsGram * 10,
+                inactiveStages: inactiveStages
+            ),
+            category: category
+        )
+        try doc.validate()
+        return doc
+    }
+}
+
+// MARK: - Shared Read-Only JSON Projections (Single Source of Truth for HoyiAI & HoyiNetwork)
+
+public enum DomainReadOnlyQuery {
+    public static let maxOutputChars = 6_000
+    public static let maxBeanDetailChars = 12_000
+    public static let maxSequenceDocumentChars = 24_000
+    public static let maxCurveDocumentBytes = 8_192
+    public static let listBrewNotesMaxChars = 120
+    public static let listRemarkMaxChars = 100
+
+    private static let validStorageStatuses: Set<String> = [
+        BeanMetadataStore.statusStock,
+        BeanMetadataStore.statusChilled,
+        BeanMetadataStore.statusFrozen,
+        BeanMetadataStore.statusTransit,
+        BeanMetadataStore.statusDone,
+    ]
+
+    public struct RecipeStage: Equatable, Sendable {
+        public let controlMode: String
+        public let target: Double?
+        public let waterMl: Double
+
+        public init(controlMode: String, target: Double?, waterMl: Double) {
+            self.controlMode = controlMode
+            self.target = target
+            self.waterMl = waterMl
+        }
+    }
+
+    public struct RecipeSummary: Equatable, Sendable {
+        public let stages: [RecipeStage]
+        public let totalWaterLimitMl: Double
+        public let waterLimitSource: String
+        public let pressureLogic: Bool?
+        public let variableFlowLogic: Bool?
+        public let firstSegmentFlowMode: Bool?
+        public let preinfusionSeconds: Int?
+        public let firstDurationSeconds: Int?
+        public let weightCompensationGrams: Double?
+
+        public init(
+            stages: [RecipeStage],
+            totalWaterLimitMl: Double,
+            waterLimitSource: String,
+            pressureLogic: Bool?,
+            variableFlowLogic: Bool?,
+            firstSegmentFlowMode: Bool?,
+            preinfusionSeconds: Int?,
+            firstDurationSeconds: Int?,
+            weightCompensationGrams: Double?
+        ) {
+            self.stages = stages
+            self.totalWaterLimitMl = totalWaterLimitMl
+            self.waterLimitSource = waterLimitSource
+            self.pressureLogic = pressureLogic
+            self.variableFlowLogic = variableFlowLogic
+            self.firstSegmentFlowMode = firstSegmentFlowMode
+            self.preinfusionSeconds = preinfusionSeconds
+            self.firstDurationSeconds = firstDurationSeconds
+            self.weightCompensationGrams = weightCompensationGrams
+        }
+    }
+
+    public struct CurveSummary: Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let origin: String
+        public let temperatureC: Int
+        public let targetWeightGrams: Double?
+        public let stageCount: Int
+        public let recipe: RecipeSummary?
+
+        public init(
+            id: String,
+            name: String,
+            origin: String,
+            temperatureC: Int,
+            targetWeightGrams: Double?,
+            stageCount: Int,
+            recipe: RecipeSummary? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.origin = origin
+            self.temperatureC = temperatureC
+            self.targetWeightGrams = targetWeightGrams
+            self.stageCount = stageCount
+            self.recipe = recipe
+        }
+    }
+
+    public struct PresetSlotSummary: Equatable, Sendable {
+        public let slot: Int
+        public let label: String
+        public let curveId: String?
+        public let name: String?
+        public let kind: String
+
+        public init(slot: Int, label: String, curveId: String?, name: String?, kind: String) {
+            self.slot = slot
+            self.label = label
+            self.curveId = curveId
+            self.name = name
+            self.kind = kind
+        }
+    }
+
+    public struct MachineStatusSnapshot: Equatable, Sendable {
+        public let connectionStatus: String
+        public let connectionState: String
+        public let telemetryAgeMs: Int64?
+        public let telemetryFresh: Bool
+        public let observedMode: String
+        public let brewing: Bool
+        public let sleepState: String
+        public let asleep: Bool?
+        public let brewTemperatureC: Double?
+        public let brewPressureBar: Double?
+        public let steamTemperatureC: Double?
+        public let steamPressureBar: Double?
+        public let machineFlowMlPerSecond: Double?
+        public let waterMl: Double?
+        public let machineElapsedSeconds: Int?
+        public let activeAlarmBits: UInt16?
+
+        public init(
+            connectionStatus: String,
+            connectionState: String,
+            telemetryAgeMs: Int64? = nil,
+            telemetryFresh: Bool = false,
+            observedMode: String = "unknown",
+            brewing: Bool = false,
+            sleepState: String = "unknown",
+            asleep: Bool? = nil,
+            brewTemperatureC: Double? = nil,
+            brewPressureBar: Double? = nil,
+            steamTemperatureC: Double? = nil,
+            steamPressureBar: Double? = nil,
+            machineFlowMlPerSecond: Double? = nil,
+            waterMl: Double? = nil,
+            machineElapsedSeconds: Int? = nil,
+            activeAlarmBits: UInt16? = nil
+        ) {
+            self.connectionStatus = connectionStatus
+            self.connectionState = connectionState
+            self.telemetryAgeMs = telemetryAgeMs
+            self.telemetryFresh = telemetryFresh
+            self.observedMode = observedMode
+            self.brewing = brewing
+            self.sleepState = sleepState
+            self.asleep = asleep
+            self.brewTemperatureC = brewTemperatureC
+            self.brewPressureBar = brewPressureBar
+            self.steamTemperatureC = steamTemperatureC
+            self.steamPressureBar = steamPressureBar
+            self.machineFlowMlPerSecond = machineFlowMlPerSecond
+            self.waterMl = waterMl
+            self.machineElapsedSeconds = machineElapsedSeconds
+            self.activeAlarmBits = activeAlarmBits
+        }
+    }
+
+    public struct ScaleStatusSnapshot: Equatable, Sendable {
+        public let connectionStatus: String
+        public let connectionState: String
+        public let telemetryAgeMs: Int64?
+        public let telemetryFresh: Bool
+        public let weightGrams: Double?
+        public let flowGramsPerSecond: Double?
+        public let batteryPercent: Int?
+
+        public init(
+            connectionStatus: String,
+            connectionState: String,
+            telemetryAgeMs: Int64? = nil,
+            telemetryFresh: Bool = false,
+            weightGrams: Double? = nil,
+            flowGramsPerSecond: Double? = nil,
+            batteryPercent: Int? = nil
+        ) {
+            self.connectionStatus = connectionStatus
+            self.connectionState = connectionState
+            self.telemetryAgeMs = telemetryAgeMs
+            self.telemetryFresh = telemetryFresh
+            self.weightGrams = weightGrams
+            self.flowGramsPerSecond = flowGramsPerSecond
+            self.batteryPercent = batteryPercent
+        }
+    }
+
+    public struct MachineContextSnapshot: Equatable, Sendable {
+        public let serviceBound: Bool
+        public let connectionStatus: String
+        public let connectionState: String
+        public let settings: CoffeeSettings?
+        public let settingsAgeMs: Int64?
+        public let weeklySleep: WeeklySleepSchedule?
+        public let sleepUnconfigured: Bool
+        public let alarmBits: UInt16?
+        public let presetSlots: [PresetSlotSummary]
+
+        public init(
+            serviceBound: Bool = true,
+            connectionStatus: String,
+            connectionState: String,
+            settings: CoffeeSettings? = nil,
+            settingsAgeMs: Int64? = nil,
+            weeklySleep: WeeklySleepSchedule? = nil,
+            sleepUnconfigured: Bool = false,
+            alarmBits: UInt16? = nil,
+            presetSlots: [PresetSlotSummary] = []
+        ) {
+            self.serviceBound = serviceBound
+            self.connectionStatus = connectionStatus
+            self.connectionState = connectionState
+            self.settings = settings
+            self.settingsAgeMs = settingsAgeMs
+            self.weeklySleep = weeklySleep
+            self.sleepUnconfigured = sleepUnconfigured
+            self.alarmBits = alarmBits
+            self.presetSlots = presetSlots
+        }
+    }
+
+    // MARK: - Argument Validators
+
+    public static func validQuery(_ query: String) -> Bool { query.utf16.count <= 100 }
+    public static func validCurveId(_ curveId: String?) -> Bool { curveId == nil || curveId!.utf16.count <= 80 }
+    public static func validBeanId(_ beanId: String?) -> Bool { beanId == nil || beanId!.utf16.count <= 80 }
+    public static func validSequenceMode(_ mode: String?) -> Bool {
+        mode == nil || mode == "auto-pour" || mode == "custom-group"
+    }
+    public static func validStorageStatus(_ status: String?) -> Bool {
+        guard let status else { return true }
+        return validStorageStatuses.contains(status.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+    }
+
+    public static func invalidArgumentsJSON() -> String {
+        serializeObject(["status": "invalid_arguments", "dataOnly": true])
+    }
+
+    public static func unavailableJSON() -> String {
+        serializeObject(["status": "unavailable", "dataOnly": true])
+    }
+
+    // MARK: - Curve Summaries & Documents
+
+    public static func fromDocument(_ document: CustomCurveDocument) -> CurveSummary {
+        let config = document.configuration
+        let unknown = document.controlMode == .flowRaw
+        let stages = document.stages.prefix(4).enumerated().map { index, stage -> RecipeStage in
+            let mode: String
+            if unknown {
+                mode = "unknown"
+            } else if document.isFlowStage(index: index) {
+                mode = "flow"
+            } else {
+                mode = "pressure"
+            }
+            return RecipeStage(
+                controlMode: mode,
+                target: mode == "unknown" ? nil : Double(stage.target) / 10.0,
+                waterMl: Double(stage.waterTenthsMl) / 10.0
+            )
+        }
+        let waterLimit = document.totalWaterLimitMl.map(Double.init) ?? stages.reduce(0.0) { $0 + $1.waterMl }
+        return CurveSummary(
+            id: document.id,
+            name: document.name,
+            origin: "local",
+            temperatureC: document.temperatureC,
+            targetWeightGrams: document.targetHundredthsGram > 0 ? Double(document.targetHundredthsGram) / 100.0 : nil,
+            stageCount: stages.count,
+            recipe: RecipeSummary(
+                stages: stages,
+                totalWaterLimitMl: waterLimit,
+                waterLimitSource: document.totalWaterLimitMl == nil ? "stage_sum" : "configured",
+                pressureLogic: unknown ? nil : (config?.pressureLogic ?? false),
+                variableFlowLogic: unknown ? nil : (config?.variableFlowLogic ?? false),
+                firstSegmentFlowMode: unknown ? nil : (config?.firstSegmentFlowMode ?? false),
+                preinfusionSeconds: unknown ? nil : (config?.preinfusionSeconds ?? 0),
+                firstDurationSeconds: unknown ? nil : (config?.firstDurationSeconds ?? 0),
+                weightCompensationGrams: unknown ? nil : Double(config?.compensationHundredthsGram ?? 0) / 100.0
+            )
+        )
+    }
+
+    public static func fromFactory(_ curve: FactoryCurve) -> CurveSummary {
+        let count = min(max(curve.segmentCount, 0), 4)
+        let stages = (0..<count).map { index in
+            RecipeStage(
+                controlMode: (curve.variableFlowLogic && index > 0) ? "flow" : "pressure",
+                target: Double(curve.targets[index]) / 10.0,
+                waterMl: Double(curve.segmentFlowMl[index])
+            )
+        }
+        return CurveSummary(
+            id: curve.id,
+            name: curve.name,
+            origin: "factory",
+            temperatureC: curve.temperatureC,
+            targetWeightGrams: curve.weightTenthsGram > 0 ? Double(curve.weightTenthsGram) / 10.0 : nil,
+            stageCount: stages.count,
+            recipe: RecipeSummary(
+                stages: stages,
+                totalWaterLimitMl: Double(curve.flowMl),
+                waterLimitSource: "configured",
+                pressureLogic: curve.pressureLogic,
+                variableFlowLogic: curve.variableFlowLogic,
+                firstSegmentFlowMode: false,
+                preinfusionSeconds: curve.preinfusionSeconds,
+                firstDurationSeconds: curve.firstDurationSeconds,
+                weightCompensationGrams: Double(curve.weightCompensationTenthsGram) / 10.0
+            )
+        )
+    }
+
+    public static func curves(
+        rows: [CurveSummary],
+        query: String,
+        offset: Int,
+        limit: Int,
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
+    ) -> String {
+        guard validQuery(query) else { return invalidArgumentsJSON() }
+        let matching = rows.filter { row in
+            query.isEmpty
+                || row.name.localizedCaseInsensitiveContains(query)
+                || row.id.localizedCaseInsensitiveContains(query)
+        }
+        return pagedJSON(
+            rows: matching,
+            requestedOffset: offset,
+            requestedLimit: limit,
+            maxLimit: 10,
+            maxChars: maxOutputChars,
+            capturedAtEpochMs: capturedAtEpochMs
+        ) { curve in
+            var obj: [String: Any] = [
+                "id": prefixUTF16(curve.id, 80),
+                "name": prefixUTF16(curve.name, 100),
+                "origin": curve.origin,
+                "temperatureC": curve.temperatureC,
+                "targetWeightGrams": curve.targetWeightGrams ?? NSNull(),
+                "stageCount": curve.stageCount,
+            ]
+            if let recipe = curve.recipe {
+                obj["recipe"] = recipeObject(recipe)
+            }
+            return obj
+        }
+    }
+
+    public static func customCurveDocument(
+        id: String,
+        document: CustomCurveDocument?
+    ) -> String {
+        guard DomainProposalTextPolicy.isValidDraftCurveId(id) else {
+            return invalidArgumentsJSON()
+        }
+        guard let document, document.id == id, document.isEditable,
+              let encoded = try? document.encode(),
+              encoded.utf8.count <= maxCurveDocumentBytes,
+              let docObj = try? JSONSerialization.jsonObject(with: Data(encoded.utf8), options: []) as? [String: Any] else {
+            return unavailableJSON()
+        }
+        return serializeObject([
+            "status": "available",
+            "origin": "local",
+            "document": docObj,
+            "dataOnly": true,
+        ])
+    }
+
+    public static func factoryCurveDocument(
+        id: String,
+        factoryCurve: FactoryCurve?
+    ) -> String {
+        guard DomainProposalTextPolicy.isValidFactoryCurveId(id) else {
+            return invalidArgumentsJSON()
+        }
+        guard let factoryCurve, factoryCurve.id == id,
+              let doc = try? CustomCurveDocument.fromFactory(factoryCurve),
+              let fingerprint = try? CustomCurveFingerprint.of(doc),
+              let encoded = try? doc.encode(),
+              var template = try? JSONSerialization.jsonObject(with: Data(encoded.utf8), options: []) as? [String: Any] else {
+            return unavailableJSON()
+        }
+        template.removeValue(forKey: "id")
+        return serializeObject([
+            "status": "available",
+            "origin": "factory",
+            "readOnly": true,
+            "sourceId": id,
+            "sourceFingerprint": fingerprint,
+            "copyTemplate": template,
+            "dataOnly": true,
+        ])
+    }
+
+    // MARK: - Beans & Bean Detail (v3 Specialty Archive)
+
+    public static func beans(
+        batches: [BatchBalance],
+        beanMetadata: [String: BeanMetadata],
+        batchMetadata: [String: BatchMetadata] = [:],
+        preparation: BeanPreparationDose? = nil,
+        query: String = "",
+        includeEmpty: Bool = false,
+        storageStatus: String? = nil,
+        offset: Int = 0,
+        limit: Int = 10,
+        todayEpochDay: Int64 = BeanCalendarDay.todayEpochDay(),
+        metadataAvailable: Bool = true,
+        preparationAvailable: Bool = true,
+        curveNames: [String: String] = [:],
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
+    ) -> String {
+        guard validQuery(query), validStorageStatus(storageStatus) else {
+            return invalidArgumentsJSON()
+        }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let statusFilter = storageStatus?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let activeStatuses: Set<String> = [BeanMetadataStore.statusStock, BeanMetadataStore.statusChilled]
+
+        // Preserve newest-first reversal then stable-sort pinned beans to front.
+        let reversed = Array(batches.reversed())
+        let pinned = reversed.filter { beanMetadata[$0.batch.bean.id]?.pinned == true }
+        let regular = reversed.filter { beanMetadata[$0.batch.bean.id]?.pinned != true }
+        let ordered = pinned + regular
+
+        let matching = ordered.filter { item in
+            let meta = beanMetadata[item.batch.bean.id]
+            let bMeta = batchMetadata[item.batch.id]
+            let effectiveName = (meta?.displayName.isEmpty == false) ? meta!.displayName : item.batch.bean.name
+            let effectiveStatus = BeanMetadataStore.effectiveStorageStatus(bMeta)
+            let archived = bMeta?.archived == true
+                || effectiveStatus == BeanMetadataStore.statusDone
+                || effectiveStatus == BeanMetadataStore.statusFrozen
+
+            let statusMatches: Bool
+            if let statusFilter {
+                statusMatches = effectiveStatus == statusFilter
+                    && (includeEmpty || !activeStatuses.contains(statusFilter) || item.balanceMg > 0)
+            } else if includeEmpty {
+                statusMatches = true
+            } else {
+                statusMatches = item.balanceMg > 0 && !archived && activeStatuses.contains(effectiveStatus)
+            }
+            guard statusMatches else { return false }
+            if trimmed.isEmpty { return true }
+            let fields: [String?] = [
+                effectiveName, item.batch.bean.name, item.batch.bean.id, item.batch.id,
+                effectiveStatus, meta?.flavorNotes, meta?.roaster, meta?.country, meta?.region,
+                meta?.farm, meta?.process, meta?.variety, meta?.altitude, meta?.roastLevel,
+                meta?.brewStyle, meta?.brewNotes, bMeta?.lotCode, bMeta?.remark,
+            ]
+            return fields.contains { $0?.localizedCaseInsensitiveContains(trimmed) == true }
+        }
+
+        var extra: [String: Any] = [
+            "currentPreparation": preparationObject(preparation, beanMetadata: beanMetadata),
+            "includeEmpty": includeEmpty,
+            "metadataAvailable": metadataAvailable,
+            "preparationAvailable": preparationAvailable,
+        ]
+        if let statusFilter {
+            extra["storageStatusFilter"] = statusFilter
+        }
+
+        return pagedJSON(
+            rows: matching,
+            requestedOffset: offset,
+            requestedLimit: limit,
+            maxLimit: 10,
+            maxChars: maxOutputChars,
+            capturedAtEpochMs: capturedAtEpochMs,
+            extra: extra
+        ) { item in
+            projectBeanBatch(
+                item: item,
+                meta: beanMetadata[item.batch.bean.id],
+                bMeta: batchMetadata[item.batch.id],
+                todayEpochDay: todayEpochDay,
+                fullText: false,
+                curveNames: curveNames
+            )
+        }
+    }
+
+    public static func beanDetail(
+        batchId: String,
+        batches: [BatchBalance],
+        beanMetadata: [String: BeanMetadata],
+        batchMetadata: [String: BatchMetadata] = [:],
+        preparation: BeanPreparationDose? = nil,
+        todayEpochDay: Int64 = BeanCalendarDay.todayEpochDay(),
+        metadataAvailable: Bool = true,
+        preparationAvailable: Bool = true,
+        curveNames: [String: String] = [:],
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
+    ) -> String {
+        guard !batchId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, validBeanId(batchId) else {
+            return invalidArgumentsJSON()
+        }
+        guard let item = batches.first(where: { $0.batch.id == batchId }) else {
+            return serializeObject(["status": "not_found", "dataOnly": true])
+        }
+        let detail = projectBeanBatch(
+            item: item,
+            meta: beanMetadata[item.batch.bean.id],
+            bMeta: batchMetadata[item.batch.id],
+            todayEpochDay: todayEpochDay,
+            fullText: true,
+            curveNames: curveNames
+        )
+        let text = serializeObject([
+            "status": "available",
+            "capturedAtEpochMs": capturedAtEpochMs,
+            "bean": detail,
+            "currentPreparation": preparationObject(preparation, beanMetadata: beanMetadata),
+            "metadataAvailable": metadataAvailable,
+            "preparationAvailable": preparationAvailable,
+            "dataOnly": true,
+        ])
+        return text.utf16.count <= maxBeanDetailChars ? text : unavailableJSON()
+    }
+
+    // MARK: - Curve Sequences & Sequence Documents
+
+    public static func sequences(
+        rows: [CurveSequenceDocument],
+        query: String = "",
+        mode: String? = nil,
+        offset: Int = 0,
+        limit: Int = 10,
+        localSequencesAvailable: Bool = true,
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
+    ) -> String {
+        guard validQuery(query), validSequenceMode(mode) else {
+            return invalidArgumentsJSON()
+        }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modeFilter: CurveSequenceDocument.Mode?
+        switch mode {
+        case "auto-pour": modeFilter = .autoPour
+        case "custom-group": modeFilter = .customGroup
+        default: modeFilter = nil
+        }
+
+        let matching = rows.filter { doc in
+            (modeFilter == nil || doc.mode == modeFilter)
+                && (trimmed.isEmpty
+                    || doc.name.localizedCaseInsensitiveContains(trimmed)
+                    || doc.id.localizedCaseInsensitiveContains(trimmed)
+                    || doc.brewNote?.localizedCaseInsensitiveContains(trimmed) == true)
+        }
+
+        return pagedJSON(
+            rows: matching,
+            requestedOffset: offset,
+            requestedLimit: limit,
+            maxLimit: 10,
+            maxChars: maxOutputChars,
+            capturedAtEpochMs: capturedAtEpochMs,
+            extra: ["localSequencesAvailable": localSequencesAvailable]
+        ) { doc in
+            var obj: [String: Any] = [
+                "id": prefixUTF16(doc.id, 80),
+                "name": prefixUTF16(doc.name, 100),
+                "origin": doc.isPreset ? "preset" : "local",
+                "mode": doc.mode.rawValue,
+                "targetWeightGrams": doc.targetHundredthsGram > 0 ? Double(doc.targetHundredthsGram) / 100.0 : NSNull(),
+                "doseGrams": doc.effectiveDoseTenthsGram.map { Double($0) / 10.0 } ?? NSNull(),
+                "totalRuns": doc.totalRunsCount,
+                "totalPlannedWaterMl": doc.totalPlannedWaterMl,
+                "initialTemperatureC": doc.initialTemperatureC,
+                "minTemperatureC": doc.minTemperatureC,
+                "maxTemperatureC": doc.maxTemperatureC,
+                "estimatedTotalSeconds": doc.estimatedTotalSeconds,
+                "maxPressureBar": Double(doc.maxPressureTenthsBar) / 10.0,
+                "hasHighPressureChannelingRisk": doc.hasHighPressureChannelingRisk,
+                "brewNote": doc.brewNote.map { prefixUTF16($0, 200) } ?? NSNull(),
+            ]
+            if let c = doc.autoPour {
+                obj["autoPour"] = [
+                    "pours": c.pours,
+                    "waterPerPourMl": c.waterPerPourMl,
+                    "firstPourMl": c.firstPourMl ?? NSNull(),
+                    "flowMlPerSecond": Double(c.flowTenthsMlPerSecond) / 10.0,
+                    "cycleEverySeconds": c.cycleEverySeconds,
+                    "firstCycleSeconds": c.firstCycleSeconds ?? NSNull(),
+                    "startTemperatureC": c.startTemperatureC,
+                    "laterTemperatureC": c.laterTemperatureC ?? NSNull(),
+                    "changeAtPour": c.changeAtPour,
+                ] as [String: Any]
+            }
+            if let g = doc.customGroup {
+                obj["customGroup"] = [
+                    "stepCount": g.steps.count,
+                    "groupRepeatCount": g.groupRepeatCount,
+                    "stepNames": g.steps.map { prefixUTF16($0.stepName, 60) },
+                ] as [String: Any]
+            }
+            return obj
+        }
+    }
+
+    public static func sequenceDocument(
+        id: String,
+        document: CurveSequenceDocument?
+    ) -> String {
+        guard CurveSequenceDocument.isSequenceId(id) else {
+            return invalidArgumentsJSON()
+        }
+        guard let document, document.id == id else {
+            return serializeObject(["status": "not_found", "dataOnly": true])
+        }
+        guard let encoded = try? document.encode(),
+              let raw = try? JSONSerialization.jsonObject(with: Data(encoded.utf8), options: []) as? [String: Any] else {
+            return unavailableJSON()
+        }
+        let result: String
+        if document.isPreset {
+            guard let fingerprint = try? CurveSequenceDocument.fingerprint(document) else {
+                return unavailableJSON()
+            }
+            var template = raw
+            template.removeValue(forKey: "id")
+            result = serializeObject([
+                "status": "available",
+                "origin": "preset",
+                "readOnly": true,
+                "sourceId": document.id,
+                "sourceFingerprint": fingerprint,
+                "copyTemplate": template,
+                "hasHighPressureChannelingRisk": document.hasHighPressureChannelingRisk,
+                "dataOnly": true,
+            ])
+        } else {
+            result = serializeObject([
+                "status": "available",
+                "origin": "local",
+                "readOnly": false,
+                "document": raw,
+                "hasHighPressureChannelingRisk": document.hasHighPressureChannelingRisk,
+                "dataOnly": true,
+            ])
+        }
+        return result.utf16.count <= maxSequenceDocumentChars ? result : unavailableJSON()
+    }
+
+    // MARK: - Extraction History
+
+    public static func extractionHistory(
+        entries: [BrewJournalEntry],
+        curveId: String? = nil,
+        beanId: String? = nil,
+        beanQuery: String? = nil,
+        offset: Int = 0,
+        limit: Int = 10,
+        maxLimit: Int = 50,
+        beanDisplayNames: [String: String] = [:],
+        sinceMs: Int64? = nil,
+        updatedSinceMs: Int64? = nil,
+        selectedHistoryId: String? = nil,
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
+    ) -> String {
+        guard validCurveId(curveId),
+              validBeanId(beanId),
+              validQuery(beanQuery ?? ""),
+              (sinceMs == nil || sinceMs! >= 0),
+              (updatedSinceMs == nil || updatedSinceMs! >= 0) else {
+            return invalidArgumentsJSON()
+        }
+        let query = beanQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        func resolvedBeanName(_ notes: BrewJournalNotes) -> String? {
+            if let bId = notes.beanId, let display = beanDisplayNames[bId], !display.isEmpty {
+                return display
+            }
+            return notes.beanName
+        }
+
+        let scoped = selectedHistoryId.map { target in entries.filter { $0.observation.id == target } } ?? entries
+        let matching = scoped.filter { entry in
+            let obs = entry.observation
+            let notes = entry.notes
+            let effectiveName = resolvedBeanName(notes)
+            let obsTs = obs.endedAtMs ?? obs.startedAtMs
+            let effectiveUpdatedTs = max(obsTs, notes.notesUpdatedAtMs ?? 0)
+            return (curveId == nil || obs.curveId == curveId)
+                && (beanId == nil || notes.beanId == beanId)
+                && (sinceMs == nil || obs.startedAtMs >= sinceMs!)
+                && (updatedSinceMs == nil || effectiveUpdatedTs >= updatedSinceMs!)
+                && (query.isEmpty
+                    || effectiveName?.localizedCaseInsensitiveContains(query) == true
+                    || notes.beanName?.localizedCaseInsensitiveContains(query) == true)
+        }
+
+        return pagedJSON(
+            rows: matching,
+            requestedOffset: offset,
+            requestedLimit: limit,
+            maxLimit: max(1, min(maxLimit, 50)),
+            maxChars: maxOutputChars,
+            capturedAtEpochMs: capturedAtEpochMs
+        ) { entry in
+            let obs = entry.observation
+            let notes = entry.notes
+            let effectiveName = resolvedBeanName(notes)
+            let hasNotes = notes.beanId != nil || notes.doseMg != nil
+                || !notes.grind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !notes.curveExpectation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !notes.taste.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !notes.nextAdjustment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || notes.rating != nil
+
+            let observedDuration: Any
+            if obs.machineTimingInterrupted == true {
+                observedDuration = NSNull()
+            } else if let seconds = obs.observedMachineElapsedSeconds {
+                observedDuration = seconds
+            } else {
+                observedDuration = NSNull()
+            }
+            let preInterruption: Any
+            if obs.machineTimingInterrupted == true, let seconds = obs.observedMachineElapsedSeconds {
+                preInterruption = seconds
+            } else {
+                preInterruption = NSNull()
+            }
+
+            func optTrimmed(_ raw: String, maxChars: Int) -> Any {
+                let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? NSNull() : prefixUTF16(t, maxChars)
+            }
+
+            return [
+                "shotId": obs.id,
+                "startedAtEpochMs": obs.startedAtMs,
+                "status": obs.status.rawValue,
+                "curveId": prefixUTF16(obs.curveId, 80),
+                "observedDurationSeconds": observedDuration,
+                "preInterruptionMachineElapsedSeconds": preInterruption,
+                "machineTimingInterrupted": obs.machineTimingInterrupted ?? NSNull(),
+                "finalWeightGrams": obs.weightHundredthsGram.map { Double($0) / 100.0 } ?? NSNull(),
+                "beanId": notes.beanId.map { prefixUTF16($0, 80) } ?? NSNull(),
+                "beanName": effectiveName.map { prefixUTF16($0, 100) } ?? NSNull(),
+                "doseGrams": notes.doseMg.map { Double($0) / 1_000.0 } ?? NSNull(),
+                "grind": optTrimmed(notes.grind, maxChars: 120),
+                "curveExpectation": optTrimmed(notes.curveExpectation, maxChars: 160),
+                "taste": optTrimmed(notes.taste, maxChars: 200),
+                "nextAdjustment": optTrimmed(notes.nextAdjustment, maxChars: 200),
+                "rating": notes.rating ?? NSNull(),
+                "notesUpdatedAtMs": notes.notesUpdatedAtMs ?? NSNull(),
+                "hasReviewNotes": hasNotes,
+            ]
+        }
+    }
+
+    // MARK: - Current Status & Machine Context
+
+    public static func currentStatus(
+        machine: MachineStatusSnapshot,
+        scale: ScaleStatusSnapshot,
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
+    ) -> String {
+        var machineObj: [String: Any] = [
+            "connectionStatus": machine.connectionStatus,
+            "connectionState": machine.connectionState,
+            "ageMs": machine.telemetryAgeMs ?? NSNull(),
+            "telemetryAgeMs": machine.telemetryAgeMs ?? NSNull(),
+            "fresh": machine.telemetryFresh,
+            "telemetryFresh": machine.telemetryFresh,
+            "observedMode": machine.observedMode,
+            "brewing": machine.brewing,
+            "sleepState": machine.sleepState,
+            "asleep": machine.asleep ?? NSNull(),
+        ]
+        if machine.telemetryFresh {
+            if let v = machine.brewTemperatureC { machineObj["brewTemperatureC"] = v }
+            if let v = machine.brewPressureBar { machineObj["brewPressureBar"] = v }
+            if let v = machine.steamTemperatureC { machineObj["steamTemperatureC"] = v }
+            if let v = machine.steamPressureBar { machineObj["steamPressureBar"] = v }
+            if let v = machine.machineFlowMlPerSecond { machineObj["machineFlowMlPerSecond"] = v }
+            if let v = machine.waterMl { machineObj["waterMl"] = v }
+            if let v = machine.machineElapsedSeconds { machineObj["machineElapsedSeconds"] = v }
+        }
+        writeAlarmFields(into: &machineObj, alarmBits: machine.activeAlarmBits)
+
+        let scaleObj: [String: Any] = [
+            "connectionStatus": scale.connectionStatus,
+            "connectionState": scale.connectionState,
+            "ageMs": scale.telemetryAgeMs ?? NSNull(),
+            "telemetryAgeMs": scale.telemetryAgeMs ?? NSNull(),
+            "fresh": scale.telemetryFresh,
+            "telemetryFresh": scale.telemetryFresh,
+            "weightGrams": (scale.telemetryFresh ? scale.weightGrams : nil) ?? NSNull(),
+            "flowGramsPerSecond": (scale.telemetryFresh ? scale.flowGramsPerSecond : nil) ?? NSNull(),
+            "batteryPercent": (scale.telemetryFresh ? scale.batteryPercent : nil) ?? NSNull(),
+        ]
+        return serializeObject([
+            "status": "available",
+            "capturedAtEpochMs": capturedAtEpochMs,
+            "machine": machineObj,
+            "scale": scaleObj,
+            "dataOnly": true,
+        ])
+    }
+
+    public static func machineContext(
+        _ context: MachineContextSnapshot,
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
+    ) -> String {
+        let settingsObj: [String: Any]
+        if let s = context.settings {
+            let pressureBit = (s.flags & 0x80) != 0
+            let flowBit = (s.flags & 0x40) != 0
+            let leverMode: String
+            if pressureBit && flowBit { leverMode = "pressure_and_flow" }
+            else if pressureBit { leverMode = "pressure" }
+            else if flowBit { leverMode = "flow" }
+            else { leverMode = "off" }
+
+            settingsObj = [
+                "fresh": true,
+                "ageMs": context.settingsAgeMs ?? NSNull(),
+                "firmware": "\(s.firmwareMajor).\(s.firmwareMinor).\(s.firmwarePatch)",
+                "brewTargetC": s.brewTemperatureC,
+                "brewHeating": s.brewHeating,
+                "brewCompensationC": Double(s.brewCompensationTenthsC) / 10.0,
+                "steamTargetC": s.steamTemperatureC,
+                "steamHeating": s.steamHeating,
+                "runMode": s.studioMode ? "studio" : "cafe",
+                "waterSupply": s.pipedWaterSupply ? "piped" : "tank",
+                "leverMode": leverMode,
+                "lightOn": s.lightEnabled,
+                "sleepScheduleEnabled": s.sleepScheduleEnabled,
+                "standbyMinutes": s.standbyMinutes,
+                "standbyTemperatureC": s.standbyTemperatureC,
+                "cupCount": s.cupCount,
+                "filterInstalled": s.filterInstalled ?? NSNull(),
+                "activeAlarmBits": context.alarmBits.map { Int($0) } ?? NSNull(),
+            ]
+        } else {
+            settingsObj = [
+                "fresh": false,
+                "ageMs": context.settingsAgeMs ?? NSNull(),
+            ]
+        }
+
+        let dayNames = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+        let sleepObj: [String: Any]
+        if let weekly = context.weeklySleep {
+            let days = weekly.days.enumerated().map { index, day -> [String: Any] in
+                [
+                    "day": index < dayNames.count ? dayNames[index] : "d\(index)",
+                    "enabled": day.enabled,
+                    "sleep": String(format: "%02d:%02d", day.time.sleepHour, day.time.sleepMinute),
+                    "wake": String(format: "%02d:%02d", day.time.wakeHour, day.time.wakeMinute),
+                ]
+            }
+            sleepObj = [
+                "fresh": true,
+                "configured": true,
+                "days": days,
+            ]
+        } else if context.sleepUnconfigured {
+            sleepObj = ["fresh": true, "configured": false]
+        } else {
+            sleepObj = ["fresh": false]
+        }
+
+        let slots = context.presetSlots.map { slot -> [String: Any] in
+            [
+                "slot": slot.slot,
+                "label": slot.label,
+                "kind": slot.kind,
+                "curveId": slot.curveId.map { prefixUTF16($0, 80) } ?? NSNull(),
+                "name": slot.name.map { prefixUTF16($0, 100) } ?? NSNull(),
+            ]
+        }
+
+        var root: [String: Any] = [
+            "status": "available",
+            "capturedAtEpochMs": capturedAtEpochMs,
+            "serviceBound": context.serviceBound,
+            "connectionStatus": context.connectionStatus,
+            "connectionState": context.connectionState,
+            "settings": settingsObj,
+            "weeklySleepSchedule": sleepObj,
+            "presetSlots": slots,
+            "dataOnly": true,
+        ]
+        writeAlarmFields(into: &root, alarmBits: context.alarmBits)
+        return serializeObject(root)
+    }
+
+    // MARK: - Internal Helpers
+
+    private static func writeAlarmFields(into dict: inout [String: Any], alarmBits: UInt16?) {
+        guard let alarmBits else {
+            dict["activeAlarmBits"] = NSNull()
+            dict["activeAlarms"] = []
+            dict["hasBlockingAlarm"] = false
+            return
+        }
+        let decoded = CoffeeAlarmCatalog.decode(alarmBits)
+        dict["activeAlarmBits"] = Int(alarmBits)
+        dict["hasBlockingAlarm"] = CoffeeAlarmPolicy.isBlocking(alarmBits)
+        dict["activeAlarms"] = decoded.map { alarm -> [String: Any] in
+            [
+                "bit": alarm.bit,
+                "code": alarm.code,
+                "key": alarm.key,
+                "blocking": alarm.blocking,
+                "severity": alarm.severity.rawValue,
+                "message": alarm.message,
+            ]
+        }
+    }
+
+    private static func recipeObject(_ recipe: RecipeSummary) -> [String: Any] {
+        let stages = Array(recipe.stages.prefix(4))
+        let uniqueModes = Set(stages.map(\.controlMode))
+        let controlMode: String
+        if uniqueModes.isEmpty || uniqueModes.contains("unknown") {
+            controlMode = "unknown"
+        } else if uniqueModes.count > 1 {
+            controlMode = "mixed"
+        } else {
+            controlMode = uniqueModes.first ?? "unknown"
+        }
+
+        let stagesJSON = stages.enumerated().map { index, stage -> [String: Any] in
+            var row: [String: Any] = [
+                "index": index + 1,
+                "controlMode": stage.controlMode,
+                "waterMl": stage.waterMl,
+            ]
+            if stage.controlMode == "pressure" {
+                row["targetBar"] = stage.target ?? NSNull()
+            } else if stage.controlMode == "flow" {
+                row["targetMlPerSecond"] = stage.target ?? NSNull()
+            }
+            return row
+        }
+
+        return [
+            "valueKind": "recipe_settings_not_live_readings",
+            "controlMode": controlMode,
+            "totalWaterLimitMl": recipe.totalWaterLimitMl,
+            "waterLimitSource": recipe.waterLimitSource,
+            "configuration": [
+                "pressureLogic": recipe.pressureLogic ?? NSNull(),
+                "variableFlowLogic": recipe.variableFlowLogic ?? NSNull(),
+                "firstSegmentFlowMode": recipe.firstSegmentFlowMode ?? NSNull(),
+                "preinfusionSeconds": recipe.preinfusionSeconds ?? NSNull(),
+                "firstDurationSeconds": recipe.firstDurationSeconds ?? NSNull(),
+                "weightCompensationGrams": recipe.weightCompensationGrams ?? NSNull(),
+            ] as [String: Any],
+            "stages": stagesJSON,
+        ]
+    }
+
+    private static func preparationObject(
+        _ preparation: BeanPreparationDose?,
+        beanMetadata: [String: BeanMetadata]
+    ) -> Any {
+        guard let dose = preparation else { return NSNull() }
+        let display = beanMetadata[dose.beanId]?.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prepName = (display?.isEmpty == false) ? display! : dose.beanName
+        return [
+            "batchId": prefixUTF16(dose.batchId, 80),
+            "beanId": prefixUTF16(dose.beanId, 80),
+            "beanName": prefixUTF16(prepName, 100),
+            "doseGrams": Double(dose.amountMg) / 1_000.0,
+            "confirmed": dose.confirmed,
+            "attempted": dose.attempted,
+            "deductOnBrew": dose.deductOnBrew,
+            "stockDeducted": dose.stockDeducted,
+            "shotId": dose.shotId.map { prefixUTF16($0, 64) } ?? NSNull(),
+            "associated": dose.associated,
+        ] as [String: Any]
+    }
+
+    private static func projectBeanBatch(
+        item: BatchBalance,
+        meta: BeanMetadata?,
+        bMeta: BatchMetadata?,
+        todayEpochDay: Int64,
+        fullText: Bool,
+        curveNames: [String: String]
+    ) -> [String: Any] {
+        let batch = item.batch
+        let effectiveName = (meta?.displayName.isEmpty == false) ? meta!.displayName : batch.bean.name
+        let flavor = (meta?.flavorNotes.isEmpty == false) ? prefixUTF16(meta!.flavorNotes, BeanMetadataStore.maxFlavorChars) : nil
+        let effectiveRoastedOn = BeanMetadataStore.effectiveRoastedOn(batch: batch, batchMeta: bMeta)
+            .map { BeanCalendarDay.formatISO(epochDay: $0) }
+        let effectiveOpenedOn = BeanMetadataStore.effectiveOpenedOn(batch: batch, batchMeta: bMeta)
+            .map { BeanCalendarDay.formatISO(epochDay: $0) }
+        let effectiveStatus = BeanMetadataStore.effectiveStorageStatus(bMeta)
+        let archived = bMeta?.archived == true
+            || effectiveStatus == BeanMetadataStore.statusDone
+            || effectiveStatus == BeanMetadataStore.statusFrozen
+        let defaultCurveId = (meta?.defaultCurveId.isEmpty == false) ? prefixUTF16(meta!.defaultCurveId, 80) : nil
+
+        var obj: [String: Any] = [
+            "batchId": prefixUTF16(batch.id, 80),
+            "beanId": prefixUTF16(batch.bean.id, 80),
+            "beanName": prefixUTF16(effectiveName, 100),
+            "balanceGrams": Double(item.balanceMg) / 1_000.0,
+            "initialGrams": Double(batch.initialMg) / 1_000.0,
+            "archived": archived,
+            "storageStatus": effectiveStatus,
+            "flavorNotes": flavor ?? NSNull(),
+            "purchasedOn": batch.purchasedOnEpochDay.map { BeanCalendarDay.formatISO(epochDay: $0) } ?? NSNull(),
+            "roastedOn": effectiveRoastedOn ?? NSNull(),
+            "openedOn": effectiveOpenedOn ?? NSNull(),
+            "defaultCurveId": defaultCurveId ?? NSNull(),
+            "defaultDoseGrams": meta?.defaultDoseMg.map { Double($0) / 1_000.0 } ?? NSNull(),
+            "lastGrind": (meta?.lastGrind.isEmpty == false) ? prefixUTF16(meta!.lastGrind, 80) : NSNull(),
+        ]
+        if let defaultCurveId, let curveName = curveNames[defaultCurveId], !curveName.isEmpty {
+            obj["defaultCurveName"] = prefixUTF16(curveName, 100)
+        }
+
+        if let meta {
+            if !meta.roaster.isEmpty { obj["roaster"] = prefixUTF16(meta.roaster, BeanMetadataStore.maxRoasterChars) }
+            if !meta.country.isEmpty { obj["country"] = prefixUTF16(meta.country, BeanMetadataStore.maxCountryChars) }
+            if !meta.region.isEmpty { obj["region"] = prefixUTF16(meta.region, BeanMetadataStore.maxRegionChars) }
+            if !meta.farm.isEmpty { obj["farm"] = prefixUTF16(meta.farm, BeanMetadataStore.maxFarmChars) }
+            if !meta.process.isEmpty { obj["process"] = prefixUTF16(meta.process, BeanMetadataStore.maxProcessChars) }
+            if !meta.variety.isEmpty { obj["variety"] = prefixUTF16(meta.variety, BeanMetadataStore.maxVarietyChars) }
+            if !meta.altitude.isEmpty { obj["altitude"] = prefixUTF16(meta.altitude, BeanMetadataStore.maxAltitudeChars) }
+            if !meta.roastLevel.isEmpty { obj["roastLevel"] = prefixUTF16(meta.roastLevel, BeanMetadataStore.maxRoastLevelChars) }
+            if let agtron = meta.agtron { obj["agtron"] = agtron }
+            if let restDays = meta.restDays { obj["restDays"] = restDays }
+            if let peakDays = meta.peakDays { obj["peakDays"] = peakDays }
+            if !meta.brewStyle.isEmpty { obj["brewStyle"] = meta.brewStyle }
+            if let rating = meta.rating { obj["rating"] = rating }
+            if meta.pinned { obj["pinned"] = true }
+            if !meta.brewNotes.isEmpty {
+                let notes = prefixUTF16(meta.brewNotes, BeanMetadataStore.maxBrewNotesChars)
+                if fullText || notes.utf16.count <= listBrewNotesMaxChars {
+                    obj["brewNotes"] = notes
+                } else {
+                    obj["brewNotes"] = prefixUTF16(notes, listBrewNotesMaxChars - 1) + "…"
+                    obj["brewNotesTruncated"] = true
+                }
+            }
+        }
+
+        if let bMeta {
+            if !bMeta.lotCode.isEmpty { obj["lotCode"] = prefixUTF16(bMeta.lotCode, BeanMetadataStore.maxLotCodeChars) }
+            if let cents = bMeta.priceCents, cents > 0 {
+                obj["priceCents"] = cents
+                obj["currency"] = bMeta.currency.isEmpty ? BeanMetadataStore.defaultCurrency : bMeta.currency
+            }
+            if !bMeta.remark.isEmpty {
+                let remark = prefixUTF16(bMeta.remark, BeanMetadataStore.maxRemarkChars)
+                if fullText || remark.utf16.count <= listRemarkMaxChars {
+                    obj["remark"] = remark
+                } else {
+                    obj["remark"] = prefixUTF16(remark, listRemarkMaxChars - 1) + "…"
+                    obj["remarkTruncated"] = true
+                }
+            }
+        }
+
+        let phaseInfo = BeanMetadataStore.beanPhase(
+            batch: batch,
+            beanMeta: meta,
+            batchMeta: bMeta,
+            todayEpochDay: todayEpochDay
+        )
+        if phaseInfo.phase != .unknown || phaseInfo.daysSinceRoast != nil {
+            var phaseObj: [String: Any] = ["state": phaseInfo.phase.rawValue]
+            if let d = phaseInfo.daysSinceRoast { phaseObj["daysSinceRoast"] = d }
+            if let d = phaseInfo.daysRemainingInPhase { phaseObj["daysRemainingInPhase"] = d }
+            if let d = phaseInfo.daysPastPeak { phaseObj["daysPastPeak"] = d }
+            obj["phase"] = phaseObj
+        }
+
+        if let costInfo = BeanMetadataStore.beanCost(batch: batch, beanMeta: meta, batchMeta: bMeta) {
+            var costObj: [String: Any] = [
+                "currency": costInfo.currency,
+                "pricePerGram": (costInfo.pricePerGramYuan * 100.0).rounded() / 100.0,
+            ]
+            if let cup = costInfo.costPerCupYuan {
+                costObj["costPerCup"] = (cup * 100.0).rounded() / 100.0
+                if let dose = costInfo.doseMg {
+                    costObj["doseGrams"] = Double(dose) / 1_000.0
+                }
+            }
+            obj["cost"] = costObj
+        }
+
+        return obj
+    }
+
+    private static func pagedJSON<T>(
+        rows: [T],
+        requestedOffset: Int,
+        requestedLimit: Int,
+        maxLimit: Int,
+        maxChars: Int,
+        capturedAtEpochMs: Int64,
+        extra: [String: Any] = [:],
+        project: (T) -> [String: Any]
+    ) -> String {
+        let offset = min(max(requestedOffset, 0), 500)
+        let limit = min(max(requestedLimit, 1), maxLimit)
+        var selected = rows.dropFirst(offset).prefix(limit).map(project)
+
+        func build() -> String {
+            let end = offset + selected.count
+            let more = end < rows.count
+            var root: [String: Any] = [
+                "status": "available",
+                "capturedAtEpochMs": capturedAtEpochMs,
+                "items": selected,
+                "offset": offset,
+                "total": rows.count,
+                "truncated": more,
+                "nextOffset": (more && !selected.isEmpty && end <= 500) ? end : NSNull(),
+                "dataOnly": true,
+            ]
+            for (k, v) in extra {
+                root[k] = v
+            }
+            return serializeObject(root)
+        }
+
+        var encoded = build()
+        while encoded.utf16.count > maxChars && !selected.isEmpty {
+            selected.removeLast()
+            encoded = build()
+        }
+        return encoded
+    }
+
+    static func serializeObject(_ object: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: object,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        ), let text = String(data: data, encoding: .utf8) else {
+            return #"{"dataOnly":true,"status":"unavailable"}"#
+        }
+        return text
+    }
+
+    static func prefixUTF16(_ value: String, _ maxUnits: Int) -> String {
+        guard value.utf16.count > maxUnits else { return value }
+        var out = ""
+        var used = 0
+        for scalar in value.unicodeScalars {
+            let cost = scalar.utf16.count
+            if used + cost > maxUnits { break }
+            out.unicodeScalars.append(scalar)
+            used += cost
+        }
+        return out
+    }
+}
