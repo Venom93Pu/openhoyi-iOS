@@ -1224,21 +1224,29 @@ public actor ShotHistoryStore {
     }
 
     private static func encodeEntry(_ value: ShotHistoryEntry) -> String {
-        [
+        let endedText = value.endedAtMs.map(String.init) ?? ""
+        let elapsedText = value.elapsedMs.map(String.init) ?? ""
+        let weightText = value.weightHundredthsGram.map(String.init) ?? ""
+        let slotText = value.slot.map(String.init) ?? ""
+        let machineElapsed = value.machineTimingInterrupted == true ? nil : value.observedMachineElapsedSeconds
+        let machineElapsedText = machineElapsed.map(String.init) ?? ""
+        let coverageText = value.observedSampleCoverageMs.map(String.init) ?? ""
+        let fields: [String] = [
             base64UrlEncode(value.id),
             base64UrlEncode(value.curveId),
             String(value.startedAtMs),
-            value.endedAtMs.map(String.init) ?? "",
-            value.elapsedMs.map(String.init) ?? "",
+            endedText,
+            elapsedText,
             value.status.rawValue,
             base64UrlEncode(value.reason ?? ""),
-            value.weightHundredthsGram.map(String.init) ?? "",
-            value.slot.map(String.init) ?? "",
+            weightText,
+            slotText,
             value.observedRunning ? "true" : "false",
-            (value.machineTimingInterrupted == true ? nil : value.observedMachineElapsedSeconds).map(String.init) ?? "",
+            machineElapsedText,
             String(value.timingEvidenceVersion),
-            value.observedSampleCoverageMs.map(String.init) ?? "",
-        ].joined(separator: "\t")
+            coverageText,
+        ]
+        return fields.joined(separator: "\t")
     }
 
     private static func decodeEntries(_ text: String) -> (entries: [ShotHistoryEntry], hadUnrecognizedRows: Bool) {
