@@ -7,13 +7,26 @@ import HoyiSession
 
 /// Pure classifier distinguishing real coffee extractions from head flushes, blind-basket
 /// backflushes, ultra-short accidental starts, or interrupted/unknown outcomes.
-/// Matches Android `RealExtractionClassifier` thresholds and predicates exactly.
+/// Matches Android `RealExtractionClassifier` (#377) thresholds and predicates exactly.
 public enum RealExtractionClassifier {
     public static let appMinBrewingSeconds: Int = 8
-    public static let passiveMinBrewingSeconds: Int = PassiveShotDetector.minManualCupSeconds
+    public static let passiveMinBrewingSeconds: Int = 15
+    public static let passiveLowPressureProfileMinSeconds: Int = 20
+    public static let passiveManualPourOverMinSeconds: Int = 25
     public static let minBeverageHundredthsGram: Int = 500
     public static let rightLeverTargetStopMinBeverageHundredthsGram: Int = 800
-    public static let minNoScalePassivePressureTenthsBar: Int = 15
+    public static let lowPressurePourMinBeverageHundredthsGram: Int = 1_500
+    public static let lowPressureProfileMinWaterTenthsMl: Int = 400
+    public static let passivePeakPressureTenthsBar: Int = 25
+    public static let passiveSustainedPressureTenthsBar: Int = 20
+    public static let passiveSustainedPressureMinMs: Int64 = 3_000
+    public static let rightLeverFastSustainedPressureMinMs: Int64 = 2_000
+    public static let passiveSustainedPressureMinRatio: Double = 0.25
+    public static let passiveSustainedPressureMinSamples: Int = 3
+    public static let highFlowRinseMaxPeakPressureTenthsBar: Int = 30
+    public static let highFlowRinseAvgFlowTenthsMlPerSec: Double = 45.0
+    public static let highFlowRinseWaterTenthsMl: Int = 450
+    public static let highFlowRinseMedianPressureTenthsBar: Int = 15
     public static let backflushPeakPressureTenthsBar: Int = 50
     public static let backflushHighPressureTenthsBar: Int = 40
     public static let backflushMaxNetWaterTenthsMl: Int = 200
@@ -62,6 +75,7 @@ public enum RealExtractionClassifier {
         public let machineTimingInterrupted: Bool?
         public let stopReason: String?
         public let isSequenceOrLowFlow: Bool
+        public let isLowPressureProfile: Bool
         public let withinPassiveWindow: Bool
         public let points: [ShotPoint]
         public let completionWeight: CompletionWeight?
@@ -76,10 +90,12 @@ public enum RealExtractionClassifier {
             machineTimingInterrupted: Bool? = nil,
             stopReason: String? = nil,
             isSequenceOrLowFlow: Bool? = nil,
+            isLowPressureProfile: Bool? = nil,
             withinPassiveWindow: Bool = true,
             points: [ShotPoint] = [],
             completionWeight: CompletionWeight? = nil
         ) {
+            let seqOrLow = isSequenceOrLowFlow ?? CurveSequenceDocument.isSequenceId(curveId)
             self.status = status
             self.source = source
             self.curveId = curveId
@@ -88,11 +104,20 @@ public enum RealExtractionClassifier {
             self.observedSampleCoverageMs = observedSampleCoverageMs
             self.machineTimingInterrupted = machineTimingInterrupted
             self.stopReason = stopReason
-            self.isSequenceOrLowFlow = isSequenceOrLowFlow ?? CurveSequenceDocument.isSequenceId(curveId)
+            self.isSequenceOrLowFlow = seqOrLow
+            self.isLowPressureProfile = isLowPressureProfile ?? seqOrLow
             self.withinPassiveWindow = withinPassiveWindow
             self.points = points
             self.completionWeight = completionWeight
         }
+    }
+
+    private struct ScaleEvidence: Equatable, Sendable {
+        let netHundredthsGram: Int?
+        let confirmedHundredthsGram: Int?
+
+        var hasAny: Bool { netHundredthsGram != nil }
+        var hasConfirmed: Bool { confirmedHundredthsGram != nil }
     }
 
     public struct Result: Equatable, Sendable {
@@ -155,6 +180,32 @@ public enum RealExtractionClassifier {
         return .appCurve
     }
 
+    /// True when the curve item represents a multi-stage sequence or a profile whose stages are all
+    /// flow-controlled (`mL/s`) or low-pressure (`<= 2.0 bar`).
+    public static func isLowPressureProfile(item: CurveLibraryItem) -> Bool {
+        if CurveSequenceDocument.isSequenceId(item.id) || item.sequenceDocument != nil {
+            return true
+        }
+        if item.id == ShotHistoryStore.manualCurveId || item.id == ShotHistoryStore.leverAutoCurveId {
+            return false
+        }
+        if let doc = item.customDocument {
+            guard doc.controlMode != .flowRaw, !doc.stages.isEmpty else { return false }
+            return doc.stages.enumerated().allSatisfy { index, stage in
+                doc.isFlowStage(index: index) || stage.target <= 20
+            }
+        }
+        if let factory = item.factoryCurve {
+            let count = min(max(factory.segmentCount, 0), 4)
+            guard count > 0 else { return false }
+            return (0..<count).allSatisfy { index in
+                let isFlow = factory.variableFlowLogic && index > 0
+                return isFlow || factory.targets[index] <= 20
+            }
+        }
+        return false
+    }
+
     public static func classify(_ input: Input) -> Result {
         let brewingPoints = extractBrewingPoints(input.points)
         let hasBrewingObservation: Bool
@@ -171,11 +222,13 @@ public enum RealExtractionClassifier {
         let machineSeconds = input.machineTimingInterrupted == true ? 0 : (input.observedMachineElapsedSeconds ?? 0)
         let activeBrewingSeconds = max(pointBrewingSeconds, max(machineSeconds, coverageSeconds))
         let peakPressureTenthsBar = brewingPoints.map(\.pressureTenthsBar).max()
-        let netBeverageHundredthsGram = resolveNetBeverageHundredthsGram(
+        let scale = resolveScaleEvidence(
+            source: input.source,
             completionWeight: input.completionWeight,
             points: input.points
         )
-        let hasScaleEvidence = netBeverageHundredthsGram != nil
+        let netBeverageHundredthsGram = scale.netHundredthsGram
+        let hasScaleEvidence = scale.hasAny
 
         func reject(_ reason: Reason) -> Result {
             Result(
@@ -208,73 +261,267 @@ public enum RealExtractionClassifier {
 
         switch input.source {
         case .appCurve:
-            if hasScaleEvidence {
-                let beverage = netBeverageHundredthsGram ?? 0
-                if beverage < minBeverageHundredthsGram {
-                    return reject(.lowBeverageWeight)
-                }
-                return qualify()
-            }
-            if activeBrewingSeconds < appMinBrewingSeconds {
-                return reject(.tooShort)
-            }
-            if !input.isSequenceOrLowFlow && isSuspectedBackflush(brewingPoints, strictManual: false) {
-                return reject(.suspectedBackflush)
-            }
-            return qualify()
+            return classifyAppCurve(
+                input: input,
+                brewingPoints: brewingPoints,
+                activeBrewingSeconds: activeBrewingSeconds,
+                scale: scale,
+                reject: reject,
+                qualify: qualify
+            )
 
         case .rightLeverAuto:
-            guard input.withinPassiveWindow else {
-                return reject(.outsidePassiveWindow)
-            }
-            let targetWeightStop = isTargetWeightStopReason(input.stopReason)
-            if hasScaleEvidence {
-                let beverage = netBeverageHundredthsGram ?? 0
-                if beverage < minBeverageHundredthsGram {
-                    return reject(.lowBeverageWeight)
-                }
-                let durationQualified = activeBrewingSeconds >= passiveMinBrewingSeconds
-                    || (targetWeightStop && beverage >= rightLeverTargetStopMinBeverageHundredthsGram)
-                return durationQualified ? qualify() : reject(.tooShort)
-            }
-            if activeBrewingSeconds < passiveMinBrewingSeconds {
-                return reject(.tooShort)
-            }
-            if let peak = peakPressureTenthsBar, peak < minNoScalePassivePressureTenthsBar {
-                return reject(.lowPressureRinse)
-            }
-            if isSuspectedBackflush(brewingPoints, strictManual: false) {
-                return reject(.suspectedBackflush)
-            }
-            return qualify()
+            return classifyRightLeverAuto(
+                input: input,
+                brewingPoints: brewingPoints,
+                activeBrewingSeconds: activeBrewingSeconds,
+                peakPressureTenthsBar: peakPressureTenthsBar,
+                scale: scale,
+                reject: reject,
+                qualify: qualify
+            )
 
         case .leftLeverManual:
-            guard input.withinPassiveWindow else {
-                return reject(.outsidePassiveWindow)
+            return classifyLeftLeverManual(
+                input: input,
+                brewingPoints: brewingPoints,
+                activeBrewingSeconds: activeBrewingSeconds,
+                peakPressureTenthsBar: peakPressureTenthsBar,
+                scale: scale,
+                reject: reject,
+                qualify: qualify
+            )
+        }
+    }
+
+    private static func classifyAppCurve(
+        input: Input,
+        brewingPoints: [ShotPoint],
+        activeBrewingSeconds: Int,
+        scale: ScaleEvidence,
+        reject: (Reason) -> Result,
+        qualify: () -> Result
+    ) -> Result {
+        if scale.hasAny {
+            let beverage = scale.netHundredthsGram ?? 0
+            if beverage < minBeverageHundredthsGram {
+                return reject(.lowBeverageWeight)
             }
-            if isShortManualRinse(
-                curveId: input.curveId,
-                ended: true,
-                seconds: input.observedMachineElapsedSeconds,
-                interrupted: input.machineTimingInterrupted
-            ) {
-                return reject(.shortManualRinse)
-            }
-            if activeBrewingSeconds < passiveMinBrewingSeconds {
+            return qualify()
+        }
+        if activeBrewingSeconds < appMinBrewingSeconds {
+            return reject(.tooShort)
+        }
+        if !input.isSequenceOrLowFlow && isSuspectedBackflush(brewingPoints, strictManual: false) {
+            return reject(.suspectedBackflush)
+        }
+        return qualify()
+    }
+
+    private static func classifyRightLeverAuto(
+        input: Input,
+        brewingPoints: [ShotPoint],
+        activeBrewingSeconds: Int,
+        peakPressureTenthsBar: Int?,
+        scale: ScaleEvidence,
+        reject: (Reason) -> Result,
+        qualify: () -> Result
+    ) -> Result {
+        guard input.withinPassiveWindow else {
+            return reject(.outsidePassiveWindow)
+        }
+        let targetWeightStop = isTargetWeightStopReason(input.stopReason)
+        let isLowPressureRecipe = input.isLowPressureProfile || input.isSequenceOrLowFlow
+
+        if activeBrewingSeconds < passiveMinBrewingSeconds {
+            if !targetWeightStop || !scale.hasAny {
                 return reject(.tooShort)
             }
-            if hasScaleEvidence {
-                let beverage = netBeverageHundredthsGram ?? 0
-                return beverage < minBeverageHundredthsGram ? reject(.lowBeverageWeight) : qualify()
+            let beverage = scale.netHundredthsGram ?? 0
+            if beverage < minBeverageHundredthsGram {
+                return reject(.lowBeverageWeight)
             }
-            if let peak = peakPressureTenthsBar, peak < minNoScalePassivePressureTenthsBar {
+            if isLowPressureRecipe {
+                let confirmed = scale.confirmedHundredthsGram ?? 0
+                return confirmed >= lowPressurePourMinBeverageHundredthsGram ? qualify() : reject(.tooShort)
+            }
+            if beverage < rightLeverTargetStopMinBeverageHundredthsGram {
+                return reject(.tooShort)
+            }
+            if brewingPoints.isEmpty {
                 return reject(.lowPressureRinse)
             }
-            if isSuspectedBackflush(brewingPoints, strictManual: true) {
+            if !hasRealPassivePressure(
+                brewingPoints: brewingPoints,
+                peakPressureTenthsBar: peakPressureTenthsBar,
+                minSustainedMs: rightLeverFastSustainedPressureMinMs
+            ) {
+                return reject(.lowPressureRinse)
+            }
+            if isSuspectedBackflush(brewingPoints, strictManual: false)
+                && !hasConfirmedBeverageAtLeast(scale, thresholdHundredths: minBeverageHundredthsGram) {
                 return reject(.suspectedBackflush)
             }
             return qualify()
         }
+
+        if scale.hasAny && (scale.netHundredthsGram ?? 0) < minBeverageHundredthsGram {
+            return reject(.lowBeverageWeight)
+        }
+
+        if brewingPoints.isEmpty {
+            return hasConfirmedBeverageAtLeast(scale, thresholdHundredths: minBeverageHundredthsGram)
+                ? qualify()
+                : reject(.lowPressureRinse)
+        }
+
+        if isLowPressureRecipe {
+            if activeBrewingSeconds < passiveLowPressureProfileMinSeconds {
+                return reject(.tooShort)
+            }
+            let confirmed = scale.confirmedHundredthsGram ?? 0
+            let netWater = netWaterTenthsMl(brewingPoints)
+            return (confirmed >= lowPressurePourMinBeverageHundredthsGram
+                || netWater >= lowPressureProfileMinWaterTenthsMl)
+                ? qualify()
+                : reject(.lowPressureRinse)
+        }
+
+        if !hasRealPassivePressure(
+            brewingPoints: brewingPoints,
+            peakPressureTenthsBar: peakPressureTenthsBar,
+            minSustainedMs: passiveSustainedPressureMinMs
+        ) {
+            return reject(.lowPressureRinse)
+        }
+        if isSuspectedBackflush(brewingPoints, strictManual: false)
+            && !hasConfirmedBeverageAtLeast(scale, thresholdHundredths: minBeverageHundredthsGram) {
+            return reject(.suspectedBackflush)
+        }
+        return qualify()
+    }
+
+    private static func classifyLeftLeverManual(
+        input: Input,
+        brewingPoints: [ShotPoint],
+        activeBrewingSeconds: Int,
+        peakPressureTenthsBar: Int?,
+        scale: ScaleEvidence,
+        reject: (Reason) -> Result,
+        qualify: () -> Result
+    ) -> Result {
+        guard input.withinPassiveWindow else {
+            return reject(.outsidePassiveWindow)
+        }
+        if isShortManualRinse(
+            curveId: input.curveId,
+            ended: true,
+            seconds: input.observedMachineElapsedSeconds,
+            interrupted: input.machineTimingInterrupted
+        ) {
+            return reject(.shortManualRinse)
+        }
+        if activeBrewingSeconds < passiveMinBrewingSeconds {
+            return reject(.tooShort)
+        }
+        if scale.hasAny && (scale.netHundredthsGram ?? 0) < minBeverageHundredthsGram {
+            return reject(.lowBeverageWeight)
+        }
+        if brewingPoints.isEmpty {
+            return hasConfirmedBeverageAtLeast(scale, thresholdHundredths: minBeverageHundredthsGram)
+                ? qualify()
+                : reject(.lowPressureRinse)
+        }
+
+        let pressureQualified = hasRealPassivePressure(
+            brewingPoints: brewingPoints,
+            peakPressureTenthsBar: peakPressureTenthsBar,
+            minSustainedMs: passiveSustainedPressureMinMs
+        )
+        if !pressureQualified {
+            let confirmed = scale.confirmedHundredthsGram ?? 0
+            let avgFlow = averageFlowTenthsMlPerSec(brewingPoints)
+            let isManualPourOver = activeBrewingSeconds >= passiveManualPourOverMinSeconds
+                && confirmed >= lowPressurePourMinBeverageHundredthsGram
+                && avgFlow <= highFlowRinseAvgFlowTenthsMlPerSec
+            return isManualPourOver ? qualify() : reject(.lowPressureRinse)
+        }
+
+        if isSuspectedBackflush(brewingPoints, strictManual: true)
+            && !hasConfirmedBeverageAtLeast(scale, thresholdHundredths: minBeverageHundredthsGram) {
+            return reject(.suspectedBackflush)
+        }
+        return qualify()
+    }
+
+    private static func hasConfirmedBeverageAtLeast(_ scale: ScaleEvidence, thresholdHundredths: Int) -> Bool {
+        (scale.confirmedHundredthsGram ?? 0) >= thresholdHundredths
+    }
+
+    private static func hasRealPassivePressure(
+        brewingPoints: [ShotPoint],
+        peakPressureTenthsBar: Int?,
+        minSustainedMs: Int64
+    ) -> Bool {
+        guard let peak = peakPressureTenthsBar, peak >= passivePeakPressureTenthsBar else {
+            return false
+        }
+
+        let sustainedMs = sustainedPressureMs(brewingPoints, thresholdTenthsBar: passiveSustainedPressureTenthsBar)
+        let highPressureCount = brewingPoints.filter { $0.pressureTenthsBar >= passiveSustainedPressureTenthsBar }.count
+        let highPressureRatio = Double(highPressureCount) / Double(max(1, brewingPoints.count))
+        let hasSustained = sustainedMs >= minSustainedMs
+            || (highPressureCount >= passiveSustainedPressureMinSamples
+                && highPressureRatio >= passiveSustainedPressureMinRatio)
+        guard hasSustained else { return false }
+
+        let avgFlow = averageFlowTenthsMlPerSec(brewingPoints)
+        let netWater = netWaterTenthsMl(brewingPoints)
+        let medianPressure = medianPressureTenthsBar(brewingPoints)
+        if peak < highFlowRinseMaxPeakPressureTenthsBar
+            && sustainedMs < passiveSustainedPressureMinMs
+            && avgFlow >= highFlowRinseAvgFlowTenthsMlPerSec {
+            return false
+        }
+        if netWater >= highFlowRinseWaterTenthsMl
+            && medianPressure < highFlowRinseMedianPressureTenthsBar {
+            return false
+        }
+        return true
+    }
+
+    private static func sustainedPressureMs(_ points: [ShotPoint], thresholdTenthsBar: Int) -> Int64 {
+        guard points.count >= 2 else { return 0 }
+        var totalMs: Int64 = 0
+        for idx in 1..<points.count {
+            let prev = points[idx - 1]
+            let curr = points[idx]
+            if prev.pressureTenthsBar >= thresholdTenthsBar
+                && curr.pressureTenthsBar >= thresholdTenthsBar
+                && curr.elapsedMs > prev.elapsedMs {
+                totalMs += curr.elapsedMs - prev.elapsedMs
+            }
+        }
+        return totalMs
+    }
+
+    private static func averageFlowTenthsMlPerSec(_ points: [ShotPoint]) -> Double {
+        guard !points.isEmpty else { return 0.0 }
+        let sum = points.reduce(0.0) { $0 + Double(max(0, $1.machineFlowTenthsMlPerSecond)) }
+        return sum / Double(points.count)
+    }
+
+    private static func netWaterTenthsMl(_ points: [ShotPoint]) -> Int {
+        guard points.count >= 2 else {
+            return max(0, points.first?.waterTenthsMl ?? 0)
+        }
+        return max(0, points.last!.waterTenthsMl - points.first!.waterTenthsMl)
+    }
+
+    private static func medianPressureTenthsBar(_ points: [ShotPoint]) -> Int {
+        guard !points.isEmpty else { return 0 }
+        let sorted = points.map(\.pressureTenthsBar).sorted()
+        return sorted[sorted.count / 2]
     }
 
     private static func isTargetWeightStopReason(_ reason: String?) -> Bool {
@@ -315,20 +562,55 @@ public enum RealExtractionClassifier {
         return totalMs
     }
 
-    private static func resolveNetBeverageHundredthsGram(
+    private static func resolveScaleEvidence(
+        source: Source,
         completionWeight: CompletionWeight?,
         points: [ShotPoint]
-    ) -> Int? {
-        if let completionWeight, completionWeight.source == .beverage {
-            return max(0, completionWeight.hundredthsGram)
+    ) -> ScaleEvidence {
+        let confirmedPoints: [Int] = points.compactMap { point in
+            guard point.beverageSource == .confirmed, let value = point.beverageHundredthsGram else { return nil }
+            return max(0, value)
         }
-        let maxPointBeverage = points
-            .compactMap { point -> Int? in
-                guard point.beverageSource != nil else { return nil }
-                return point.beverageHundredthsGram
+        let estimatedPoints: [Int] = points.compactMap { point in
+            guard point.beverageSource == .estimated, let value = point.beverageHundredthsGram else { return nil }
+            return max(0, value)
+        }
+
+        let completionBeverage: Int? = (completionWeight?.source == .beverage)
+            ? completionWeight.map { max(0, $0.hundredthsGram) }
+            : nil
+
+        if source == .appCurve {
+            let net = completionBeverage
+                ?? confirmedPoints.max()
+                ?? estimatedPoints.max()
+            let confirmed: Int?
+            if !confirmedPoints.isEmpty {
+                confirmed = completionBeverage ?? confirmedPoints.max()
+            } else if estimatedPoints.isEmpty {
+                confirmed = completionBeverage
+            } else {
+                confirmed = nil
             }
-            .max()
-        return maxPointBeverage.map { max(0, $0) }
+            return ScaleEvidence(netHundredthsGram: net, confirmedHundredthsGram: confirmed)
+        }
+
+        let confirmed: Int?
+        if !confirmedPoints.isEmpty {
+            confirmed = completionBeverage ?? tailMedian(confirmedPoints)
+        } else if estimatedPoints.isEmpty {
+            confirmed = completionBeverage
+        } else {
+            confirmed = nil
+        }
+        let estimatedStable: Int? = estimatedPoints.isEmpty ? nil : tailMedian(estimatedPoints)
+        let net: Int? = confirmed ?? estimatedStable
+        return ScaleEvidence(netHundredthsGram: net, confirmedHundredthsGram: confirmed)
+    }
+
+    private static func tailMedian(_ values: [Int]) -> Int {
+        let tail = values.suffix(3).sorted()
+        return tail[tail.count / 2]
     }
 
     private static func isSuspectedBackflush(_ brewingPoints: [ShotPoint], strictManual: Bool) -> Bool {
@@ -422,6 +704,7 @@ public struct BeanPreparationShotEvidence: Equatable, Sendable {
     public let machineTimingInterrupted: Bool?
     public let stopReason: String?
     public let endedAtMs: Int64?
+    public let isLowPressureProfile: Bool
     public let points: [ShotPoint]
     public let completionWeight: RealExtractionClassifier.CompletionWeight?
 
@@ -435,6 +718,7 @@ public struct BeanPreparationShotEvidence: Equatable, Sendable {
         machineTimingInterrupted: Bool? = nil,
         stopReason: String? = nil,
         endedAtMs: Int64? = nil,
+        isLowPressureProfile: Bool? = nil,
         points: [ShotPoint] = [],
         completionWeight: RealExtractionClassifier.CompletionWeight? = nil
     ) {
@@ -447,6 +731,7 @@ public struct BeanPreparationShotEvidence: Equatable, Sendable {
         self.machineTimingInterrupted = machineTimingInterrupted
         self.stopReason = stopReason
         self.endedAtMs = endedAtMs
+        self.isLowPressureProfile = isLowPressureProfile ?? CurveSequenceDocument.isSequenceId(curveId)
         self.points = points
         self.completionWeight = completionWeight
     }
@@ -903,7 +1188,7 @@ public actor BeanPreparationStore {
             let curveId = evidence?.curveId ?? entry.observation.curveId
             let source = RealExtractionClassifier.inferSource(
                 curveId: curveId,
-                slot: evidence?.slot,
+                slot: evidence?.slot ?? entry.observation.slot,
                 passiveClaimed: state.passiveClaimed
             )
             let withinWindow: Bool
@@ -926,6 +1211,8 @@ public actor BeanPreparationStore {
                     machineTimingInterrupted: evidence?.machineTimingInterrupted
                         ?? entry.observation.machineTimingInterrupted,
                     stopReason: evidence?.stopReason ?? entry.observation.reason,
+                    isLowPressureProfile: evidence?.isLowPressureProfile
+                        ?? CurveSequenceDocument.isSequenceId(curveId),
                     withinPassiveWindow: withinWindow,
                     points: evidence?.points ?? [],
                     completionWeight: evidence?.completionWeight
@@ -1027,12 +1314,14 @@ public actor BeanPreparationStore {
 
     /// Reverts a settled shot idempotently using `shot-revert:<shotId>`, clears only bean/dose
     /// association on `BrewJournalStore` (preserving tasting, grind, and rating notes), and
-    /// restores the deferred preparation intent when no newer pending or in-flight dose exists.
+    /// restores the deferred preparation intent when `restorePending` is true, not an auto-default
+    /// dose, and no newer pending or in-flight dose exists.
     public func revertSettledShot(
         shotId: String,
         inventory: BeanInventoryStore,
         journal: BrewJournalStore,
-        reason: String
+        reason: String,
+        restorePending: Bool = true
     ) async throws -> BeanRevertOutcome {
         try await withSerialized {
             guard !shotId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1072,14 +1361,24 @@ public actor BeanPreparationStore {
                 }
 
                 if matchesCurrentDose, let matchingConsume {
-                    try await restoreDeferredDoseIfEligible(
-                        shotId: shotId,
-                        consumeEvent: matchingConsume,
-                        refundMg: -matchingConsume.deltaMg,
-                        journalBeanId: journalBeanId,
-                        journalBeanName: journalBeanName,
-                        inventory: inventory
-                    )
+                    let shouldRestore = restorePending && !DefaultBeanResolver.isAutoDefaultEventId(current?.eventId)
+                    if shouldRestore {
+                        try await restoreDeferredDoseIfEligible(
+                            shotId: shotId,
+                            consumeEvent: matchingConsume,
+                            refundMg: -matchingConsume.deltaMg,
+                            journalBeanId: journalBeanId,
+                            journalBeanName: journalBeanName,
+                            inventory: inventory
+                        )
+                    } else {
+                        var next = state
+                        next.dose = nil
+                        next.confirmedAtMs = nil
+                        next.preparedAtMs = nil
+                        next.passiveClaimed = false
+                        try commit(next)
+                    }
                 }
                 return .alreadyReverted
             }
@@ -1089,17 +1388,25 @@ public actor BeanPreparationStore {
             }) else {
                 if var current = state.dose, current.shotId == shotId, current.associated, current.deductOnBrew {
                     _ = try await clearJournalBeanFields(journal: journal, shotId: shotId)
-                    current.attempted = false
-                    current.confirmed = false
-                    current.shotId = nil
-                    current.associated = false
-                    current.deductOnBrew = true
-                    current.stockDeducted = false
+                    let shouldRestore = restorePending && !DefaultBeanResolver.isAutoDefaultEventId(current.eventId)
                     var next = state
-                    next.dose = current
-                    next.confirmedAtMs = nil
-                    next.preparedAtMs = clock()
-                    next.passiveClaimed = false
+                    if shouldRestore {
+                        current.attempted = false
+                        current.confirmed = false
+                        current.shotId = nil
+                        current.associated = false
+                        current.deductOnBrew = true
+                        current.stockDeducted = false
+                        next.dose = current
+                        next.confirmedAtMs = nil
+                        next.preparedAtMs = clock()
+                        next.passiveClaimed = false
+                    } else {
+                        next.dose = nil
+                        next.confirmedAtMs = nil
+                        next.preparedAtMs = nil
+                        next.passiveClaimed = false
+                    }
                     try commit(next)
                     return .reverted
                 }
@@ -1125,6 +1432,20 @@ public actor BeanPreparationStore {
                 occurredAtEpochMs: clock()
             )
             let (journalBeanId, journalBeanName) = try await clearJournalBeanFields(journal: journal, shotId: shotId)
+
+            let matchingCurrent = state.dose?.shotId == shotId ? state.dose : nil
+            let shouldRestore = restorePending && !DefaultBeanResolver.isAutoDefaultEventId(matchingCurrent?.eventId)
+            if !shouldRestore {
+                if matchingCurrent != nil {
+                    var next = state
+                    next.dose = nil
+                    next.confirmedAtMs = nil
+                    next.preparedAtMs = nil
+                    next.passiveClaimed = false
+                    try commit(next)
+                }
+                return .reverted
+            }
 
             try await restoreDeferredDoseIfEligible(
                 shotId: shotId,
@@ -1200,6 +1521,233 @@ public actor BeanPreparationStore {
 
     public static func validateDocumentData(_ data: Data) throws {
         _ = try decode(data)
+    }
+
+    // MARK: - Internal Atomic Helpers for DefaultBeanShotBinder
+
+    enum DefaultClaimInspection: Sendable {
+        case claimed(BeanPreparationDose)
+        case blockedByInFlight
+        case needsDefault
+    }
+
+    func claimExplicitOrInspectForApp(shotId: String) async -> DefaultClaimInspection {
+        (try? await withSerialized {
+            if let existing = state.dose {
+                if existing.shotId == nil && existing.isReadyForBrew {
+                    if let claimed = try claimLocked(shotId: shotId) {
+                        return .claimed(claimed)
+                    }
+                }
+                if existing.shotId != nil && !existing.associated {
+                    return .blockedByInFlight
+                }
+            }
+            return .needsDefault
+        }) ?? .blockedByInFlight
+    }
+
+    func materializeAndClaimDefaultForApp(
+        shotId: String,
+        batchId: String,
+        beanId: String,
+        beanName: String,
+        doseMg: Int64,
+        inventory: BeanInventoryStore
+    ) async -> BeanPreparationDose? {
+        try? await withSerialized {
+            if let cur = state.dose {
+                if cur.shotId != nil && !cur.associated { return nil }
+                if cur.shotId == nil && cur.isReadyForBrew {
+                    return try claimLocked(shotId: shotId)
+                }
+            }
+            _ = try await prepareLocked(
+                eventId: "\(DefaultBeanResolver.defaultBeanEventPrefix)app:\(shotId)",
+                batchId: batchId,
+                beanId: beanId,
+                beanName: beanName,
+                amountMg: doseMg,
+                inventory: inventory
+            )
+            return try claimLocked(shotId: shotId)
+        }
+    }
+
+    func claimExplicitOrInspectForPassive(
+        shotId: String,
+        inventory: BeanInventoryStore?,
+        nowMs: Int64,
+        maxAgeMs: Int64
+    ) async -> DefaultClaimInspection {
+        (try? await withSerialized {
+            if let pending = state.dose {
+                if pending.shotId == nil && pending.isReadyForBrew {
+                    if pending.isLegacyPreDeducted, let inventory {
+                        _ = try await verifyConfirmedLocked(inventory: inventory)
+                    }
+                    if let claimed = try claimPassiveLocked(shotId: shotId, nowMs: nowMs, maxAgeMs: maxAgeMs) {
+                        return .claimed(claimed)
+                    }
+                    return .blockedByInFlight
+                }
+                if pending.shotId != nil && !pending.associated {
+                    return .blockedByInFlight
+                }
+            }
+            return .needsDefault
+        }) ?? .blockedByInFlight
+    }
+
+    func materializeAndClaimDefaultForPassive(
+        shotId: String,
+        batchId: String,
+        beanId: String,
+        beanName: String,
+        doseMg: Int64,
+        inventory: BeanInventoryStore,
+        nowMs: Int64,
+        maxAgeMs: Int64
+    ) async -> BeanPreparationDose? {
+        try? await withSerialized {
+            if let cur = state.dose {
+                if cur.shotId != nil && !cur.associated { return nil }
+                if cur.shotId == nil && cur.isReadyForBrew {
+                    return try claimPassiveLocked(shotId: shotId, nowMs: nowMs, maxAgeMs: maxAgeMs)
+                }
+            }
+            _ = try await prepareLocked(
+                eventId: "\(DefaultBeanResolver.defaultBeanEventPrefix)passive:\(shotId)",
+                batchId: batchId,
+                beanId: beanId,
+                beanName: beanName,
+                amountMg: doseMg,
+                inventory: inventory
+            )
+            let effectiveNow = state.preparedAtMs ?? nowMs
+            return try claimPassiveLocked(shotId: shotId, nowMs: effectiveNow, maxAgeMs: maxAgeMs)
+        }
+    }
+
+    func cancelIfReleasedAutoDefault() async -> Bool {
+        (try? await withSerialized {
+            guard let current = state.dose,
+                  current.shotId == nil,
+                  current.deductOnBrew,
+                  DefaultBeanResolver.isAutoDefaultEventId(current.eventId) else {
+                return false
+            }
+            var next = state
+            next.dose = nil
+            next.confirmedAtMs = nil
+            next.preparedAtMs = nil
+            next.passiveClaimed = false
+            try commit(next)
+            return true
+        }) ?? false
+    }
+
+    private func prepareLocked(
+        eventId: String,
+        batchId: String,
+        beanId: String,
+        beanName: String,
+        amountMg: Int64,
+        inventory: BeanInventoryStore
+    ) async throws -> BeanPreparationDose {
+        if let existing = state.dose {
+            if existing.shotId != nil && !existing.associated {
+                throw BeanPreparationError.invalidState("Journal association still pending")
+            }
+            if !existing.deductOnBrew && existing.attempted && !existing.associated {
+                throw BeanPreparationError.invalidState("Resolve existing consumption first")
+            }
+        }
+        guard !state.usedIds.contains(eventId) else {
+            throw BeanPreparationError.invalidArgument("Preparation ID already used")
+        }
+        let batches = await inventory.batches()
+        guard let batch = batches.first(where: { $0.batch.id == batchId && $0.batch.bean.id == beanId }) else {
+            throw BeanPreparationError.invalidArgument("Selected bean batch unavailable")
+        }
+        guard amountMg > 0 && amountMg <= batch.balanceMg else {
+            throw BeanPreparationError.invalidArgument("Insufficient batch balance")
+        }
+        let dose = BeanPreparationDose(
+            eventId: eventId,
+            batchId: batchId,
+            beanId: beanId,
+            beanName: beanName,
+            amountMg: amountMg,
+            attempted: false,
+            confirmed: false,
+            shotId: nil,
+            associated: false,
+            deductOnBrew: true,
+            stockDeducted: false
+        )
+        try Self.validate(dose)
+        try commit(
+            State(
+                dose: dose,
+                usedIds: state.usedIds.union([eventId]),
+                confirmedAtMs: nil,
+                preparedAtMs: clock(),
+                passiveClaimed: false
+            )
+        )
+        return dose
+    }
+
+    private func claimLocked(shotId: String) throws -> BeanPreparationDose? {
+        guard !shotId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BeanPreparationError.invalidArgument("shotId must not be blank")
+        }
+        guard var dose = state.dose, dose.deductOnBrew || dose.confirmed else {
+            return nil
+        }
+        if let existingShotId = dose.shotId {
+            return existingShotId == shotId ? dose : nil
+        }
+        dose.shotId = shotId
+        var next = state
+        next.dose = dose
+        next.passiveClaimed = false
+        try commit(next)
+        return dose
+    }
+
+    private func claimPassiveLocked(
+        shotId: String,
+        nowMs: Int64,
+        maxAgeMs: Int64
+    ) throws -> BeanPreparationDose? {
+        guard !shotId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BeanPreparationError.invalidArgument("shotId must not be blank")
+        }
+        guard maxAgeMs > 0 else {
+            throw BeanPreparationError.invalidArgument("maxAgeMs must be positive")
+        }
+        guard var dose = state.dose, dose.deductOnBrew || dose.confirmed else {
+            return nil
+        }
+        if let existingShotId = dose.shotId {
+            return (existingShotId == shotId && state.passiveClaimed) ? dose : nil
+        }
+        let readyAt = dose.deductOnBrew ? state.preparedAtMs : state.confirmedAtMs
+        guard let readyAt else {
+            return nil
+        }
+        let (ageMs, overflow) = nowMs.subtractingReportingOverflow(readyAt)
+        if overflow || ageMs < 0 || ageMs > maxAgeMs {
+            return nil
+        }
+        dose.shotId = shotId
+        var next = state
+        next.dose = dose
+        next.passiveClaimed = true
+        try commit(next)
+        return dose
     }
 
     // MARK: - Internal Helpers

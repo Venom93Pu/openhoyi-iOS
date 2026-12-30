@@ -28,6 +28,7 @@ public struct BrewJournalObservation: Equatable, Sendable {
     public var timingEvidenceVersion: Int
     public var observedSampleCoverageMs: Int64?
     public var machineTimingInterrupted: Bool?
+    public var slot: Int?
 
     public init(
         id: String,
@@ -41,7 +42,8 @@ public struct BrewJournalObservation: Equatable, Sendable {
         observedMachineElapsedSeconds: Int? = nil,
         timingEvidenceVersion: Int = 0,
         observedSampleCoverageMs: Int64? = nil,
-        machineTimingInterrupted: Bool? = nil
+        machineTimingInterrupted: Bool? = nil,
+        slot: Int? = nil
     ) {
         self.id = id
         self.curveId = curveId
@@ -55,6 +57,7 @@ public struct BrewJournalObservation: Equatable, Sendable {
         self.timingEvidenceVersion = timingEvidenceVersion
         self.observedSampleCoverageMs = observedSampleCoverageMs
         self.machineTimingInterrupted = machineTimingInterrupted
+        self.slot = slot
     }
 
     public var timingIdentity: BrewJournalTimingIdentity {
@@ -126,7 +129,7 @@ public enum BrewJournalError: Error, Equatable, Sendable {
 
 /// Permanent brew journal store (`files/brew_journal_v1.json`) matching Android `BrewJournal`.
 ///
-/// - Schema versions `1...5` with UTF-16 canonical JSON SHA-256 checksum over the `entries` array.
+/// - Schema versions `1...6` with UTF-16 canonical JSON SHA-256 checksum over the `entries` array.
 /// - Cold-start recovery downgrades unresolved (`STARTING`, `RUNNING`, `STOP_REQUESTED`) statuses
 ///   to `UNKNOWN` without discarding inline timing evidence before external migration.
 /// - `notesUpdatedAtMs` updates only when user-authored tasting/grind/rating fields change.
@@ -464,13 +467,16 @@ public actor BrewJournalStore {
                 var base: BrewJournalObservation
                 if !prior.status.isTerminal && value.status.isTerminal {
                     base = value
+                    base.slot = value.slot ?? prior.slot
                 } else if prior.status == value.status {
                     base = prior
                     base.observedMachineElapsedSeconds = prior.observedMachineElapsedSeconds ?? value.observedMachineElapsedSeconds
                     base.timingEvidenceVersion = max(prior.timingEvidenceVersion, value.timingEvidenceVersion)
                     base.observedSampleCoverageMs = prior.observedSampleCoverageMs ?? value.observedSampleCoverageMs
+                    base.slot = prior.slot ?? value.slot
                 } else {
                     base = prior
+                    base.slot = prior.slot ?? value.slot
                 }
                 entry = BrewJournalEntry(
                     observation: Self.mergeInterruption(base: base, prior: prior, incoming: value),
@@ -700,6 +706,9 @@ public actor BrewJournalStore {
         if let reason = value.reason, reason.utf16.count > 16_000 {
             throw BrewJournalError.invalidArgument("reason exceeds 16000 UTF-16 units")
         }
+        if let slot = value.slot, !(1...9).contains(slot) {
+            throw BrewJournalError.invalidArgument("slot must be in 1...9")
+        }
     }
 
     private static func validate(_ notes: BrewJournalNotes) throws {
@@ -740,7 +749,17 @@ public actor BrewJournalStore {
         let orderedEntries = order.compactMap { records[$0] }
         let withInterruption = includeInterruption && orderedEntries.contains { $0.observation.machineTimingInterrupted != nil }
         let withV5Notes = orderedEntries.contains { $0.notes.rating != nil || $0.notes.notesUpdatedAtMs != nil }
-        let schema = withV5Notes ? 5 : (withInterruption ? 4 : 3)
+        let withV6Slot = orderedEntries.contains { $0.observation.slot != nil }
+        let schema: Int
+        if withV6Slot {
+            schema = 6
+        } else if withV5Notes {
+            schema = 5
+        } else if withInterruption {
+            schema = 4
+        } else {
+            schema = 3
+        }
 
         var entriesArray: [[String: Any]] = []
         entriesArray.reserveCapacity(orderedEntries.count)
@@ -770,6 +789,9 @@ public actor BrewJournalStore {
                 shotObj["machineTimingInterrupted"] = withInterruption
                     ? (shot.machineTimingInterrupted ?? NSNull())
                     : NSNull()
+            }
+            if schema >= 6 {
+                shotObj["slot"] = shot.slot ?? NSNull()
             }
             var notesObj: [String: Any] = [
                 "beanId": notes.beanId ?? NSNull(),
@@ -807,7 +829,7 @@ public actor BrewJournalStore {
                 throw BrewJournalError.corruptedStore("Unexpected journal root keys")
             }
             let schema = try StrictJSON.requireExactInt64(root["schema"], label: "schema")
-            guard (1...5).contains(schema) else {
+            guard (1...6).contains(schema) else {
                 throw BrewJournalError.corruptedStore("Unsupported journal schema \(schema)")
             }
             guard let entries = root["entries"] as? [Any],
@@ -823,6 +845,7 @@ public actor BrewJournalStore {
             if schema >= 2 { expectedShotKeys.formUnion(timingShotKeys) }
             if schema >= 3 { expectedShotKeys.insert("observedSampleCoverageMs") }
             if schema >= 4 { expectedShotKeys.insert("machineTimingInterrupted") }
+            if schema >= 6 { expectedShotKeys.insert("slot") }
 
             var expectedNoteKeys = baseNoteKeys
             if schema >= 5 { expectedNoteKeys.formUnion(["rating", "notesUpdatedAtMs"]) }
@@ -879,6 +902,12 @@ public actor BrewJournalStore {
                 let interrupted = schema >= 4
                     ? try StrictJSON.nullableExactBool(shot["machineTimingInterrupted"], label: "machineTimingInterrupted")
                     : nil
+                let slotInt64 = schema >= 6
+                    ? try StrictJSON.nullableExactInt64(shot["slot"], label: "slot")
+                    : nil
+                if let slotInt64, !(1...9).contains(slotInt64) {
+                    throw BrewJournalError.corruptedStore("Invalid journal slot")
+                }
 
                 let observed = BrewJournalObservation(
                     id: try StrictJSON.requireString(shot["id"], label: "id"),
@@ -892,7 +921,8 @@ public actor BrewJournalStore {
                     observedMachineElapsedSeconds: observedSeconds,
                     timingEvidenceVersion: timingVersion,
                     observedSampleCoverageMs: coverageMs,
-                    machineTimingInterrupted: interrupted
+                    machineTimingInterrupted: interrupted,
+                    slot: slotInt64.map(Int.init)
                 )
 
                 let ratingInt64 = schema >= 5
