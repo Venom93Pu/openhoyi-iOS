@@ -155,7 +155,7 @@ struct AppSettingsM1View: View {
                     .padding(.horizontal, 4)
 
                 // Preserve exact left/right column control ownership for landscape two-pane UITest compatibility:
-                // Left column: sandbox, appearance, wallpaper, fontSize
+                // Left column: sandbox, appearance, wallpaper, fontSize, chartDisplay
                 // Right column: language, brewFeedback, backup, navigationVisibility, idleTimer, diagnostics
                 if decision.twoPaneAllowed {
                     HStack(alignment: .top, spacing: CGFloat(HoyiDesignMetrics.cardPaddingPt)) {
@@ -164,6 +164,7 @@ struct AppSettingsM1View: View {
                             appearanceCard
                             wallpaperCard
                             fontSizeCard
+                            chartDisplayCard
                         }
                         .frame(maxWidth: .infinity)
 
@@ -183,6 +184,7 @@ struct AppSettingsM1View: View {
                         appearanceCard
                         wallpaperCard
                         fontSizeCard
+                        chartDisplayCard
                         languageCard
                         brewFeedbackCard
                         backupCard
@@ -1502,6 +1504,38 @@ struct AppSettingsM1View: View {
                 }
             }
         }
+    }
+
+    private var chartDisplayCard: some View {
+        HoyiGroupedSection(
+            title: strings.bi("图表显示", "Chart Display"),
+            footer: strings.bi(
+                "开启后使用 1€ Filter 与零相位滤波柔化实时及历史曲线毛刺；仅影响图表显示，不改动原始采样、导出数据、到重停液或扣豆判定。",
+                "Uses 1€ Filter and zero-phase smoothing to reduce visual jitter on live and history charts. Display-only; raw samples, exports, stop-by-weight, and bean deduction stay unchanged."
+            ),
+            photoWallpaper: isPhotoWallpaper,
+            spacing: 0
+        ) {
+            HoyiGroupedRow(
+                title: strings.bi("曲线自适应平滑", "Adaptive curve smoothing"),
+                systemImage: "waveform.path.ecg"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { store.chartAdaptiveSmoothingEnabled },
+                    set: { enabled in
+                        softImpactHapticTick &+= 1
+                        Task { await store.updateChartAdaptiveSmoothing(enabled) }
+                    }
+                ))
+                .labelsHidden()
+                .tint(theme.switchOn)
+                .accessibilityLabel(strings.bi("曲线自适应平滑", "Adaptive curve smoothing"))
+                .accessibilityIdentifier("settings_chart_smoothing_toggle")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings_chart_display_section")
+        .hoyiTypeBoundary()
     }
 
     private var languageCard: some View {

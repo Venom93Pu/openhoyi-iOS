@@ -55,8 +55,14 @@ struct DeviceConnectionView: View {
             if selectedSection == 0 {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        if store.isUnknownOutcomeActive {
-                            connectionUnknownRecoveryCard
+                        if store.controlUnresponsive {
+                            downlinkDangerBanner.hoyiTypeBoundary()
+                        }
+
+                        if let guide = store.machineRecoveryGuide {
+                            machineRecoveryCard(guide).hoyiTypeBoundary()
+                        } else if store.isTareUnknownActive {
+                            scaleTareRecoveryCard.hoyiTypeBoundary()
                         }
 
                         if decision.twoPaneAllowed {
@@ -740,14 +746,56 @@ struct DeviceConnectionView: View {
         }
     }
 
-    private var connectionUnknownRecoveryCard: some View {
+    private var downlinkDangerBanner: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(theme.alarm)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(strings("downlink_unresponsive_dialog_title"))
+                        .hoyiTypography(.action, weightOverride: 700)
+                        .foregroundStyle(theme.alarm)
+                    Text(strings("extraction_start_blocked_downlink_unresponsive"))
+                        .hoyiTypography(.auxiliary, weightOverride: 550)
+                        .foregroundStyle(theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(strings("downlink_unresponsive_dialog_body"))
+                        .hoyiTypography(.caption)
+                        .foregroundStyle(theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if store.runtimeMode == .live,
+               let rememberedAddr = store.rememberedDevices.coffeeAddress,
+               !store.isShotActiveOrUnsettled {
+                Button {
+                    mediumImpactHapticTick &+= 1
+                    Task {
+                        if let err = await store.reconnectRememberedCoffee() {
+                            errorHapticTick &+= 1
+                            openPasswordPrompt(forAddress: rememberedAddr, errorMessage: err)
+                        }
+                    }
+                } label: {
+                    Text(strings("task_shell_action_downlink_retry"))
+                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiDestructive(prominent: true, shape: .rounded(theme.innerCellRadius)))
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.semanticAlarm)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("device_connection_downlink_danger_banner")
+    }
+
+    private func machineRecoveryCard(_ guide: MachineRecoveryGuide) -> some View {
         let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
-        let detail = store.unknownWriteDetail ?? (store.isTareUnknownActive
-            ? strings.bi(
-                "电子秤去皮结果未确认，请核对电子秤实际状态后再手动清除。",
-                "Scale tare outcome unconfirmed; inspect the scale before clearing."
-            )
-            : strings("history_unknown_warning"))
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -755,17 +803,42 @@ struct DeviceConnectionView: View {
                     .foregroundStyle(theme.preheatAmber)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(strings("island_unknown_pop_title"))
+                    Text(strings(guide.titleKey))
                         .hoyiTypography(.action, weightOverride: 700)
                         .foregroundStyle(theme.ink)
-                    Text(detail)
+                    Text(strings(guide.bodyKey))
                         .hoyiTypography(.auxiliary)
                         .foregroundStyle(theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+
+            // Omit checklist steps completely when dismissible (`guide.canDismiss == true` -> `guide.steps == []`).
+            if !guide.canDismiss && !guide.steps.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(guide.steps, id: \.labelKey) { step in
+                        HStack(spacing: 8) {
+                            Image(systemName: step.satisfied ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(step.satisfied ? theme.success : theme.muted)
+                            Text(strings(step.labelKey))
+                                .hoyiTypography(.caption, weightOverride: step.satisfied ? 550 : 400)
+                                .foregroundStyle(step.satisfied ? theme.ink : theme.muted)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+
+            if guide.needsReconnectForBaseline {
+                Text(strings("recovery_guide_step_reconnect_settings"))
+                    .hoyiTypography(.caption)
+                    .foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack(spacing: 8) {
-                if store.canResyncUnknownWrite {
+                if guide.canRefreshReadback {
                     Button {
                         softImpactHapticTick &+= 1
                         Task { await store.resyncUnknownMachineWrite() }
@@ -776,25 +849,91 @@ struct DeviceConnectionView: View {
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                     }
                     .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                    .disabled(guide.refreshBusy)
                     .accessibilityIdentifier("device_connection_resync_unknown_button")
                 }
-                Button {
-                    mediumImpactHapticTick &+= 1
-                    Task { await store.acknowledgeUnknownOutcome() }
-                } label: {
-                    Text(strings("island_unknown_pop_action"))
-                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
-                        .foregroundStyle(amberButtonInk)
-                        .padding(.horizontal, 14)
-                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(
-                            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
-                                .fill(theme.preheatAmber)
-                        )
+
+                if guide.canDismiss {
+                    Button {
+                        mediumImpactHapticTick &+= 1
+                        Task { _ = await store.dismissUnconfirmedWriteReminder() }
+                    } label: {
+                        Text(strings(guide.dismissActionKey))
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(amberButtonInk)
+                            .padding(.horizontal, 14)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                    .fill(theme.preheatAmber)
+                            )
+                    }
+                    .buttonStyle(.hoyiChrome)
+                    .accessibilityIdentifier("device_connection_acknowledge_unknown_button")
+                } else if guide.canAcknowledge {
+                    Button {
+                        mediumImpactHapticTick &+= 1
+                        Task { await store.acknowledgeUnknownOutcome() }
+                    } label: {
+                        Text(strings("home_recovery_button"))
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(amberButtonInk)
+                            .padding(.horizontal, 14)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                    .fill(theme.preheatAmber)
+                            )
+                    }
+                    .buttonStyle(.hoyiChrome)
+                    .accessibilityIdentifier("device_connection_acknowledge_unknown_button")
                 }
-                .buttonStyle(.hoyiChrome)
-                .accessibilityIdentifier("device_connection_acknowledge_unknown_button")
             }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.semanticWarning)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("device_connection_recovery_card")
+    }
+
+    private var scaleTareRecoveryCard: some View {
+        let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(theme.preheatAmber)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(strings.bi("电子秤去皮结果未确认", "Scale tare unconfirmed"))
+                        .hoyiTypography(.action, weightOverride: 700)
+                        .foregroundStyle(theme.ink)
+                    Text(strings.bi(
+                        "请核对电子秤读数是否已归零，确认无误后可直接关闭提醒。",
+                        "Inspect the scale reading and dismiss this reminder when ready."
+                    ))
+                    .hoyiTypography(.auxiliary)
+                    .foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button {
+                mediumImpactHapticTick &+= 1
+                Task { await store.acknowledgeUnknownOutcome() }
+            } label: {
+                Text(strings(MachineRecoveryGuide.dismissActionKey))
+                    .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(amberButtonInk)
+                    .padding(.horizontal, 14)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    .background(
+                        RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                            .fill(theme.preheatAmber)
+                    )
+            }
+            .buttonStyle(.hoyiChrome)
+            .accessibilityIdentifier("device_connection_acknowledge_unknown_button")
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

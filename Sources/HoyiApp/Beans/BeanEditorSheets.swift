@@ -32,6 +32,22 @@ struct AddBeanBatchSheet: View {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    private var entryCupPreview: BeanCupEstimate.Estimate? {
+        guard let initialMg = try? BeanQuantity.parseGrams(weightGrams), initialMg > 0 else {
+            return nil
+        }
+        if useExistingBean, !selectedExistingBeanId.isEmpty {
+            let meta = store.beanMetadataSnapshot.beans[selectedExistingBeanId]
+            let dose = store.beanDoseLookup.resolveDose(beanId: selectedExistingBeanId, beanMeta: meta)
+            return BeanCupEstimate.estimate(initialMg: initialMg, balanceMg: initialMg, dose: dose)
+        }
+        return BeanCupEstimate.estimateForEntry(
+            initialMg: initialMg,
+            defaultDoseMg: nil,
+            brewStyle: nil
+        )
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -73,6 +89,14 @@ struct AddBeanBatchSheet: View {
                             keyboard: .decimalPad,
                             identifier: "beans_batch_weight_field"
                         )
+
+                        if let preview = entryCupPreview {
+                            BeanCupEstimatePreviewRow(
+                                estimate: preview,
+                                mode: .entry,
+                                identifier: "beans_entry_cups_preview"
+                            )
+                        }
 
                         labeledTextField(
                             label: strings.bi("批次编号（选填，留空自动生成）", "Batch ID (optional)"),
@@ -540,6 +564,14 @@ struct EditBeanMetadataSheet: View {
                     labeledTextField(label: strings("bean_v3_last_grind"), placeholder: "3.2", text: $lastGrind)
                 }
 
+                if let editEstimate = computedEditCupEstimate {
+                    BeanCupEstimatePreviewRow(
+                        estimate: editEstimate,
+                        mode: .editBatch,
+                        identifier: "beans_edit_cups_preview"
+                    )
+                }
+
                 labeledTextField(label: strings("beans_flavor"), placeholder: strings("beans_flavor_hint"), text: $flavorNotes)
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -632,6 +664,14 @@ struct EditBeanMetadataSheet: View {
                     Text(previewText)
                         .hoyiNumericReadout(.auxiliary, weightOverride: 500, rounded: false)
                         .foregroundStyle(theme.primary)
+                }
+
+                if let editEstimate = computedEditCupEstimate {
+                    BeanCupEstimatePreviewRow(
+                        estimate: editEstimate,
+                        mode: .editBatch,
+                        identifier: "beans_edit_batch_cups_preview"
+                    )
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -741,6 +781,18 @@ struct EditBeanMetadataSheet: View {
         let doseMg = try? BeanQuantity.parseGrams(defaultDoseText)
         let tempBean = BeanMetadata(defaultDoseMg: doseMg)
         return BeanMetadataStore.beanCost(batch: balance.batch, beanMeta: tempBean, batchMeta: tempBatch, doseMg: doseMg)
+    }
+
+    private var computedEditCupEstimate: BeanCupEstimate.Estimate? {
+        let parsedDose = try? BeanQuantity.parseGrams(defaultDoseText)
+        return BeanCupEstimate.estimateForEditBatch(
+            initialMg: balance.batch.initialMg,
+            balanceMg: balance.balanceMg,
+            defaultDoseMg: parsedDose,
+            brewStyle: brewStyle,
+            beanId: balance.batch.bean.id,
+            lookup: store.beanDoseLookup
+        )
     }
 
     private func loadInitialValues() {
@@ -975,6 +1027,439 @@ struct EditBeanMetadataSheet: View {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+}
+
+// MARK: - Default Bean Dose Editor Sheet
+
+struct DefaultBeanDoseEditorSheet: View {
+    let store: AppShellStore
+    let balance: BatchBalance
+    let onSaved: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    @State private var doseText: String = ""
+    @State private var errorMessage: String?
+    @State private var isSaving: Bool = false
+
+    private let quickPresetsGrams: [Double] = [15.0, 18.0, 19.0, 20.0]
+
+    private var parsedDoseMg: Int64? {
+        guard let mg = try? BeanQuantity.parseGrams(doseText),
+              mg > 0,
+              mg <= BeanMetadataStore.maxDoseMg else {
+            return nil
+        }
+        return mg
+    }
+
+    private var liveCupPreview: BeanCupEstimate.Estimate? {
+        guard let doseMg = parsedDoseMg else { return nil }
+        return BeanCupEstimate.estimate(
+            initialMg: balance.batch.initialMg,
+            balanceMg: balance.balanceMg,
+            dose: BeanCupEstimate.ResolvedDose(doseMg: doseMg, source: .defaultDose)
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let errorMessage {
+                        inlineErrorBanner(errorMessage)
+                    }
+
+                    HoyiGroupedSection(
+                        title: balance.batch.bean.name,
+                        footer: strings("default_bean_dose_dialog_hint")
+                    ) {
+                        HStack(spacing: 8) {
+                            Button {
+                                stepDose(byGrams: -0.5)
+                            } label: {
+                                Image(systemName: "minus")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .hoyiTouchTarget()
+                            }
+                            .buttonStyle(.hoyiSubtle(shape: .circle))
+
+                            HStack(spacing: 4) {
+                                TextField("18", text: $doseText)
+                                    .keyboardType(.decimalPad)
+                                    .textFieldStyle(.plain)
+                                    .hoyiNumericReadout(.section, weightOverride: 700)
+                                    .foregroundStyle(theme.ink)
+                                    .multilineTextAlignment(.center)
+                                    .frame(minHeight: 48)
+                                    .accessibilityIdentifier("default_bean_dose_field")
+                                Text("g")
+                                    .hoyiTypography(.action, weightOverride: 500)
+                                    .foregroundStyle(theme.muted)
+                            }
+                            .padding(.horizontal, 12)
+                            .hoyiSurface(.inputField)
+
+                            Button {
+                                stepDose(byGrams: 0.5)
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .hoyiTouchTarget()
+                            }
+                            .buttonStyle(.hoyiSubtle(shape: .circle))
+                        }
+
+                        HStack(spacing: 8) {
+                            ForEach(quickPresetsGrams, id: \.self) { grams in
+                                let label = grams.truncatingRemainder(dividingBy: 1) == 0
+                                    ? "\(Int(grams)) g"
+                                    : String(format: "%.1f g", grams)
+                                Button {
+                                    doseText = grams.truncatingRemainder(dividingBy: 1) == 0
+                                        ? "\(Int(grams))"
+                                        : String(format: "%.1f", grams)
+                                    errorMessage = nil
+                                } label: {
+                                    Text(label)
+                                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                        .monospacedDigit()
+                                        .frame(maxWidth: .infinity)
+                                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                                }
+                                .buttonStyle(.hoyiSubtle(shape: .capsule))
+                            }
+                        }
+
+                        if let preview = liveCupPreview {
+                            BeanCupEstimatePreviewRow(
+                                estimate: preview,
+                                mode: .editBatch,
+                                identifier: "default_bean_dose_cups_preview"
+                            )
+                        }
+                    }
+                }
+                .padding(16)
+                .hoyiReadableContentWidth(enabled: true)
+            }
+            .background(theme.page)
+            .navigationTitle(strings("default_bean_dose_dialog_title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(strings("beans_cancel")) { dismiss() }
+                        .frame(minWidth: 48, minHeight: 48)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(strings("default_bean_dose_save")) {
+                        Task { await saveDefaultDose() }
+                    }
+                    .disabled(isSaving)
+                    .frame(minWidth: 48, minHeight: 48)
+                    .accessibilityIdentifier("default_bean_dose_save_button")
+                }
+            }
+            .onAppear {
+                if doseText.isEmpty {
+                    let configured = store.defaultBeanConfig?.beanId == balance.batch.bean.id
+                        ? store.defaultBeanConfig?.doseMg
+                        : nil
+                    let metaDefault = store.beanMetadataSnapshot.beans[balance.batch.bean.id]?.defaultDoseMg
+                    let initial = DefaultBeanResolver.resolveDoseMg(configuredDoseMg: configured, lastDoseMg: metaDefault)
+                    doseText = BeanQuantity.formatGrams(initial)
+                }
+            }
+        }
+    }
+
+    private func stepDose(byGrams delta: Double) {
+        let currentMg = (try? BeanQuantity.parseGrams(doseText)) ?? DefaultBeanResolver.fallbackDoseMg
+        let deltaMg = Int64((delta * 1_000.0).rounded())
+        let nextMg = min(max(1_000, currentMg + deltaMg), BeanMetadataStore.maxDoseMg)
+        doseText = BeanQuantity.formatGrams(nextMg)
+        errorMessage = nil
+    }
+
+    private func saveDefaultDose() async {
+        guard let doseMg = parsedDoseMg else {
+            errorMessage = strings("default_bean_dose_invalid")
+            return
+        }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let updated = try await store.updateDefaultBeanDose(beanId: balance.batch.bean.id, doseMg: doseMg)
+            if !updated {
+                try await store.setDefaultBean(
+                    beanId: balance.batch.bean.id,
+                    preferredBatchId: balance.batch.id,
+                    doseMg: doseMg
+                )
+            }
+            onSaved()
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Prepare Bean Dose Sheet (with Default Bean Status Hints)
+
+struct PrepareBeanDoseSheet: View {
+    let store: AppShellStore
+    let balance: BatchBalance
+    let onPrepared: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    @State private var doseText: String = ""
+    @State private var alsoSetDefault: Bool = false
+    @State private var errorMessage: String?
+    @State private var isSaving: Bool = false
+
+    private var isCurrentDefaultBean: Bool {
+        store.defaultBeanConfig?.beanId == balance.batch.bean.id
+    }
+
+    private var otherDefaultBeanName: String? {
+        guard let cfg = store.defaultBeanConfig, cfg.beanId != balance.batch.bean.id else { return nil }
+        if let custom = store.beanMetadataSnapshot.beans[cfg.beanId]?.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
+        return store.beanBalances.first(where: { $0.batch.bean.id == cfg.beanId })?.batch.bean.name
+    }
+
+    private var isDisabledBatch: Bool {
+        let meta = store.beanMetadataSnapshot.batches[balance.batch.id]
+        let status = BeanMetadataStore.effectiveStorageStatus(meta)
+        return meta?.archived == true
+            || status.caseInsensitiveCompare(BeanMetadataStore.statusDone) == .orderedSame
+            || status.caseInsensitiveCompare(BeanMetadataStore.statusFrozen) == .orderedSame
+    }
+
+    private var parsedDoseMg: Int64? {
+        guard let mg = try? BeanQuantity.parseGrams(doseText), mg > 0 else { return nil }
+        return mg
+    }
+
+    private var defaultStatusHintText: String? {
+        if isCurrentDefaultBean {
+            switch store.effectiveBeanState {
+            case .skippedForNextShot:
+                return strings("home_dose_default_skipped")
+            case .defaultInsufficient, .defaultDepleted, .defaultArchived, .defaultMissing:
+                return strings("home_dose_default_unavailable")
+            default:
+                return strings("home_dose_default_ready")
+            }
+        }
+        if let other = otherDefaultBeanName {
+            return strings.format("dose_set_default_replace_hint", other)
+        }
+        return nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let errorMessage {
+                        inlineErrorBanner(errorMessage)
+                    }
+
+                    HoyiGroupedSection(
+                        title: balance.batch.bean.name,
+                        footer: strings("dose_subtitle")
+                    ) {
+                        labeledTextField(
+                            label: strings.bi("本杯投粉量（g）", "Dose for this cup (g)"),
+                            placeholder: "18",
+                            text: $doseText,
+                            keyboard: .decimalPad,
+                            identifier: "prepare_sheet_dose_field"
+                        )
+
+                        if let doseMg = parsedDoseMg {
+                            let projected = balance.balanceMg - doseMg
+                            Text(strings.format(
+                                "dose_balance_preview",
+                                BeanQuantity.formatGrams(balance.balanceMg),
+                                BeanQuantity.formatGrams(max(0, projected))
+                            ))
+                            .hoyiTypography(.caption, singleLine: true)
+                            .foregroundStyle(projected >= 0 ? theme.muted : theme.alarm)
+                            .monospacedDigit()
+                        }
+
+                        HoyiHairlineDivider()
+
+                        if isCurrentDefaultBean {
+                            HStack(spacing: 8) {
+                                Text(strings("default_bean_badge"))
+                                    .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                                    .foregroundStyle(theme.onPrimary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule(style: .continuous).fill(theme.primary))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(strings("dose_set_default_already"))
+                                        .hoyiTypography(.auxiliary, weightOverride: 550)
+                                        .foregroundStyle(theme.ink)
+                                    if let hint = defaultStatusHintText {
+                                        Text(hint)
+                                            .hoyiTypography(.caption)
+                                            .foregroundStyle(theme.muted)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(10)
+                            .hoyiSurface(.innerCell)
+                            .accessibilityIdentifier("prepare_sheet_default_status_hint")
+                        } else if !isDisabledBatch {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(strings("dose_set_default_checkbox"))
+                                        .hoyiTypography(.auxiliary, weightOverride: 550)
+                                        .foregroundStyle(theme.ink)
+                                    if let hint = defaultStatusHintText {
+                                        Text(hint)
+                                            .hoyiTypography(.caption)
+                                            .foregroundStyle(theme.muted)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                Toggle(strings("dose_set_default_checkbox"), isOn: $alsoSetDefault)
+                                    .labelsHidden()
+                                    .toggleStyle(StudioMonochromeToggleStyle())
+                                    .accessibilityIdentifier("prepare_sheet_set_default_toggle")
+                            }
+                            .frame(minHeight: 48)
+                        }
+                    }
+                }
+                .padding(16)
+                .hoyiReadableContentWidth(enabled: true)
+            }
+            .background(theme.page)
+            .navigationTitle(strings("dose_title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(strings("beans_cancel")) { dismiss() }
+                        .frame(minWidth: 48, minHeight: 48)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(strings.bi("备豆", "Prepare")) {
+                        Task { await commitPreparation() }
+                    }
+                    .disabled(isSaving)
+                    .frame(minWidth: 48, minHeight: 48)
+                    .accessibilityIdentifier("prepare_sheet_confirm_button")
+                }
+            }
+            .onAppear {
+                if doseText.isEmpty {
+                    let metaDefault = store.beanMetadataSnapshot.beans[balance.batch.bean.id]?.defaultDoseMg
+                    let defaultCfg = isCurrentDefaultBean ? store.defaultBeanConfig?.doseMg : nil
+                    let resolved = DefaultBeanResolver.resolveDoseMg(configuredDoseMg: defaultCfg, lastDoseMg: metaDefault)
+                    let clamped = balance.balanceMg > 0 ? min(resolved, balance.balanceMg) : resolved
+                    doseText = BeanQuantity.formatGrams(clamped)
+                }
+            }
+        }
+    }
+
+    private func commitPreparation() async {
+        guard let doseMg = parsedDoseMg else {
+            errorMessage = strings("beans_bad_quantity")
+            return
+        }
+        guard doseMg <= balance.balanceMg else {
+            errorMessage = strings("dose_insufficient_stock")
+            return
+        }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            _ = try await store.prepareBeanDose(batchId: balance.batch.id, doseMg: doseMg)
+            if alsoSetDefault && !isCurrentDefaultBean && !isDisabledBatch {
+                try await store.setDefaultBean(
+                    beanId: balance.batch.bean.id,
+                    preferredBatchId: balance.batch.id,
+                    doseMg: doseMg
+                )
+            }
+            onPrepared()
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Shared Cup Estimate Preview Row
+
+private struct BeanCupEstimatePreviewRow: View {
+    enum Mode {
+        case entry
+        case editBatch
+    }
+
+    let estimate: BeanCupEstimate.Estimate
+    let mode: Mode
+    let identifier: String
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private var warmGold: Color { theme.tokens.warmGold.color }
+
+    private var previewText: String {
+        let doseText = BeanQuantity.formatGrams(estimate.doseMg)
+        switch mode {
+        case .entry:
+            if estimate.isLessThanOneCup {
+                return strings.format("bean_entry_cups_preview_less_than_one", doseText)
+            }
+            if estimate.totalCups == 1 {
+                return strings.format("bean_entry_cups_preview_one", 1, doseText)
+            }
+            return strings.format("bean_entry_cups_preview", estimate.totalCups, doseText)
+        case .editBatch:
+            let remainingText = estimate.remainingCupsDisplay
+            if estimate.totalCups == 1 {
+                return strings.format("bean_entry_cups_preview_remaining_one", remainingText, 1, doseText)
+            }
+            return strings.format("bean_entry_cups_preview_remaining", remainingText, estimate.totalCups, doseText)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "cup.and.saucer.fill")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(estimate.isLessThanOneCup ? warmGold : theme.muted)
+            Text(previewText)
+                .hoyiTypography(.caption, weightOverride: 550)
+                .foregroundStyle(estimate.isLessThanOneCup ? warmGold : theme.ink)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.innerCell)
+        .accessibilityIdentifier(identifier)
     }
 }
 

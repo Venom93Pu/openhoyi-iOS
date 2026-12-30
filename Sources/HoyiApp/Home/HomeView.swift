@@ -63,6 +63,13 @@ struct HomeView: View {
     var body: some View {
         let readings = store.machineHomeReadings
         let outerPadding: CGFloat = decision.compactHome ? 12 : CGFloat(HoyiDesignMetrics.cardPaddingPt)
+        let topBannerTrailingMargin = CGFloat(
+            HomeTopBannerLayout.topOverlayEndMarginPt(
+                isPhonePortrait: isPortrait && !decision.twoPaneAllowed,
+                isCompactLandscape: decision.compactHome,
+                pageSidePt: Double(outerPadding)
+            )
+        )
 
         GeometryReader { geometry in
             let contentWidth = max(280, geometry.size.width - outerPadding * 2)
@@ -72,11 +79,26 @@ struct HomeView: View {
                     // Fresh blocking hardware alarms always render ABOVE primary actions (never Toast).
                     if let blocking = store.primaryBlockingAlarm {
                         blockingAlarmCard(blocking)
+                            .padding(.trailing, topBannerTrailingMargin)
+                            .hoyiTypeBoundary()
                     }
 
-                    // Persistent unknown recovery reminder if present.
-                    if store.isUnknownOutcomeActive {
-                        unknownRecoveryCard
+                    // Persistent downlink control-unresponsive danger alert.
+                    if store.controlUnresponsive {
+                        downlinkUnresponsiveCard
+                            .padding(.trailing, topBannerTrailingMargin)
+                            .hoyiTypeBoundary()
+                    }
+
+                    // Plain-language safety recovery banner (`#367`/`#371`, quiet non-safety writes suppressed).
+                    if let guide = store.machineRecoveryGuide {
+                        homeRecoveryBanner(guide)
+                            .padding(.trailing, topBannerTrailingMargin)
+                            .hoyiTypeBoundary()
+                    } else if store.isTareUnknownActive {
+                        scaleTareRecoveryBanner
+                            .padding(.trailing, topBannerTrailingMargin)
+                            .hoyiTypeBoundary()
                     }
 
                     if decision.twoPaneAllowed {
@@ -858,26 +880,81 @@ struct HomeView: View {
         .hoyiSurface(.semanticAlarm, photoWallpaper: isPhotoWallpaper)
     }
 
-    private var unknownRecoveryCard: some View {
+    private var downlinkUnresponsiveCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(theme.alarm)
+                Text(strings("downlink_unresponsive_dialog_title"))
+                    .hoyiTypography(.action, weightOverride: 700)
+                    .foregroundStyle(theme.alarm)
+            }
+            Text(strings("extraction_start_blocked_downlink_unresponsive"))
+                .hoyiTypography(.auxiliary, weightOverride: 500)
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                softHapticTrigger &+= 1
+                if store.navigationVisibility.isVisible(.scale) && !store.isNavigationLocked {
+                    store.selectDestination(.scale)
+                } else {
+                    showConnectionSheet = true
+                }
+            } label: {
+                Text(strings("task_shell_action_downlink_retry"))
+                    .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                    .padding(.horizontal, 14)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiDestructive(prominent: true, shape: .rounded(theme.innerCellRadius)))
+            .accessibilityIdentifier("home_downlink_retry_button")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.semanticAlarm, photoWallpaper: isPhotoWallpaper)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home_downlink_danger_banner")
+    }
+
+    private func homeRecoveryTitleKey(for kind: MachineRecoveryGuide.Kind) -> String {
+        switch kind {
+        case .setting, .split: return "home_recovery_setting_title"
+        case .sleepSchedule: return "home_recovery_schedule_title"
+        case .cupReset: return "home_recovery_cups_title"
+        case .sleepNow: return "home_recovery_sleep_title"
+        case .brewWait: return "home_recovery_preheat_title"
+        case .shot: return "home_recovery_shot_title"
+        case .unknown: return "recovery_guide_title_unknown"
+        }
+    }
+
+    private func homeRecoveryBodyKey(for kind: MachineRecoveryGuide.Kind) -> String {
+        switch kind {
+        case .setting, .split: return "home_recovery_setting_message"
+        case .sleepSchedule: return "home_recovery_schedule_message"
+        case .cupReset: return "home_recovery_cups_message"
+        case .sleepNow: return "home_recovery_sleep_message"
+        case .brewWait: return "home_recovery_preheat_message"
+        case .shot: return "home_recovery_shot_message"
+        case .unknown: return "recovery_guide_body_unknown"
+        }
+    }
+
+    private func homeRecoveryBanner(_ guide: MachineRecoveryGuide) -> some View {
         let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
-        let detail = store.unknownWriteDetail ?? (store.isTareUnknownActive
-            ? strings.bi(
-                "电子秤去皮结果未确认，请核对电子秤实际状态后再手动清除。",
-                "Scale tare outcome unconfirmed; inspect the scale before clearing."
-            )
-            : strings("history_unknown_warning"))
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(strings("island_unknown_pop_title"))
+                Text(strings(homeRecoveryTitleKey(for: guide.kind)))
                     .hoyiTypography(.action, weightOverride: 700)
                     .foregroundStyle(theme.ink)
-                Text(detail)
+                Text(strings(homeRecoveryBodyKey(for: guide.kind)))
                     .hoyiTypography(.auxiliary)
                     .foregroundStyle(theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                if store.canResyncUnknownWrite {
+                if guide.canRefreshReadback {
                     Button {
                         softHapticTrigger &+= 1
                         Task { await store.resyncUnknownMachineWrite() }
@@ -897,24 +974,102 @@ struct HomeView: View {
                             )
                     }
                     .buttonStyle(.hoyiChrome)
+                    .disabled(guide.refreshBusy)
                     .accessibilityIdentifier("home_resync_unknown_button")
                 }
-                Button {
-                    mediumHapticTrigger &+= 1
-                    Task { await store.acknowledgeUnknownOutcome() }
-                } label: {
-                    Text(strings("island_unknown_pop_action"))
-                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
-                        .foregroundStyle(amberButtonInk)
-                        .padding(.horizontal, 14)
-                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(
-                            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
-                                .fill(theme.preheatAmber)
-                        )
+
+                if store.shouldShowHomeRecoveryAcknowledgeButton {
+                    if guide.canDismiss {
+                        Button {
+                            mediumHapticTrigger &+= 1
+                            Task { _ = await store.dismissUnconfirmedWriteReminder() }
+                        } label: {
+                            Text(strings(guide.dismissActionKey))
+                                .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                                .foregroundStyle(amberButtonInk)
+                                .padding(.horizontal, 14)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                                .background(
+                                    RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                        .fill(theme.preheatAmber)
+                                )
+                        }
+                        .buttonStyle(.hoyiChrome)
+                        .accessibilityIdentifier("home_recovery_dismiss_button")
+                    } else if guide.canAcknowledge {
+                        Button {
+                            mediumHapticTrigger &+= 1
+                            Task { await store.acknowledgeUnknownOutcome() }
+                        } label: {
+                            Text(strings("home_recovery_button"))
+                                .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                                .foregroundStyle(amberButtonInk)
+                                .padding(.horizontal, 14)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                                .background(
+                                    RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                        .fill(theme.preheatAmber)
+                                )
+                        }
+                        .buttonStyle(.hoyiChrome)
+                        .accessibilityIdentifier("home_recovery_acknowledge_button")
+                    }
+                } else if !guide.canDismiss && guide.canConnect {
+                    Button {
+                        softHapticTrigger &+= 1
+                        if store.navigationVisibility.isVisible(.scale) && !store.isNavigationLocked {
+                            store.selectDestination(.scale)
+                        } else {
+                            showConnectionSheet = true
+                        }
+                    } label: {
+                        Text(strings("scale_connection_manager"))
+                            .hoyiTypography(.action, weightOverride: 550, singleLine: true)
+                            .padding(.horizontal, 14)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                 }
-                .buttonStyle(.hoyiChrome)
             }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.semanticWarning, photoWallpaper: isPhotoWallpaper)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home_recovery_banner")
+    }
+
+    private var scaleTareRecoveryBanner: some View {
+        let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(strings.bi("电子秤去皮结果未确认", "Scale tare unconfirmed"))
+                    .hoyiTypography(.action, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
+                Text(strings.bi(
+                    "请看一眼电子秤读数是否已归零，确认没问题后可直接关闭提醒。",
+                    "Check if the scale zeroed properly, then dismiss this reminder."
+                ))
+                .hoyiTypography(.auxiliary)
+                .foregroundStyle(theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            Button {
+                mediumHapticTrigger &+= 1
+                Task { await store.acknowledgeUnknownOutcome() }
+            } label: {
+                Text(strings(MachineRecoveryGuide.dismissActionKey))
+                    .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(amberButtonInk)
+                    .padding(.horizontal, 14)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    .background(
+                        RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                            .fill(theme.preheatAmber)
+                    )
+            }
+            .buttonStyle(.hoyiChrome)
+            .accessibilityIdentifier("home_recovery_dismiss_button")
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

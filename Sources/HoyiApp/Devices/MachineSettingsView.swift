@@ -48,7 +48,7 @@ struct MachineSettingsView: View {
             && store.sleepRaw != 1
             && !store.isShotActiveOrUnsettled
             && !store.preheatSnapshot.isWarming
-            && !store.isUnknownOutcomeActive
+            && store.machineRecoveryGuide == nil
             && !store.hasBlockingAlarm
             && !store.controlUnresponsive
     }
@@ -98,11 +98,16 @@ struct MachineSettingsView: View {
                     .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius)
                 }
 
-                // Manual recovery confirmation banner when any write/shot is UNKNOWN,
-                // or actionable disabled-reason banner when controls are gated.
-                if store.isUnknownOutcomeActive {
-                    manualRecoveryCard
-                } else if !canWrite, let reason = writeDisabledReason {
+                // Persistent downlink control-unresponsive danger alert is always preserved.
+                if store.controlUnresponsive {
+                    downlinkDangerBanner.hoyiTypeBoundary()
+                }
+
+                // Quiet non-safety machine recovery writes (`setting`, `cupReset`, `sleepSchedule`, `sleepNow`)
+                // are silently filtered by `store.machineRecoveryGuide`; only safety recovery cards surface here.
+                if let guide = store.machineRecoveryGuide {
+                    manualRecoveryCard(guide).hoyiTypeBoundary()
+                } else if !store.controlUnresponsive, !canWrite, let reason = writeDisabledReason {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: store.hasBlockingAlarm ? "exclamationmark.triangle.fill" : "info.circle.fill")
                             .font(.system(size: 14, weight: .medium))
@@ -190,7 +195,34 @@ struct MachineSettingsView: View {
         }
     }
 
-    private var manualRecoveryCard: some View {
+    private var downlinkDangerBanner: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(theme.alarm)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(strings("downlink_unresponsive_dialog_title"))
+                    .hoyiTypography(.action, weightOverride: 700)
+                    .foregroundStyle(theme.alarm)
+                Text(strings("extraction_start_blocked_downlink_unresponsive"))
+                    .hoyiTypography(.auxiliary, weightOverride: 550)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(strings("downlink_unresponsive_dialog_body"))
+                    .hoyiTypography(.caption)
+                    .foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.semanticAlarm)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("machine_settings_downlink_danger_banner")
+    }
+
+    private func manualRecoveryCard(_ guide: MachineRecoveryGuide) -> some View {
         let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
@@ -199,17 +231,34 @@ struct MachineSettingsView: View {
                     .foregroundStyle(theme.preheatAmber)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(strings("island_unknown_pop_title"))
+                    Text(strings(guide.titleKey))
                         .hoyiTypography(.action, weightOverride: 700)
                         .foregroundStyle(theme.ink)
-                    Text(store.unknownWriteDetail ?? strings("history_unknown_warning"))
+                    Text(strings(guide.bodyKey))
                         .hoyiTypography(.auxiliary)
                         .foregroundStyle(theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+
+            if !guide.canDismiss && !guide.steps.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(guide.steps, id: \.labelKey) { step in
+                        HStack(spacing: 8) {
+                            Image(systemName: step.satisfied ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(step.satisfied ? theme.success : theme.muted)
+                            Text(strings(step.labelKey))
+                                .hoyiTypography(.caption, weightOverride: step.satisfied ? 550 : 400)
+                                .foregroundStyle(step.satisfied ? theme.ink : theme.muted)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+
             HStack(spacing: 8) {
-                if store.canResyncUnknownWrite {
+                if guide.canRefreshReadback {
                     Button {
                         softImpactHapticTick &+= 1
                         Task { await store.resyncUnknownMachineWrite() }
@@ -220,28 +269,52 @@ struct MachineSettingsView: View {
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                     }
                     .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                    .disabled(guide.refreshBusy)
                     .accessibilityIdentifier("machine_settings_resync_unknown_button")
                 }
-                Button {
-                    mediumImpactHapticTick &+= 1
-                    Task { await store.acknowledgeUnknownOutcome() }
-                } label: {
-                    Text(strings("island_unknown_pop_action"))
-                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
-                        .foregroundStyle(amberButtonInk)
-                        .padding(.horizontal, 14)
-                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                        .background(
-                            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
-                                .fill(theme.preheatAmber)
-                        )
+
+                if guide.canDismiss {
+                    Button {
+                        mediumImpactHapticTick &+= 1
+                        Task { _ = await store.dismissUnconfirmedWriteReminder() }
+                    } label: {
+                        Text(strings(guide.dismissActionKey))
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(amberButtonInk)
+                            .padding(.horizontal, 14)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                    .fill(theme.preheatAmber)
+                            )
+                    }
+                    .buttonStyle(.hoyiChrome)
+                    .accessibilityIdentifier("machine_settings_dismiss_recovery_button")
+                } else if guide.canAcknowledge {
+                    Button {
+                        mediumImpactHapticTick &+= 1
+                        Task { await store.acknowledgeUnknownOutcome() }
+                    } label: {
+                        Text(strings("home_recovery_button"))
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(amberButtonInk)
+                            .padding(.horizontal, 14)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                    .fill(theme.preheatAmber)
+                            )
+                    }
+                    .buttonStyle(.hoyiChrome)
+                    .accessibilityIdentifier("machine_settings_acknowledge_recovery_button")
                 }
-                .buttonStyle(.hoyiChrome)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .hoyiSurface(.semanticWarning)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("machine_settings_recovery_card")
     }
 
     private var temperaturesCard: some View {

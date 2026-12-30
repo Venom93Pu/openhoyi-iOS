@@ -18,6 +18,8 @@ struct BeansWorkbenchView: View {
     @State private var showingAddSheet: Bool = false
     @State private var adjustingBalance: BatchBalance?
     @State private var editingMetadataBalance: BatchBalance?
+    @State private var editingDefaultDoseBalance: BatchBalance?
+    @State private var preparingDoseBalance: BatchBalance?
     @State private var showingSignatureEditor: Bool = false
     @State private var showingCurationSheet: Bool = false
     @State private var signatureDraft: String = ""
@@ -174,6 +176,18 @@ struct BeansWorkbenchView: View {
                 actionError = nil
             }
         }
+        .sheet(item: $editingDefaultDoseBalance) { balance in
+            DefaultBeanDoseEditorSheet(store: store, balance: balance) {
+                statusNotice = strings.bi("默认萃取粉量已保存", "Default dose saved")
+                actionError = nil
+            }
+        }
+        .sheet(item: $preparingDoseBalance) { balance in
+            PrepareBeanDoseSheet(store: store, balance: balance) {
+                statusNotice = strings("dose_saved")
+                actionError = nil
+            }
+        }
         .confirmationDialog(
             strings("history_revert_bean_title"),
             isPresented: Binding(
@@ -198,8 +212,34 @@ struct BeansWorkbenchView: View {
 
     // MARK: - Top Header
 
+    private var activeInventoryBatchesForSummary: [BatchBalance] {
+        store.beanBalances.filter { balance in
+            let batchMeta = store.beanMetadataSnapshot.batches[balance.batch.id]
+            let status = BeanMetadataStore.effectiveStorageStatus(batchMeta)
+            let disabled = batchMeta?.archived == true
+                || status.caseInsensitiveCompare(BeanMetadataStore.statusDone) == .orderedSame
+                || status.caseInsensitiveCompare(BeanMetadataStore.statusFrozen) == .orderedSame
+            return !disabled && balance.balanceMg > 0
+        }
+    }
+
+    private var inventoryCupSummaryText: String? {
+        guard let summary = store.beanInventoryCupSummary else { return nil }
+        let activeBatches = activeInventoryBatchesForSummary
+        let activeBeanCount = max(1, Set(activeBatches.map(\.batch.bean.id)).count)
+        let totalGrams = "\(BeanQuantity.formatGrams(activeBatches.reduce(Int64(0)) { $0 + max(0, $1.balanceMg) })) g"
+        if summary.isLessThanOneCup {
+            return strings.format("inventory_visual_summary_less_than_one_cup", activeBeanCount, totalGrams)
+        }
+        if summary.totalRemainingCups == 1 {
+            return strings.format("inventory_visual_summary_with_one_cup", activeBeanCount, totalGrams, 1)
+        }
+        return strings.format("inventory_visual_summary_with_cups", activeBeanCount, totalGrams, summary.totalRemainingCups)
+    }
+
     private var headerBar: some View {
         let showHeading = layout.navigation == .rail
+        let cupSummary = inventoryCupSummaryText
         return HStack(spacing: 10) {
             if showHeading {
                 VStack(alignment: .leading, spacing: 2) {
@@ -212,6 +252,14 @@ struct BeansWorkbenchView: View {
                             .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                             .foregroundStyle(theme.muted)
                             .lineLimit(1)
+                    } else if let cupSummary {
+                        Text(cupSummary)
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .accessibilityIdentifier("beans_inventory_cup_summary")
                     }
                 }
             } else if todayMenuMode {
@@ -219,6 +267,14 @@ struct BeansWorkbenchView: View {
                     .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                     .foregroundStyle(theme.muted)
                     .lineLimit(1)
+            } else if let cupSummary {
+                Text(cupSummary)
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+                    .accessibilityIdentifier("beans_inventory_cup_summary")
             }
 
             Spacer(minLength: 8)
@@ -789,6 +845,10 @@ struct BeansWorkbenchView: View {
             batchMeta: batchMeta
         )
         let isPrepared = store.beanPreparationState?.batchId == balance.batch.id
+        let showDefaultBadge = store.isDefaultBeanBatchBadgeVisible(for: balance)
+        let estimate = store.cupEstimate(for: balance)
+        let isLowCup = estimate?.isLessThanOneCup == true
+        let warmGold = theme.tokens.warmGold.color
         let subtitleParts = [beanMeta?.roaster, beanMeta?.country, beanMeta?.process]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
@@ -810,10 +870,20 @@ struct BeansWorkbenchView: View {
                         .hoyiTypography(.action, weightOverride: isSelected ? 700 : 500)
                         .foregroundStyle(theme.ink)
                         .lineLimit(1)
+                    if showDefaultBadge {
+                        Text(strings("default_bean_badge"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.onPrimary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule(style: .continuous).fill(theme.primary))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityIdentifier("beans_row_default_badge_\(balance.batch.id)")
+                    }
                     Spacer(minLength: 4)
                     Text("\(BeanQuantity.formatGrams(balance.balanceMg)) g")
                         .hoyiNumericReadout(.action, weightOverride: 700)
-                        .foregroundStyle(balance.balanceMg > 0 ? theme.ink : theme.muted)
+                        .foregroundStyle(isLowCup ? warmGold : (balance.balanceMg > 0 ? theme.ink : theme.muted))
                     if !layout.twoPaneAllowed {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 12, weight: .medium))
@@ -829,7 +899,18 @@ struct BeansWorkbenchView: View {
                 }
 
                 HStack(spacing: 6) {
-                    phaseBadge(phase)
+                    BeanPhaseBadgePill(phase: phase)
+                    if let estimate, balance.balanceMg > 0 {
+                        if estimate.isLessThanOneCup {
+                            badgePill(text: strings.bi("不足 1 杯", "<1 cup"), tint: warmGold)
+                        } else {
+                            let cupUnit = strings(estimate.useSingularUnit ? "bean_detail_cup_unit_singular" : "bean_detail_cup_unit")
+                            badgePill(
+                                text: strings.bi("约 \(estimate.remainingCups) \(cupUnit)", "~\(estimate.remainingCups) \(cupUnit)"),
+                                tint: theme.muted
+                            )
+                        }
+                    }
                     if let costText = formatPerCupCostBadge(cost) {
                         badgePill(text: costText, tint: theme.muted)
                     }
@@ -1025,6 +1106,15 @@ struct BeansWorkbenchView: View {
                             .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .lineLimit(1)
+                        if store.isDefaultBeanBatchBadgeVisible(for: balance) {
+                            Text(strings("default_bean_badge"))
+                                .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                                .foregroundStyle(theme.onPrimary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule(style: .continuous).fill(theme.primary))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                         Spacer(minLength: 4)
                         if !layout.twoPaneAllowed {
                             Image(systemName: "chevron.right")
@@ -1089,7 +1179,11 @@ struct BeansWorkbenchView: View {
     private func todayMenuPhaseTag(phase: BeanPhaseInfo, coverInk: Color) -> some View {
         let label: String? = {
             switch phase.phase {
-            case .resting: return strings("bean_v3_phase_resting_short")
+            case .resting:
+                if let days = phase.daysSinceRoast {
+                    return strings.format("bean_v3_phase_resting_short", days)
+                }
+                return strings.bi("养豆期", "Resting")
             case .peak: return strings("bean_v3_phase_peak_short")
             case .decline: return strings("bean_v3_phase_decline_short")
             case .frozen: return strings("bean_v3_phase_frozen")
@@ -1111,7 +1205,7 @@ struct BeansWorkbenchView: View {
         }
     }
 
-    // MARK: - Detail Pane
+    // MARK: - Detail Pane (3-Layer Bento)
 
     @ViewBuilder
     private var detailPane: some View {
@@ -1124,309 +1218,122 @@ struct BeansWorkbenchView: View {
                 batchMeta: batchMeta,
                 todayEpochDay: todayEpochDay
             )
+            let estimate = store.cupEstimate(for: balance)
             let cost = BeanMetadataStore.beanCost(
                 batch: balance.batch,
                 beanMeta: beanMeta,
                 batchMeta: batchMeta,
-                doseMg: parsedDoseDraftMg
+                doseMg: estimate?.doseMg ?? parsedDoseDraftMg
             )
             let isHiddenInMenu = store.todayMenuSnapshot.hiddenBatchIds.contains(balance.batch.id)
             let status = resolvedStorageStatus(for: balance.batch.id)
             let isHold = status == BeanMetadataStore.statusFrozen || status == BeanMetadataStore.statusTransit
             let isHoldShown = store.todayMenuSnapshot.shownHoldBatchIds.contains(balance.batch.id)
-            let relatedShots = store.brewJournalEntries.values
-                .filter { $0.notes.beanId == balance.batch.bean.id }
-                .sorted { $0.observation.startedAtMs > $1.observation.startedAtMs }
+            let isDisabledBatch = batchMeta.archived
+                || status.caseInsensitiveCompare(BeanMetadataStore.statusDone) == .orderedSame
+                || status.caseInsensitiveCompare(BeanMetadataStore.statusFrozen) == .orderedSame
+            let headerSubtitleParts = [
+                beanMeta.flavorNotes,
+                beanMeta.roaster,
+                beanMeta.agtron.map { "Agtron #\($0)" },
+            ]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            let headerSubtitle = headerSubtitleParts.isEmpty ? nil : headerSubtitleParts.joined(separator: " · ")
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Header
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(displayName(for: balance.batch))
-                                .hoyiTypography(layout.compactHome ? .section : .title, weightOverride: 700)
-                                .foregroundStyle(theme.ink)
-                            HStack(spacing: 6) {
-                                phaseBadge(phase)
-                                if let costText = formatPerCupCostBadge(cost) {
-                                    badgePill(text: costText, tint: theme.primary)
-                                }
-                                if batchMeta.archived {
-                                    badgePill(text: strings("beans_archived_badge"), tint: theme.muted)
-                                }
-                            }
-                        }
-                        Spacer(minLength: 8)
-                        Text(strings.format("beans_balance", BeanQuantity.formatGrams(balance.balanceMg)))
-                            .hoyiNumericReadout(.section, weightOverride: 700)
-                            .foregroundStyle(theme.ink)
-                    }
-
-                    // Key facts grid
-                    let infoItems = detailFacts(batch: balance.batch, beanMeta: beanMeta, batchMeta: batchMeta, cost: cost)
-                    if !infoItems.isEmpty {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 8) {
-                            ForEach(infoItems, id: \.0) { label, value in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(label)
-                                        .hoyiTypography(.caption, singleLine: true)
-                                        .foregroundStyle(theme.muted)
-                                    Text(value)
-                                        .hoyiTypography(.auxiliary, weightOverride: 500)
-                                        .foregroundStyle(theme.ink)
-                                        .monospacedDigit()
-                                        .lineLimit(2)
-                                }
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
-                            }
-                        }
-                    }
-
-                    if !beanMeta.flavorNotes.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(strings("beans_flavor"))
-                                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                                .foregroundStyle(theme.muted)
-                            Text(beanMeta.flavorNotes)
-                                .hoyiTypography(.body)
-                                .foregroundStyle(theme.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    // Delayed Dose Preparation Card
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(strings("dose_title"))
-                            .hoyiTypography(.action, weightOverride: 700)
-                            .foregroundStyle(theme.ink)
-
-                        HStack(spacing: 10) {
-                            HStack(spacing: 6) {
-                                TextField("18", text: $doseDraftGrams)
-                                    .keyboardType(.decimalPad)
-                                    .textFieldStyle(.plain)
-                                    .hoyiNumericReadout(.action, weightOverride: 700)
-                                    .foregroundStyle(theme.ink)
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(width: 68)
-                                    .frame(minHeight: 48)
-                                Text("g")
-                                    .hoyiTypography(.action, weightOverride: 500)
-                                    .foregroundStyle(theme.muted)
-                            }
-                            .padding(.horizontal, 12)
-                            .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
-
-                            Button {
-                                actionHapticTrigger &+= 1
-                                Task { await prepareDose(for: balance) }
-                            } label: {
-                                Text(strings.bi("备豆", "Prepare Dose"))
-                                    .hoyiTypography(.action, weightOverride: 700)
-                                    .frame(maxWidth: .infinity)
-                                    .hoyiPrimaryTouchTarget()
-                            }
-                            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
-                            .disabled(!canPrepareDose(balance) || isBusy)
-                            .accessibilityIdentifier("beans_prepare_dose_button")
-                        }
-
-                        if let mg = parsedDoseDraftMg, mg > 0 {
-                            let projected = balance.balanceMg - mg
-                            Text(strings.format(
-                                "dose_balance_preview",
-                                BeanQuantity.formatGrams(balance.balanceMg),
-                                BeanQuantity.formatGrams(max(0, projected))
-                            ))
-                            .hoyiTypography(.caption, singleLine: true)
-                            .foregroundStyle(projected >= 0 ? theme.muted : theme.alarm)
-                            .monospacedDigit()
-                        }
-
-                        HoyiInlineFooterNote(
-                            text: strings.bi(
-                                "不提前扣减库存，完成有效萃取后自动按实际粉量结算。",
-                                strings("dose_subtitle")
-                            )
-                        )
-                    }
-                    .padding(12)
-                    .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+                VStack(alignment: .leading, spacing: 12) {
+                    BeanDetailBentoHeader(
+                        displayName: displayName(for: balance.batch),
+                        subtitle: headerSubtitle,
+                        phase: phase,
+                        isDefaultBean: store.defaultBeanConfig?.beanId == balance.batch.bean.id,
+                        isLessThanOneCup: estimate?.isLessThanOneCup == true,
+                        isArchived: batchMeta.archived,
+                        compact: layout.compactHome || !layout.twoPaneAllowed,
+                        onEdit: { editingMetadataBalance = balance }
+                    )
                     .hoyiTypeBoundary()
 
-                    // Action Buttons Grid
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
-                        actionButton(
-                            title: strings("beans_adjust"),
-                            icon: "plus.forwardslash.minus"
-                        ) {
+                    // Bento Card 1: Dual 5×7 dot-matrix remaining stock & estimated cups + 6pt bar
+                    BeanCupMatrixCard(
+                        balance: balance,
+                        estimate: estimate,
+                        perCupCostText: formatPerCupCostBadge(cost),
+                        compact: layout.compactHome || !layout.twoPaneAllowed,
+                        photoWallpaper: isPhotoWallpaper
+                    )
+                    .hoyiTypeBoundary()
+
+                    // Bento Card 2: Merged freshness progress bar + 3-col aligned dates grid
+                    BeanFreshnessCard(
+                        batch: balance.batch,
+                        beanMeta: beanMeta,
+                        batchMeta: batchMeta,
+                        phase: phase,
+                        compact: layout.compactHome || !layout.twoPaneAllowed,
+                        photoWallpaper: isPhotoWallpaper
+                    )
+                    .hoyiTypeBoundary()
+
+                    // Bento Card 3: Studio monochrome default bean control + tail-preserving ledger (`VStack`)
+                    BeanDefaultAndLedgerCard(
+                        store: store,
+                        balance: balance,
+                        isDisabledBatch: isDisabledBatch,
+                        photoWallpaper: isPhotoWallpaper,
+                        isBusy: isBusy,
+                        onToggleDefault: { enabled in
+                            actionHapticTrigger &+= 1
+                            Task { await setDefaultBean(for: balance, enabled: enabled) }
+                        },
+                        onEditDefaultDose: {
+                            editingDefaultDoseBalance = balance
+                        },
+                        onRevertShot: { shotId in
+                            pendingRevertShotId = shotId
+                        }
+                    )
+                    .hoyiTypeBoundary()
+
+                    // Quick 1-tap Prepare Dose + Adjust Stock + Menu & Notes Card
+                    BeanDetailDoseAndActionsCard(
+                        store: store,
+                        balance: balance,
+                        doseDraftGrams: $doseDraftGrams,
+                        canPrepareDose: canPrepareDose(balance),
+                        isBusy: isBusy,
+                        isHiddenInMenu: isHiddenInMenu,
+                        isHold: isHold,
+                        isHoldShown: isHoldShown,
+                        brewNotes: beanMeta.brewNotes,
+                        remark: batchMeta.remark,
+                        photoWallpaper: isPhotoWallpaper,
+                        onPrepareDose: {
+                            actionHapticTrigger &+= 1
+                            Task { await prepareDose(for: balance) }
+                        },
+                        onOpenPrepareSheet: {
+                            preparingDoseBalance = balance
+                        },
+                        onOpenAdjustStock: {
                             adjustingBalance = balance
-                        }
-                        actionButton(
-                            title: strings("bean_v3_edit_profile"),
-                            icon: "slider.horizontal.3"
-                        ) {
-                            editingMetadataBalance = balance
-                        }
-                        actionButton(
-                            title: isHiddenInMenu
-                                ? strings.bi("今日豆单：显示", "Show on Menu")
-                                : strings.bi("今日豆单：隐藏", "Hide on Menu"),
-                            icon: isHiddenInMenu ? "eye" : "eye.slash"
-                        ) {
+                        },
+                        onToggleHiddenInMenu: {
                             Task { await toggleHidden(batchId: balance.batch.id) }
+                        },
+                        onToggleHoldInMenu: {
+                            Task { await toggleHold(batchId: balance.batch.id) }
                         }
-                        if isHold {
-                            actionButton(
-                                title: isHoldShown
-                                    ? strings.bi("收起在途/冷冻", "Hide Hold Batch")
-                                    : strings.bi("展示在途/冷冻", "Show Hold Batch"),
-                                icon: "snowflake"
-                            ) {
-                                Task { await toggleHold(batchId: balance.batch.id) }
-                            }
-                        }
-                    }
+                    )
                     .hoyiTypeBoundary()
-
-                    if !beanMeta.brewNotes.isEmpty || !batchMeta.remark.isEmpty {
-                        HoyiHairlineDivider()
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(strings("bean_v3_brew_notes"))
-                                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                                .foregroundStyle(theme.muted)
-                            if !beanMeta.brewNotes.isEmpty {
-                                Text(beanMeta.brewNotes)
-                                    .hoyiTypography(.auxiliary)
-                                    .foregroundStyle(theme.ink)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            if !batchMeta.remark.isEmpty {
-                                Text(batchMeta.remark)
-                                    .hoyiTypography(.caption)
-                                    .foregroundStyle(theme.muted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-
-                    HoyiHairlineDivider()
-
-                    // Recent associated shots (supports revert)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(strings("beans_brew_loop_title"))
-                            .hoyiTypography(.action, weightOverride: 700)
-                            .foregroundStyle(theme.ink)
-                        if relatedShots.isEmpty {
-                            Text(strings("beans_recent_shots_empty"))
-                                .hoyiTypography(.auxiliary)
-                                .foregroundStyle(theme.muted)
-                        } else {
-                            ForEach(relatedShots.prefix(6), id: \.observation.id) { item in
-                                relatedShotRow(item)
-                            }
-                        }
-                    }
                 }
-                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-                .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
+                .padding(.bottom, 8)
             }
         }
-    }
-
-    private func relatedShotRow(_ item: BrewJournalEntry) -> some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(formattedTimestamp(item.observation.startedAtMs))
-                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
-                        .foregroundStyle(theme.ink)
-                    if let doseMg = item.notes.doseMg {
-                        Text("\(BeanQuantity.formatGrams(doseMg)) g")
-                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
-                            .foregroundStyle(theme.primary)
-                            .monospacedDigit()
-                    }
-                    if let rating = item.notes.rating {
-                        Text(String(repeating: "★", count: min(max(rating, 0), 5)))
-                            .hoyiTypography(.caption, singleLine: true)
-                            .foregroundStyle(theme.preheatAmber)
-                    }
-                }
-                if !item.notes.taste.isEmpty {
-                    Text(item.notes.taste)
-                        .hoyiTypography(.caption)
-                        .foregroundStyle(theme.muted)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 4)
-            if item.notes.doseMg != nil {
-                Button {
-                    pendingRevertShotId = item.observation.id
-                } label: {
-                    Text(strings.bi("退回豆子", "Revert"))
-                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                        .padding(.horizontal, 12)
-                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                }
-                .buttonStyle(.hoyiDestructive(prominent: false, shape: .capsule))
-            }
-        }
-        .padding(10)
-        .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
     }
 
     // MARK: - Subviews & Formatting
-
-    private func actionButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
-                Text(title)
-                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity)
-            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-        }
-        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
-    }
-
-    private func phaseBadge(_ info: BeanPhaseInfo) -> some View {
-        let (label, tint): (String, Color) = {
-            switch info.phase {
-            case .resting:
-                let suffix = info.daysRemainingInPhase.map { " · D-\($0)" } ?? ""
-                return (strings("bean_v3_phase_resting_short") + suffix, theme.preheatAmber)
-            case .peak:
-                let suffix = info.daysRemainingInPhase.map { " · \($0)d" } ?? ""
-                return (strings("bean_v3_phase_peak_short") + suffix, theme.success)
-            case .decline:
-                let suffix = info.daysPastPeak.map { " · +\($0)d" } ?? ""
-                return (strings("bean_v3_phase_decline_short") + suffix, theme.muted)
-            case .frozen:
-                return (strings("bean_v3_phase_frozen"), theme.water)
-            case .chilled:
-                return (strings("bean_v3_phase_chilled"), theme.water)
-            case .transit:
-                return (strings("bean_v3_status_transit"), theme.preheatAmber)
-            case .done:
-                return (strings("bean_v3_phase_done"), theme.muted)
-            case .unknown:
-                if let days = info.daysSinceRoast {
-                    return (strings.bi("烘后 \(days) 天", "\(days)d"), theme.muted)
-                }
-                return (strings.bi("未知阶段", "Unknown"), theme.muted)
-            }
-        }()
-        return badgePill(text: label, tint: tint)
-    }
 
     private func badgePill(text: String, tint: Color) -> some View {
         Text(text)
@@ -1436,56 +1343,6 @@ struct BeansWorkbenchView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(Capsule(style: .continuous).fill(tint.opacity(theme.isDark ? 0.22 : 0.12)))
-    }
-
-    private func detailFacts(
-        batch: BeanBatch,
-        beanMeta: BeanMetadata,
-        batchMeta: BatchMetadata,
-        cost: BeanCostInfo?
-    ) -> [(String, String)] {
-        var rows: [(String, String)] = []
-        if !beanMeta.roaster.isEmpty {
-            rows.append((strings("bean_v3_roaster"), beanMeta.roaster))
-        }
-        let origin = [beanMeta.country, beanMeta.region, beanMeta.farm, beanMeta.altitude]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
-        if !origin.isEmpty {
-            rows.append((strings("bean_v3_card_origin"), origin))
-        }
-        if !beanMeta.process.isEmpty {
-            rows.append((strings("bean_v3_process"), beanMeta.process))
-        }
-        let roastParts = [beanMeta.roastLevel, beanMeta.agtron.map { "#\($0)" }]
-            .compactMap { $0 }.filter { !$0.isEmpty }
-        if !roastParts.isEmpty {
-            rows.append((strings("bean_v3_roast_level"), roastParts.joined(separator: " · ")))
-        }
-        if let roastDay = BeanMetadataStore.effectiveRoastedOn(batch: batch, batchMeta: batchMeta) {
-            rows.append((strings.bi("烘焙日期", "Roasted"), BeanCalendarDay.formatISO(epochDay: roastDay)))
-        }
-        if let openDay = BeanMetadataStore.effectiveOpenedOn(batch: batch, batchMeta: batchMeta) {
-            rows.append((strings("beans_opened"), BeanCalendarDay.formatISO(epochDay: openDay)))
-        }
-        if let rest = beanMeta.restDays {
-            rows.append((strings("bean_v3_rest_days"), "\(rest) d"))
-        }
-        if let peak = beanMeta.peakDays {
-            rows.append((strings("bean_v3_peak_days"), "\(peak) d"))
-        }
-        if let cost {
-            let symbol = currencySymbol(cost.currency)
-            let perGram = String(format: "%@%.2f/g", symbol, cost.pricePerGramYuan)
-            if let perCup = cost.costPerCupYuan {
-                rows.append((strings("bean_v3_cost_per_cup"), String(format: "%@%.2f (%@)", symbol, perCup, perGram)))
-            } else {
-                rows.append((strings("bean_v3_price_per_gram"), perGram))
-            }
-        }
-        if !beanMeta.lastGrind.isEmpty {
-            rows.append((strings("bean_v3_last_grind"), beanMeta.lastGrind))
-        }
-        return rows
     }
 
     private func displayName(for batch: BeanBatch) -> String {
@@ -1542,14 +1399,6 @@ struct BeansWorkbenchView: View {
         }
     }
 
-    private func formattedTimestamp(_ ms: Int64) -> String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .short
-        formatter.timeStyle = .short
-        formatter.locale = Locale(identifier: store.language.rawValue)
-        return formatter.string(from: Date(timeIntervalSince1970: Double(ms) / 1_000.0))
-    }
-
     private func capUTF16(_ value: String, maxUnits: Int) -> String {
         guard value.utf16.count > maxUnits else { return value }
         var out = ""
@@ -1564,6 +1413,35 @@ struct BeansWorkbenchView: View {
     }
 
     // MARK: - Store Actions
+
+    private func setDefaultBean(for balance: BatchBalance, enabled: Bool) async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            if enabled {
+                let metaDefault = store.beanMetadataSnapshot.beans[balance.batch.bean.id]?.defaultDoseMg
+                let resolvedDose = DefaultBeanResolver.resolveDoseMg(
+                    configuredDoseMg: parsedDoseDraftMg.flatMap { $0 > 0 ? $0 : nil } ?? metaDefault,
+                    lastDoseMg: store.beanDoseLookup.resolveDose(
+                        beanId: balance.batch.bean.id,
+                        beanMeta: store.beanMetadataSnapshot.beans[balance.batch.bean.id]
+                    ).doseMg
+                )
+                try await store.setDefaultBean(
+                    beanId: balance.batch.bean.id,
+                    preferredBatchId: balance.batch.id,
+                    doseMg: resolvedDose
+                )
+                statusNotice = strings.bi("已设为默认萃取豆", "Set as default brew bean")
+            } else {
+                try await store.clearDefaultBean()
+                statusNotice = strings.bi("已取消默认萃取豆", "Default brew bean cleared")
+            }
+            actionError = nil
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
 
     private func prepareDose(for balance: BatchBalance) async {
         guard let doseMg = parsedDoseDraftMg, doseMg > 0 else {

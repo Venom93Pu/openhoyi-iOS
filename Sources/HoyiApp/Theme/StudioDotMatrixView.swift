@@ -4,7 +4,8 @@ import SwiftUI
 /// Pure SwiftUI `Canvas` 5×7 circular LED dot-matrix renderer for Studio instrument faces.
 /// - Active in Studio style (`theme.isStudio`) or when `forceMatrix` is true.
 /// - Automatically falls back to crisp `SF Pro Rounded` tabular typography in Classic style.
-/// - Supports `0-9`, `.`, `:`, `-`, `—`, `D`, `+`, `°`, `C`, `%`, and space.
+/// - Supports `0-9`, `<`, `.`, `:`, `-`, `—`, `D`, `+`, `°`, `C`, `%`, and space.
+/// - Preserves explicit colored ink (e.g. warm gold `#C97A10`/`#F5B23E`) without flattening to monochrome.
 /// - Scales smoothly within narrow viewports so dot digits never clip at `1.1×` font scale.
 struct StudioDotMatrixView: View {
     let text: String
@@ -18,6 +19,7 @@ struct StudioDotMatrixView: View {
     var fallbackWeight: Int = 700
     var fallbackColor: Color? = nil
     var forceMatrix: Bool = false
+    var horizontalAlignment: HorizontalAlignment = .center
     var accessibilityLabelText: String? = nil
 
     @Environment(\.hoyiTheme) private var theme
@@ -34,7 +36,13 @@ struct StudioDotMatrixView: View {
         Group {
             if useMatrix {
                 let activeColor = onColor ?? theme.ink
-                let dimColor = offColor ?? theme.ink.opacity(theme.isDark ? 0.08 : 0.07)
+                let dimColor: Color = {
+                    if let offColor { return offColor }
+                    if let onColor {
+                        return onColor.opacity(theme.isDark ? 0.18 : 0.14)
+                    }
+                    return theme.ink.opacity(theme.isDark ? 0.08 : 0.07)
+                }()
                 let naturalWidth = max(1, naturalColumns * dotStep)
                 let naturalHeight = max(1, CGFloat(Self.rowCount) * dotStep)
 
@@ -44,8 +52,19 @@ struct StudioDotMatrixView: View {
                     let radius = min(dotRadius * scale, step * 0.47)
                     let renderedWidth = naturalColumns * step
                     let renderedHeight = CGFloat(Self.rowCount) * step
-                    let originX = max(0, (size.width - renderedWidth) / 2.0)
+                    let originX: CGFloat = {
+                        switch horizontalAlignment {
+                        case .leading:
+                            return 0
+                        case .trailing:
+                            return max(0, size.width - renderedWidth)
+                        default:
+                            return max(0, (size.width - renderedWidth) / 2.0)
+                        }
+                    }()
                     let originY = max(0, (size.height - renderedHeight) / 2.0)
+                    let activeShading = context.resolve(.color(activeColor))
+                    let dimShading = context.resolve(.color(dimColor))
 
                     var cursorCol: CGFloat = 0
                     let characters = Array(text)
@@ -66,7 +85,7 @@ struct StudioDotMatrixView: View {
                                 )
                                 context.fill(
                                     Path(ellipseIn: dotRect),
-                                    with: .color(isOn ? activeColor : dimColor)
+                                    with: isOn ? activeShading : dimShading
                                 )
                             }
                         }
@@ -133,6 +152,8 @@ struct StudioDotMatrixView: View {
             return Glyph(width: 5, rows: [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110])
         case "9":
             return Glyph(width: 5, rows: [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100])
+        case "<":
+            return Glyph(width: 4, rows: [0b0001, 0b0010, 0b0100, 0b1000, 0b0100, 0b0010, 0b0001])
         case ".":
             return Glyph(width: 2, rows: [0b00, 0b00, 0b00, 0b00, 0b00, 0b11, 0b11])
         case ":":
