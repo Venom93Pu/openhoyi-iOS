@@ -323,9 +323,10 @@ struct AiComposerDockView: View {
                         Task { await viewModel.sendCurrentDraft() }
                     }
                 )
+                .frame(minWidth: 0, maxWidth: .infinity)
                 .frame(height: clampedInputHeight)
             }
-            .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
             .hoyiSurface(.inputField, cornerRadius: 16)
 
             sendOrStopButton
@@ -667,6 +668,8 @@ private struct AiHardwareKeyboardTextView: UIViewRepresentable {
         let view = ComposerInputUITextView()
         view.backgroundColor = .clear
         view.isScrollEnabled = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         view.textContainerInset = UIEdgeInsets(top: 11, left: 8, bottom: 11, right: 8)
         view.textContainer.lineFragmentPadding = 4
         view.adjustsFontForContentSizeCategory = false
@@ -677,8 +680,29 @@ private struct AiHardwareKeyboardTextView: UIViewRepresentable {
         view.onHardwareEnter = { [weak coordinator = context.coordinator] in
             coordinator?.handleHardwareEnter()
         }
+        view.onWidthChanged = { [weak coordinator = context.coordinator, weak view] in
+            guard let view else { return }
+            coordinator?.parent.recalculateHeight(for: view)
+        }
         applyStyling(to: view)
         return view
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: ComposerInputUITextView,
+        context: Context
+    ) -> CGSize? {
+        let proposedWidth = proposal.width ?? uiView.bounds.width
+        let targetWidth: CGFloat
+        if proposedWidth.isFinite, proposedWidth > 0 {
+            targetWidth = proposedWidth
+        } else {
+            targetWidth = 240
+        }
+        let fitting = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
+        let clampedHeight = min(max(ceil(fitting.height), 44), 128)
+        return CGSize(width: targetWidth, height: clampedHeight)
     }
 
     func updateUIView(_ uiView: ComposerInputUITextView, context: Context) {
@@ -750,6 +774,23 @@ private struct AiHardwareKeyboardTextView: UIViewRepresentable {
 
 private final class ComposerInputUITextView: UITextView {
     var onHardwareEnter: (@MainActor () -> Void)?
+    var onWidthChanged: (@MainActor () -> Void)?
+    private var lastLayoutWidth: CGFloat = 0
+
+    override var intrinsicContentSize: CGSize {
+        let superSize = super.intrinsicContentSize
+        // Never allow single-line text width to push parent HStack / Sheet wider than viewport.
+        return CGSize(width: UIView.noIntrinsicMetric, height: superSize.height)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width
+        if width > 0, abs(width - lastLayoutWidth) > 0.5 {
+            lastLayoutWidth = width
+            onWidthChanged?()
+        }
+    }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         for press in presses {

@@ -81,10 +81,12 @@ struct AiWorkbenchView: View {
                         viewModel.closeWorkbench()
                     }
                 )
+                .frame(width: width)
 
                 HStack(spacing: 0) {
                     chatColumnPane
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
 
                     if supportsSplitSidebar && isSidebarExpanded {
                         HoyiHairlineDivider(axis: .vertical)
@@ -96,10 +98,14 @@ struct AiWorkbenchView: View {
                         )
                         .frame(width: 288)
                         .frame(maxHeight: .infinity)
+                        .clipped()
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(width: width, alignment: .leading)
+                .frame(maxHeight: .infinity)
             }
+            .frame(width: width, height: geometry.size.height, alignment: .topLeading)
+            .clipped()
             .environment(\.hoyiIsNarrow, isSheetNarrow)
             .background(theme.page.ignoresSafeArea())
             .onAppear {
