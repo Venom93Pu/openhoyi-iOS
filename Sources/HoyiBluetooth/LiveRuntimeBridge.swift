@@ -83,6 +83,17 @@ public struct LiveRuntimeSnapshot: Sendable {
     public let pendingIdleFreshStartActive: Bool
     /// Monotonic sequence number of the latest buffered `0x80` extraction sample.
     public let latestExtractionSampleSeq: UInt64
+    /// True while `PassiveShotDetector` observes an active machine-initiated physical lever shot (left or right).
+    public let manualShotActive: Bool
+    /// True ONLY when the active passive shot is a right-lever automatic recipe (`slot == 9`).
+    public let rightLeverAutoActive: Bool
+    /// True when the current unconfirmed machine write reminder can be dismissed offline with 0 BLE writes.
+    public let canDismissUnconfirmedWriteReminder: Bool
+    /// Latest left-lever manual opening percentage (`0...100%`) extracted from `0x80` `slot 6/7` active frames.
+    public let latestLeverOpeningPercent: Int?
+    /// Raw unfiltered unconfirmed-write / in-flight state for conservative remote control (e.g. Open MCP sleep).
+    /// NEVER reuses `#371` UI-silenced `unknownWriteKind`.
+    public let hasRawUnconfirmedMachineWriteForRemoteControl: Bool
 
     public init(
         nowMs: Int64,
@@ -123,7 +134,12 @@ public struct LiveRuntimeSnapshot: Sendable {
         effectiveSteamTargetC: Int? = nil,
         settingsReadbackGapAtMs: Int64? = nil,
         pendingIdleFreshStartActive: Bool = false,
-        latestExtractionSampleSeq: UInt64 = 0
+        latestExtractionSampleSeq: UInt64 = 0,
+        manualShotActive: Bool = false,
+        rightLeverAutoActive: Bool = false,
+        canDismissUnconfirmedWriteReminder: Bool = false,
+        latestLeverOpeningPercent: Int? = nil,
+        hasRawUnconfirmedMachineWriteForRemoteControl: Bool = false
     ) {
         self.nowMs = nowMs
         self.coffeeState = coffeeState
@@ -164,6 +180,11 @@ public struct LiveRuntimeSnapshot: Sendable {
         self.settingsReadbackGapAtMs = settingsReadbackGapAtMs
         self.pendingIdleFreshStartActive = pendingIdleFreshStartActive
         self.latestExtractionSampleSeq = latestExtractionSampleSeq
+        self.manualShotActive = manualShotActive
+        self.rightLeverAutoActive = rightLeverAutoActive
+        self.canDismissUnconfirmedWriteReminder = canDismissUnconfirmedWriteReminder
+        self.latestLeverOpeningPercent = latestLeverOpeningPercent
+        self.hasRawUnconfirmedMachineWriteForRemoteControl = hasRawUnconfirmedMachineWriteForRemoteControl
     }
 }
 
@@ -314,6 +335,8 @@ public final class LiveRuntimeBridge {
     private let sleepScheduleTracker = SleepScheduleWriteTracker()
     private let brewPreparation = BrewPreparation()
     private let downlinkRecovery = CoffeeDownlinkRecovery()
+    private let passiveShot = PassiveShotDetector()
+    private let passiveScaleTare = PassiveScaleTareController()
     private var watchdogDeadlines: [WatchdogDeadline] = []
     private var writeWatchdog: MachineWriteWatchdog!
 
@@ -327,7 +350,47 @@ public final class LiveRuntimeBridge {
     private var activeSettingRecoveryOwner: RecoveryOwnership?
     private var activeCupResetRecoveryOwner: RecoveryOwnership?
     private var activeCupResetToken: UInt64?
+    private var activeSleepScheduleRecoveryOwner: RecoveryOwnership?
+    private var activeSleepNowRecoveryOwner: RecoveryOwnership?
     private var lastObservedStartSentAtMs: Int64?
+
+    // Passive physical-lever shot & Studio preheat handoff tracking (#370/#367/#379)
+    private var passiveCommitted: Bool = false
+    private var passiveArmedRecovery: Bool = false
+    private var passiveMayClearRecovery: Bool = false
+    private var passiveRecoveryOwner: RecoveryOwnership?
+    private var manualSafetyKey: String?
+    private var brewWaitAppShotStarted: Bool = false
+    private var brewWaitPassiveShotStarted: Bool = false
+    private var passiveBrewWaitOwner: RecoveryOwnership?
+    private var latestLeverOpeningPercent: Int?
+    private var passiveShotSerial: UInt64 = 0
+
+    // Monotonic bridge-level frame serials (never reset across reconnects) & recovery boundaries (#370)
+    private var bridgeIdleSerial: UInt64 = 0
+    private var bridgeSettingsSerial: UInt64 = 0
+    private var bridgeSleepFirstSerial: UInt64 = 0
+    private var bridgeSleepSecondSerial: UInt64 = 0
+    private var recoveryAfterSettingsSerial: UInt64 = 0
+    private var recoveryAfterIdleSerial: UInt64 = 0
+    private var recoveryAfterSleepSerial: UInt64 = 0
+    private var recoveryAfterFirstSleepSerial: UInt64 = 0
+    private var recoveryAfterSecondSleepSerial: UInt64 = 0
+    private var recoveryAfterBrewWaitIdleSerial: UInt64 = 0
+
+    // Bounded read-only 0x01 recovery readback refresh scheduler (#370)
+    private struct RecoveryReadbackKey: Equatable {
+        let kind: MachineWriteRecoveryState.Kind
+        let address: String
+        let generation: UInt64
+    }
+    private var recoveryReadbackKeySeen: RecoveryReadbackKey?
+    private var recoveryReadbackObservedAtMs: Int64 = 0
+    private var lastRecoveryReadbackRefreshAtMs: Int64?
+    private var recoveryReadbackRefreshInFlight: Bool = false
+
+    private var manualShotActive: Bool { passiveShot.active }
+    private var rightLeverAutoActive: Bool { passiveShot.active && passiveShot.kind == .rightLeverAuto }
 
     // Per-role connection serialization & shutdown lifecycle guards (prevent cross-`await` races)
     private var coffeeConnectInFlight: Bool = false
@@ -411,6 +474,7 @@ public final class LiveRuntimeBridge {
     var downlinkSnapshotForTesting: CoffeeDownlinkSnapshot { downlinkRecovery.snapshot }
     var coffeeDownlinkProbeBusyForTesting: Bool { coffeeSession.downlinkProbeBusy }
     var settingsTrackerStateForTesting: SettingsWriteTracker.State { settingsTracker.state }
+    var sleepNowTrackerStateForTesting: SleepNowTracker.State { sleepNowTracker.state }
     var hasPendingWatchdogDeadlineForTesting: Bool { !watchdogDeadlines.isEmpty }
     var interPourPreheatInFlightForTesting: Bool { interPourPreheatInFlight }
     var hasPendingInterPourPreheatOutcomeForTesting: Bool { pendingInterPourPreheatOutcome != nil }
@@ -554,12 +618,12 @@ public final class LiveRuntimeBridge {
                     )
                 }
                 return MachineWriteWatchdog.Serials(
-                    settings: self.coffeeSession.settingsSerial,
-                    cupSettings: self.coffeeSession.settingsSerial,
-                    cupIdle: self.coffeeSession.idleSerial,
-                    sleepFirst: self.coffeeSession.sleepFirstSerial,
-                    sleepSecond: self.coffeeSession.sleepSecondSerial,
-                    sleep: self.coffeeSession.idleSerial
+                    settings: self.bridgeSettingsSerial,
+                    cupSettings: self.bridgeSettingsSerial,
+                    cupIdle: self.bridgeIdleSerial,
+                    sleepFirst: self.bridgeSleepFirstSerial,
+                    sleepSecond: self.bridgeSleepSecondSerial,
+                    sleep: self.bridgeIdleSerial
                 )
             }
         )
@@ -770,6 +834,7 @@ public final class LiveRuntimeBridge {
                 activeShotAddress = nil
                 restoredShotRecoveryOrphan = false
                 lastObservedStartSentAtMs = nil
+                brewWaitAppShotStarted = false
             }
         }
 
@@ -780,7 +845,7 @@ public final class LiveRuntimeBridge {
             generation: coffeeSession.generation,
             shotState: effectiveShotState,
             isMachineAwakeIdle: isAwakeIdle,
-            isManualLeverActive: false,
+            isManualLeverActive: manualShotActive,
             canProbeNow: coffeeSession.canProbeDownlink
         )
         await executeDownlinkActions(actions)
@@ -799,7 +864,7 @@ public final class LiveRuntimeBridge {
                     nowMs: now,
                     coffeeState: coffeeSession.state,
                     isMachineAwakeIdle: isAwakeIdle,
-                    isManualLeverActive: false,
+                    isManualLeverActive: manualShotActive,
                     canProbeNow: coffeeSession.canProbeDownlink
                 )
                 await executeDownlinkActions(settledActions)
@@ -807,6 +872,7 @@ public final class LiveRuntimeBridge {
             notifyStateChanged()
         }
 
+        autoRecoverUnknownReadbacks(nowMs: now)
         maybeTriggerProactiveSettingsRefresh(nowMs: now)
         if boilerTargetSteps.active && boilerTargetSteps.inFlight == nil {
             await drainBoilerTargetStepsIfIdle()
@@ -864,11 +930,13 @@ public final class LiveRuntimeBridge {
         let genuineShotUnknown = effectiveShotState == .outcomeUnknown
             || sequenceEndedAsUnknown
             || (restoredShotRecoveryOrphan && shotRecovery.pending)
-            || (shotRecovery.pending && !shotUnsettled && !activeShotOwnedByController)
+            || (shotRecovery.pending && !shotUnsettled && !activeShotOwnedByController && !(manualShotActive && passiveArmedRecovery))
+            || manualSafetyKey != nil
 
-        let preheatUnknown = brewPreparation.state == .unknown
-            || (brewRecoveryClearFailed && machineWriteRecovery.pending && machineWriteRecovery.kind == .brewWait)
-            || (restoredMachineWriteOrphan && machineWriteRecovery.kind == .brewWait && !MachineRecoveryActivity.isBusy(brewPreparation.state))
+        let preheatUnknown = !brewWaitConsumedByActiveShot
+            && (brewPreparation.state == .unknown
+                || (brewRecoveryClearFailed && machineWriteRecovery.pending && machineWriteRecovery.kind == .brewWait)
+                || (restoredMachineWriteOrphan && machineWriteRecovery.kind == .brewWait && !MachineRecoveryActivity.isBusy(brewPreparation.state)))
 
         let resolvedUnknownWriteKind = computeGenuineUnknownWriteKind()
         let exposedFrame = (activeSequence != nil ? (projectedSequenceFrame ?? lastCoffeeFrame) : lastCoffeeFrame)
@@ -883,6 +951,7 @@ public final class LiveRuntimeBridge {
             for: .steam,
             observed: coffeeSession.lastSettings?.steamTemperatureC
         )
+        let hasRawUnconfirmed = hasRawUnconfirmedMachineWriteState()
 
         return LiveRuntimeSnapshot(
             nowMs: nowMs,
@@ -923,7 +992,12 @@ public final class LiveRuntimeBridge {
             effectiveSteamTargetC: effectiveSteamTarget,
             settingsReadbackGapAtMs: settingsReadbackGapAtMs,
             pendingIdleFreshStartActive: pendingIdleFreshStart != nil,
-            latestExtractionSampleSeq: extractionSampleSeq
+            latestExtractionSampleSeq: extractionSampleSeq,
+            manualShotActive: manualShotActive,
+            rightLeverAutoActive: rightLeverAutoActive,
+            canDismissUnconfirmedWriteReminder: canDismissUnconfirmedWriteReminder,
+            latestLeverOpeningPercent: (manualShotActive && !rightLeverAutoActive) ? latestLeverOpeningPercent : nil,
+            hasRawUnconfirmedMachineWriteForRemoteControl: hasRawUnconfirmed
         )
     }
 
@@ -931,6 +1005,7 @@ public final class LiveRuntimeBridge {
         interPourPreheatInFlight
             || interPourCancelInFlight
             || staleSettingRefreshInFlight
+            || recoveryReadbackRefreshInFlight
             || MachineRecoveryActivity.isBusy(settingsTracker.state)
             || MachineRecoveryActivity.isBusy(cupResetTracker.state)
             || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
@@ -938,6 +1013,112 @@ public final class LiveRuntimeBridge {
             || brewPreparation.state == .writing
             || brewPreparation.state == .waitingTemp
             || brewPreparation.state == .cancelling
+    }
+
+    private var ongoingMachineWrite: Bool {
+        switch machineWriteRecovery.kind {
+        case .setting:
+            return MachineRecoveryActivity.isBusy(settingsTracker.state)
+                && (activeSettingRecoveryOwner == nil || machineWriteRecovery.owns(activeSettingRecoveryOwner))
+        case .cupReset:
+            return MachineRecoveryActivity.isBusy(cupResetTracker.state)
+                && (activeCupResetRecoveryOwner == nil || machineWriteRecovery.owns(activeCupResetRecoveryOwner))
+        case .sleepSchedule:
+            return MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
+                && (activeSleepScheduleRecoveryOwner == nil || machineWriteRecovery.owns(activeSleepScheduleRecoveryOwner))
+        case .sleepNow:
+            return MachineRecoveryActivity.isBusy(sleepNowTracker.state)
+                && (activeSleepNowRecoveryOwner == nil || machineWriteRecovery.owns(activeSleepNowRecoveryOwner))
+        case .brewWait:
+            return brewPreparation.state == .cancelling
+                || interPourPreheatInFlight
+                || interPourCancelInFlight
+        case .unknown, nil:
+            return false
+        }
+    }
+
+    /// True when `machineWriteRecovery` holds a safety-critical record (`.brewWait`, `.unknown`)
+    /// or an actively in-flight write (`ongoingMachineWrite`). Idle residual quiet non-safety records
+    /// (`.setting`, `.cupReset`, `.sleepSchedule`, `.sleepNow`) return `false` so hidden reminders
+    /// never silently deadlock local user actions (#371).
+    private var hasBlockingMachineWriteRecovery: Bool {
+        guard let kind = machineWriteRecovery.kind else { return false }
+        if MachineRecoveryWarningPolicy.isQuietNonSafety(kind) {
+            return ongoingMachineWrite
+        }
+        return true
+    }
+
+    private var brewWaitConsumedByActiveShot: Bool {
+        guard machineWriteRecovery.kind == .brewWait else { return false }
+        let effectiveShot = currentEffectiveShotState()
+        let appConsumed = brewWaitAppShotStarted
+            && (isShotUnsettled(effectiveShot) || activeSequence != nil)
+            && effectiveShot != .outcomeUnknown
+        let passiveConsumed = brewWaitPassiveShotStarted && manualShotActive
+        return appConsumed || passiveConsumed
+    }
+
+    private func hasRawUnconfirmedMachineWriteState() -> Bool {
+        machineWriteRecovery.pending
+            || restoredMachineWriteOrphan
+            || shotRecovery.pending
+            || restoredShotRecoveryOrphan
+            || manualSafetyKey != nil
+            || settingsTracker.state == .unknown
+            || cupResetTracker.state == .unknown
+            || sleepNowTracker.state == .unknown
+            || sleepScheduleTracker.state == .unknown
+            || brewPreparation.state == .unknown
+            || isAnyControlWriteInFlight()
+    }
+
+    /// Conservative readiness predicate for remote Open MCP `sleep_coffee_machine`.
+    /// Inspects raw unfiltered recovery & in-flight state — NEVER reuses `#371` UI-silenced
+    /// `unknownWriteKind` and NEVER triggers `clearQuietNonSafetyRecoveryIfIdle`.
+    public func canAcceptRemoteSleepCommand() -> Bool {
+        let now = clock()
+        guard !isShutDown, !shutdownInFlight else { return false }
+        guard coffeeSession.state == .ready else { return false }
+        guard !coffeeSession.downlinkUnresponsive, !downlinkRecovery.snapshot.isControlUnresponsive else { return false }
+        guard let firmware = coffeeSession.observedFirmware,
+              firmware.isControlSupported else {
+            return false
+        }
+        guard let idle = coffeeSession.lastIdle,
+              TelemetryFreshness.isFresh(atMs: coffeeSession.lastIdleAtMs, nowMs: now),
+              idle.sleepStateRaw == 0,
+              CoffeeAlarmPolicy.permitsNewControl(idle.alarmBits) else {
+            return false
+        }
+        let effectiveShot = currentEffectiveShotState()
+        guard effectiveShot == .idle || effectiveShot == .endedObserved else { return false }
+        guard activeSequence == nil, !manualShotActive, pendingIdleFreshStart == nil else { return false }
+        guard brewPreparation.state == .idle else { return false }
+        guard !isAnyControlWriteInFlight(),
+              !boilerTargetSteps.active,
+              !autoRefreshInFlight,
+              !coffeeSession.sleepWriteBusy else {
+            return false
+        }
+        guard !hasRawUnconfirmedMachineWriteState() else { return false }
+        return true
+    }
+
+    private func computeRawUnconfirmedMachineWriteKind() -> MachineWriteRecoveryState.Kind? {
+        if settingsTracker.state == .unknown { return .setting }
+        if cupResetTracker.state == .unknown { return .cupReset }
+        if sleepNowTracker.state == .unknown { return .sleepNow }
+        if sleepScheduleTracker.state == .unknown { return .sleepSchedule }
+        if brewPreparation.state == .unknown { return .brewWait }
+        // Cover .reconciled mismatched readbacks, disk-restored orphans, and failed durable clear() calls
+        // on .confirmed or brew .ready without surfacing normal in-flight writes as UNKNOWN.
+        if machineWriteRecovery.pending
+            && (!isAnyControlWriteInFlight() || (brewRecoveryClearFailed && machineWriteRecovery.kind == .brewWait)) {
+            return machineWriteRecovery.kind ?? .unknown
+        }
+        return nil
     }
 
     private func setLastMessage(_ text: String?) {
@@ -986,19 +1167,20 @@ public final class LiveRuntimeBridge {
         return extractionController.state
     }
 
+    /// UI-facing unconfirmed write kind filtered through `#371` `MachineRecoveryWarningPolicy`.
+    /// Quiet non-safety residuals (`.setting`, `.cupReset`, `.sleepSchedule`, `.sleepNow`) return `nil`.
+    /// Remote control gates MUST NOT reuse this method; use `canAcceptRemoteSleepCommand()` /
+    /// `hasRawUnconfirmedMachineWriteForRemoteControl` instead.
     private func computeGenuineUnknownWriteKind() -> MachineWriteRecoveryState.Kind? {
-        if settingsTracker.state == .unknown { return .setting }
-        if cupResetTracker.state == .unknown { return .cupReset }
-        if sleepNowTracker.state == .unknown { return .sleepNow }
-        if sleepScheduleTracker.state == .unknown { return .sleepSchedule }
-        if brewPreparation.state == .unknown { return .brewWait }
-        // Cover .reconciled mismatched readbacks, disk-restored orphans, and failed durable clear() calls
-        // on .confirmed or brew .ready without surfacing normal in-flight writes as UNKNOWN.
-        if machineWriteRecovery.pending
-            && (!isAnyControlWriteInFlight() || (brewRecoveryClearFailed && machineWriteRecovery.kind == .brewWait)) {
-            return machineWriteRecovery.kind ?? .unknown
+        if brewRecoveryClearFailed && machineWriteRecovery.pending && machineWriteRecovery.kind == .brewWait {
+            return .brewWait
         }
-        return nil
+        let rawKind = computeRawUnconfirmedMachineWriteKind()
+        return MachineRecoveryWarningPolicy.warningKind(
+            kind: rawKind,
+            preparation: brewPreparation.state,
+            consumedByActiveShot: brewWaitConsumedByActiveShot
+        )
     }
 
     @discardableResult
@@ -1044,6 +1226,16 @@ public final class LiveRuntimeBridge {
             requestedAddress: identity.canonical
         ) else {
             throw BluetoothCoordinatorError.extractionInProgress(extractionController.state)
+        }
+        if machineWriteRecovery.pending && !machineWriteRecovery.matchesDevice(identity.canonical) {
+            if hasBlockingMachineWriteRecovery {
+                traceStore?.record(kind: "machine_write.device_mismatch", fields: [
+                    "requested": identity.canonical,
+                    "kind": machineWriteRecovery.kind?.rawValue ?? "unknown",
+                ])
+                throw BluetoothCoordinatorError.connectionRejected("Machine write recovery belongs to another device")
+            }
+            clearQuietNonSafetyRecoveryIfIdle(reason: "connect_other_device")
         }
 
         let auth = CoffeeAuthentication(time: wallClock(), password: password)
@@ -1265,13 +1457,16 @@ public final class LiveRuntimeBridge {
         if activeSequence != nil {
             return ("active_sequence", "Active multi-stage sequence is already running")
         }
-        if sequenceEndedAsUnknown || restoredShotRecoveryOrphan || shotRecovery.pending {
+        if manualShotActive {
+            return ("manual_shot_active", "Physical lever extraction is active")
+        }
+        if sequenceEndedAsUnknown || restoredShotRecoveryOrphan || shotRecovery.pending || manualSafetyKey != nil {
             return ("shot_recovery_pending", "Unresolved shot recovery state requires confirmation before starting")
         }
         if let unknownKind = computeGenuineUnknownWriteKind() {
             return ("unknown_write_\(unknownKind.rawValue)", "Unresolved \(unknownKind.rawValue) write recovery requires confirmation before starting")
         }
-        if machineWriteRecovery.pending {
+        if isAnyControlWriteInFlight() || hasBlockingMachineWriteRecovery {
             let kind = machineWriteRecovery.kind?.rawValue ?? "pending"
             return ("machine_write_pending_\(kind)", "Machine write (\(kind)) is still waiting for readback confirmation")
         }
@@ -1427,6 +1622,7 @@ public final class LiveRuntimeBridge {
             ])
             return userMsg
         }
+        clearQuietNonSafetyRecoveryIfIdle(reason: "shot_start")
         guard let address = coffeeSession.address, shotRecovery.arm(address) else {
             traceStore?.record(kind: "coffee.start.blocked", fields: [
                 "kind": "single",
@@ -1450,7 +1646,9 @@ public final class LiveRuntimeBridge {
                 guard let self else { return false }
                 return self.shotRecovery.owns(owner)
                     && self.coffeeSession.state == .ready
-                    && !self.machineWriteRecovery.pending
+                    && !self.manualShotActive
+                    && !self.isAnyControlWriteInFlight()
+                    && !self.hasBlockingMachineWriteRecovery
             }
         )
         if !started {
@@ -1475,6 +1673,9 @@ public final class LiveRuntimeBridge {
         }
         if brewPreparation.state == .ready || brewPreparation.state == .waitingTemp {
             brewPreparation.consumed()
+            if machineWriteRecovery.kind == .brewWait {
+                brewWaitAppShotStarted = true
+            }
         }
         lastShotState = extractionController.state
         syncRefreshPermitBox.setAllowed(false)
@@ -1621,6 +1822,7 @@ public final class LiveRuntimeBridge {
             return error.localizedDescription
         }
 
+        clearQuietNonSafetyRecoveryIfIdle(reason: "sequence_start")
         guard let address = coffeeSession.address, shotRecovery.arm(address) else {
             traceStore?.record(kind: "coffee.start.blocked", fields: [
                 "kind": "sequence",
@@ -1659,7 +1861,9 @@ public final class LiveRuntimeBridge {
                     && !self.sequenceStopRequested
                     && self.shotRecovery.owns(owner)
                     && self.coffeeSession.state == .ready
-                    && !self.machineWriteRecovery.pending
+                    && !self.manualShotActive
+                    && !self.isAnyControlWriteInFlight()
+                    && !self.hasBlockingMachineWriteRecovery
                     && !self.hasBlockingAlarmNow(nowMs: self.clock())
             }
         )
@@ -1690,6 +1894,9 @@ public final class LiveRuntimeBridge {
         }
         if brewPreparation.state == .ready || brewPreparation.state == .waitingTemp {
             brewPreparation.consumed()
+            if machineWriteRecovery.kind == .brewWait {
+                brewWaitAppShotStarted = true
+            }
         }
         lastShotState = .running
         syncRefreshPermitBox.setAllowed(false)
@@ -1732,13 +1939,16 @@ public final class LiveRuntimeBridge {
     }
 
     public func startPreheat(targetC: Int, profileId: String) -> String? {
-        guard !shotRecovery.pending else {
+        guard !shotRecovery.pending, manualSafetyKey == nil else {
             return "存在未确认的萃取记录，请先核对恢复 / Unresolved shot recovery blocks preheat"
+        }
+        guard !manualShotActive, !isShotUnsettled(currentEffectiveShotState()), activeSequence == nil else {
+            return "萃取进行中，暂不可预热 / Extraction active blocks preheat"
         }
         if isAnyControlWriteInFlight() {
             return "上一条机器指令正在等待回读，请稍候 / Previous machine write is in flight; please wait"
         }
-        guard !machineWriteRecovery.pending else {
+        guard !hasBlockingMachineWriteRecovery else {
             return "存在未确认的写入记录，请先核对恢复 / Unresolved recovery state blocks preheat"
         }
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
@@ -1758,6 +1968,7 @@ public final class LiveRuntimeBridge {
             }
             brewPreparation.consumed()
         }
+        clearQuietNonSafetyRecoveryIfIdle(reason: "prepare_brew")
         let registration = MachineWriteRegistration.begin(
             recovery: machineWriteRecovery,
             address: address,
@@ -1769,7 +1980,8 @@ public final class LiveRuntimeBridge {
                 : "无法写入预热安全标记 / Failed to persist preheat recovery marker"
         }
         let owner = machineWriteRecovery.captureOwnership()
-        let baselineSerial = coffeeSession.idleSerial
+        let baselineSerial = bridgeIdleSerial
+        recoveryAfterBrewWaitIdleSerial = baselineSerial
         traceStore?.record(kind: "coffee.preheat.start", fields: ["targetC": String(targetC)])
         coffeeSession.setBrewWait(
             celsius: targetC,
@@ -1777,6 +1989,7 @@ public final class LiveRuntimeBridge {
                 guard let self else { return false }
                 return self.brewPreparation.permitsWrite(token: token, requestedTargetC: targetC)
                     && self.machineWriteRecovery.owns(owner)
+                    && !self.manualShotActive
             },
             callback: { [weak self] result in
                 guard let self else { return }
@@ -1786,6 +1999,11 @@ public final class LiveRuntimeBridge {
                     request: .brewWait(tracker: self.brewPreparation, sampleSerial: baselineSerial)
                 )
                 if outcome == .waiting {
+                    if self.manualShotActive {
+                        self.consumeActivePreheatForPassiveShot(currentAddress: address)
+                        self.notifyStateChanged()
+                        return
+                    }
                     self.watchdogDeadlines.append(
                         WatchdogDeadline(dueAtMs: self.clock() + BrewPreparationWatchdog.timeoutMs) { [weak self] in
                             guard let self else { return }
@@ -1795,6 +2013,7 @@ public final class LiveRuntimeBridge {
                                 beforeCancel: {
                                     self.coffeeSession.state == .ready
                                         && self.coffeeSession.address == address
+                                        && !self.manualShotActive
                                         && (self.brewPreparation.state == .ready || self.machineWriteRecovery.owns(owner))
                                 },
                                 authorizationFailure: "Preheat watchdog cancel unauthorized",
@@ -1830,6 +2049,9 @@ public final class LiveRuntimeBridge {
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
             return "Coffee machine not ready"
         }
+        guard !manualShotActive else {
+            return "Physical lever extraction is active"
+        }
         let cancelBlock = PreheatGate.cancelBlock(
             coffeeState: coffeeSession.state,
             frame: lastCoffeeFrame,
@@ -1858,7 +2080,7 @@ public final class LiveRuntimeBridge {
             celsius: 0,
             beforeDispatch: { [weak self] in
                 guard let self else { return false }
-                return self.brewPreparation.permitsCancelWrite(token: token, manualShotActive: false)
+                return self.brewPreparation.permitsCancelWrite(token: token, manualShotActive: self.manualShotActive)
                     && self.machineWriteRecovery.owns(owner)
             },
             callback: { [weak self] result in
@@ -1882,14 +2104,20 @@ public final class LiveRuntimeBridge {
         return nil
     }
 
-    public func enterSleep(cancelPreheatFirst: Bool) -> String? {
+    public func enterSleep(cancelPreheatFirst: Bool, allowSilentRecoveryClear: Bool = true) -> String? {
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
             return "Coffee machine not ready"
         }
-        guard !shotRecovery.pending else {
+        guard !shotRecovery.pending, manualSafetyKey == nil else {
             return "Unresolved shot blocks sleep"
         }
-        if cancelPreheatFirst && brewPreparation.active {
+        guard !manualShotActive, !isShotUnsettled(currentEffectiveShotState()), activeSequence == nil else {
+            return "Active extraction blocks sleep"
+        }
+        if brewPreparation.active {
+            guard cancelPreheatFirst else {
+                return "Preheat active blocks sleep"
+            }
             guard let token = brewPreparation.beginCancel() else {
                 return "Unable to cancel preheat before sleep"
             }
@@ -1906,7 +2134,7 @@ public final class LiveRuntimeBridge {
                 celsius: 0,
                 beforeDispatch: { [weak self] in
                     guard let self else { return false }
-                    return self.brewPreparation.permitsCancelWrite(token: token, manualShotActive: false)
+                    return self.brewPreparation.permitsCancelWrite(token: token, manualShotActive: self.manualShotActive)
                         && (owner == nil || self.machineWriteRecovery.owns(owner))
                 },
                 callback: { [weak self] result in
@@ -1914,6 +2142,7 @@ public final class LiveRuntimeBridge {
                     _ = self.brewPreparation.cancelled(token: token, result: result)
                     if result.isSuccess {
                         guard !self.shotRecovery.pending,
+                              !self.manualShotActive,
                               owner == nil || self.machineWriteRecovery.owns(owner) else {
                             self.setLastMessage("Sleep aborted because recovery state changed")
                             return
@@ -1923,7 +2152,7 @@ public final class LiveRuntimeBridge {
                         }
                         self.brewPreparation.consumed()
                         self.restoredMachineWriteOrphan = false
-                        if let sleepErr = self.dispatchSleepNow(address: address) {
+                        if let sleepErr = self.dispatchSleepNow(address: address, allowSilentRecoveryClear: allowSilentRecoveryClear) {
                             self.setLastMessage(sleepErr)
                         }
                     } else if Self.didDefinitelyNotExecute(result) {
@@ -1939,14 +2168,45 @@ public final class LiveRuntimeBridge {
             )
             return nil
         }
-        return dispatchSleepNow(address: address)
+        return dispatchSleepNow(address: address, allowSilentRecoveryClear: allowSilentRecoveryClear)
     }
 
-    private func dispatchSleepNow(address: String) -> String? {
-        guard !shotRecovery.pending, !machineWriteRecovery.pending else {
+    private func dispatchSleepNow(address: String, allowSilentRecoveryClear: Bool) -> String? {
+        guard !shotRecovery.pending, manualSafetyKey == nil else {
+            return "Unresolved shot blocks sleep"
+        }
+        guard !manualShotActive, !isShotUnsettled(currentEffectiveShotState()), activeSequence == nil else {
+            return "Active extraction blocks sleep"
+        }
+        guard !brewPreparation.active, brewPreparation.state != .unknown else {
+            return "Preheat state blocks sleep"
+        }
+        // #375: Enforce strict in-flight exclusion for sleep & all sibling trackers BEFORE any quiet clear.
+        guard !MachineRecoveryActivity.isBusy(sleepNowTracker.state) else {
+            return "Sleep command already pending"
+        }
+        guard !MachineRecoveryActivity.isBusy(settingsTracker.state),
+              !MachineRecoveryActivity.isBusy(cupResetTracker.state),
+              !MachineRecoveryActivity.isBusy(sleepScheduleTracker.state),
+              !isAnyControlWriteInFlight() else {
+            return "Previous write is awaiting readback; please wait"
+        }
+        if allowSilentRecoveryClear {
+            guard !hasBlockingMachineWriteRecovery else {
+                return "Unresolved write blocks sleep"
+            }
+            clearQuietNonSafetyRecoveryIfIdle(reason: "enter_sleep_now")
+        } else {
+            // Remote MCP conservative gate: NEVER clear idle residual recovery records.
+            guard !hasRawUnconfirmedMachineWriteState() else {
+                return "Unresolved write blocks sleep"
+            }
+        }
+        guard !machineWriteRecovery.pending else {
             return "Unresolved write blocks sleep"
         }
-        let baselineSerial = coffeeSession.idleSerial
+        let baselineSerial = bridgeIdleSerial
+        recoveryAfterSleepSerial = baselineSerial
         let registration = MachineWriteRegistration.begin(
             recovery: machineWriteRecovery,
             address: address,
@@ -1958,10 +2218,14 @@ public final class LiveRuntimeBridge {
                 : "Failed to persist sleep recovery marker"
         }
         let owner = machineWriteRecovery.captureOwnership()
+        activeSleepNowRecoveryOwner = owner
         coffeeSession.enterSleep(
             beforeDispatch: { [weak self] in
                 guard let self else { return false }
-                return self.sleepNowTracker.permitsWrite(token: token) && self.machineWriteRecovery.owns(owner)
+                return self.sleepNowTracker.permitsWrite(token: token)
+                    && self.machineWriteRecovery.owns(owner)
+                    && !self.manualShotActive
+                    && !self.isShotUnsettled(self.currentEffectiveShotState())
             },
             callback: { [weak self] result in
                 guard let self else { return }
@@ -1975,6 +2239,7 @@ public final class LiveRuntimeBridge {
                         self?.setLastMessage("Sleep status readback timed out")
                     }
                 } else if outcome == .failed {
+                    self.activeSleepNowRecoveryOwner = nil
                     _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                     self.setLastMessage(Self.failureDescription(result))
                 }
@@ -1996,7 +2261,7 @@ public final class LiveRuntimeBridge {
             currentAddress: scaleSession.address,
             sameHub: true,
             ready: scaleControl.ready,
-            manualShot: false,
+            manualShot: manualShotActive,
             shotState: currentEffectiveShotState()
         ) else {
             return "当前萃取状态下禁止独立去皮 / Standalone scale tare blocked during extraction"
@@ -2012,7 +2277,7 @@ public final class LiveRuntimeBridge {
                         currentAddress: self.scaleSession.address,
                         sameHub: true,
                         ready: self.scaleControl.ready,
-                        manualShot: false,
+                        manualShot: self.manualShotActive,
                         shotState: self.currentEffectiveShotState()
                     )
             },
@@ -2038,7 +2303,7 @@ public final class LiveRuntimeBridge {
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
             return "咖啡机未就绪 / Coffee machine not ready"
         }
-        guard !shotRecovery.pending, !machineWriteRecovery.pending, !isAnyControlWriteInFlight() else {
+        guard !shotRecovery.pending, manualSafetyKey == nil, !manualShotActive, !hasBlockingMachineWriteRecovery, !isAnyControlWriteInFlight() else {
             return "当前有操作正在进行，请稍候再同步 / Operation active; wait before refreshing settings"
         }
         let result = await runPreWriteStaleRefresh(
@@ -2129,7 +2394,8 @@ public final class LiveRuntimeBridge {
                         && self.coffeeSession.address == address
                         && self.coffeeSession.state == .ready
                         && !self.shotRecovery.pending
-                        && !self.machineWriteRecovery.pending
+                        && !self.manualShotActive
+                        && !self.hasBlockingMachineWriteRecovery
                     if permitted {
                         self.noteSettingsReadbackGap(atMs: self.clock())
                     }
@@ -2165,16 +2431,37 @@ public final class LiveRuntimeBridge {
         guard coffeeSession.state == .ready else {
             return "咖啡机未就绪 / Coffee machine not ready"
         }
-        guard !shotRecovery.pending else {
+        guard !shotRecovery.pending, manualSafetyKey == nil else {
             return "存在未确认的萃取记录，请先核对恢复 / Unresolved shot blocks setting writes"
+        }
+        guard !manualShotActive, !isShotUnsettled(currentEffectiveShotState()), activeSequence == nil else {
+            return "萃取进行中，暂不可调温 / Extraction active blocks temperature writes"
         }
         if let unknownKind = computeGenuineUnknownWriteKind() {
             return "存在未确认的写入结果，请先核对设备状态并确认 / Unresolved \(unknownKind.rawValue) write requires confirmation first"
+        }
+        if (hasBlockingMachineWriteRecovery && machineWriteRecovery.kind != .setting)
+            || MachineRecoveryActivity.isBusy(cupResetTracker.state)
+            || MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
+            || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
+            || brewPreparation.state == .writing
+            || brewPreparation.state == .waitingTemp
+            || brewPreparation.state == .cancelling {
+            return "上一条设置正在等待设备回读，请稍候 / Previous write is awaiting readback; please wait"
+        }
+        // #375: Active in-flight ordinary (non-temperature) setting write MUST block concurrent temperature writes,
+        // while an active temperature write allows rapid ±1°C coalescing in `boilerTargetSteps`.
+        if MachineRecoveryActivity.isBusy(settingsTracker.state),
+           !SettingsReadbackPolicy.isTemperature(settingsTracker.change) {
+            return "上一条设置正在等待设备回读，请稍候 / Previous write is awaiting readback; please wait"
         }
         guard boiler.limits.contains(targetC) else {
             return "目标温度超出合法范围 / Target temperature out of range"
         }
         boilerTargetSteps.sessionChanged(coffeeSession.generation)
+        if !MachineRecoveryActivity.isBusy(settingsTracker.state) {
+            clearQuietNonSafetyRecoveryIfIdle(reason: "submit_setting")
+        }
         guard !boilerTargetSteps.needsReadback(state: settingsTracker.state) else {
             return "存在未确认的温度写入，请先重新同步或确认状态 / Unconfirmed temperature write requires readback"
         }
@@ -2190,11 +2477,13 @@ public final class LiveRuntimeBridge {
         guard !isShutDown && !shutdownInFlight,
               coffeeSession.state == .ready,
               !shotRecovery.pending,
+              manualSafetyKey == nil,
+              !manualShotActive,
               !staleSettingRefreshInFlight,
               !autoRefreshInFlight,
               boilerTargetSteps.inFlight == nil,
               !isAnyControlWriteInFlight(),
-              !machineWriteRecovery.pending else {
+              !hasBlockingMachineWriteRecovery else {
             return nil
         }
         while let nextReq = boilerTargetSteps.next() {
@@ -2299,9 +2588,11 @@ public final class LiveRuntimeBridge {
             && !hasBlockingAlarmNow(nowMs: nowMs)
             && !isShotUnsettled(currentEffectiveShotState())
             && activeSequence == nil
+            && !manualShotActive
             && pendingIdleFreshStart == nil
             && !shotRecovery.pending
-            && !machineWriteRecovery.pending
+            && manualSafetyKey == nil
+            && !hasBlockingMachineWriteRecovery
             && !isAnyControlWriteInFlight()
             && !autoRefreshInFlight
             && !boilerTargetSteps.active
@@ -2337,7 +2628,8 @@ public final class LiveRuntimeBridge {
                     && self.coffeeSession.address == targetAddr
                     && self.coffeeSession.state == .ready
                     && !self.shotRecovery.pending
-                    && !self.machineWriteRecovery.pending
+                    && !self.manualShotActive
+                    && !self.hasBlockingMachineWriteRecovery
                     && !self.isAnyControlWriteInFlight()
                     && self.pendingIdleFreshStart == nil
                 if permitted {
@@ -2370,12 +2662,19 @@ public final class LiveRuntimeBridge {
             return "Bridge shut down"
         }
         let settingName = Self.settingLabel(change)
-        guard !shotRecovery.pending else {
+        guard !shotRecovery.pending, manualSafetyKey == nil else {
             traceStore?.record(kind: "coffee.setting.failed", fields: [
                 "setting": settingName,
                 "reason": "shot_recovery_pending",
             ])
             return "存在未确认的萃取记录，请先核对恢复 / Unresolved shot blocks setting writes"
+        }
+        guard !manualShotActive, !isShotUnsettled(currentEffectiveShotState()), activeSequence == nil else {
+            traceStore?.record(kind: "coffee.setting.failed", fields: [
+                "setting": settingName,
+                "reason": "extraction_active",
+            ])
+            return "萃取进行中，暂不可修改机器设置 / Extraction active blocks setting writes"
         }
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
             traceStore?.record(kind: "coffee.setting.failed", fields: [
@@ -2401,6 +2700,7 @@ public final class LiveRuntimeBridge {
 
         // Allow rapid ±1°C temperature changes during active WAITING_READBACK via `beginTemperature`
         // (keeping the durable `.setting` recovery marker armed with zero gap).
+        // Strictly temperature-over-temperature ONLY: never allows non-temperature settings to bypass exclusion.
         let canSupersedeWaitingTemperature = SettingsReadbackPolicy.isTemperature(change)
             && SettingsReadbackPolicy.isTemperature(settingsTracker.change)
             && settingsTracker.state == .waitingReadback
@@ -2422,13 +2722,20 @@ public final class LiveRuntimeBridge {
                 ])
                 return "存在未确认的写入结果，请先核对设备状态并确认 / Unresolved write requires confirmation first"
             }
-            if isAnyControlWriteInFlight() || machineWriteRecovery.pending {
+            // #375: Enforce strict in-flight exclusion across ALL trackers BEFORE any quiet recovery clear.
+            if MachineRecoveryActivity.isBusy(settingsTracker.state)
+                || MachineRecoveryActivity.isBusy(cupResetTracker.state)
+                || MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
+                || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
+                || isAnyControlWriteInFlight()
+                || hasBlockingMachineWriteRecovery {
                 traceStore?.record(kind: "coffee.setting.failed", fields: [
                     "setting": settingName,
                     "reason": "write_in_flight_busy",
                 ])
                 return "上一条设置正在等待设备回读，请稍候 / Previous write is awaiting readback; please wait"
             }
+            clearQuietNonSafetyRecoveryIfIdle(reason: "change_setting")
         }
 
         let needsSleepSchedule: Bool
@@ -2479,18 +2786,20 @@ public final class LiveRuntimeBridge {
                 ])
                 return "刷新期间设备连接已变化 / Coffee machine connection changed during settings refresh"
             }
-            guard !shotRecovery.pending else {
+            guard !shotRecovery.pending, manualSafetyKey == nil, !manualShotActive else {
                 return "存在未确认的萃取记录 / Unresolved shot blocks setting writes"
             }
-            guard !machineWriteRecovery.pending, !isAnyControlWriteInFlight() else {
+            guard !hasBlockingMachineWriteRecovery, !isAnyControlWriteInFlight() else {
                 return "上一条设置正在等待设备回读，请稍候 / Previous write is awaiting readback; please wait"
             }
+            clearQuietNonSafetyRecoveryIfIdle(reason: "change_setting")
             guard MachineModeFirmwarePolicy.permits(change, firmware: coffeeSession.observedFirmware) else {
                 return "当前固件不支持该模式 / Current firmware does not permit this mode"
             }
         }
 
-        let baselineSerial = coffeeSession.settingsSerial
+        let baselineSerial = bridgeSettingsSerial
+        recoveryAfterSettingsSerial = baselineSerial
         let token: UInt64
         let owner: RecoveryOwnership?
         let supersededPriorWaitingTemp: Bool
@@ -2616,19 +2925,23 @@ public final class LiveRuntimeBridge {
         guard !isShutDown && !shutdownInFlight else {
             return "Bridge shut down"
         }
-        guard !shotRecovery.pending else {
+        guard !shotRecovery.pending, manualSafetyKey == nil else {
             return "存在未确认的萃取记录，请先核对恢复 / Unresolved shot blocks schedule write"
+        }
+        guard !manualShotActive, !isShotUnsettled(currentEffectiveShotState()), activeSequence == nil else {
+            return "萃取进行中，暂不可修改睡眠计划 / Extraction active blocks schedule write"
         }
         if let unknownKind = computeGenuineUnknownWriteKind() {
             traceStore?.record(kind: "coffee.schedule.failed", fields: ["reason": "unknown_write_\(unknownKind.rawValue)"])
             return "存在未确认的写入结果，请先核对设备状态并确认 / Unresolved recovery state blocks schedule write"
         }
-        if isAnyControlWriteInFlight() || machineWriteRecovery.pending {
+        if isAnyControlWriteInFlight() || hasBlockingMachineWriteRecovery {
             return "上一条指令正在等待设备回读，请稍候 / Previous machine write is awaiting readback; please wait"
         }
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
             return "咖啡机未就绪 / Coffee machine not ready"
         }
+        clearQuietNonSafetyRecoveryIfIdle(reason: "write_sleep_schedule")
 
         // Auto-refresh stale (>180s) weekly sleep schedule (0x83 0x40/0x80) before writing 0x09.
         if !SleepScheduleFreshness.isFresh(
@@ -2656,16 +2969,19 @@ public final class LiveRuntimeBridge {
                   coffeeSession.address == address else {
                 return "刷新期间设备连接已变化 / Coffee machine connection changed during schedule refresh"
             }
-            guard !shotRecovery.pending, !machineWriteRecovery.pending, !isAnyControlWriteInFlight() else {
+            guard !shotRecovery.pending, manualSafetyKey == nil, !manualShotActive, !hasBlockingMachineWriteRecovery, !isAnyControlWriteInFlight() else {
                 return "当前有其他操作正在进行 / Another operation is active"
             }
+            clearQuietNonSafetyRecoveryIfIdle(reason: "write_sleep_schedule")
             if WeeklySleepSchedule.fromReadback(first: coffeeSession.sleepFirst, second: coffeeSession.sleepSecond)?.days != expected.days {
                 return "机器上的定时睡眠计划已变更，请重新核对后再保存 / Machine sleep schedule changed; review and save again"
             }
         }
 
-        let firstSerial = coffeeSession.sleepFirstSerial
-        let secondSerial = coffeeSession.sleepSecondSerial
+        let firstSerial = bridgeSleepFirstSerial
+        let secondSerial = bridgeSleepSecondSerial
+        recoveryAfterFirstSleepSerial = firstSerial
+        recoveryAfterSecondSleepSerial = secondSerial
         let registration = MachineWriteRegistration.begin(
             recovery: machineWriteRecovery,
             address: address,
@@ -2684,6 +3000,7 @@ public final class LiveRuntimeBridge {
                 : "无法持久化睡眠计划安全标记 / Failed to persist sleep schedule recovery marker"
         }
         let owner = machineWriteRecovery.captureOwnership()
+        activeSleepScheduleRecoveryOwner = owner
         traceStore?.record(kind: "coffee.schedule.write", fields: ["phase": "enqueued"])
         coffeeSession.writeSleepSchedule(
             target,
@@ -2699,8 +3016,8 @@ public final class LiveRuntimeBridge {
                     result: result,
                     request: .schedule(
                         tracker: self.sleepScheduleTracker,
-                        firstSerial: self.coffeeSession.sleepFirstSerial,
-                        secondSerial: self.coffeeSession.sleepSecondSerial,
+                        firstSerial: self.bridgeSleepFirstSerial,
+                        secondSerial: self.bridgeSleepSecondSerial,
                         first: self.coffeeSession.sleepFirst,
                         second: self.coffeeSession.sleepSecond
                     )
@@ -2727,9 +3044,11 @@ public final class LiveRuntimeBridge {
                         }
                     )
                 } else if outcome == .confirmed {
+                    self.activeSleepScheduleRecoveryOwner = nil
                     self.coffeeSession.clearSleepScheduleReadback()
                     _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                 } else if outcome == .failed {
+                    self.activeSleepScheduleRecoveryOwner = nil
                     _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
                     let reason = Self.failureDescription(result)
                     self.traceStore?.record(kind: "coffee.schedule.failed", fields: ["reason": reason])
@@ -2746,19 +3065,23 @@ public final class LiveRuntimeBridge {
         guard !isShutDown && !shutdownInFlight else {
             return "Bridge shut down"
         }
-        guard !shotRecovery.pending else {
+        guard !shotRecovery.pending, manualSafetyKey == nil else {
             return "存在未确认的萃取记录，请先核对恢复 / Unresolved shot blocks cup reset"
+        }
+        guard !manualShotActive, !isShotUnsettled(currentEffectiveShotState()), activeSequence == nil else {
+            return "萃取进行中，暂不可清零杯数 / Extraction active blocks cup reset"
         }
         if let unknownKind = computeGenuineUnknownWriteKind() {
             traceStore?.record(kind: "coffee.cup_reset.failed", fields: ["reason": "unknown_write_\(unknownKind.rawValue)"])
             return "存在未确认的写入结果，请先核对设备状态并确认 / Unresolved recovery state blocks cup reset"
         }
-        if isAnyControlWriteInFlight() || machineWriteRecovery.pending {
+        if isAnyControlWriteInFlight() || hasBlockingMachineWriteRecovery {
             return "上一条指令正在等待设备回读，请稍候 / Previous machine write is awaiting readback; please wait"
         }
         guard let address = coffeeSession.address, coffeeSession.state == .ready else {
             return "咖啡机未就绪 / Coffee machine not ready"
         }
+        clearQuietNonSafetyRecoveryIfIdle(reason: "reset_cup_count")
 
         // Auto-refresh stale (>180s) 0x83 settings before sending 0x0A cup count reset.
         if coffeeSession.lastSettings != nil,
@@ -2781,13 +3104,16 @@ public final class LiveRuntimeBridge {
                   coffeeSession.address == address else {
                 return "刷新期间设备连接已变化 / Coffee machine connection changed during refresh"
             }
-            guard !shotRecovery.pending, !machineWriteRecovery.pending, !isAnyControlWriteInFlight() else {
+            guard !shotRecovery.pending, manualSafetyKey == nil, !manualShotActive, !hasBlockingMachineWriteRecovery, !isAnyControlWriteInFlight() else {
                 return "当前有其他操作正在进行 / Another operation is active"
             }
+            clearQuietNonSafetyRecoveryIfIdle(reason: "reset_cup_count")
         }
 
-        let baseSettings = coffeeSession.settingsSerial
-        let baseIdle = coffeeSession.idleSerial
+        let baseSettings = bridgeSettingsSerial
+        let baseIdle = bridgeIdleSerial
+        recoveryAfterSettingsSerial = baseSettings
+        recoveryAfterIdleSerial = baseIdle
         let registration = MachineWriteRegistration.begin(
             recovery: machineWriteRecovery,
             address: address,
@@ -2854,6 +3180,7 @@ public final class LiveRuntimeBridge {
             && !MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
         if isShotUnsettled(extractionController.state)
             || activeSequence != nil
+            || manualShotActive
             || standaloneTare.state == .writing
             || standaloneTare.state == .waitingZero
             || (isAnyControlWriteInFlight() && !onlyBrewClearFailed) {
@@ -2864,7 +3191,8 @@ public final class LiveRuntimeBridge {
             || sequenceEndedAsUnknown
             || (restoredShotRecoveryOrphan && shotRecovery.pending)
             || (shotRecovery.pending && !activeShotOwnedByController)
-        let hasWriteUnknown = computeGenuineUnknownWriteKind() != nil
+            || manualSafetyKey != nil
+        let hasWriteUnknown = computeRawUnconfirmedMachineWriteKind() != nil
         let hasTareUnknown = standaloneTare.state == .unknown
 
         guard hasShotUnknown || hasWriteUnknown || hasTareUnknown else {
@@ -2889,7 +3217,7 @@ public final class LiveRuntimeBridge {
                 receivedAtMs: lastCoffeeAtMs,
                 nowMs: now,
                 shot: gateShotState,
-                manualShotActive: false
+                manualShotActive: manualShotActive
             ) {
                 return block.rawValue
             }
@@ -2913,6 +3241,7 @@ public final class LiveRuntimeBridge {
             sequenceEndedAsUnknown = false
             sequenceTerminalReason = nil
             lastObservedStartSentAtMs = nil
+            manualSafetyKey = nil
             if extractionController.state == .outcomeUnknown {
                 extractionController.machineIdle()
             }
@@ -2943,14 +3272,19 @@ public final class LiveRuntimeBridge {
             }
             if let token = sleepNowTracker.unknownAcknowledgementToken() {
                 _ = sleepNowTracker.acknowledgeUnknown(token: token)
+                activeSleepNowRecoveryOwner = nil
             }
             if let token = sleepScheduleTracker.unknownAcknowledgementToken() {
                 _ = sleepScheduleTracker.acknowledgeUnknown(token: token)
                 coffeeSession.clearSleepScheduleReadback()
+                activeSleepScheduleRecoveryOwner = nil
             }
             if brewPreparation.state == .unknown {
                 brewPreparation.consumed()
             }
+            brewWaitAppShotStarted = false
+            brewWaitPassiveShotStarted = false
+            passiveBrewWaitOwner = nil
             if hasTareUnknown {
                 if standaloneTare.acknowledgeUnknown() {
                     traceStore?.record(kind: "scale.tare.acknowledged", fields: ["outcome": "cleared"])
@@ -2971,7 +3305,7 @@ public final class LiveRuntimeBridge {
                     nowMs: now,
                     coffeeState: coffeeSession.state,
                     isMachineAwakeIdle: isFreshAwakeIdle(nowMs: now),
-                    isManualLeverActive: false,
+                    isManualLeverActive: manualShotActive,
                     canProbeNow: coffeeSession.canProbeDownlink
                 )
                 await executeDownlinkActions(settledActions)
@@ -2979,6 +3313,563 @@ public final class LiveRuntimeBridge {
         }
 
         return writeClearError
+    }
+
+    // MARK: - Offline Unconfirmed Reminder Dismissal (#367) & Quiet Non-Safety Recovery (#371/#375)
+
+    private func userDismissTarget() -> MachineWriteAutoClearPolicy.Target {
+        MachineWriteAutoClearPolicy.evaluateUserDismiss(
+            MachineWriteAutoClearPolicy.UserDismissFacts(
+                recoveryKind: machineWriteRecovery.kind,
+                manualSafetyPending: manualSafetyKey != nil,
+                opaqueV2RecoveryFence: false,
+                splitOwned: false,
+                shotActive: isShotUnsettled(currentEffectiveShotState()) || activeSequence != nil || shotRecovery.pending || manualShotActive,
+                brewWaitConsumedByActiveShot: brewWaitConsumedByActiveShot,
+                brewState: brewPreparation.state,
+                settingsState: settingsTracker.state,
+                cupResetState: cupResetTracker.state,
+                scheduleState: sleepScheduleTracker.state,
+                sleepNowState: sleepNowTracker.state
+            )
+        )
+    }
+
+    public var canDismissUnconfirmedWriteReminder: Bool {
+        userDismissTarget() != .none
+    }
+
+    /// Explicit user dismissal from the Dynamic Island popover, Home recovery banner, or Device Hub.
+    /// Works both online and offline (or after switching machines) and NEVER emits any BLE control write.
+    @discardableResult
+    public func dismissUnconfirmedWriteReminder() -> Bool {
+        let target = userDismissTarget()
+        guard target != .none else { return false }
+        return applyMachineWriteClearTarget(target, logTagSuffix: "user_cleared")
+    }
+
+    /// Silently supersedes a residual (non-in-flight) quiet non-safety recovery record or `.unknown`
+    /// in-memory tracker (`.setting`, `.cupReset`, `.sleepSchedule`, `.sleepNow`) when the user
+    /// initiates a new local action or switches coffee machines.
+    /// NEVER clears safety-critical records (`shotRecovery`, `.brewWait`, corrupt `.unknown`),
+    /// NEVER disturbs an active in-flight write (#375), and NEVER replays any BLE write command.
+    private func clearQuietNonSafetyRecoveryIfIdle(reason: String) {
+        let kind = machineWriteRecovery.kind
+        if let kind, !MachineRecoveryWarningPolicy.isQuietNonSafety(kind) {
+            return
+        }
+        if ongoingMachineWrite
+            || MachineRecoveryActivity.isBusy(settingsTracker.state)
+            || MachineRecoveryActivity.isBusy(cupResetTracker.state)
+            || MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
+            || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
+            || interPourPreheatInFlight
+            || interPourCancelInFlight
+            || staleSettingRefreshInFlight
+            || recoveryReadbackRefreshInFlight {
+            return
+        }
+        var clearedSomething = false
+        var prefix = "machine_write"
+        if let kind, MachineRecoveryWarningPolicy.isQuietNonSafety(kind) {
+            guard clearMachineWriteRecovery() else { return }
+            clearedSomething = true
+            restoredMachineWriteOrphan = false
+            switch kind {
+            case .setting: prefix = "settings"
+            case .cupReset: prefix = "cups"
+            case .sleepSchedule: prefix = "sleep_schedule"
+            case .sleepNow: prefix = "sleep"
+            default: prefix = "machine_write"
+            }
+        }
+        if settingsTracker.state == .unknown, let token = settingsTracker.unknownAcknowledgementToken() {
+            if settingsTracker.acknowledgeUnknown(token: token) {
+                clearedSomething = true
+                if prefix == "machine_write" { prefix = "settings" }
+            }
+            coffeeSession.clearBoilerSettingsReadback()
+            activeSettingRecoveryOwner = nil
+            boilerTargetSteps.acknowledgeCleared()
+        }
+        if cupResetTracker.state == .unknown, let token = cupResetTracker.unknownAcknowledgementToken() {
+            if cupResetTracker.acknowledgeUnknown(token: token) {
+                clearedSomething = true
+                if prefix == "machine_write" { prefix = "cups" }
+            }
+            coffeeSession.clearCupResetRefresh()
+            activeCupResetRecoveryOwner = nil
+            activeCupResetToken = nil
+        }
+        if sleepScheduleTracker.state == .unknown, let token = sleepScheduleTracker.unknownAcknowledgementToken() {
+            if sleepScheduleTracker.acknowledgeUnknown(token: token) {
+                clearedSomething = true
+                if prefix == "machine_write" { prefix = "sleep_schedule" }
+            }
+            coffeeSession.clearSleepScheduleReadback()
+            activeSleepScheduleRecoveryOwner = nil
+        }
+        if sleepNowTracker.state == .unknown, let token = sleepNowTracker.unknownAcknowledgementToken() {
+            if sleepNowTracker.acknowledgeUnknown(token: token) {
+                clearedSomething = true
+                if prefix == "machine_write" { prefix = "sleep" }
+            }
+            activeSleepNowRecoveryOwner = nil
+        }
+        if clearedSomething {
+            traceStore?.record(kind: "\(prefix).recovery_quiet_superseded", fields: [
+                "reason": reason,
+                "coffeeState": coffeeSession.state.rawValue,
+            ])
+            notifyStateChanged()
+        }
+    }
+
+    @discardableResult
+    private func applyMachineWriteClearTarget(
+        _ target: MachineWriteAutoClearPolicy.Target,
+        logTagSuffix: String
+    ) -> Bool {
+        let prefix: String
+        switch target {
+        case .none:
+            return false
+        case .brewWaitRecord:
+            guard clearMachineWriteRecovery() else { return false }
+            restoredMachineWriteOrphan = false
+            brewWaitAppShotStarted = false
+            brewWaitPassiveShotStarted = false
+            passiveBrewWaitOwner = nil
+            if brewPreparation.state == .unknown || brewPreparation.state == .failed {
+                brewPreparation.consumed()
+            }
+            prefix = "brew_wait"
+        case .brewPreparationMemoryOnly:
+            brewPreparation.consumed()
+            brewWaitAppShotStarted = false
+            brewWaitPassiveShotStarted = false
+            passiveBrewWaitOwner = nil
+            prefix = "brew_wait"
+        case .sleepNowRecord:
+            guard clearMachineWriteRecovery() else { return false }
+            restoredMachineWriteOrphan = false
+            if let token = sleepNowTracker.unknownAcknowledgementToken() {
+                _ = sleepNowTracker.acknowledgeUnknown(token: token)
+            }
+            activeSleepNowRecoveryOwner = nil
+            prefix = "sleep"
+        case .sleepNowMemoryOnly:
+            if let token = sleepNowTracker.unknownAcknowledgementToken() {
+                _ = sleepNowTracker.acknowledgeUnknown(token: token)
+            }
+            activeSleepNowRecoveryOwner = nil
+            prefix = "sleep"
+        case .settingRecord:
+            guard clearMachineWriteRecovery() else { return false }
+            restoredMachineWriteOrphan = false
+            if let token = settingsTracker.unknownAcknowledgementToken() {
+                _ = settingsTracker.acknowledgeUnknown(token: token)
+            }
+            coffeeSession.clearBoilerSettingsReadback()
+            activeSettingRecoveryOwner = nil
+            boilerTargetSteps.acknowledgeCleared()
+            prefix = "settings"
+        case .settingMemoryOnly:
+            if let token = settingsTracker.unknownAcknowledgementToken() {
+                _ = settingsTracker.acknowledgeUnknown(token: token)
+            }
+            coffeeSession.clearBoilerSettingsReadback()
+            activeSettingRecoveryOwner = nil
+            boilerTargetSteps.acknowledgeCleared()
+            prefix = "settings"
+        case .cupResetRecord:
+            guard clearMachineWriteRecovery() else { return false }
+            restoredMachineWriteOrphan = false
+            if let token = cupResetTracker.unknownAcknowledgementToken() {
+                _ = cupResetTracker.acknowledgeUnknown(token: token)
+            }
+            coffeeSession.clearCupResetRefresh()
+            activeCupResetRecoveryOwner = nil
+            activeCupResetToken = nil
+            prefix = "cups"
+        case .sleepScheduleRecord:
+            guard clearMachineWriteRecovery() else { return false }
+            restoredMachineWriteOrphan = false
+            if let token = sleepScheduleTracker.unknownAcknowledgementToken() {
+                _ = sleepScheduleTracker.acknowledgeUnknown(token: token)
+            }
+            coffeeSession.clearSleepScheduleReadback()
+            activeSleepScheduleRecoveryOwner = nil
+            prefix = "sleep_schedule"
+        }
+        traceStore?.record(kind: "\(prefix).\(logTagSuffix)", fields: [
+            "coffeeState": coffeeSession.state.rawValue,
+        ])
+        notifyStateChanged()
+        return true
+    }
+
+    // MARK: - Same-Device Auto-Clear & Bounded Read-Only 0x01 Recovery Refresh (#370)
+
+    private func hasFreshSettingsForAutoClear(nowMs: Int64) -> Bool {
+        coffeeSession.lastSettings != nil
+            && bridgeSettingsSerial > recoveryAfterSettingsSerial
+            && SettingsFreshness.isFresh(receivedAtMs: coffeeSession.settingsObservedAtMs, nowMs: nowMs)
+    }
+
+    private func hasFreshCupPairForAutoClear() -> Bool {
+        guard let settingsCount = coffeeSession.lastSettings?.cupCount,
+              let idleCount = coffeeSession.lastIdle?.cupCount,
+              settingsCount == idleCount else {
+            return false
+        }
+        return bridgeSettingsSerial > recoveryAfterSettingsSerial
+            && bridgeIdleSerial > recoveryAfterIdleSerial
+    }
+
+    private func hasFreshSchedulePairForAutoClear(nowMs: Int64) -> Bool {
+        SleepScheduleFreshness.hasLiveReadbackPair(
+            first: coffeeSession.sleepFirst,
+            firstAtMs: coffeeSession.sleepFirstAtMs,
+            second: coffeeSession.sleepSecond,
+            secondAtMs: coffeeSession.sleepSecondAtMs,
+            nowMs: nowMs
+        )
+            && bridgeSleepFirstSerial > recoveryAfterFirstSleepSerial
+            && bridgeSleepSecondSerial > recoveryAfterSecondSleepSerial
+    }
+
+    private func tryAutoClearMachineWriteRecovery(frame: HoyiMessage, receivedAtMs: Int64) {
+        let liveFrame: MachineWriteAutoClearPolicy.LiveStatusFrame
+        switch frame {
+        case .idle(let idle):
+            if idle.sleepStateRaw == 0 && CoffeeAlarmPolicy.permitsNewControl(idle.alarmBits) {
+                liveFrame = .idleAwakeClear
+            } else if idle.sleepStateRaw == 1 {
+                liveFrame = .idleAsleep
+            } else {
+                liveFrame = .idleOther
+            }
+        case .extraction(let ext):
+            guard let classified = MachineWriteAutoClearPolicy.classifyExtractionFrame(
+                valveOpen: ext.valveOpen,
+                brewWait: ext.brewWait
+            ) else {
+                return
+            }
+            liveFrame = classified
+        case .settings:
+            liveFrame = .settings
+        case .sleepPart:
+            liveFrame = .sleepPart
+        }
+
+        let now = max(clock(), receivedAtMs)
+        let frameFresh: Bool
+        switch liveFrame {
+        case .settings:
+            frameFresh = SettingsFreshness.isFresh(receivedAtMs: coffeeSession.settingsObservedAtMs, nowMs: now)
+        case .sleepPart:
+            frameFresh = SleepScheduleFreshness.hasLiveReadbackPair(
+                first: coffeeSession.sleepFirst,
+                firstAtMs: coffeeSession.sleepFirstAtMs,
+                second: coffeeSession.sleepSecond,
+                secondAtMs: coffeeSession.sleepSecondAtMs,
+                nowMs: now
+            )
+        default:
+            frameFresh = TelemetryFreshness.isFresh(atMs: receivedAtMs, nowMs: now)
+        }
+
+        let hasFreshAwakeOrAsleepIdle: Bool = {
+            guard let idle = coffeeSession.lastIdle,
+                  TelemetryFreshness.isFresh(atMs: coffeeSession.lastIdleAtMs, nowMs: now) else {
+                return false
+            }
+            return (idle.sleepStateRaw == 0 && CoffeeAlarmPolicy.permitsNewControl(idle.alarmBits))
+                || idle.sleepStateRaw == 1
+        }()
+
+        let effectiveBrewStateForAutoClear: BrewPreparation.State =
+            (interPourPreheatInFlight || interPourCancelInFlight || activeSequence != nil)
+            ? .writing
+            : brewPreparation.state
+
+        let target = MachineWriteAutoClearPolicy.evaluateAutoClear(
+            MachineWriteAutoClearPolicy.AutoClearFacts(
+                recoveryKind: machineWriteRecovery.kind,
+                recoveryMatchesConnectedDevice: machineWriteRecovery.matchesDevice(coffeeSession.address),
+                connectedReady: coffeeSession.state == .ready,
+                connectedAddressPresent: coffeeSession.address != nil,
+                downlinkControlUnresponsive: coffeeSession.downlinkUnresponsive || downlinkRecovery.snapshot.isControlUnresponsive,
+                opaqueV2RecoveryFence: false,
+                splitOwned: false,
+                frame: liveFrame,
+                frameFresh: frameFresh,
+                brewState: effectiveBrewStateForAutoClear,
+                brewWaitConsumedByActiveShot: brewWaitConsumedByActiveShot,
+                settingsState: settingsTracker.state,
+                cupResetState: cupResetTracker.state,
+                scheduleState: sleepScheduleTracker.state,
+                sleepNowState: sleepNowTracker.state,
+                idleSerialAfterBoundary: bridgeIdleSerial > recoveryAfterBrewWaitIdleSerial,
+                sleepSerialAfterBoundary: bridgeIdleSerial > recoveryAfterSleepSerial,
+                settingsFreshAfterBoundary: hasFreshSettingsForAutoClear(nowMs: now),
+                cupPairMatchedAfterBoundary: hasFreshCupPairForAutoClear(),
+                schedulePairFreshAfterBoundary: hasFreshSchedulePairForAutoClear(nowMs: now),
+                hasFreshAwakeOrAsleepIdle: hasFreshAwakeOrAsleepIdle
+            )
+        )
+        if target != .none {
+            _ = applyMachineWriteClearTarget(target, logTagSuffix: "auto_cleared")
+        }
+    }
+
+    private func autoRecoverUnknownReadbacks(nowMs: Int64) {
+        guard !isShutDown && !shutdownInFlight else { return }
+        let recoveryKind = machineWriteRecovery.kind
+        let readbackKey: RecoveryReadbackKey?
+        if coffeeSession.state == .ready,
+           let addr = coffeeSession.address?.uppercased(),
+           let kind = recoveryKind,
+           (kind == .setting || kind == .cupReset || kind == .sleepSchedule) {
+            readbackKey = RecoveryReadbackKey(kind: kind, address: addr, generation: coffeeSession.generation)
+        } else {
+            readbackKey = nil
+        }
+
+        if readbackKey != recoveryReadbackKeySeen {
+            recoveryReadbackKeySeen = readbackKey
+            recoveryReadbackObservedAtMs = readbackKey != nil ? nowMs : 0
+            lastRecoveryReadbackRefreshAtMs = nil
+        }
+        guard let key = readbackKey else { return }
+
+        let awakeClearIdleFresh: Bool = {
+            guard let idle = coffeeSession.lastIdle,
+                  TelemetryFreshness.isFresh(atMs: coffeeSession.lastIdleAtMs, nowMs: nowMs) else {
+                return false
+            }
+            return idle.sleepStateRaw == 0 && CoffeeAlarmPolicy.permitsNewControl(idle.alarmBits)
+        }()
+
+        let alreadyFresh: Bool
+        switch key.kind {
+        case .setting:
+            alreadyFresh = hasFreshSettingsForAutoClear(nowMs: nowMs)
+        case .cupReset:
+            alreadyFresh = hasFreshCupPairForAutoClear()
+        case .sleepSchedule:
+            alreadyFresh = hasFreshSchedulePairForAutoClear(nowMs: nowMs)
+        default:
+            alreadyFresh = true
+        }
+
+        let specificEligible: Bool
+        switch key.kind {
+        case .setting:
+            specificEligible = settingsTracker.state == .unknown && coffeeSession.canRefreshUnknownBoilerSettings
+        case .sleepSchedule:
+            specificEligible = sleepScheduleTracker.state == .unknown && coffeeSession.canRefreshUnknownSleepSchedule
+        default:
+            specificEligible = false
+        }
+
+        let elapsedSinceObserved = max(nowMs - recoveryReadbackObservedAtMs, 0)
+        let elapsedSinceLast = lastRecoveryReadbackRefreshAtMs.map { max(nowMs - $0, 0) }
+        let otherWriteBusy = brewPreparation.active
+            || MachineRecoveryActivity.isBusy(settingsTracker.state)
+            || MachineRecoveryActivity.isBusy(cupResetTracker.state)
+            || MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
+            || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
+            || interPourPreheatInFlight
+            || interPourCancelInFlight
+
+        let shouldRefresh = MachineWriteAutoClearPolicy.shouldRequestRecoveryReadback(
+            MachineWriteAutoClearPolicy.RecoveryReadbackRefreshFacts(
+                recoveryKind: key.kind,
+                recoveryMatchesConnectedDevice: machineWriteRecovery.matchesDevice(coffeeSession.address),
+                connectedReady: coffeeSession.state == .ready,
+                downlinkControlUnresponsive: coffeeSession.downlinkUnresponsive || downlinkRecovery.snapshot.isControlUnresponsive,
+                opaqueV2RecoveryFence: false,
+                splitOwned: false,
+                awakeClearIdleFresh: awakeClearIdleFresh,
+                extractionActive: manualShotActive || isShotUnsettled(currentEffectiveShotState()) || activeSequence != nil,
+                shotRecoveryPending: shotRecovery.pending || manualSafetyKey != nil,
+                leverActive: false,
+                otherWriteBusy: otherWriteBusy,
+                refreshBusy: staleSettingRefreshInFlight || recoveryReadbackRefreshInFlight || autoRefreshInFlight || coffeeSession.boilerSettingsRecoveryBusy || coffeeSession.sleepScheduleRecoveryBusy,
+                canRefreshStaleSettings: coffeeSession.canRefreshStaleSettings,
+                specificRecoveryRefreshEligible: specificEligible,
+                alreadyHasFreshEvidence: alreadyFresh,
+                settingsState: settingsTracker.state,
+                cupResetState: cupResetTracker.state,
+                scheduleState: sleepScheduleTracker.state,
+                elapsedSinceObservedMs: elapsedSinceObserved,
+                elapsedSinceLastRefreshMs: elapsedSinceLast
+            )
+        )
+        guard shouldRefresh else { return }
+
+        let expectedGen = coffeeSession.generation
+        let expectedKind = key.kind
+        let startShutdownSeq = shutdownSequence
+        lastRecoveryReadbackRefreshAtMs = nowMs
+        recoveryReadbackRefreshInFlight = true
+        noteSettingsReadbackGap(atMs: nowMs)
+        traceStore?.record(kind: "recovery.readback_refresh_started", fields: [
+            "kind": expectedKind.rawValue,
+        ])
+        coffeeSession.refreshStaleSettings(
+            beforeDispatch: { [weak self] in
+                guard let self else { return false }
+                let nowCheck = self.clock()
+                guard !self.isShutDown,
+                      !self.shutdownInFlight,
+                      self.shutdownSequence == startShutdownSeq,
+                      self.coffeeSession.generation == expectedGen,
+                      self.coffeeSession.state == .ready,
+                      !self.coffeeSession.downlinkUnresponsive,
+                      !self.downlinkRecovery.snapshot.isControlUnresponsive,
+                      self.machineWriteRecovery.kind == expectedKind,
+                      self.machineWriteRecovery.matchesDevice(self.coffeeSession.address),
+                      !self.manualShotActive,
+                      !self.isShotUnsettled(self.currentEffectiveShotState()),
+                      self.activeSequence == nil,
+                      !self.shotRecovery.pending,
+                      self.manualSafetyKey == nil,
+                      !self.brewPreparation.active,
+                      !MachineRecoveryActivity.isBusy(self.settingsTracker.state),
+                      !MachineRecoveryActivity.isBusy(self.cupResetTracker.state),
+                      !MachineRecoveryActivity.isBusy(self.sleepScheduleTracker.state),
+                      !MachineRecoveryActivity.isBusy(self.sleepNowTracker.state),
+                      let idle = self.coffeeSession.lastIdle,
+                      TelemetryFreshness.isFresh(atMs: self.coffeeSession.lastIdleAtMs, nowMs: nowCheck),
+                      idle.sleepStateRaw == 0,
+                      CoffeeAlarmPolicy.permitsNewControl(idle.alarmBits) else {
+                    return false
+                }
+                return true
+            },
+            forceFreshReadback: true,
+            requireSleepSchedule: expectedKind == .sleepSchedule,
+            done: { [weak self] result in
+                guard let self else { return }
+                self.recoveryReadbackRefreshInFlight = false
+                self.traceStore?.record(kind: "recovery.readback_refresh_finished", fields: [
+                    "kind": expectedKind.rawValue,
+                    "result": Self.gattResultLabel(result),
+                ])
+                self.notifyStateChanged()
+            }
+        )
+    }
+
+    // MARK: - Passive Physical-Lever Shot & Preheat Handoff (#370/#367/#379)
+
+    private func handlePassiveShotEvents(_ events: [PassiveShotDetector.Event], receivedAtMs: Int64) {
+        guard !events.isEmpty else { return }
+        for event in events {
+            switch event {
+            case .started(_, let second, let kind):
+                passiveShotSerial &+= 1
+                passiveCommitted = false
+                passiveArmedRecovery = false
+                passiveMayClearRecovery = false
+                passiveRecoveryOwner = nil
+                consumeActivePreheatForPassiveShot(currentAddress: coffeeSession.address)
+                try? passiveScaleTare.begin(
+                    id: "passive-\(passiveShotSerial)",
+                    startedAtMs: receivedAtMs,
+                    initialElapsedSeconds: second.frame.elapsedSeconds,
+                    scaleReadyAtStart: scaleSession.state == .ready,
+                    initialScaleEpoch: scaleSession.generation
+                )
+                latestLeverOpeningPercent = (kind == .manual) ? ManualLeverOpening.extractPercent(second.frame) : nil
+                traceStore?.record(kind: "shot.passive_started", fields: [
+                    "kind": kind.rawValue,
+                    "slot": String(second.frame.slotOrPhase),
+                ])
+            case .point(let timed):
+                if passiveShot.kind == .manual {
+                    latestLeverOpeningPercent = ManualLeverOpening.extractPercent(timed.frame)
+                } else {
+                    latestLeverOpeningPercent = nil
+                }
+            case .committed:
+                passiveCommitted = true
+                if !shotRecovery.pending, let addr = coffeeSession.address {
+                    if shotRecovery.arm(addr) {
+                        passiveArmedRecovery = true
+                        passiveMayClearRecovery = true
+                        passiveRecoveryOwner = shotRecovery.captureOwnership()
+                    } else {
+                        manualSafetyKey = "service_event_shot_arm_failed"
+                    }
+                }
+                traceStore?.record(kind: "shot.passive_committed", fields: [
+                    "kind": passiveShot.kind?.rawValue ?? "unknown",
+                ])
+            case .ended:
+                latestLeverOpeningPercent = nil
+                passiveScaleTare.reset()
+                if passiveCommitted || passiveArmedRecovery {
+                    clearPassiveRecovery(requireDeviceMatch: true)
+                }
+                clearPassiveBrewWaitRecovery(requireDeviceMatch: true)
+                passiveCommitted = false
+                traceStore?.record(kind: "shot.passive_ended", fields: [:])
+            case .interrupted:
+                latestLeverOpeningPercent = nil
+                passiveScaleTare.reset()
+            }
+        }
+    }
+
+    private func consumeActivePreheatForPassiveShot(currentAddress: String?) {
+        guard brewPreparation.state == .waitingTemp || brewPreparation.state == .ready else { return }
+        brewPreparation.consumed()
+        if machineWriteRecovery.kind == .brewWait,
+           machineWriteRecovery.matchesDevice(currentAddress) {
+            passiveBrewWaitOwner = machineWriteRecovery.captureOwnership()
+            brewWaitPassiveShotStarted = true
+            traceStore?.record(kind: "brew_wait.consumed_by_passive_shot", fields: [
+                "kind": passiveShot.kind?.rawValue ?? "unknown",
+            ])
+        }
+    }
+
+    private func clearPassiveBrewWaitRecovery(requireDeviceMatch: Bool) {
+        guard brewWaitPassiveShotStarted else { return }
+        let owner = passiveBrewWaitOwner
+        brewWaitPassiveShotStarted = false
+        passiveBrewWaitOwner = nil
+        if machineWriteRecovery.kind == .brewWait,
+           (!requireDeviceMatch || machineWriteRecovery.matchesDevice(coffeeSession.address)) {
+            if !clearMachineWriteRecovery(owner: owner) {
+                brewRecoveryClearFailed = true
+                traceStore?.record(kind: "brew_wait.recovery_clear_failed", fields: [:])
+            }
+        }
+    }
+
+    private func clearPassiveRecovery(requireDeviceMatch: Bool) {
+        let matched = !requireDeviceMatch || shotRecovery.matchesDevice(coffeeSession.address)
+        let cleared: Bool
+        if let owner = passiveRecoveryOwner {
+            cleared = passiveMayClearRecovery && matched && shotRecovery.clear(owner: owner)
+        } else {
+            cleared = passiveMayClearRecovery && matched && shotRecovery.clear()
+        }
+        manualSafetyKey = PassiveRecoveryResolution.nextManualSafetyKey(
+            currentKey: manualSafetyKey,
+            cleared: cleared,
+            shotRecoveryStillPending: shotRecovery.pending,
+            clearFailedKey: "service_event_shot_clear_failed"
+        )
+        passiveArmedRecovery = false
+        passiveMayClearRecovery = false
+        passiveRecoveryOwner = nil
     }
 
     public func dismissReconnectedNotice() {
@@ -2998,10 +3889,24 @@ public final class LiveRuntimeBridge {
         pendingIdleFreshStart = nil
         settingsReadbackGapAtMs = nil
         autoRefreshInFlight = false
+        recoveryReadbackRefreshInFlight = false
+        recoveryReadbackKeySeen = nil
+        lastRecoveryReadbackRefreshAtMs = nil
         autoSettingsRefresh.reset()
         boilerTargetSteps.sessionChanged(nil)
         bufferedExtractionSamples.removeAll()
         startPermitBox.clearAll()
+        if passiveShot.disconnected() == .interrupted {
+            brewWaitPassiveShotStarted = false
+            passiveBrewWaitOwner = nil
+            passiveCommitted = false
+            passiveArmedRecovery = false
+            passiveMayClearRecovery = false
+            passiveRecoveryOwner = nil
+        }
+        passiveScaleTare.reset()
+        latestLeverOpeningPercent = nil
+        brewWaitAppShotStarted = false
         activeSequence = nil
         sequenceStatusCache = nil
         resetSequenceScaleTracking()
@@ -3175,8 +4080,28 @@ public final class LiveRuntimeBridge {
             settingsReadbackGapAtMs = nil
             pendingIdleFreshStart = nil
             autoRefreshInFlight = false
+            recoveryReadbackRefreshInFlight = false
+            recoveryReadbackKeySeen = nil
+            lastRecoveryReadbackRefreshAtMs = nil
             autoSettingsRefresh.reset()
             boilerTargetSteps.sessionChanged(nil)
+            if passiveShot.disconnected() == .interrupted {
+                brewWaitPassiveShotStarted = false
+                passiveBrewWaitOwner = nil
+                passiveCommitted = false
+                passiveArmedRecovery = false
+                passiveMayClearRecovery = false
+                passiveRecoveryOwner = nil
+                passiveScaleTare.reset()
+            }
+            latestLeverOpeningPercent = nil
+            brewWaitAppShotStarted = false
+            recoveryAfterSettingsSerial = max(recoveryAfterSettingsSerial, bridgeSettingsSerial)
+            recoveryAfterIdleSerial = max(recoveryAfterIdleSerial, bridgeIdleSerial)
+            recoveryAfterSleepSerial = max(recoveryAfterSleepSerial, bridgeIdleSerial)
+            recoveryAfterFirstSleepSerial = max(recoveryAfterFirstSleepSerial, bridgeSleepFirstSerial)
+            recoveryAfterSecondSleepSerial = max(recoveryAfterSecondSleepSerial, bridgeSleepSecondSerial)
+            recoveryAfterBrewWaitIdleSerial = max(recoveryAfterBrewWaitIdleSerial, bridgeIdleSerial)
             MachineWriteDisconnection(
                 settings: settingsTracker,
                 cups: cupResetTracker,
@@ -3185,12 +4110,12 @@ public final class LiveRuntimeBridge {
                 brew: brewPreparation
             ).apply(
                 MachineWriteDisconnection.Samples(
-                    settings: coffeeSession.settingsSerial,
-                    cupSettings: coffeeSession.settingsSerial,
-                    cupIdle: coffeeSession.idleSerial,
-                    sleepFirst: coffeeSession.sleepFirstSerial,
-                    sleepSecond: coffeeSession.sleepSecondSerial,
-                    sleep: coffeeSession.idleSerial
+                    settings: bridgeSettingsSerial,
+                    cupSettings: bridgeSettingsSerial,
+                    cupIdle: bridgeIdleSerial,
+                    sleepFirst: bridgeSleepFirstSerial,
+                    sleepSecond: bridgeSleepSecondSerial,
+                    sleep: bridgeIdleSerial
                 )
             )
             downlinkRecovery.onCoffeeDisconnectedOrFailed(
@@ -3205,6 +4130,7 @@ public final class LiveRuntimeBridge {
         if newState == .disconnected || newState == .failed {
             scaleControl.disconnected()
             extractionController.scaleDisconnected()
+            passiveScaleTare.onScaleDisconnected()
             if activeSequence != nil,
                sequenceScaleMode,
                !sequenceStopRequested,
@@ -3221,8 +4147,10 @@ public final class LiveRuntimeBridge {
     }
 
     private func handleCoffeeFrame(_ frame: HoyiMessage, receivedAtMs: Int64) {
+        let appShotInProgress = isShotUnsettled(extractionController.state) || activeSequence != nil
         switch frame {
         case .idle(let idle):
+            bridgeIdleSerial &+= 1
             lastCoffeeFrame = frame
             lastCoffeeAtMs = receivedAtMs
             settingsReadbackGapAtMs = nil
@@ -3232,7 +4160,7 @@ public final class LiveRuntimeBridge {
             let cupIdleEvents = CupResetReadback.observe(
                 tracker: cupResetTracker,
                 recovery: machineWriteRecovery,
-                sample: .idle(serial: coffeeSession.idleSerial, count: idle.cupCount),
+                sample: .idle(serial: bridgeIdleSerial, count: idle.cupCount),
                 clearRecord: { self.clearMachineWriteRecovery() }
             )
             if cupIdleEvents.contains(.confirmed) || cupIdleEvents.contains(.reconciled) {
@@ -3267,10 +4195,14 @@ public final class LiveRuntimeBridge {
             _ = OrdinaryWriteReadback.sleep(
                 tracker: sleepNowTracker,
                 recovery: machineWriteRecovery,
-                serial: coffeeSession.idleSerial,
+                serial: bridgeIdleSerial,
                 sleepState: idle.sleepStateRaw,
                 clearRecord: { self.clearMachineWriteRecovery() },
-                publish: { _ in }
+                publish: { event in
+                    if event == .confirmed || event == .reconciled {
+                        self.activeSleepNowRecoveryOwner = nil
+                    }
+                }
             )
             if brewPreparation.state == .waitingTemp {
                 let comp = coffeeSession.lastSettings?.brewCompensationTenthsC ?? 0
@@ -3278,7 +4210,7 @@ public final class LiveRuntimeBridge {
                     rawHundredthsC: idle.brewTemperatureHundredthsC,
                     compensationTenthsC: comp
                 )
-                if brewPreparation.observe(sampleSerial: coffeeSession.idleSerial, correctedHundredthsC: corrected) {
+                if brewPreparation.observe(sampleSerial: bridgeIdleSerial, correctedHundredthsC: corrected) {
                     if machineWriteRecovery.kind == .brewWait {
                         if !clearMachineWriteRecovery() {
                             brewRecoveryClearFailed = true
@@ -3288,6 +4220,12 @@ public final class LiveRuntimeBridge {
                     restoredMachineWriteOrphan = false
                 }
             }
+            let passiveIdleEvents = passiveShot.observe(frame, atMs: receivedAtMs, appShotInProgress: appShotInProgress)
+            handlePassiveShotEvents(passiveIdleEvents, receivedAtMs: receivedAtMs)
+            if !passiveShot.active {
+                latestLeverOpeningPercent = nil
+            }
+            tryAutoClearMachineWriteRecovery(frame: frame, receivedAtMs: receivedAtMs)
             if pendingIdleFreshStart != nil,
                coffeeSession.state == .ready,
                TelemetryFreshness.isFresh(atMs: receivedAtMs, nowMs: clock()) {
@@ -3325,7 +4263,11 @@ public final class LiveRuntimeBridge {
                     }
                 }
             }
+            let passiveExtEvents = passiveShot.observe(frame, atMs: receivedAtMs, appShotInProgress: appShotInProgress)
+            handlePassiveShotEvents(passiveExtEvents, receivedAtMs: receivedAtMs)
+            tryAutoClearMachineWriteRecovery(frame: frame, receivedAtMs: receivedAtMs)
         case .settings(let settings):
+            bridgeSettingsSerial &+= 1
             let serialBeforeProof = lastObservedSettingsSerialForBoilerProof
             let serialAfterProof = coffeeSession.settingsSerial
             lastObservedSettingsSerialForBoilerProof = serialAfterProof
@@ -3334,7 +4276,7 @@ public final class LiveRuntimeBridge {
             _ = OrdinaryWriteReadback.settings(
                 tracker: settingsTracker,
                 recovery: machineWriteRecovery,
-                serial: coffeeSession.settingsSerial,
+                serial: bridgeSettingsSerial,
                 frame: settings,
                 clearRecord: { self.clearMachineWriteRecovery() },
                 allowBoilerReconciliation: allowBoilerReconciliation,
@@ -3385,7 +4327,7 @@ public final class LiveRuntimeBridge {
             let cupSettingsEvents = CupResetReadback.observe(
                 tracker: cupResetTracker,
                 recovery: machineWriteRecovery,
-                sample: .settings(serial: coffeeSession.settingsSerial, count: settings.cupCount),
+                sample: .settings(serial: bridgeSettingsSerial, count: settings.cupCount),
                 clearRecord: { self.clearMachineWriteRecovery() }
             )
             if cupSettingsEvents.contains(.confirmed) || cupSettingsEvents.contains(.reconciled) {
@@ -3399,7 +4341,13 @@ public final class LiveRuntimeBridge {
                 traceStore?.record(kind: "coffee.cup_reset.failed", fields: ["reason": "recovery_clear_failed"])
                 setLastMessage("Failed to clear cup reset recovery marker")
             }
-        case .sleepPart:
+            tryAutoClearMachineWriteRecovery(frame: frame, receivedAtMs: receivedAtMs)
+        case .sleepPart(let part):
+            if part.firstDaySundayIndex == 0 {
+                bridgeSleepFirstSerial &+= 1
+            } else if part.firstDaySundayIndex == 4 {
+                bridgeSleepSecondSerial &+= 1
+            }
             let fresh = SleepScheduleFreshness.isFresh(
                 first: coffeeSession.sleepFirst,
                 firstAtMs: coffeeSession.sleepFirstAtMs,
@@ -3411,17 +4359,19 @@ public final class LiveRuntimeBridge {
                 tracker: sleepScheduleTracker,
                 recovery: machineWriteRecovery,
                 fresh: fresh,
-                firstSerial: coffeeSession.sleepFirstSerial,
-                secondSerial: coffeeSession.sleepSecondSerial,
+                firstSerial: bridgeSleepFirstSerial,
+                secondSerial: bridgeSleepSecondSerial,
                 first: coffeeSession.sleepFirst,
                 second: coffeeSession.sleepSecond,
                 clearRecord: { self.clearMachineWriteRecovery() },
                 publish: { event in
                     switch event {
                     case .confirmed:
+                        self.activeSleepScheduleRecoveryOwner = nil
                         self.coffeeSession.clearSleepScheduleReadback()
                         self.traceStore?.record(kind: "coffee.schedule.readback", fields: ["outcome": "confirmed"])
                     case .reconciled:
+                        self.activeSleepScheduleRecoveryOwner = nil
                         self.coffeeSession.clearSleepScheduleReadback()
                         self.traceStore?.record(kind: "coffee.schedule.readback", fields: ["outcome": "reconciled"])
                     case .clearFailed:
@@ -3430,6 +4380,7 @@ public final class LiveRuntimeBridge {
                     }
                 }
             )
+            tryAutoClearMachineWriteRecovery(frame: frame, receivedAtMs: receivedAtMs)
         }
         notifyStateChanged()
     }
@@ -3451,6 +4402,32 @@ public final class LiveRuntimeBridge {
             capturedAtMs: obs.receivedAtMs
         )
         extractionController.weight(obs)
+        if manualShotActive && passiveScaleTare.active {
+            let reading = WeightReading(hundredthsGram: obs.hundredthsGram, receivedAtMs: obs.receivedAtMs)
+            let caps = scaleControl.capabilities
+            let action = passiveScaleTare.evaluate(
+                nowMs: obs.receivedAtMs,
+                scaleReady: scaleControl.ready,
+                scaleCanTare: caps.tare,
+                reading: reading,
+                scaleEpoch: scaleSession.generation,
+                sampleSerial: scaleSampleSerial,
+                tareBusy: standaloneTare.unresolved,
+                scaleCanSoftwareTare: !caps.tare && caps.weight
+            )
+            if action == .tare || action == .cupPlacementRetare {
+                scaleControl.tareBestEffort(
+                    beforeDispatch: { [weak self] in
+                        guard let self else { return false }
+                        return self.manualShotActive && self.scaleControl.ready
+                    },
+                    done: { [weak self] result in
+                        guard let self else { return }
+                        self.passiveScaleTare.onTareResult(succeeded: result.isSuccess, atMs: self.clock())
+                    }
+                )
+            }
+        }
         notifyStateChanged()
     }
 
@@ -3789,6 +4766,7 @@ public final class LiveRuntimeBridge {
             setLastMessage("Failed to persist inter-pour preheat cancel marker")
             return
         }
+        recoveryAfterBrewWaitIdleSerial = bridgeIdleSerial
         let owner = machineWriteRecovery.captureOwnership()
         interPourCancelInFlight = true
         coffeeSession.setBrewWait(
@@ -3835,6 +4813,7 @@ public final class LiveRuntimeBridge {
             await seq.markInterPourPreheatResult(runIndex: runIndex, targetC: targetC, succeeded: false, unknown: false, nowMs: nowMs)
             return
         }
+        recoveryAfterBrewWaitIdleSerial = bridgeIdleSerial
         let owner = machineWriteRecovery.captureOwnership()
         interPourPreheatInFlight = true
         coffeeSession.setBrewWait(

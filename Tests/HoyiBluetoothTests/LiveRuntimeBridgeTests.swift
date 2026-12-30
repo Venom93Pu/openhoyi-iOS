@@ -400,15 +400,20 @@ struct LiveRuntimeBridgeTests {
         // Trying to manually acknowledge an active in-flight write MUST be refused so the tracker isn't wedged.
         #expect(await bridge.acknowledgeUnknownOutcome() != nil)
 
-        // Advance clock past 6_000ms MachineWriteWatchdog deadline -> MUST transition to .unknown.
+        // Advance clock past 6_000ms MachineWriteWatchdog deadline -> tracker transitions to .unknown.
+        // Under #371, idle .setting stays quiet in UI `unknownWriteKind`, while raw conservative remote
+        // control still observes `hasRawUnconfirmedMachineWriteForRemoteControl == true`.
         clock.advance(by: 6_500)
         let expired = await bridge.tick()
-        #expect(expired.unknownWriteKind == .setting)
+        #expect(expired.unknownWriteKind == nil)
+        #expect(expired.hasRawUnconfirmedMachineWriteForRemoteControl == true)
+        #expect(await bridge.settingsTrackerStateForTesting == .unknown)
 
-        // Explicit manual acknowledgement now succeeds AND unlocks subsequent writes.
+        // Explicit manual acknowledgement now succeeds AND clears the raw unconfirmed write.
         #expect(await bridge.acknowledgeUnknownOutcome() == nil)
         let cleared = await bridge.tick()
         #expect(cleared.unknownWriteKind == nil)
+        #expect(cleared.hasRawUnconfirmedMachineWriteForRemoteControl == false)
 
         #expect(await bridge.writeSetting(.brewTemperature(celsius: 95)) == nil)
         box.coffee?.completeLastWrite(.succeeded())
@@ -490,13 +495,16 @@ struct LiveRuntimeBridgeTests {
         let (orphanBridge, _, orphanBox) = try await makeBridge(dir: orphanDir, clock: clock)
         let orphanSnap = await orphanBridge.snapshot()
         #expect(orphanSnap.shotRecoveryUnknown == true)
-        #expect(orphanSnap.unknownWriteKind == .setting)
+        // #371 silences idle .setting from UI unknownWriteKind while preserving raw conservative state.
+        #expect(orphanSnap.unknownWriteKind == nil)
+        #expect(orphanSnap.hasRawUnconfirmedMachineWriteForRemoteControl == true)
 
         try await authenticateCoffeeReady(bridge: orphanBridge, driverBox: orphanBox, clock: clock)
         #expect(await orphanBridge.acknowledgeUnknownOutcome() == nil)
         let afterClear = await orphanBridge.snapshot()
         #expect(afterClear.shotRecoveryUnknown == false)
         #expect(afterClear.unknownWriteKind == nil)
+        #expect(afterClear.hasRawUnconfirmedMachineWriteForRemoteControl == false)
         try await orphanBridge.shutdown()
     }
 
@@ -710,24 +718,27 @@ struct LiveRuntimeBridgeTests {
                 && b.hasPendingWatchdogDeadlineForTesting
         })
 
-        // Expire watchdog -> .unknown.
+        // Expire watchdog -> .unknown (quiet in UI under #371, raw unconfirmed true).
         clock.advance(by: 6_500)
         let expired = await bridge.tick()
-        #expect(expired.unknownWriteKind == .setting)
+        #expect(expired.unknownWriteKind == nil)
+        #expect(expired.hasRawUnconfirmedMachineWriteForRemoteControl == true)
 
         // Emit mismatched 0x83 readback (92°C instead of 95°C) -> tracker moves to .reconciled,
-        // while durable machineWriteRecovery.pending remains true.
+        // while durable machineWriteRecovery.pending remains true (idle is stale).
         box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 92), atMs: clock.now())
         #expect(await waitUntilCondition(bridge) { b in
             b.settingsTrackerStateForTesting == .reconciled
         })
         let reconciled = await bridge.tick()
-        #expect(reconciled.unknownWriteKind == .setting)
+        #expect(reconciled.unknownWriteKind == nil)
+        #expect(reconciled.hasRawUnconfirmedMachineWriteForRemoteControl == true)
 
         // Manual acknowledgement clears durable marker and unlocks the next write.
         #expect(await bridge.acknowledgeUnknownOutcome() == nil)
         let cleared = await bridge.tick()
         #expect(cleared.unknownWriteKind == nil)
+        #expect(cleared.hasRawUnconfirmedMachineWriteForRemoteControl == false)
 
         // Refresh fresh idle telemetry at the advanced clock before sending the next setting write.
         box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
@@ -2802,7 +2813,8 @@ struct LiveRuntimeBridgeTests {
 
         clock.advance(by: 5_000)
         box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9200), atMs: clock.now())
-        let unknownSnap = await waitUntil(bridge) { $0.unknownWriteKind == .setting && $0.canResyncUnknownWrite }
+        let unknownSnap = await waitUntil(bridge) { $0.hasRawUnconfirmedMachineWriteForRemoteControl && $0.canResyncUnknownWrite }
+        #expect(unknownSnap.unknownWriteKind == nil)
         #expect(unknownSnap.canResyncUnknownWrite == true)
 
         // Manual resync emits 1 bounded 0x01 and reconciles on post-sync 0x83!
@@ -2816,8 +2828,9 @@ struct LiveRuntimeBridgeTests {
         box.coffee?.completeLastWrite(.succeeded())
         clock.advance(by: 30)
         box.coffee?.notify(bytes: sampleSettingsFrame(brewTempC: 94), atMs: clock.now())
-        let cleared = await waitUntil(bridge) { $0.unknownWriteKind == nil }
+        let cleared = await waitUntil(bridge) { !$0.hasRawUnconfirmedMachineWriteForRemoteControl }
         #expect(cleared.unknownWriteKind == nil)
+        #expect(cleared.hasRawUnconfirmedMachineWriteForRemoteControl == false)
         try await bridge.shutdown()
     }
 
