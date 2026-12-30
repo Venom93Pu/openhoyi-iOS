@@ -65,22 +65,28 @@ struct M5aDomainBridgeTests {
         let shotStore = try ShotHistoryStore(sandbox: sandbox, nowMs: { 1_740_000_000_000 })
 
         // Persist a v5 left-lever shot containing leverOpeningPercent (10th TSV column) + beverage + compensation sidecars
-        let v5Points: [ShotPoint] = (0..<5).map { idx in
-            ShotPoint(
-                elapsedMs: Int64(idx) * 500,
-                pressureTenthsBar: 20 + idx * 15,
+        let v5Points: [ShotPoint] = (0..<5).map { (idx: Int) -> ShotPoint in
+            let elapsedMs = Int64(idx) * 500
+            let pressure = 20 + idx * 15
+            let water = idx * 12
+            let weight = idx * 200
+            let beverage = idx * 180
+            let leverOpening = idx * 20
+            return ShotPoint(
+                elapsedMs: elapsedMs,
+                pressureTenthsBar: pressure,
                 machineFlowTenthsMlPerSecond: 25,
-                waterTenthsMl: idx * 12,
+                waterTenthsMl: water,
                 temperatureHundredthsC: 9400,
-                weightHundredthsGram: idx * 200,
+                weightHundredthsGram: weight,
                 scaleFlowHundredths: 150,
                 brewing: true,
                 statusBits: 0x40,
-                beverageHundredthsGram: idx * 180,
+                beverageHundredthsGram: beverage,
                 beverageSource: .confirmed,
                 beverageSegmentId: 0,
                 brewCompensationTenthsC: 10, // display temp = 93.00°C
-                leverOpeningPercent: idx * 20
+                leverOpeningPercent: leverOpening
             )
         }
         try await shotStore.saveSamples(id: "lever-shot-1", points: v5Points)
@@ -160,18 +166,22 @@ struct M5aDomainBridgeTests {
         #expect((try parseJSONObject(authorized))["status"] as? String == "available")
 
         // Dynamic row-aligned truncation strictly <= 32,000 chars for 500 dense points
-        let densePoints: [ShotPoint] = (0..<500).map { idx in
-            ShotPoint(
-                elapsedMs: Int64(idx) * 200,
+        let densePoints: [ShotPoint] = (0..<500).map { (idx: Int) -> ShotPoint in
+            let elapsedMs = Int64(idx) * 200
+            let water = 100 + idx
+            let weight = 12345 + idx
+            let beverage = 11234 + idx
+            return ShotPoint(
+                elapsedMs: elapsedMs,
                 pressureTenthsBar: 95,
                 machineFlowTenthsMlPerSecond: 25,
-                waterTenthsMl: 100 + idx,
+                waterTenthsMl: water,
                 temperatureHundredthsC: 9325,
-                weightHundredthsGram: 12345 + idx,
+                weightHundredthsGram: weight,
                 scaleFlowHundredths: 234,
                 brewing: true,
                 statusBits: 0x40,
-                beverageHundredthsGram: 11234 + idx,
+                beverageHundredthsGram: beverage,
                 beverageSource: .estimated,
                 beverageSegmentId: 12,
                 brewCompensationTenthsC: 15,
