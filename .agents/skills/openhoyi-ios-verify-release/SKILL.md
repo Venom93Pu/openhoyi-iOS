@@ -35,8 +35,12 @@ IPA packaging, or GitHub Releases in `openhoyi-iOS`.
 
 ## 3. Archive OpenSpec & Commit with Personal Git Identity
 
+- Keep `proposal.md`'s `## Why` section `<= 1000` characters to avoid archive warnings.
+- When archiving creates a **new** capability under `openspec/specs/<capability>/spec.md`, `openspec archive` writes a `TBD` placeholder in `## Purpose`—replace that placeholder with a real purpose **before** running `openspec validate --all --strict`.
+
 ```bash
 openspec archive <change-name> --yes
+# If a new spec was created under openspec/specs/<cap>/spec.md, replace its `TBD` Purpose first!
 openspec validate --all --strict --no-interactive
 openspec validate --archived --strict --no-interactive
 git config user.name "PuGuanyu"

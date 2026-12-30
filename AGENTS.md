@@ -42,6 +42,7 @@
 - **视觉与字号底线**：4 阶段曲线色、4 实时指标色、告警红与急停红严禁随品牌色板变化；应用三档字号（`small 0.9x` / `medium 1.0x` / `large 1.1x`）独立于系统 Dynamic Type，字重仅允许 `300 / 400 / 500 / 550 / 700`；所有可点击区域实测 `>= 48×48pt`；跨页预热导航卡保持 `0pt` 几何不变式；首页锅炉调温原位回读无额外确认行/Toast；安全与阻塞提醒禁用瞬态 Toast。
 - **曲线统一渲染与编辑器直输底线**：工厂曲线与自定义曲线必须共用统一平滑渲染链路（`CurveStageSplinePlanner` + `CurveStageSparklineView`，同逻辑 Fritsch–Carlson 单调三次样条 + 混合压力/流速段 C¹ 渐变过渡桥与双单位轴标），禁止维护第二套折线画布；曲线与序列编辑器所有数值参数统一使用 `HoyiNumericStepperRow`（同时支持 `>=48×48pt` 步进与键盘直接键入、范围钳位与非法回滚）。
 - **出液净重与多协议 AI 不变量**：`BeverageWeightEstimator` 严格纯展示/记录，严禁触发去皮、停泵或授控机许可，禁止跨 `beverageSegmentId` 插值，老记录无 sidecar 时不伪造净液重；OpenAI `gpt-6*`/`gpt-7*`/`*-codex*`/`o3-pro*`/`o4-pro*` 走无状态（`store: false`）`/v1/responses` 且不发 `reasoning.effort = "none"`，`api.openai.com` 使用 `max_completion_tokens`，非 DeepSeek 不发 `reasoning_content`，连接测试预留 `>= 256` tokens；Gemini 3/4 使用 `thinkingLevel`（Gemini 2.5 保留 `thinkingBudget`）；AI 单杯分析须引导交叉查阅 `custom_curve_document`（同时支持 `factory-v3-*` 工厂曲线与 `draft-*` 自定义曲线）。
+- **历史对账、AI/MCP 元数据与测试时钟**：`AppShellStore.refreshHistory()` 必须将非 `.notStarted` 的 `ShotHistoryStore` 记录对账至 `BrewJournalStore`（保留用户品鉴笔记），HOYI.AI 与 Open MCP 只读历史查询均须走 `BrewJournalStore.mergedWithShotHistory` 兜底并输出 `curveName`/`slot`/`slotLabel`/`stopReason`；AI 提示词引用字段名必须与 `DomainReadOnlyQuery` 实际 JSON 键 1:1 一致，且须明确萃取结束判定以 `extraction_history` 为准（不把 `0x80` 末行 `brewing: true` 误判为未结束）；单测写入 `ShotHistoryStore` 须注入确定性 `nowMs` 或使用相对当前时间 180 天内时间戳（避免被 `trimEntries` 裁剪）。
 
 ## 5. 真机栈深度防闪退与举一反三排查红线
 
