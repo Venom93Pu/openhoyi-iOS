@@ -495,6 +495,18 @@ struct HistoryListAndDetailView: View {
 
                     HoyiHairlineDivider()
 
+                    AiAutoShotReviewCardView(
+                        shotId: entry.id,
+                        reviewResult: store.shotReviewResult(for: entry.id),
+                        activeProfileName: store.aiCoordinator?.effectiveShotReviewProfile.name,
+                        isMockMode: store.isAiMockMode,
+                        photoWallpaper: isPhotoWallpaper,
+                        onOpenDeepAnalysis: {
+                            store.openAiDeepAnalysis(forShotId: entry.id)
+                        }
+                    )
+                    .hoyiTypeBoundary()
+
                     inlineBrewJournalCard(for: entry).hoyiTypeBoundary()
 
                     Button(role: .destructive) {

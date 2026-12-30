@@ -183,7 +183,29 @@ struct HomeView: View {
                     .foregroundStyle(theme.muted)
                     .lineLimit(1)
             }
+
+            homeOpenAiButton
         }
+    }
+
+    private var homeOpenAiButton: some View {
+        Button {
+            softHapticTrigger &+= 1
+            store.openAiWorkbench()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("HOYI.AI")
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(.hoyiTinted(shape: .capsule))
+        .accessibilityLabel(strings.bi("打开 HOYI.AI 顾问", "Open HOYI.AI Advisor"))
+        .accessibilityIdentifier("home_open_ai_button")
     }
 
     // MARK: - Portrait / Narrow Stack Layout
@@ -191,6 +213,20 @@ struct HomeView: View {
     private func portraitStackLayout(readings: MachineHomeReadings, contentWidth: CGFloat) -> some View {
         let effectiveWidth = min(contentWidth, CGFloat(HoyiDesignMetrics.readableColumnMaxWidthPt))
         return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(store.coffeeState == .ready ? theme.success : theme.muted)
+                        .frame(width: 7, height: 7)
+                    Text(store.coffeeState == .ready ? strings("home_connected") : strings("task_shell_machine_unavailable"))
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                homeOpenAiButton
+            }
+
             activeCurveHeroCard(compact: true).hoyiTypeBoundary()
 
             if !readings.isFresh && !store.isWithinReadbackTelemetryGrace {

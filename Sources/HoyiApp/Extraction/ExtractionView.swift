@@ -24,6 +24,7 @@ struct ExtractionView: View {
     @State private var showStartConfirmation: Bool = false
     @State private var showMockDebugPanel: Bool = false
     @State private var showReconnectSheet: Bool = false
+    @State private var showCompletionReviewSheet: Bool = false
     @State private var focusedFlowMetric: LiveChartMetric? = nil
     @State private var softHapticTrigger: Int = 0
     @State private var mediumHapticTrigger: Int = 0
@@ -133,6 +134,14 @@ struct ExtractionView: View {
                                 } else {
                                     _ = await store.startMockManualLever()
                                 }
+                            }
+                        },
+                        onTapAiReviewTool: {
+                            softHapticTrigger &+= 1
+                            if store.aiCompletionReviewTicket != nil {
+                                showCompletionReviewSheet = true
+                            } else {
+                                store.openAiWorkbench()
                             }
                         }
                     )
@@ -287,6 +296,13 @@ struct ExtractionView: View {
                     }
             }
         }
+        .sheet(isPresented: $showCompletionReviewSheet) {
+            ExtractionAiCompletionReviewSheet(
+                store: store,
+                photoWallpaper: isPhotoWallpaper,
+                onDismiss: { showCompletionReviewSheet = false }
+            )
+        }
     }
 
     private func handleReconnectRequest() {
@@ -385,9 +401,23 @@ private struct ExtractionHeaderBarView: View {
     let onBack: () -> Void
     let onToggleMockPanel: () -> Void
     let onToggleMockManualLever: () -> Void
+    let onTapAiReviewTool: () -> Void
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+
+    private var reviewDotColor: Color? {
+        switch store.aiExtractionReviewDotState {
+        case .hidden:
+            return nil
+        case .pending:
+            return theme.preheatAmber
+        case .ready:
+            return theme.success
+        case .failedOrUnknown:
+            return theme.alarm
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -423,6 +453,8 @@ private struct ExtractionHeaderBarView: View {
                     photoWallpaper: photoWallpaper
                 )
 
+                aiReviewToolButton
+
                 if store.runtimeMode == .mock && !compact {
                     mockManualLeverButton
                     mockInjectToggleButton
@@ -437,6 +469,29 @@ private struct ExtractionHeaderBarView: View {
                 }
             }
         }
+    }
+
+    private var aiReviewToolButton: some View {
+        Button(action: onTapAiReviewTool) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 24, height: 24)
+                .overlay(alignment: .topTrailing) {
+                    if let dotColor = reviewDotColor {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 6, height: 6)
+                            .offset(x: 2, y: -2)
+                            .allowsHitTesting(false)
+                            .accessibilityIdentifier("extraction_ai_review_dot")
+                    }
+                }
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(.hoyiSubtle(shape: .circle))
+        .disabled(store.isNavigationLocked)
+        .accessibilityLabel(strings.bi("HOYI.AI 与自动单杯点评", "HOYI.AI & Shot Review"))
+        .accessibilityIdentifier("extraction_ai_review_button")
     }
 
     private var mockManualLeverButton: some View {
@@ -1242,5 +1297,88 @@ private struct ExtractionBottomActionDockView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("extraction_start_block_card")
+    }
+}
+
+// MARK: - Post-Shot Automatic Review Sheet (Exact `completionShotId` Ticket)
+
+private struct ExtractionAiCompletionReviewSheet: View {
+    @Bindable var store: AppShellStore
+    let photoWallpaper: Bool
+    let onDismiss: () -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let ticket = store.aiCompletionReviewTicket {
+                        let result = store.aiCompletionReviewResult
+                            ?? store.shotReviewResult(for: ticket.completionShotId)
+                        AiAutoShotReviewCardView(
+                            shotId: ticket.completionShotId,
+                            reviewResult: result,
+                            activeProfileName: store.aiCoordinator?.effectiveShotReviewProfile.name,
+                            isMockMode: store.isAiMockMode,
+                            photoWallpaper: photoWallpaper,
+                            onOpenDeepAnalysis: {
+                                let shotId = ticket.completionShotId
+                                onDismiss()
+                                Task {
+                                    await store.openAiFromCompletionReview(shotId: shotId)
+                                }
+                            }
+                        )
+                        .hoyiTypeBoundary()
+
+                        Button {
+                            Task {
+                                await store.aiCoordinator?.dismissCompletionReviewTicket()
+                                onDismiss()
+                            }
+                        } label: {
+                            Text(strings.bi("已阅并清除状态点", "Mark Read & Clear Dot"))
+                                .hoyiTypography(.action, weightOverride: 550, singleLine: true)
+                                .frame(maxWidth: .infinity)
+                                .hoyiTouchTarget()
+                        }
+                        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                        .accessibilityIdentifier("extraction_ai_review_clear_dot_button")
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(strings.bi("暂无待查看的出杯点评", "No Pending Shot Review"))
+                                .hoyiTypography(.action, weightOverride: 700)
+                                .foregroundStyle(theme.ink)
+                            Button {
+                                onDismiss()
+                                store.openAiWorkbench()
+                            } label: {
+                                Text(strings.bi("打开 HOYI.AI 顾问", "Open HOYI.AI Advisor"))
+                                    .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                                    .frame(maxWidth: .infinity)
+                                    .hoyiTouchTarget()
+                            }
+                            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
+                        }
+                        .padding(14)
+                        .hoyiSurface(.card, photoWallpaper: photoWallpaper)
+                    }
+                }
+                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .hoyiReadableContentWidth(enabled: true)
+            }
+            .background(theme.page)
+            .navigationTitle(strings.bi("本杯 AI 自动点评", "Shot AI Review"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(strings.bi("关闭", "Close"), action: onDismiss)
+                        .hoyiTouchTarget()
+                }
+            }
+        }
+        .hoyiTypeBoundary()
     }
 }

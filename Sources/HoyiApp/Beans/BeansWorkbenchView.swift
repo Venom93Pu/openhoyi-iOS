@@ -280,6 +280,26 @@ struct BeansWorkbenchView: View {
             Spacer(minLength: 8)
 
             Button {
+                actionHapticTrigger &+= 1
+                store.openAiWorkbench()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13, weight: .semibold))
+                    if layout.twoPaneAllowed {
+                        Text(strings.bi("问 HOYI.AI", "Ask HOYI.AI"))
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, layout.twoPaneAllowed ? 12 : 0)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiTinted(shape: .capsule))
+            .accessibilityLabel(strings.bi("问 HOYI.AI", "Ask HOYI.AI"))
+            .accessibilityIdentifier("beans_open_ai_button")
+
+            Button {
                 todayMenuMode.toggle()
                 actionHapticTrigger &+= 1
                 if todayMenuMode {

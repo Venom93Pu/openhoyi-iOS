@@ -466,6 +466,22 @@ struct CurvesM1PickerView: View {
                     }
                     .buttonStyle(.hoyiTinted(shape: .capsule))
                     .accessibilityIdentifier("curves_import_button")
+
+                    Button {
+                        slotHapticTrigger &+= 1
+                        store.openAiWorkbench()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(strings.bi("问 HOYI.AI", "Ask HOYI.AI"))
+                                .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
+                        }
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .capsule))
+                    .accessibilityIdentifier("curves_open_ai_button")
                 }
             }
 

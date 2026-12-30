@@ -155,7 +155,7 @@ struct AppSettingsM1View: View {
                     .padding(.horizontal, 4)
 
                 // Preserve exact left/right column control ownership for landscape two-pane UITest compatibility:
-                // Left column: sandbox, appearance, wallpaper, fontSize, chartDisplay
+                // Left column: sandbox, appearance, wallpaper, fontSize, chartDisplay, aiAdvisor
                 // Right column: language, brewFeedback, backup, navigationVisibility, idleTimer, diagnostics
                 if decision.twoPaneAllowed {
                     HStack(alignment: .top, spacing: CGFloat(HoyiDesignMetrics.cardPaddingPt)) {
@@ -165,6 +165,7 @@ struct AppSettingsM1View: View {
                             wallpaperCard
                             fontSizeCard
                             chartDisplayCard
+                            AiSettingsSectionCard(store: store, photoWallpaper: isPhotoWallpaper)
                         }
                         .frame(maxWidth: .infinity)
 
@@ -185,6 +186,7 @@ struct AppSettingsM1View: View {
                         wallpaperCard
                         fontSizeCard
                         chartDisplayCard
+                        AiSettingsSectionCard(store: store, photoWallpaper: isPhotoWallpaper)
                         languageCard
                         brewFeedbackCard
                         backupCard

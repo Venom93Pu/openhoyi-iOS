@@ -51,6 +51,8 @@ struct CustomCurveEditorView: View {
     @Bindable var store: AppShellStore
     let original: CustomCurveDocument?
     var isEmbeddedStepEditor: Bool = false
+    var aiDraftBanner: String? = nil
+    var customSaveAction: ((CustomCurveDocument) async throws -> CustomCurveDocument)? = nil
     var onSaved: ((CustomCurveDocument) -> Void)?
     var onDeleted: (() -> Void)?
 
@@ -85,18 +87,23 @@ struct CustomCurveEditorView: View {
         store: AppShellStore,
         original: CustomCurveDocument?,
         prefill: CustomCurveDocument? = nil,
+        preservePrefillId: Bool = false,
         isEmbeddedStepEditor: Bool = false,
+        aiDraftBanner: String? = nil,
+        customSaveAction: ((CustomCurveDocument) async throws -> CustomCurveDocument)? = nil,
         onSaved: ((CustomCurveDocument) -> Void)? = nil,
         onDeleted: (() -> Void)? = nil
     ) {
         self.store = store
         self.original = original
         self.isEmbeddedStepEditor = isEmbeddedStepEditor
+        self.aiDraftBanner = aiDraftBanner
+        self.customSaveAction = customSaveAction
         self.onSaved = onSaved
         self.onDeleted = onDeleted
 
         let seed = original ?? prefill ?? Self.defaultFlowCurve()
-        _curveId = State(initialValue: original?.id ?? CustomCurveDocument.newId())
+        _curveId = State(initialValue: original?.id ?? (preservePrefillId ? prefill?.id : nil) ?? CustomCurveDocument.newId())
         _name = State(initialValue: seed.name)
         _category = State(initialValue: seed.category ?? "")
         _isReadOnlyFlowRaw = State(initialValue: seed.controlMode == .flowRaw)
@@ -317,6 +324,10 @@ struct CustomCurveEditorView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if let aiDraftBanner {
+                        aiDraftBannerCard(aiDraftBanner)
+                    }
+
                     if isReadOnlyFlowRaw {
                         readOnlyNoticeCard
                     }
@@ -369,6 +380,24 @@ struct CustomCurveEditorView: View {
                 Button(strings.bi("取消", "Cancel"), role: .cancel) {}
             }
         }
+    }
+
+    private func aiDraftBannerCard(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(theme.pressure)
+                .padding(.top, 2)
+            Text(text)
+                .hoyiTypography(.caption, weightOverride: 550)
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.card, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+        .accessibilityIdentifier("custom_curve_ai_draft_banner")
     }
 
     private var readOnlyNoticeCard: some View {
@@ -748,7 +777,7 @@ struct CustomCurveEditorView: View {
             .disabled(!validationIssues.isEmpty || isSaving)
             .accessibilityIdentifier("custom_curve_save_button")
 
-            if !isEmbeddedStepEditor, original != nil {
+            if !isEmbeddedStepEditor, customSaveAction == nil, original != nil {
                 HStack(spacing: 10) {
                     Button {
                         Task { await saveCopy() }
@@ -830,9 +859,15 @@ struct CustomCurveEditorView: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            try await store.saveCustomCurve(doc, expected: original)
-            onSaved?(doc)
-            dismiss()
+            if let customSaveAction {
+                let saved = try await customSaveAction(doc)
+                onSaved?(saved)
+                dismiss()
+            } else {
+                try await store.saveCustomCurve(doc, expected: original)
+                onSaved?(doc)
+                dismiss()
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -165,6 +165,8 @@ struct CurveSequenceEditorView: View {
 
     @Bindable var store: AppShellStore
     let original: CurveSequenceDocument?
+    var aiDraftBanner: String? = nil
+    var customSaveAction: ((CurveSequenceDocument) async throws -> CurveSequenceDocument)? = nil
     var onSaved: ((CurveSequenceDocument) -> Void)?
     var onDeleted: (() -> Void)?
     var onShare: ((CurveSequenceDocument) -> Void)?
@@ -210,19 +212,25 @@ struct CurveSequenceEditorView: View {
     init(
         store: AppShellStore,
         original: CurveSequenceDocument?,
+        prefill: CurveSequenceDocument? = nil,
+        preservePrefillId: Bool = false,
+        aiDraftBanner: String? = nil,
+        customSaveAction: ((CurveSequenceDocument) async throws -> CurveSequenceDocument)? = nil,
         onSaved: ((CurveSequenceDocument) -> Void)? = nil,
         onDeleted: (() -> Void)? = nil,
         onShare: ((CurveSequenceDocument) -> Void)? = nil
     ) {
         self.store = store
         self.original = original
+        self.aiDraftBanner = aiDraftBanner
+        self.customSaveAction = customSaveAction
         self.onSaved = onSaved
         self.onDeleted = onDeleted
         self.onShare = onShare
 
-        let seed = original ?? Self.defaultAutoPourSequence()
-        _sequenceId = State(initialValue: seed.id)
-        _isReadOnlyPreset = State(initialValue: seed.isPreset)
+        let seed = original ?? prefill ?? Self.defaultAutoPourSequence()
+        _sequenceId = State(initialValue: original?.id ?? (preservePrefillId ? prefill?.id : nil) ?? seed.id)
+        _isReadOnlyPreset = State(initialValue: original?.isPreset ?? false)
         _name = State(initialValue: seed.name)
         _mode = State(initialValue: seed.mode)
         _targetWeightTenthsG = State(initialValue: seed.targetHundredthsGram / 10)
@@ -397,6 +405,10 @@ struct CurveSequenceEditorView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if let aiDraftBanner {
+                        aiDraftBannerCard(aiDraftBanner)
+                    }
+
                     if isReadOnlyPreset {
                         presetReadOnlyCard(doc)
                     }
@@ -488,6 +500,24 @@ struct CurveSequenceEditorView: View {
                 Button(strings.bi("取消", "Cancel"), role: .cancel) {}
             }
         }
+    }
+
+    private func aiDraftBannerCard(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(theme.tokens.waterFlow.color)
+                .padding(.top, 2)
+            Text(text)
+                .hoyiTypography(.caption, weightOverride: 550)
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.card, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+        .accessibilityIdentifier("sequence_ai_draft_banner")
     }
 
     private func presetReadOnlyCard(_ doc: CurveSequenceDocument) -> some View {
@@ -983,7 +1013,7 @@ struct CurveSequenceEditorView: View {
                 .disabled(!validationIssues.isEmpty || isSaving)
                 .accessibilityIdentifier("sequence_save_button")
 
-                if original != nil {
+                if original != nil && customSaveAction == nil {
                     HStack(spacing: 10) {
                         Button {
                             Task { await saveCopy() }
@@ -1110,9 +1140,15 @@ struct CurveSequenceEditorView: View {
         defer { isSaving = false }
         do {
             let doc = candidateDocument
-            try await store.saveUserSequence(doc, expected: original)
-            onSaved?(doc)
-            dismiss()
+            if let customSaveAction {
+                let saved = try await customSaveAction(doc)
+                onSaved?(saved)
+                dismiss()
+            } else {
+                try await store.saveUserSequence(doc, expected: original)
+                onSaved?(doc)
+                dismiss()
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

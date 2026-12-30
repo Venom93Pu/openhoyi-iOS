@@ -6,22 +6,47 @@ import SwiftUI
 
 struct AddBeanBatchSheet: View {
     let store: AppShellStore
+    let prefillProposal: DomainBeanProposal?
+    let customCommitAction: ((BeanBatch) async throws -> Void)?
     let onSaved: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
-    @State private var useExistingBean: Bool = false
-    @State private var selectedExistingBeanId: String = ""
-    @State private var beanName: String = ""
-    @State private var weightGrams: String = "250"
-    @State private var customBatchId: String = ""
-    @State private var roastedDateISO: String = ""
-    @State private var purchasedDateISO: String = ""
-    @State private var openedDateISO: String = ""
+    @State private var useExistingBean: Bool
+    @State private var selectedExistingBeanId: String
+    @State private var beanName: String
+    @State private var weightGrams: String
+    @State private var customBatchId: String
+    @State private var roastedDateISO: String
+    @State private var purchasedDateISO: String
+    @State private var openedDateISO: String
     @State private var errorMessage: String?
     @State private var isSaving: Bool = false
+
+    init(
+        store: AppShellStore,
+        prefillProposal: DomainBeanProposal? = nil,
+        customCommitAction: ((BeanBatch) async throws -> Void)? = nil,
+        onSaved: @escaping (String) -> Void
+    ) {
+        self.store = store
+        self.prefillProposal = prefillProposal
+        self.customCommitAction = customCommitAction
+        self.onSaved = onSaved
+
+        let isAddToExisting = prefillProposal?.operation == "add_batch_to_bean"
+            && !(prefillProposal?.beanId?.isEmpty ?? true)
+        _useExistingBean = State(initialValue: isAddToExisting)
+        _selectedExistingBeanId = State(initialValue: prefillProposal?.beanId ?? "")
+        _beanName = State(initialValue: prefillProposal?.beanName ?? "")
+        _weightGrams = State(initialValue: prefillProposal?.initialMg.map(BeanQuantity.formatGrams) ?? "250")
+        _customBatchId = State(initialValue: prefillProposal?.batchId ?? "")
+        _roastedDateISO = State(initialValue: prefillProposal?.roastedOn ?? "")
+        _purchasedDateISO = State(initialValue: prefillProposal?.purchasedOn ?? "")
+        _openedDateISO = State(initialValue: prefillProposal?.openedOn ?? "")
+    }
 
     private var existingBeans: [Bean] {
         var seen = Set<String>()
@@ -52,6 +77,26 @@ struct AddBeanBatchSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if prefillProposal != nil {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(theme.success)
+                                .padding(.top, 2)
+                            Text(strings.bi(
+                                "已由 HOYI.AI 草稿预填，请核对重量、日期与豆款信息后点击右上角「保存」。",
+                                "Prefilled from HOYI.AI draft. Review weight, dates, and details, then tap Save."
+                            ))
+                            .hoyiTypography(.caption, weightOverride: 550)
+                            .foregroundStyle(theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(12)
+                        .hoyiSurface(.card, cornerRadius: theme.innerCellRadius)
+                        .accessibilityIdentifier("beans_ai_draft_banner")
+                    }
+
                     if let errorMessage {
                         inlineErrorBanner(errorMessage)
                     }
@@ -231,7 +276,11 @@ struct AddBeanBatchSheet: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            _ = try await store.addBeanBatch(batch: batch)
+            if let customCommitAction {
+                try await customCommitAction(batch)
+            } else {
+                _ = try await store.addBeanBatch(batch: batch)
+            }
             onSaved(batchId)
             dismiss()
         } catch {
@@ -422,6 +471,11 @@ struct AdjustBeanStockSheet: View {
 struct EditBeanMetadataSheet: View {
     let store: AppShellStore
     let balance: BatchBalance
+    let prefillProposal: DomainBeanProposal?
+    let customCommitAction: (
+        (_ beanEdit: @escaping @Sendable (BeanMetadata) -> BeanMetadata,
+         _ batchEdit: @escaping @Sendable (BatchMetadata) -> BatchMetadata) async throws -> Void
+    )?
     let onSaved: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -429,6 +483,8 @@ struct EditBeanMetadataSheet: View {
     @Environment(\.hoyiStrings) private var strings
 
     @State private var selectedSection: Int = 0
+    @State private var didLoadInitialValues: Bool = false
+    @State private var proposedDefaultCurveId: String?
     // Bean fields
     @State private var displayName: String = ""
     @State private var roaster: String = ""
@@ -465,6 +521,23 @@ struct EditBeanMetadataSheet: View {
     @State private var errorMessage: String?
     @State private var isSaving: Bool = false
 
+    init(
+        store: AppShellStore,
+        balance: BatchBalance,
+        prefillProposal: DomainBeanProposal? = nil,
+        customCommitAction: (
+            (_ beanEdit: @escaping @Sendable (BeanMetadata) -> BeanMetadata,
+             _ batchEdit: @escaping @Sendable (BatchMetadata) -> BatchMetadata) async throws -> Void
+        )? = nil,
+        onSaved: @escaping () -> Void
+    ) {
+        self.store = store
+        self.balance = balance
+        self.prefillProposal = prefillProposal
+        self.customCommitAction = customCommitAction
+        self.onSaved = onSaved
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -478,6 +551,26 @@ struct EditBeanMetadataSheet: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        if prefillProposal != nil {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(theme.success)
+                                    .padding(.top, 2)
+                                Text(strings.bi(
+                                    "已由 HOYI.AI 草稿预填豆款/批次更新，请核对后点击右上角「保存」生效。",
+                                    "Prefilled from HOYI.AI bean profile draft. Review fields and tap Save to apply."
+                                ))
+                                .hoyiTypography(.caption, weightOverride: 550)
+                                .foregroundStyle(theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(12)
+                            .hoyiSurface(.card, cornerRadius: theme.innerCellRadius)
+                            .accessibilityIdentifier("beans_edit_ai_draft_banner")
+                        }
+
                         if let errorMessage {
                             inlineErrorBanner(errorMessage)
                         }
@@ -506,6 +599,7 @@ struct EditBeanMetadataSheet: View {
                     }
                     .disabled(isSaving)
                     .frame(minWidth: 48, minHeight: 48)
+                    .accessibilityIdentifier("beans_edit_save_button")
                 }
             }
             .onAppear(perform: loadInitialValues)
@@ -796,6 +890,9 @@ struct EditBeanMetadataSheet: View {
     }
 
     private func loadInitialValues() {
+        guard !didLoadInitialValues else { return }
+        didLoadInitialValues = true
+
         let bean = store.beanMetadataSnapshot.beans[balance.batch.bean.id] ?? BeanMetadata()
         let batch = store.beanMetadataSnapshot.batches[balance.batch.id] ?? BatchMetadata()
 
@@ -831,6 +928,53 @@ struct EditBeanMetadataSheet: View {
             : batch.storageStatus
         archived = batch.archived
         remark = batch.remark
+
+        if let proposal = prefillProposal {
+            if !proposal.beanName.isEmpty && proposal.beanName != balance.batch.bean.name {
+                displayName = proposal.beanName
+            }
+            if let v = proposal.flavorNotes { flavorNotes = v }
+            if let v = proposal.roaster { roaster = v }
+            if let v = proposal.country { country = v }
+            if let v = proposal.region { region = v }
+            if let v = proposal.farm { farm = v }
+            if let v = proposal.altitude { altitude = v }
+            if let v = proposal.process { process = v }
+            if let v = proposal.variety { variety = v }
+            if let v = proposal.roastLevel { roastLevel = v }
+            if let v = proposal.agtron { agtronText = String(v) }
+            if let v = proposal.restDays { restDaysText = String(v) }
+            if let v = proposal.peakDays { peakDaysText = String(v) }
+            if let v = proposal.brewStyle { brewStyle = v }
+            if let v = proposal.defaultDoseMg { defaultDoseText = BeanQuantity.formatGrams(v) }
+            if let v = proposal.rating { rating = v }
+            if let v = proposal.brewNotes { brewNotes = v }
+            if let v = proposal.defaultCurveId { proposedDefaultCurveId = v }
+            if let v = proposal.lotCode { lotCode = v }
+            if let v = proposal.roastedOn {
+                roastedOnOverride = v
+                roastedOnCleared = v.isEmpty
+            }
+            if let v = proposal.openedOn {
+                openedOn = v
+                openedOnCleared = v.isEmpty
+            }
+            if let v = proposal.priceCents {
+                priceText = String(format: "%.2f", Double(v) / 100.0)
+                if let cur = proposal.currency, !cur.isEmpty {
+                    currency = cur
+                }
+            }
+            if let v = proposal.storageStatus, !v.isEmpty {
+                storageStatus = v
+                if v == BeanMetadataStore.statusDone || v == BeanMetadataStore.statusFrozen {
+                    archived = true
+                } else if v == BeanMetadataStore.statusStock {
+                    archived = false
+                }
+            }
+            if let v = proposal.remark { remark = v }
+        }
     }
 
     private func parseOptionalInt(_ raw: String, range: ClosedRange<Int>, errorKey: String) throws -> Int? {
@@ -931,6 +1075,7 @@ struct EditBeanMetadataSheet: View {
         let existingBeanMeta = store.beanMetadataSnapshot.beans[balance.batch.bean.id] ?? BeanMetadata()
         let existingBatchMeta = store.beanMetadataSnapshot.batches[balance.batch.id] ?? BatchMetadata()
 
+        let capturedDefaultCurveId = proposedDefaultCurveId
         var candidateBean = existingBeanMeta
         candidateBean.displayName = captured.displayName
         candidateBean.roaster = captured.roaster
@@ -951,6 +1096,9 @@ struct EditBeanMetadataSheet: View {
         candidateBean.rating = captured.rating
         candidateBean.brewNotes = captured.brewNotes
         candidateBean.pinned = captured.pinned
+        if let capturedDefaultCurveId {
+            candidateBean.defaultCurveId = capturedDefaultCurveId
+        }
 
         var candidateBatch = existingBatchMeta
         candidateBatch.lotCode = captured.lotCode
@@ -973,47 +1121,58 @@ struct EditBeanMetadataSheet: View {
             return
         }
 
+        let beanEditClosure: @Sendable (BeanMetadata) -> BeanMetadata = { cur in
+            var next = cur
+            next.displayName = captured.displayName
+            next.roaster = captured.roaster
+            next.country = captured.country
+            next.region = captured.region
+            next.farm = captured.farm
+            next.altitude = captured.altitude
+            next.process = captured.process
+            next.variety = captured.variety
+            next.roastLevel = captured.roastLevel
+            next.agtron = captured.agtron
+            next.restDays = captured.restDays
+            next.peakDays = captured.peakDays
+            next.brewStyle = captured.brewStyle
+            next.defaultDoseMg = captured.defaultDoseMg
+            next.lastGrind = captured.lastGrind
+            next.flavorNotes = captured.flavorNotes
+            next.rating = captured.rating
+            next.brewNotes = captured.brewNotes
+            next.pinned = captured.pinned
+            if let capturedDefaultCurveId {
+                next.defaultCurveId = capturedDefaultCurveId
+            }
+            return next
+        }
+
+        let batchEditClosure: @Sendable (BatchMetadata) -> BatchMetadata = { cur in
+            var next = cur
+            next.lotCode = captured.lotCode
+            next.roastedOnOverride = captured.roastedOnOverride
+            next.roastedOnCleared = captured.roastedOnCleared
+            next.openedOn = captured.openedOn
+            next.openedOnCleared = captured.openedOnCleared
+            next.priceCents = captured.priceCents
+            next.currency = captured.currency
+            next.storageStatus = captured.storageStatus
+            next.archived = captured.archived
+            next.remark = captured.remark
+            return next
+        }
+
         isSaving = true
         defer { isSaving = false }
         var beanWriteSucceeded = false
         do {
-            try await store.updateBeanMetadata(beanId: balance.batch.bean.id) { cur in
-                var next = cur
-                next.displayName = captured.displayName
-                next.roaster = captured.roaster
-                next.country = captured.country
-                next.region = captured.region
-                next.farm = captured.farm
-                next.altitude = captured.altitude
-                next.process = captured.process
-                next.variety = captured.variety
-                next.roastLevel = captured.roastLevel
-                next.agtron = captured.agtron
-                next.restDays = captured.restDays
-                next.peakDays = captured.peakDays
-                next.brewStyle = captured.brewStyle
-                next.defaultDoseMg = captured.defaultDoseMg
-                next.lastGrind = captured.lastGrind
-                next.flavorNotes = captured.flavorNotes
-                next.rating = captured.rating
-                next.brewNotes = captured.brewNotes
-                next.pinned = captured.pinned
-                return next
-            }
-            beanWriteSucceeded = true
-            try await store.updateBatchMetadata(batchId: balance.batch.id) { cur in
-                var next = cur
-                next.lotCode = captured.lotCode
-                next.roastedOnOverride = captured.roastedOnOverride
-                next.roastedOnCleared = captured.roastedOnCleared
-                next.openedOn = captured.openedOn
-                next.openedOnCleared = captured.openedOnCleared
-                next.priceCents = captured.priceCents
-                next.currency = captured.currency
-                next.storageStatus = captured.storageStatus
-                next.archived = captured.archived
-                next.remark = captured.remark
-                return next
+            if let customCommitAction {
+                try await customCommitAction(beanEditClosure, batchEditClosure)
+            } else {
+                try await store.updateBeanMetadata(beanId: balance.batch.bean.id, beanEditClosure)
+                beanWriteSucceeded = true
+                try await store.updateBatchMetadata(batchId: balance.batch.id, batchEditClosure)
             }
             onSaved()
             dismiss()
