@@ -2,16 +2,16 @@
   "counts": {
     "audio_files": 14,
     "data_files": 3,
-    "en_keys": 3518,
+    "en_keys": 3611,
     "font_files": 2,
     "golden_files": 11,
-    "zh_keys": 3519
+    "zh_keys": 3612
   },
   "files": [
     {
       "destination": "Sources/HoyiApp/Resources/Localizable.xcstrings",
-      "sha256": "7f050a7728eebe191b382a45c997b630f6a4ce167181794072a428593a87fd87",
-      "sizeBytes": 1383979,
+      "sha256": "f938627148a3927e3a3402a44c54d66747b62705471509b0b08587c3864f02fa",
+      "sizeBytes": 1419014,
       "source": "mobile/src/main/res/values*/*.xml"
     },
     {

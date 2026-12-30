@@ -4572,6 +4572,294 @@
         }
       }
     },
+    "bean_detail_cup_unit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cups"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "杯"
+          }
+        }
+      }
+    },
+    "bean_detail_cup_unit_singular": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "杯"
+          }
+        }
+      }
+    },
+    "bean_detail_cups_cd": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated %1$d of %2$d cups"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预估可冲 %1$d 杯，共 %2$d 杯"
+          }
+        }
+      }
+    },
+    "bean_detail_estimated_cups": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Est. cups"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预估可冲"
+          }
+        }
+      }
+    },
+    "bean_detail_less_than_one_cup_cd": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated less than 1 cup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预估可冲不足 1 杯"
+          }
+        }
+      }
+    },
+    "bean_detail_remaining_stock": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remaining"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余库存"
+          }
+        }
+      }
+    },
+    "bean_detail_roast_day_n": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Day %1$d post-roast"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "烘焙第 %1$d 天"
+          }
+        }
+      }
+    },
+    "bean_detail_roast_day_today": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Roasted today"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日烘焙"
+          }
+        }
+      }
+    },
+    "bean_detail_stock_footer_basis": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Est. at %1$@ g/cup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 %1$@ g/杯估算"
+          }
+        }
+      }
+    },
+    "bean_detail_stock_footer_left": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ left · %2$@ g used"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "余量 %1$@ · 已消耗 %2$@ g"
+          }
+        }
+      }
+    },
+    "bean_detail_total_cups_suffix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/ %1$d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/ 共 %1$d 杯"
+          }
+        }
+      }
+    },
+    "bean_detail_total_cups_suffix_compact": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/ %1$d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/ %1$d 杯"
+          }
+        }
+      }
+    },
+    "bean_detail_total_grams_suffix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/ %1$@ g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/ %1$@ g"
+          }
+        }
+      }
+    },
+    "bean_entry_cups_preview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Est. ~%1$d cups (%2$@ g/cup)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预计约 %1$d 杯（按 %2$@ g/杯）"
+          }
+        }
+      }
+    },
+    "bean_entry_cups_preview_less_than_one": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Est. <1 cup (%1$@ g/cup)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预计不足 1 杯（按 %1$@ g/杯）"
+          }
+        }
+      }
+    },
+    "bean_entry_cups_preview_one": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Est. ~%1$d cup (%2$@ g/cup)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预计约 %1$d 杯（按 %2$@ g/杯）"
+          }
+        }
+      }
+    },
+    "bean_entry_cups_preview_remaining": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Est. %1$@ / %2$d cups (%3$@ g/cup)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约剩 %1$@ / 共 %2$d 杯（按 %3$@ g/杯）"
+          }
+        }
+      }
+    },
+    "bean_entry_cups_preview_remaining_one": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Est. %1$@ / %2$d cup (%3$@ g/cup)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约剩 %1$@ / 共 %2$d 杯（按 %3$@ g/杯）"
+          }
+        }
+      }
+    },
     "bean_v3_accordion_filled_count": {
       "localizations": {
         "en": {
@@ -6476,6 +6764,38 @@
         }
       }
     },
+    "beans_default_curve_change_btn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更换曲线"
+          }
+        }
+      }
+    },
+    "beans_default_curve_choose_btn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择曲线"
+          }
+        }
+      }
+    },
     "beans_default_curve_clear": {
       "localizations": {
         "en": {
@@ -6488,6 +6808,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "不绑定默认曲线"
+          }
+        }
+      }
+    },
+    "beans_default_curve_confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认绑定"
           }
         }
       }
@@ -6520,6 +6856,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择常用萃取曲线"
+          }
+        }
+      }
+    },
+    "beans_default_curve_unbind": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unbind"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消绑定"
           }
         }
       }
@@ -7048,6 +7400,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "还没有流水"
+          }
+        }
+      }
+    },
+    "beans_ledger_source_generic_consume": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brewed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "萃取消耗"
+          }
+        }
+      }
+    },
+    "beans_ledger_source_lever": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Physical lever"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "物理拨杆"
+          }
+        }
+      }
+    },
+    "beans_ledger_source_lever_suffix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "· Lever"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "· 拨杆"
           }
         }
       }
@@ -8449,13 +8849,29 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Curves %1$d/5"
+            "value": "Curves %1$d/6"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "曲线 %1$d/5"
+            "value": "曲线 %1$d/6"
+          }
+        }
+      }
+    },
+    "chart_series_count_dynamic": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Curves %1$d/%2$d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲线 %1$d/%2$d"
           }
         }
       }
@@ -8504,6 +8920,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "至少保留一条曲线"
+          }
+        }
+      }
+    },
+    "chart_series_lever_opening": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lever opening"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拨杆开度"
+          }
+        }
+      }
+    },
+    "chart_series_lever_short": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lever"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拨杆"
           }
         }
       }
@@ -13948,6 +14396,134 @@
         }
       }
     },
+    "default_bean_badge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认"
+          }
+        }
+      }
+    },
+    "default_bean_badge_with_dose": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default · %1$@g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认 · %1$@g"
+          }
+        }
+      }
+    },
+    "default_bean_dose_chip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default dose %1$@ g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认粉量 %1$@ g"
+          }
+        }
+      }
+    },
+    "default_bean_dose_dialog_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Used automatically when brewing with this bean"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动带入萃取时将使用此默认粉量"
+          }
+        }
+      }
+    },
+    "default_bean_dose_dialog_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set default dose"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置默认粉量"
+          }
+        }
+      }
+    },
+    "default_bean_dose_invalid": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a weight between 0 and 1000 g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入大于 0 且不超过 1000 的克数"
+          }
+        }
+      }
+    },
+    "default_bean_dose_save": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存"
+          }
+        }
+      }
+    },
+    "default_bean_toggle_label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default brew bean"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认萃取豆"
+          }
+        }
+      }
+    },
     "device_hub_action_change": {
       "localizations": {
         "en": {
@@ -17468,6 +18044,54 @@
         }
       }
     },
+    "dose_set_default_already": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current default brew bean"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已是当前默认萃取豆"
+          }
+        }
+      }
+    },
+    "dose_set_default_checkbox": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Also set as default brew bean"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时设为默认萃取豆"
+          }
+        }
+      }
+    },
+    "dose_set_default_replace_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replaces “%1$@”"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将替换「%1$@」"
+          }
+        }
+      }
+    },
     "dose_settled_insufficient_event": {
       "localizations": {
         "en": {
@@ -17512,6 +18136,102 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先完成投粉确认，或在准备页明确放弃本次选豆。"
+          }
+        }
+      }
+    },
+    "dose_studio_card_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dose"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "投粉量"
+          }
+        }
+      }
+    },
+    "dose_studio_preview_line": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ g left after dose (now %2$@ g)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扣减后余 %1$@ g（当前 %2$@ g）"
+          }
+        }
+      }
+    },
+    "dose_studio_scale_pill": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read scale"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取电子秤读数"
+          }
+        }
+      }
+    },
+    "dose_studio_scale_pill_value": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scale %1$@ g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "秤 %1$@ g"
+          }
+        }
+      }
+    },
+    "dose_studio_step_minus_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decrease 0.5 g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "减少 0.5 克"
+          }
+        }
+      }
+    },
+    "dose_studio_step_plus_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Increase 0.5 g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "增加 0.5 克"
           }
         }
       }
@@ -17820,6 +18540,246 @@
         }
       }
     },
+    "extraction_bean_cancel_override": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel override, use default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消本杯换豆，恢复默认"
+          }
+        }
+      }
+    },
+    "extraction_bean_clear_default": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消默认豆"
+          }
+        }
+      }
+    },
+    "extraction_bean_default_ready_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default bean %1$@ %2$@ g ready, tap to view or adjust"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认豆 %1$@ %2$@ g 已就绪，点击查看或调整"
+          }
+        }
+      }
+    },
+    "extraction_bean_dialog_close": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        }
+      }
+    },
+    "extraction_bean_dialog_this_cup_badge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This cup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅本杯"
+          }
+        }
+      }
+    },
+    "extraction_bean_fallback_change_default": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose new default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换一支默认豆"
+          }
+        }
+      }
+    },
+    "extraction_bean_fallback_depleted_body": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ has no stock left. You can still brew without tracking beans, or switch your default bean:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 已无剩余库存。仍可直接萃取（本杯不记豆），或换一支默认豆："
+          }
+        }
+      }
+    },
+    "extraction_bean_fallback_depleted_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default bean is empty"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认豆已喝完"
+          }
+        }
+      }
+    },
+    "extraction_bean_fallback_disabled_body": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ is archived or unavailable. You can still brew without tracking beans, or switch your default bean:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 已归档或不可用。仍可直接萃取（本杯不记豆），或换一支默认豆："
+          }
+        }
+      }
+    },
+    "extraction_bean_fallback_disabled_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default bean unavailable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认豆已停用"
+          }
+        }
+      }
+    },
+    "extraction_bean_fallback_insufficient_body": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ has %2$@ g left, below your %3$@ g default dose. You can still brew without tracking beans, or choose an option:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 当前仅余 %2$@ g，不足默认粉量 %3$@ g。仍可直接萃取（本杯不记豆），或选择以下操作："
+          }
+        }
+      }
+    },
+    "extraction_bean_fallback_insufficient_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default bean low on stock"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认豆余量不足"
+          }
+        }
+      }
+    },
+    "extraction_bean_fallback_stock_left": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ g left"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅剩 %1$@ g"
+          }
+        }
+      }
+    },
+    "extraction_bean_fallback_stock_needed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs %1$@ g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认需 %1$@ g"
+          }
+        }
+      }
+    },
+    "extraction_bean_fallback_use_remaining": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use remaining %1$@ g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本杯用完剩余 %1$@ g"
+          }
+        }
+      }
+    },
     "extraction_bean_info_change": {
       "localizations": {
         "en": {
@@ -17864,6 +18824,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "下杯建议"
+          }
+        }
+      }
+    },
+    "extraction_bean_override_notice": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This cup only; reverts to default “%1$@” after brewing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅本杯生效，萃完后将恢复默认豆「%1$@」"
+          }
+        }
+      }
+    },
+    "extraction_bean_pill_select": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+ Select bean"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+ 选择咖啡豆"
+          }
+        }
+      }
+    },
+    "extraction_bean_pill_select_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select coffee bean"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择咖啡豆"
+          }
+        }
+      }
+    },
+    "extraction_bean_pill_skipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped · Tap to restore"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本杯不用豆 · 点此恢复默认"
+          }
+        }
+      }
+    },
+    "extraction_bean_pill_this_cup_only": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This cup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅本杯"
           }
         }
       }
@@ -17976,6 +19016,118 @@
           "stringUnit": {
             "state": "translated",
             "value": "以 %1$@ 再投 %2$@ g，长按换豆或改粉重"
+          }
+        }
+      }
+    },
+    "extraction_bean_restore_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped default bean %1$@ for this cup, tap to restore %2$@ g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过本杯默认豆 %1$@，点击恢复 %2$@ g"
+          }
+        }
+      }
+    },
+    "extraction_bean_restore_short": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↺ %1$@g"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↺ 恢复 %1$@g"
+          }
+        }
+      }
+    },
+    "extraction_bean_set_as_default": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set as default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为默认豆"
+          }
+        }
+      }
+    },
+    "extraction_bean_skip_action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip this cup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本杯不用豆"
+          }
+        }
+      }
+    },
+    "extraction_bean_warn_depleted_short": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已喝完"
+          }
+        }
+      }
+    },
+    "extraction_bean_warn_disabled_short": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archived"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用"
+          }
+        }
+      }
+    },
+    "extraction_bean_warn_insufficient_short": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@g left"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅余 %1$@g"
           }
         }
       }
@@ -18913,7 +20065,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Machine telemetry lost"
+            "value": "Machine live data paused"
           }
         },
         "zh-Hans": {
@@ -19217,13 +20369,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Machine write unconfirmed"
+            "value": "Machine status unconfirmed"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "机器写入待确认"
+            "value": "咖啡机状态待确认"
           }
         }
       }
@@ -24716,6 +25868,54 @@
         }
       }
     },
+    "home_dose_default_ready": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default brew bean (auto-applied)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认萃取豆（自动带入）"
+          }
+        }
+      }
+    },
+    "home_dose_default_skipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default bean skipped for this cup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认豆已跳过本杯"
+          }
+        }
+      }
+    },
+    "home_dose_default_unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default bean low or unavailable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认豆库存不足或已停用"
+          }
+        }
+      }
+    },
     "home_export": {
       "localizations": {
         "en": {
@@ -25265,13 +26465,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clear"
+            "value": "Dismiss"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "清除提醒"
+            "value": "关闭提醒"
           }
         }
       }
@@ -25281,13 +26481,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before the cup count reset was confirmed. Reconnecting reads the latest cup count automatically without resending."
+            "value": "Bluetooth dropped during reset. Reconnect to check the count and clear this, or dismiss."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定累计杯数是否已清零。连回咖啡机会自动读取最新杯数，不会重复清零。"
+            "value": "刚才蓝牙断了，不确定杯数清零没。重连核对后提醒自动消失，也可直接关闭。"
           }
         }
       }
@@ -25297,13 +26497,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cup count reset unconfirmed"
+            "value": "Not sure if cup count reset"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次杯数清零未确认"
+            "value": "杯数不确定清零没"
           }
         }
       }
@@ -25313,13 +26513,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before preheat status was confirmed. Reconnecting restores status automatically, or clear this notice if the machine is off or normal."
+            "value": "Bluetooth dropped during preheat. Reconnect to auto-check and clear this, or dismiss if the machine looks fine."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定咖啡机是否已停止预热。连回机器会自动恢复；若机器已关机或无异常，可先清除提醒。"
+            "value": "刚才蓝牙断了，不确定还在不在加热。重连查到正常后提醒自动消失，也可直接关闭。"
           }
         }
       }
@@ -25329,13 +26529,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Preheat status unconfirmed"
+            "value": "Not sure if preheating stopped"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次预热状态未确认"
+            "value": "不确定机器还在不在加热"
           }
         }
       }
@@ -25345,13 +26545,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped while saving the weekly schedule. Reconnecting reads the full schedule automatically without resending."
+            "value": "Bluetooth dropped while saving the schedule. Reconnect to check it and clear this, or dismiss."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，每周开关机计划可能未完整保存。连回咖啡机会自动读取完整计划，不会重复保存。"
+            "value": "刚才蓝牙断了，不确定定时计划存好没。重连核对后提醒自动消失，也可直接关闭。"
           }
         }
       }
@@ -25361,13 +26561,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Weekly schedule unconfirmed"
+            "value": "Not sure if schedule saved"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "每周开关机计划未确认"
+            "value": "定时开关机不确定存好没"
           }
         }
       }
@@ -25377,13 +26577,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before the setting change was confirmed. Reconnecting reads current settings automatically without resending."
+            "value": "Bluetooth dropped while saving. Reconnect to sync and clear this, or dismiss if everything looks right."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定设置是否已保存。连回咖啡机会自动读取当前设置，不会重复修改。"
+            "value": "刚才蓝牙断了，不确定设置保存没。重连同步后提醒自动消失，也可直接关闭。"
           }
         }
       }
@@ -25393,13 +26593,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Setting change unconfirmed"
+            "value": "Not sure if setting saved"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次设置未确认"
+            "value": "刚才的设置不确定改好没"
           }
         }
       }
@@ -25409,13 +26609,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verify the coffee machine has stopped brewing, reconnect, and wait for standby to resume control. History entries marked unknown will not be altered."
+            "value": "Bluetooth dropped mid-shot. Confirm brewing has stopped, then reconnect to standby to resume. History won't change."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先确认咖啡机已停止出水，重新连接并待机器恢复待机后即可恢复操作。不会修改历史记录中的“结果未知”。"
+            "value": "刚才蓝牙断了。请确认咖啡机已停水，重连待机后再继续操作（历史记录不会被改动）。"
           }
         }
       }
@@ -25425,13 +26625,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm machine checked"
+            "value": "Check if brewing stopped"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认已检查咖啡机"
+            "value": "先看一眼机器停没停水"
           }
         }
       }
@@ -25441,13 +26641,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before sleep status was confirmed (the app cannot wake the machine; use the lever if needed). Reconnecting updates status automatically without resending sleep."
+            "value": "Bluetooth dropped before sleep finished (use the lever to wake). Reconnect to auto-check and clear this, or dismiss."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定咖啡机是否已休眠（App 无法唤醒，如需唤醒请拨动拨杆）。连回机器会自动更新状态，不会重复休眠。"
+            "value": "刚才蓝牙断了，不确定是否已休眠（唤醒需拨动拨杆）。重连查到后提醒自动消失，也可直接关闭。"
           }
         }
       }
@@ -25457,13 +26657,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sleep status unconfirmed"
+            "value": "Not sure if machine is asleep"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次休眠未确认"
+            "value": "不确定机器睡着没"
           }
         }
       }
@@ -26684,6 +27884,54 @@
         }
       }
     },
+    "inventory_visual_summary_less_than_one_cup": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Varieties: %1$d · %2$@ · <1 cup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "豆款 %1$d · %2$@ · 不足 1 杯"
+          }
+        }
+      }
+    },
+    "inventory_visual_summary_with_cups": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Varieties: %1$d · %2$@ · ~%3$d cups"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "豆款 %1$d · %2$@ · 约 %3$d 杯"
+          }
+        }
+      }
+    },
+    "inventory_visual_summary_with_one_cup": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Varieties: %1$d · %2$@ · ~%3$d cup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "豆款 %1$d · %2$@ · 约 %3$d 杯"
+          }
+        }
+      }
+    },
     "island_alarm_compact": {
       "localizations": {
         "en": {
@@ -27361,13 +28609,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check machine"
+            "value": "Check"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "状态待确认"
+            "value": "待确认"
           }
         }
       }
@@ -27377,13 +28625,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Last action unconfirmed · Check machine"
+            "value": "Dropped · Check the machine"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次操作未确认 · 请检查咖啡机"
+            "value": "刚断过蓝牙，请看一眼机器"
           }
         }
       }
@@ -27393,13 +28641,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check coffee machine"
+            "value": "Check machine"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "咖啡机状态待确认"
+            "value": "看一眼咖啡机"
           }
         }
       }
@@ -27409,13 +28657,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clear"
+            "value": "Dismiss"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "清除提醒"
+            "value": "关闭提醒"
           }
         }
       }
@@ -27425,13 +28673,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before the last action was confirmed. Reconnecting restores status automatically, or tap Clear if the machine is off or normal."
+            "value": "Bluetooth dropped before the last action finished. Reconnect to auto-check and clear this, or tap Dismiss if the machine looks fine (won't send any command)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，上次操作未能确认。连回咖啡机会自动恢复；若机器已关机或无异常，点右侧清除。"
+            "value": "刚才蓝牙断了，不确定上一步操作生效没。重连查到正常后会自动消失；你看过机器没事，点「关闭提醒」即可（不会操作咖啡机）。"
           }
         }
       }
@@ -27441,13 +28689,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before preheat status was confirmed. Reconnecting restores status automatically, or tap Clear if the machine is off or normal."
+            "value": "Bluetooth dropped during preheat. Reconnect to auto-check and clear this, or tap Dismiss if the machine looks fine (won't send any command)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定咖啡机是否已停止预热。连回机器会自动恢复；若机器已关机或无异常，点右侧清除。"
+            "value": "刚才蓝牙断了，不确定咖啡机还在不在加热。重连查到正常后会自动消失；你看过机器没事，点「关闭提醒」即可（不会操作咖啡机）。"
           }
         }
       }
@@ -27457,13 +28705,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before the setting change was confirmed. Reconnecting syncs current settings automatically, or tap Clear if the machine is off or normal."
+            "value": "Bluetooth dropped while saving. Reconnect to sync and clear this, or tap Dismiss if the machine looks fine (won't send any command)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定设置是否已保存。连回机器会自动同步当前设置；若机器已关机或无异常，点右侧清除。"
+            "value": "刚才蓝牙断了，不确定设置保存没。重连同步后会自动消失；你看过机器没事，点「关闭提醒」即可（不会操作咖啡机）。"
           }
         }
       }
@@ -27473,13 +28721,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before sleep status was confirmed. Reconnecting restores status automatically, or tap Clear if the machine is off or normal."
+            "value": "Bluetooth dropped before sleep finished. Reconnect to auto-check and clear this, or tap Dismiss if the machine looks fine (won't send any command)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定咖啡机是否已进入休眠。连回机器会自动恢复；若机器已关机或无异常，点右侧清除。"
+            "value": "刚才蓝牙断了，不确定咖啡机睡着没。重连查到正常后会自动消失；你看过机器没事，点「关闭提醒」即可（不会操作咖啡机）。"
           }
         }
       }
@@ -27489,13 +28737,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check coffee machine"
+            "value": "Last action wasn't confirmed"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "咖啡机状态待确认"
+            "value": "刚才的操作不确定生效没"
           }
         }
       }
@@ -27505,13 +28753,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Preheat status unconfirmed"
+            "value": "Not sure if preheating stopped"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次预热状态未确认"
+            "value": "不确定机器还在不在加热"
           }
         }
       }
@@ -27521,13 +28769,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Setting change unconfirmed"
+            "value": "Not sure if setting saved"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次设置未确认"
+            "value": "刚才的设置不确定改好没"
           }
         }
       }
@@ -27537,13 +28785,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sleep status unconfirmed"
+            "value": "Not sure if machine is asleep"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次休眠未确认"
+            "value": "不确定机器睡着没"
           }
         }
       }
@@ -27553,13 +28801,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check preheat"
+            "value": "Check heat"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "预热待确认"
+            "value": "看下停热没"
           }
         }
       }
@@ -27569,13 +28817,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check machine preheat"
+            "value": "Check if heating"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "预热状态待确认"
+            "value": "不确定还在不在加热"
           }
         }
       }
@@ -27585,13 +28833,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Preheat status unconfirmed · Check machine"
+            "value": "Dropped · Check if still heating"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次预热状态未确认 · 请检查咖啡机"
+            "value": "刚断过蓝牙，不确定还在不在加热"
           }
         }
       }
@@ -31553,13 +32801,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reconnect the original machine and wait until it is idle"
+            "value": "Reconnect that coffee machine and wait until it is idle"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请连接原咖啡机并等待空闲后处理"
+            "value": "请先连回刚才那台咖啡机，待机器空闲后再处理"
           }
         }
       }
@@ -32721,13 +33969,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before preheat status was confirmed. Reconnecting restores status automatically, or clear this notice if the machine is off or normal."
+            "value": "Bluetooth dropped during preheat. Reconnect to auto-check and clear this, or dismiss if the machine looks fine."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定咖啡机是否已停止预热。连回机器会自动恢复；若机器已关机或无异常，可先清除提醒。"
+            "value": "刚才蓝牙断了，不确定还在不在加热。重连查到正常后提醒自动消失，也可直接关闭。"
           }
         }
       }
@@ -32737,13 +33985,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before the cup count reset was confirmed. Reconnecting checks the current count automatically without resending."
+            "value": "Bluetooth dropped during reset. Reconnect to check the count and clear this, or dismiss."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定累计杯数是否已清零。连回咖啡机会自动核对杯数，不会重复清零。"
+            "value": "刚才蓝牙断了，不确定杯数清零没。重连核对后提醒自动消失，也可直接关闭。"
           }
         }
       }
@@ -32753,13 +34001,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before the setting change was confirmed. Reconnecting syncs current settings automatically without resending."
+            "value": "Bluetooth dropped while saving. Reconnect to sync and clear this, or dismiss if everything looks right."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定设置是否已保存。连回咖啡机会自动同步当前设置，不会重复修改。"
+            "value": "刚才蓝牙断了，不确定设置保存没。重连同步后提醒自动消失，也可直接关闭。"
           }
         }
       }
@@ -32769,13 +34017,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before the previous extraction finished. Check that the machine has stopped brewing and reconnect to standby."
+            "value": "Bluetooth dropped mid-shot. Confirm brewing has stopped, then reconnect to standby to resume. History won't change."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次萃取结束时蓝牙断开。请先确认咖啡机已停止出水，重新连接待机后再恢复操作。"
+            "value": "刚才蓝牙断了。请确认咖啡机已停水，重连待机后再继续操作（历史记录不会被改动）。"
           }
         }
       }
@@ -32785,13 +34033,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before sleep status was confirmed. Reconnecting updates the machine state automatically without resending sleep."
+            "value": "Bluetooth dropped before sleep finished (use the lever to wake). Reconnect to auto-check and clear this, or dismiss."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定咖啡机是否已进入休眠。连回机器会自动更新状态，不会重复休眠。"
+            "value": "刚才蓝牙断了，不确定是否已休眠（唤醒需拨动拨杆）。重连查到后提醒自动消失，也可直接关闭。"
           }
         }
       }
@@ -32801,13 +34049,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped while saving the weekly schedule. Reconnecting reads the latest schedule automatically without resending."
+            "value": "Bluetooth dropped while saving the schedule. Reconnect to check it and clear this, or dismiss."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，每周开关机计划可能未完整保存。连回咖啡机会自动读取最新计划，不会重复保存。"
+            "value": "刚才蓝牙断了，不确定定时计划存好没。重连核对后提醒自动消失，也可直接关闭。"
           }
         }
       }
@@ -32833,13 +34081,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unrecognized previous record detected. Remote control is paused for safety; open Maintenance to export diagnostic logs."
+            "value": "Unrecognized record detected. Remote control is paused; open Maintenance to export logs."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "检测到无法识别的历史记录，为避免误操作已暂停远程控制，请前往维护页导出诊断日志排查。"
+            "value": "检测到异常历史记录，已暂停远程控制。请前往维护页导出诊断日志排查。"
           }
         }
       }
@@ -33201,13 +34449,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Current cup count reloaded; previous reset was not confirmed"
+            "value": "Current cup count synced; previous reset was unconfirmed"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已重新读取当前杯数，上次重置未收到确认"
+            "value": "已同步当前杯数，上次清零未确认"
           }
         }
       }
@@ -34273,7 +35521,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Saves the weekly schedule to the machine and waits for readback confirmation."
+            "value": "Saves the weekly schedule to the machine and waits for confirmation."
           }
         },
         "zh-Hans": {
@@ -35272,6 +36520,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "已就绪。请再次点扫描。"
+          }
+        }
+      }
+    },
+    "mock_manual_lever_start": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Simulate left-lever manual brew"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模拟左拨杆手动萃取"
+          }
+        }
+      }
+    },
+    "mock_manual_lever_stop": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop simulated left lever"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结束模拟左拨杆"
           }
         }
       }
@@ -37921,13 +39201,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "User checked machine preheat state; previous preheat reminder cleared"
+            "value": "Preheat status checked; reminder cleared"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用户已核对机器预热状态，清除上次预热提醒"
+            "value": "已核对咖啡机预热状态，已清除预热提醒"
           }
         }
       }
@@ -37969,13 +39249,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect the original coffee machine, check preheat state and wait for a new awake standby report"
+            "value": "Reconnect that coffee machine, check preheat status, and wait for standby"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请连接原咖啡机，检查预热状态并等待新的已唤醒待机回报"
+            "value": "请先连回刚才那台咖啡机，检查预热状态并等待进入待机"
           }
         }
       }
@@ -37985,13 +39265,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "User checked machine cup count; previous reset reminder cleared"
+            "value": "Cup count checked; reminder cleared"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用户已核对机器杯数，清除上次重置提醒"
+            "value": "已核对咖啡机杯数，已清除杯数提醒"
           }
         }
       }
@@ -38017,13 +39297,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect original coffee machine and wait for new settings and standby cup counts to agree before clearing reminder"
+            "value": "Reconnect that coffee machine and wait for the cup count to sync before clearing"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请连接原咖啡机，等待新的设置与待机杯数一致后再清除提示"
+            "value": "请先连回刚才那台咖啡机，等待杯数同步后再清除提醒"
           }
         }
       }
@@ -38033,13 +39313,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "User checked current machine settings; previous write reminder cleared"
+            "value": "Current settings checked; reminder cleared"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用户已核对机器当前设置，清除上次写入提醒"
+            "value": "已核对当前设置，已清除设置提醒"
           }
         }
       }
@@ -38065,13 +39345,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect original coffee machine and wait for new settings and awake standby state before clearing reminder"
+            "value": "Reconnect that coffee machine and wait for settings and standby to sync before clearing"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请连接原咖啡机，等待新的设置与已唤醒待机状态后再清除提示"
+            "value": "请先连回刚才那台咖啡机，等待设置同步与待机后再清除提醒"
           }
         }
       }
@@ -38113,13 +39393,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "User checked machine sleep state; previous sleep reminder cleared"
+            "value": "Sleep status checked; reminder cleared"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用户已核对机器睡眠状态，清除上次入睡提醒"
+            "value": "已核对休眠状态，已清除休眠提醒"
           }
         }
       }
@@ -38145,13 +39425,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect original coffee machine and wait for a new explicit sleep state before clearing reminder"
+            "value": "Reconnect that coffee machine and wait for sleep or standby status before clearing"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请连接原咖啡机，等待新的明确睡眠状态后再清除提示"
+            "value": "请先连回刚才那台咖啡机，等待休眠或待机状态更新后再清除提醒"
           }
         }
       }
@@ -38161,13 +39441,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "User checked full weekly sleep schedule; previous write reminder cleared"
+            "value": "Weekly schedule checked; reminder cleared"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用户已核对整周睡眠计划，清除上次写入提醒"
+            "value": "已核对整周开关机计划，已清除计划提醒"
           }
         }
       }
@@ -38193,13 +39473,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect original coffee machine and wait for two new weekly schedule report parts and awake standby before clearing reminder"
+            "value": "Reconnect that coffee machine and wait for the weekly schedule and standby to sync before clearing"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请连接原咖啡机，等待整周计划两段新回报及唤醒待机后再清除提示"
+            "value": "请先连回刚才那台咖啡机，等待整周计划同步完成与待机后再清除提醒"
           }
         }
       }
@@ -38305,13 +39585,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before the cup count reset was confirmed. Reconnecting reads the current count automatically without resending."
+            "value": "Bluetooth dropped during cup reset. Check the machine, then reconnect to check the count—or dismiss this notice if it looks fine (no command will be sent)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定累计杯数是否已清零。连回咖啡机会自动读取当前杯数，不会重复清零。"
+            "value": "刚才蓝牙断了，不确定累计杯数清零没。你可以先看一眼机器，再重连核对杯数；确认没问题也可以直接关掉这条提示（不会发送任何机器指令）。"
           }
         }
       }
@@ -38321,13 +39601,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before preheat status was confirmed. Reconnecting restores status automatically, or tap Cancel preheat on the Brew screen if needed."
+            "value": "Bluetooth dropped during preheat. Check the machine, then reconnect to auto-check—or dismiss this notice if it looks fine (no command will be sent)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定咖啡机是否已停止预热。连回机器会自动恢复，也可在萃取页点“取消预热”。"
+            "value": "刚才蓝牙断了，不确定咖啡机还在不在加热。你可以先看一眼机器，再重连自动核对；确认没问题也可以直接关掉这条提示（不会发送任何机器指令）。"
           }
         }
       }
@@ -38337,13 +39617,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped while saving the weekly schedule. Reconnecting reads the latest schedule automatically without resending."
+            "value": "Bluetooth dropped while saving the weekly schedule. Check the machine, then reconnect to check it—or dismiss this notice if it looks fine (no command will be sent)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，每周开关机计划可能未完整保存。连回咖啡机会自动读取最新计划，不会重复保存。"
+            "value": "刚才蓝牙断了，不确定定时开关机计划存好没。你可以先看一眼机器，再重连核对计划；确认没问题也可以直接关掉这条提示（不会发送任何机器指令）。"
           }
         }
       }
@@ -38353,13 +39633,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before the setting change was confirmed. Reconnecting syncs current settings automatically without resending."
+            "value": "Bluetooth dropped while saving. Check the machine, then reconnect to sync—or dismiss this notice if it looks fine (no command will be sent)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定设置是否已保存。连回咖啡机会自动同步当前设置，不会重复修改。"
+            "value": "刚才蓝牙断了，不确定设置保存没。你可以先看一眼机器，再重连同步核对；确认没问题也可以直接关掉这条提示（不会发送任何机器指令）。"
           }
         }
       }
@@ -38369,13 +39649,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped while changing “%1$@”. Reconnecting syncs current settings automatically without resending."
+            "value": "Bluetooth dropped while saving “%1$@”. Check the machine, then reconnect to sync—or dismiss this notice if it looks fine (no command will be sent)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "修改“%1$@”时蓝牙断开，不确定是否已保存。连回咖啡机会自动同步，不会重复修改。"
+            "value": "修改「%1$@」时蓝牙断了，不确定保存没。你可以先看一眼机器，再重连同步核对；确认没问题也可以直接关掉这条提示（不会发送任何机器指令）。"
           }
         }
       }
@@ -38385,13 +39665,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before the previous extraction finished. Check that the machine has stopped brewing before resuming."
+            "value": "Bluetooth dropped mid-shot. Confirm brewing has stopped, then reconnect to standby to resume. History won't change."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次萃取结束时蓝牙断开，请先确认咖啡机已停止出水，再恢复操作。"
+            "value": "刚才蓝牙断了。请确认咖啡机已停水，重连待机后再继续操作（历史记录不会被改动）。"
           }
         }
       }
@@ -38401,13 +39681,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth dropped before sleep status was confirmed. Reconnecting updates the machine state automatically without resending sleep."
+            "value": "Bluetooth dropped before sleep finished (use the lever to wake). Check the machine, then reconnect to auto-check—or dismiss this notice if it looks fine (no command will be sent)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刚才蓝牙断开，不确定咖啡机是否已进入休眠。连回机器会自动更新状态，不会重复休眠。"
+            "value": "刚才蓝牙断了，不确定咖啡机睡着没（唤醒需拨动拨杆）。你可以先看一眼机器，再重连自动核对；确认没问题也可以直接关掉这条提示（不会发送任何机器指令）。"
           }
         }
       }
@@ -38577,13 +39857,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cup count reset unconfirmed"
+            "value": "Not sure if cup count reset"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "累计杯数清零未确认"
+            "value": "杯数不确定清零没"
           }
         }
       }
@@ -38593,13 +39873,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Preheat status unconfirmed"
+            "value": "Not sure if preheating stopped"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次预热状态未确认"
+            "value": "不确定机器还在不在加热"
           }
         }
       }
@@ -38609,13 +39889,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Weekly schedule unconfirmed"
+            "value": "Not sure if schedule saved"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "每周开关机计划未确认"
+            "value": "定时开关机不确定存好没"
           }
         }
       }
@@ -38625,13 +39905,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Setting change unconfirmed"
+            "value": "Not sure if setting saved"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次设置未确认"
+            "value": "刚才的设置不确定改好没"
           }
         }
       }
@@ -38641,13 +39921,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Previous shot end unconfirmed"
+            "value": "Check if brewing stopped"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次萃取结束未确认"
+            "value": "先看一眼机器停没停水"
           }
         }
       }
@@ -38657,13 +39937,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sleep status unconfirmed"
+            "value": "Not sure if machine is asleep"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次休眠未确认"
+            "value": "不确定机器睡着没"
           }
         }
       }
@@ -42737,13 +44017,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Previous extraction end not confirmed; only original coffee machine can be reconnected"
+            "value": "Last shot may still be running. Reconnect that coffee machine to check before connecting another."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上一杯未确认结束，只能重新连接原咖啡机"
+            "value": "上一杯不确定停没停水，请先连回刚才那台咖啡机确认后再连新机器。"
           }
         }
       }
@@ -42753,13 +44033,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Previous machine write not confirmed; only original coffee machine can be reconnected"
+            "value": "Your last machine still has an open reminder. Reconnect it to check, or dismiss the reminder before connecting a new one."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次机器写入未确认，只能重新连接原咖啡机"
+            "value": "刚连的那台咖啡机还有条提醒没处理（不确定上次操作生效没）。先连回那台看看，或关闭这条提醒后再连新机器。"
           }
         }
       }
@@ -43441,13 +44721,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Previous machine write not confirmed; device service remains running"
+            "value": "Last coffee machine action is unconfirmed; device service stays running"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次机器写入未确认，设备服务保持运行"
+            "value": "上次咖啡机操作还未确认，设备服务暂保持运行"
           }
         }
       }
@@ -43601,13 +44881,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Previous machine setting outcome unknown; wait for new settings readback or reconnect"
+            "value": "Last setting change is unconfirmed. Wait for the machine to sync or reconnect."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次机器设置结果未知，请等待新的设置回读或重新连接"
+            "value": "上次设置还未确认，请等待咖啡机同步状态或重新连接"
           }
         }
       }
@@ -43713,13 +44993,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect the original coffee machine used for preheat first"
+            "value": "Reconnect the coffee machine that started preheating first"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先连接预热使用的原咖啡机"
+            "value": "请先连回刚才预热的那台咖啡机"
           }
         }
       }
@@ -44225,13 +45505,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Preheat write outcome unknown; check the machine"
+            "value": "Preheat status unconfirmed; check the coffee machine"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "预热写入结果未知，请查看机器"
+            "value": "预热状态未确认，请查看咖啡机"
           }
         }
       }
@@ -44769,13 +46049,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect the original coffee machine and wait for a new, complete report for this item."
+            "value": "Reconnect that coffee machine and wait for its latest status before confirming."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请连接原咖啡机并等待这项新的完整回报，再核对。"
+            "value": "请先连回刚才那台咖啡机，待状态同步完整后再核对。"
           }
         }
       }
@@ -44817,13 +46097,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The first part of the weekly schedule has not arrived on this connection. Keep the original machine awake and idle, then check again after it reports the full schedule."
+            "value": "The first part of the weekly schedule has not arrived on this connection. Keep that coffee machine awake and idle, then check again once synced."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "还未收到这次连接的周计划第一段。保持原咖啡机开机并处于空闲，等完整回报后再核对。"
+            "value": "还未收到这次连接的周计划第一段。保持刚才那台咖啡机开机并处于空闲，等同步完整后再核对。"
           }
         }
       }
@@ -44833,13 +46113,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The first part of the weekly schedule arrived. Keep the original machine awake and idle until the matching second part arrives, then check again."
+            "value": "The first part of the weekly schedule arrived. Keep that coffee machine awake and idle until the matching second part arrives, then check again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已收到周计划第一段，还缺与它配对的第二段。保持原咖啡机开机并处于空闲，等完整回报后再核对。"
+            "value": "已收到周计划第一段，还缺配对的第二段。保持刚才那台咖啡机开机并处于空闲，等同步完整后再核对。"
           }
         }
       }
@@ -45009,13 +46289,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Previous cup count reset outcome unknown; wait for settings and standby cup counts to be read again or reconnect"
+            "value": "Last cup count reset is unconfirmed. Wait for the machine to sync or reconnect."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次杯数重置结果未知，请等待机器设置与待机杯数重新回读或重新连接"
+            "value": "上次杯数清零还未确认，请等待咖啡机同步杯数或重新连接"
           }
         }
       }
@@ -45633,13 +46913,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No machine readback; setting outcome unknown"
+            "value": "No confirmation from machine yet; check current settings"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "机器未回读，设置结果未知"
+            "value": "暂未收到咖啡机确认，请核对当前设置"
           }
         }
       }
@@ -45745,13 +47025,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Machine setting write outcome unknown"
+            "value": "Setting change unconfirmed; check the coffee machine"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "机器设置写入结果未知"
+            "value": "设置尚未确认，请查看咖啡机状态"
           }
         }
       }
@@ -50385,13 +51665,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect the original coffee machine and wait for a new standby report before confirming"
+            "value": "Reconnect that coffee machine and wait for standby before confirming"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请连接原咖啡机，等待新的待机回报后再确认"
+            "value": "请连回刚才那台咖啡机，待机器进入待机后再确认"
           }
         }
       }
@@ -51692,6 +52972,70 @@
         }
       }
     },
+    "studio_manual_lever_mode_label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brew mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "萃取模式"
+          }
+        }
+      }
+    },
+    "studio_manual_lever_mode_value": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual lever"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动拨杆"
+          }
+        }
+      }
+    },
+    "studio_manual_lever_phone_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left lever controls brew"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "物理左拨杆控制启停"
+          }
+        }
+      }
+    },
+    "studio_manual_lever_phone_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual lever brew"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动拨杆萃取"
+          }
+        }
+      }
+    },
     "studio_settings_stale": {
       "localizations": {
         "en": {
@@ -52140,7 +53484,39 @@
         }
       }
     },
+    "task_chart_cup_flow_short": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出液"
+          }
+        }
+      }
+    },
     "task_chart_flow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cup flow"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出液流速"
+          }
+        }
+      }
+    },
+    "task_chart_flow_shared": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -52444,6 +53820,54 @@
         }
       }
     },
+    "task_chart_water_flow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Water flow"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注水流速"
+          }
+        }
+      }
+    },
+    "task_chart_water_flow_short": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Water"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注水"
+          }
+        }
+      }
+    },
+    "task_chart_water_flow_source": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Machine flowmeter water flow"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "机器流量计实测注水流速"
+          }
+        }
+      }
+    },
     "task_chart_water_reset": {
       "localizations": {
         "en": {
@@ -52524,6 +53948,22 @@
         }
       }
     },
+    "task_comparison_lever_opening": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lever opening · %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拨杆开度 · %1$@"
+          }
+        }
+      }
+    },
     "task_comparison_missing_selection": {
       "localizations": {
         "en": {
@@ -52552,6 +53992,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有可对齐的萃取采样"
+          }
+        }
+      }
+    },
+    "task_comparison_no_lever_opening": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: no alignable lever opening samples"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@：没有可对齐的拨杆开度采样"
+          }
+        }
+      }
+    },
+    "task_comparison_no_lever_opening_both": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No lever opening samples available for comparison"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可对比的拨杆开度采样"
           }
         }
       }
@@ -52744,6 +54216,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "机器累计注水 · ml"
+          }
+        }
+      }
+    },
+    "task_comparison_water_flow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Water flow · mL/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注水流速 · mL/s"
           }
         }
       }

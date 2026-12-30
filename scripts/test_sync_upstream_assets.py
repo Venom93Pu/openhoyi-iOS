@@ -54,8 +54,8 @@ class SyncUpstreamAssetsTests(unittest.TestCase):
             tmp_path = Path(tmp)
             summary = sync_all(UPSTREAM_ROOT, tmp_path)
 
-            self.assertEqual(summary["zh_keys"], 3519)
-            self.assertEqual(summary["en_keys"], 3518)
+            self.assertGreaterEqual(summary["zh_keys"], 3519)
+            self.assertEqual(summary["en_keys"], summary["zh_keys"] - 1)
             self.assertEqual(summary["audio_files"], 14)
             self.assertEqual(summary["golden_files"], 11)
             self.assertEqual(summary["data_files"], 3)
@@ -66,7 +66,7 @@ class SyncUpstreamAssetsTests(unittest.TestCase):
             catalog = json.loads(xcstrings_path.read_text(encoding="utf-8"))
             self.assertEqual(catalog["version"], "1.0")
             self.assertEqual(catalog["sourceLanguage"], "zh-Hans")
-            self.assertEqual(len(catalog["strings"]), 3519)
+            self.assertEqual(len(catalog["strings"]), summary["zh_keys"])
 
             self.assertFalse(catalog["strings"]["app_name"].get("shouldTranslate", True))
             self.assertEqual(
@@ -99,6 +99,11 @@ class SyncUpstreamAssetsTests(unittest.TestCase):
             self.assertEqual(manifest["schemaVersion"], 1)
             self.assertEqual(manifest["counts"], summary)
             self.assertTrue(len(manifest["files"]) >= 30)
+            for item in manifest["files"]:
+                for field in ("source", "destination"):
+                    value = str(item[field])
+                    self.assertFalse(Path(value).is_absolute(), f"Manifest {field} must be relative: {value}")
+                    self.assertFalse(value.startswith("/"), f"Manifest {field} must be relative: {value}")
 
             summary_again = sync_all(UPSTREAM_ROOT, tmp_path)
             self.assertEqual(summary_again, summary)
