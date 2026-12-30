@@ -100,19 +100,35 @@ public enum AiHttpErrorPolicy {
 
     private static func classifyParameter(paramStr: String, combined: String) -> AiProviderParameter? {
         if paramStr.contains("model") { return .model }
+        if paramStr.contains("max_tokens")
+            || paramStr.contains("max_completion_tokens")
+            || paramStr.contains("max_output_tokens")
+            || paramStr.contains("maxoutputtokens") {
+            return .maxTokens
+        }
+        if paramStr.contains("thinking")
+            || paramStr.contains("reasoning_effort")
+            || paramStr.contains("reasoning") {
+            return .thinking
+        }
         if paramStr.contains("message") || paramStr.contains("content") { return .messages }
         if paramStr.contains("tool") || paramStr.contains("function") { return .tools }
-        if paramStr.contains("max_tokens") || paramStr.contains("max_output_tokens") { return .maxTokens }
-        if paramStr.contains("thinking") || paramStr.contains("reasoning") { return .thinking }
         if paramStr.contains("image") { return .image }
         if paramStr.contains("file") { return .file }
         if paramStr.contains("temperature") { return .temperature }
         if !paramStr.isEmpty { return .other }
 
-        if combined.contains("max_tokens") || combined.contains("maxoutputtokens") { return .maxTokens }
+        if combined.contains("max_tokens")
+            || combined.contains("max_completion_tokens")
+            || combined.contains("max_output_tokens")
+            || combined.contains("maxoutputtokens") {
+            return .maxTokens
+        }
         if combined.contains("thinking") || combined.contains("reasoning_effort") { return .thinking }
         if combined.contains("tool") || combined.contains("function_declaration") { return .tools }
         if combined.contains("image") || combined.contains("vision") { return .image }
+        if combined.contains("temperature") { return .temperature }
+        if combined.contains("reasoning") && !combined.contains("reasoning model") { return .thinking }
         return nil
     }
 
@@ -131,9 +147,21 @@ public enum AiHttpErrorPolicy {
             return .contextLengthExceeded
         }
         if codeStr.contains("model_not_found")
+            || codeStr.contains("invalid_model")
+            || codeStr.contains("unsupported_model")
             || combined.contains("invalid model")
+            || combined.contains("unknown model")
+            || combined.contains("unsupported model")
             || combined.contains("model not found")
-            || combined.contains("does not exist") && combined.contains("model") {
+            || combined.contains("not a chat model")
+            || combined.contains("v1/responses")
+            || (combined.contains("responses api") && combined.contains("chat/completions"))
+            || (combined.contains("only supported in") && combined.contains("responses"))
+            || (combined.contains("not supported") && combined.contains("chat/completions"))
+            || (combined.contains("model")
+                && (combined.contains("does not exist")
+                    || combined.contains("do not have access")
+                    || combined.contains("deprecated"))) {
             return .invalidModel
         }
         if codeStr.contains("content_policy")

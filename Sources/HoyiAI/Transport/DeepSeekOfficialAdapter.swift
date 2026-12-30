@@ -157,7 +157,7 @@ internal final class OpenAIStyleSseCollector: @unchecked Sendable {
             throw AiFailure(kind: .protocol)
         }
 
-        if root["error"] != nil {
+        if let errorValue = root["error"], !(errorValue is NSNull) {
             throw AiFailure(kind: .protocol)
         }
 
@@ -267,7 +267,8 @@ internal final class OpenAIStyleSseCollector: @unchecked Sendable {
 internal enum OpenAIStyleWireEncoder {
     static func encodeMessages(
         systemPrompt: String?,
-        messages: [AiCanonicalMessage]
+        messages: [AiCanonicalMessage],
+        includeReasoningContent: Bool
     ) throws -> [[String: Any]] {
         var wireMessages: [[String: Any]] = []
         if let systemPrompt, !systemPrompt.isEmpty {
@@ -309,7 +310,7 @@ internal enum OpenAIStyleWireEncoder {
                     "role": "assistant",
                     "content": msg.text,
                 ]
-                if let rc = msg.reasoningContent {
+                if includeReasoningContent, let rc = msg.reasoningContent {
                     dict["reasoning_content"] = rc
                 }
                 if !msg.toolCalls.isEmpty {
@@ -387,7 +388,8 @@ public struct DeepSeekOfficialAdapter: AiProviderWireAdapter {
             "thinking": ["type": request.thinkingEnabled ? "enabled" : "disabled"],
             "messages": try OpenAIStyleWireEncoder.encodeMessages(
                 systemPrompt: request.systemPrompt,
-                messages: request.messages
+                messages: request.messages,
+                includeReasoningContent: true
             ),
         ]
         if request.thinkingEnabled {

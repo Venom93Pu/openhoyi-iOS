@@ -382,7 +382,8 @@ struct M5bShotReviewAndMockTests {
                         let thinkDisabled = (bodyObj["thinking"] as? [String: Any])?["type"] as? String == "disabled"
                         verifiedWireConstraints.set(!hasTools && modelOK && maxTokOK && thinkDisabled)
                     case .openAICompatible:
-                        let maxTokOK = (bodyObj["max_tokens"] as? Int) == AiChatPolicy.shotReviewMaxTokens
+                        let maxTokOK = (bodyObj["max_completion_tokens"] as? Int) == AiChatPolicy.shotReviewMaxTokens
+                            && bodyObj["max_tokens"] == nil
                         verifiedWireConstraints.set(!hasTools && maxTokOK && bodyObj["reasoning_effort"] == nil)
                     case .anthropicNative:
                         let maxTokOK = (bodyObj["max_tokens"] as? Int) == AiChatPolicy.shotReviewMaxTokens

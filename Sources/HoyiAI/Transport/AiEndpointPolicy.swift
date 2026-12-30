@@ -117,6 +117,10 @@ public enum AiEndpointPolicy {
                 protocolKind: .openAICompatible,
                 allowLocalNetworkHTTP: profile.allowLocalNetworkHTTP
             )
+            let normalizedPath = trimTrailingSlashes(base.path)
+            if base.host?.lowercased() == "api.openai.com" && normalizedPath.isEmpty {
+                return try appendPathSuffix(base: base, suffix: "/v1/chat/completions")
+            }
             return try appendPathSuffix(base: base, suffix: "/chat/completions")
 
         case .anthropicNative:

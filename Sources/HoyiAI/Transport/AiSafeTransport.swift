@@ -204,9 +204,9 @@ public final class AiSafeTransport: Sendable {
             tools: [],
             thinkingEnabled: false,
             reasoningEffort: .low,
-            maxTokens: 16,
+            maxTokens: 256,
             timeoutSeconds: AiChatPolicy.testConnectionTimeoutSeconds,
-            maxResponseBytes: 4_096,
+            maxResponseBytes: 16_384,
             allowPreWriteRetry: false
         )
         return try await adapter.streamTurn(

@@ -25,6 +25,34 @@ public enum AiProviderParameter: String, Codable, Equatable, Hashable, Sendable 
     case file = "file"
     case temperature = "temperature"
     case other = "other"
+
+    public var displayLabelZh: String {
+        switch self {
+        case .model: return "模型名称"
+        case .messages: return "对话消息"
+        case .tools: return "工具定义"
+        case .maxTokens: return "输出上限"
+        case .thinking: return "深度思考/推理强度"
+        case .image: return "图片附件"
+        case .file: return "文件附件"
+        case .temperature: return "采样温度"
+        case .other: return "请求选项"
+        }
+    }
+
+    public var displayLabelEn: String {
+        switch self {
+        case .model: return "model"
+        case .messages: return "messages"
+        case .tools: return "tools"
+        case .maxTokens: return "max tokens"
+        case .thinking: return "reasoning/thinking"
+        case .image: return "image attachment"
+        case .file: return "file attachment"
+        case .temperature: return "temperature"
+        case .other: return "request option"
+        }
+    }
 }
 
 /// Closed-set failure taxonomy across all four native providers, transport, storage, and agent layers.
@@ -85,10 +113,25 @@ public struct AiFailure: Error, Equatable, Hashable, Sendable, CustomStringConve
         case .key:
             return "请先配置有效的 API 密钥后再发送请求。"
         case .auth:
+            if let httpStatus {
+                return "服务鉴权失败（HTTP \(httpStatus)），请检查当前配置的 API 密钥与权限。"
+            }
             return "服务鉴权失败，请检查当前配置的 API 密钥与权限。"
         case .rateLimit:
+            if let httpStatus {
+                return "当前请求频率受限或额度不足（HTTP \(httpStatus)），请稍后重试。"
+            }
             return "当前请求频率受限或额度不足，请稍后重试。"
         case .network:
+            if httpStatus == 404 {
+                return "服务地址或模型路径不存在（HTTP 404），请检查 Base URL 与模型名称。"
+            }
+            if let httpStatus {
+                if (500...599).contains(httpStatus) {
+                    return "服务端暂时异常（HTTP \(httpStatus)），请稍后重试。"
+                }
+                return "网络请求异常（HTTP \(httpStatus)），请检查服务地址与配置后重试。"
+            }
             return "网络连接异常，请检查网络或服务地址后重试。"
         case .timeout:
             return "请求等待超时，请稍后重试。"
@@ -111,21 +154,38 @@ public struct AiFailure: Error, Equatable, Hashable, Sendable, CustomStringConve
         case .redirectBlocked:
             return "出于密钥安全保护，已拦截服务端跳转请求。"
         case .badRequest:
+            let statusCode = httpStatus ?? 400
             switch providerReason {
             case .invalidModel:
-                return "所选模型名称不被当前服务支持，请检查模型配置。"
+                return "所选模型名称不被当前服务支持（HTTP \(statusCode)），请检查模型名称及所选接口协议。"
             case .contextLengthExceeded:
-                return "对话上下文超出当前模型上限，请压缩或新建对话。"
+                return "对话上下文超出当前模型上限（HTTP \(statusCode)），请压缩或新建对话。"
             case .contentPolicy:
-                return "请求内容触发了服务安全策略。"
+                return "请求内容触发了服务安全策略（HTTP \(statusCode)）。"
             case .unsupportedMedia:
-                return "当前服务不支持所附加的媒体格式。"
+                return "当前服务不支持所附加的媒体格式（HTTP \(statusCode)）。"
             case .invalidToolSchema:
-                return "当前服务不兼容本次工具调用格式。"
+                return "当前服务不兼容本次工具调用格式（HTTP \(statusCode)）。"
             case .quotaOrBilling:
-                return "当前服务账户余额或额度不足。"
-            default:
-                return "请求参数不被当前服务接受，请检查模型与配置。"
+                return "当前服务账户余额或额度不足（HTTP \(statusCode)）。"
+            case .authentication:
+                return "服务鉴权失败（HTTP \(statusCode)），请检查当前配置的 API 密钥与权限。"
+            case .rateLimited:
+                return "当前请求频率受限或额度不足（HTTP \(statusCode)），请稍后重试。"
+            case .invalidRequest, .unknown, .none:
+                break
+            }
+            switch providerParameter {
+            case .maxTokens:
+                return "输出上限参数不被当前服务兼容（HTTP \(statusCode)），请检查模型配置或更新版本后重试。"
+            case .thinking:
+                return "当前模型不支持深度思考/推理强度参数（HTTP \(statusCode)），可在配置中关闭「支持深度思考」后重试。"
+            case .model:
+                return "所选模型名称不被当前服务支持（HTTP \(statusCode)），请检查模型配置。"
+            case .some(let parameter):
+                return "请求参数不被当前服务接受（HTTP \(statusCode) · 参数：\(parameter.displayLabelZh)），请检查模型与配置。"
+            case .none:
+                return "请求参数不被当前服务接受（HTTP \(statusCode)），请检查模型与配置。"
             }
         case .compactFailed:
             return "自动整理上下文未成功，原有对话记录已完整保留。"
@@ -149,10 +209,25 @@ public struct AiFailure: Error, Equatable, Hashable, Sendable, CustomStringConve
         case .key:
             return "Configure a valid API key before sending a request."
         case .auth:
+            if let httpStatus {
+                return "Authentication failed (HTTP \(httpStatus)). Check your API key and account permissions."
+            }
             return "Authentication failed. Check your API key and account permissions."
         case .rateLimit:
+            if let httpStatus {
+                return "Rate limit or billing quota reached (HTTP \(httpStatus)). Please try again later."
+            }
             return "Rate limit or billing quota reached. Please try again later."
         case .network:
+            if httpStatus == 404 {
+                return "Endpoint or model path not found (HTTP 404). Check the Base URL and model ID."
+            }
+            if let httpStatus {
+                if (500...599).contains(httpStatus) {
+                    return "The provider returned a server error (HTTP \(httpStatus)). Please try again later."
+                }
+                return "Service request failed (HTTP \(httpStatus)). Check your endpoint and configuration."
+            }
             return "Network connection failed. Check your connection or endpoint."
         case .timeout:
             return "The request timed out. Please try again."
@@ -175,21 +250,38 @@ public struct AiFailure: Error, Equatable, Hashable, Sendable, CustomStringConve
         case .redirectBlocked:
             return "HTTP redirects are blocked to protect your API credentials."
         case .badRequest:
+            let statusCode = httpStatus ?? 400
             switch providerReason {
             case .invalidModel:
-                return "The selected model is not recognized by this provider."
+                return "The selected model is not supported by this provider (HTTP \(statusCode)). Check the model ID and protocol."
             case .contextLengthExceeded:
-                return "Conversation exceeds the model context limit."
+                return "Conversation exceeds the model context limit (HTTP \(statusCode))."
             case .contentPolicy:
-                return "The request triggered the provider content policy."
+                return "The request triggered the provider content policy (HTTP \(statusCode))."
             case .unsupportedMedia:
-                return "The attached media format is not supported by this provider."
+                return "The attached media format is not supported by this provider (HTTP \(statusCode))."
             case .invalidToolSchema:
-                return "This provider rejected the tool definition format."
+                return "This provider rejected the tool definition format (HTTP \(statusCode))."
             case .quotaOrBilling:
-                return "Provider account quota or billing balance is insufficient."
-            default:
-                return "The provider rejected the request parameters."
+                return "Provider account quota or billing balance is insufficient (HTTP \(statusCode))."
+            case .authentication:
+                return "Authentication failed (HTTP \(statusCode)). Check your API key and account permissions."
+            case .rateLimited:
+                return "Rate limit or billing quota reached (HTTP \(statusCode)). Please try again later."
+            case .invalidRequest, .unknown, .none:
+                break
+            }
+            switch providerParameter {
+            case .maxTokens:
+                return "The output token limit parameter is not accepted by this provider (HTTP \(statusCode)). Check your model configuration."
+            case .thinking:
+                return "This model does not support reasoning effort / deep thinking parameters (HTTP \(statusCode)). Turn off \"Supports Deep Thinking\" in settings and retry."
+            case .model:
+                return "The selected model is not supported by this provider (HTTP \(statusCode)). Check the model configuration."
+            case .some(let parameter):
+                return "The provider rejected the request parameters (HTTP \(statusCode) · parameter: \(parameter.displayLabelEn)). Check your model and settings."
+            case .none:
+                return "The provider rejected the request parameters (HTTP \(statusCode))."
             }
         case .compactFailed:
             return "Context compaction did not complete. Your existing conversation history is preserved."

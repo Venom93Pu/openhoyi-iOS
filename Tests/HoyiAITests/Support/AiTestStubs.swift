@@ -11,7 +11,12 @@ final class AiStubURLProtocol: URLProtocol, @unchecked Sendable {
         case data(statusCode: Int = 200, headers: [String: String] = [:], body: Data)
         case redirect(statusCode: Int, location: String, body: Data = Data())
         case error(URLError.Code)
-        case bodyReadTrap(statusCode: Int, headers: [String: String] = [:], onBodyReadAttempt: @Sendable () -> Void)
+        case bodyReadTrap(
+            statusCode: Int,
+            headers: [String: String] = [:],
+            delayMilliseconds: Int = 150,
+            onBodyReadAttempt: @Sendable () -> Void
+        )
     }
 
     struct RecordedRequest: Sendable {
@@ -145,7 +150,7 @@ final class AiStubURLProtocol: URLProtocol, @unchecked Sendable {
             }
             client?.urlProtocolDidFinishLoading(self)
 
-        case .bodyReadTrap(let statusCode, let headers, let onBodyReadAttempt):
+        case .bodyReadTrap(let statusCode, let headers, let delayMilliseconds, let onBodyReadAttempt):
             var mergedHeaders = headers
             if mergedHeaders["Content-Type"] == nil {
                 mergedHeaders["Content-Type"] = "application/json"
@@ -163,7 +168,7 @@ final class AiStubURLProtocol: URLProtocol, @unchecked Sendable {
             // Schedule async body load with enough headroom for parallel test runners; because
             // Content-Type is present, CFNetwork delivers headers immediately without MIME sniffing,
             // and the delegate cancels before body bytes can be delivered.
-            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(delayMilliseconds)) { [weak self] in
                 guard let self, !self.cancelledFlag.isCancelled else { return }
                 onBodyReadAttempt()
                 self.client?.urlProtocol(self, didLoad: Data("secret-error-body-must-not-be-read".utf8))
