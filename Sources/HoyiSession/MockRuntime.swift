@@ -129,6 +129,47 @@ public actor MockDeviceRuntime {
     private var sequenceCompletedWaterTenths: Int = 0
     private var sequenceLastSampleMs: Int64 = 0
     private var sequenceDrippedHundredths: Int = 0
+    public private(set) var manualLeverActive: Bool = false
+    private var manualLeverStartedAtMs: Int64 = 0
+    private var manualLeverLastSampleMs: Int64 = 0
+    private var manualLeverWaterTenths: Double = 0.0
+    private var manualLeverWeightHundredths: Double = 0.0
+    private var manualLeverPressureTenths: Double = 0.0
+
+    public static let manualLeverSlot: Int = 7
+    public static let manualLeverDurationMs: Int64 = 30_000
+
+    /// Representative ~30s barista manual left-lever profile:
+    /// 0-5s pre-infusion ramp (3% -> 35% plateau) -> 5-12s full pressure (85%) ->
+    /// 12-20s stepped taper (68%) -> 20-25s tail (42%) -> 25-30s smooth close (12%).
+    public nonisolated static func manualLeverOpeningAt(elapsedMs: Int64) -> Int {
+        let t = min(max(elapsedMs, 0), manualLeverDurationMs)
+        func lerp(_ t0: Int64, _ t1: Int64, _ v0: Int, _ v1: Int) -> Int {
+            let frac = Double(t - t0) / Double(t1 - t0)
+            return Int((Double(v0) + Double(v1 - v0) * frac).rounded())
+        }
+        let value: Int
+        if t < 2_000 {
+            value = lerp(0, 2_000, 3, 35)
+        } else if t < 5_000 {
+            value = 35
+        } else if t < 7_500 {
+            value = lerp(5_000, 7_500, 35, 85)
+        } else if t < 12_000 {
+            value = 85
+        } else if t < 14_500 {
+            value = lerp(12_000, 14_500, 85, 68)
+        } else if t < 20_000 {
+            value = 68
+        } else if t < 22_500 {
+            value = lerp(20_000, 22_500, 68, 42)
+        } else if t < 25_000 {
+            value = 42
+        } else {
+            value = lerp(25_000, manualLeverDurationMs, 42, 12)
+        }
+        return min(max(value, 0), 100)
+    }
 
     public var singleCurvePhase: MockSingleCurvePhase? {
         singleCurveParameters != nil ? singleFwState : nil
@@ -210,6 +251,7 @@ public actor MockDeviceRuntime {
     public func start(now: Int64? = nil, slot: Int = 1, parameters: StartParameters? = nil) throws {
         guard (1...8).contains(slot) else { throw MockRuntimeError.invalidSlot }
         let at = now ?? clock()
+        manualLeverActive = false
         sequencePourParameters = nil
         sequenceModeActive = false
         singleCurveParameters = parameters
@@ -234,6 +276,7 @@ public actor MockDeviceRuntime {
 
     public func startSequencePour(now: Int64? = nil, parameters: StartParameters, firstPour: Bool) {
         let at = now ?? clock()
+        manualLeverActive = false
         activeSlot = 8
         sequencePourParameters = parameters
         sequenceModeActive = true
@@ -276,8 +319,30 @@ public actor MockDeviceRuntime {
         shotState = .endedObserved
     }
 
+    public func startManualLever(nowMs: Int64? = nil) -> MockRuntimeError? {
+        if let err = editableError() { return err }
+        let at = nowMs ?? clock()
+        sequencePourParameters = nil
+        sequenceModeActive = false
+        singleCurveParameters = nil
+        manualLeverActive = true
+        manualLeverStartedAtMs = at
+        manualLeverLastSampleMs = at
+        manualLeverWaterTenths = 0.0
+        manualLeverWeightHundredths = 0.0
+        manualLeverPressureTenths = 4.0
+        idleWeightHundredths = 0
+        return nil
+    }
+
+    public func stopManualLever() {
+        guard manualLeverActive else { return }
+        idleWeightHundredths = Int(manualLeverWeightHundredths)
+        manualLeverActive = false
+    }
+
     private func editableError() -> MockRuntimeError? {
-        if shotState == .running { return .shotRunning }
+        if shotState == .running || manualLeverActive { return .shotRunning }
         if sleeping { return .sleeping }
         if preheatActive { return .preheating }
         return nil
@@ -419,6 +484,9 @@ public actor MockDeviceRuntime {
     public func sample(now: Int64? = nil) -> MockSnapshot {
         let at = now ?? clock()
         advanceTemperature(now: at)
+        if manualLeverActive {
+            return sampleManualLever(now: at)
+        }
         if sequenceModeActive {
             return sampleSequence(now: at)
         }
@@ -631,6 +699,55 @@ public actor MockDeviceRuntime {
             ))
             : .idle(makeIdleTelemetry())
         let weight = extracting ? Int(singleWeightHundredths) : idleWeightHundredths
+        return buildSnapshot(now: now, coffee: coffee, weightHundredths: weight, flowHundredths: instantScaleFlowHg)
+    }
+
+    private func sampleManualLever(now: Int64) -> MockSnapshot {
+        let elapsedMs = max(now - manualLeverStartedAtMs, 0)
+        if elapsedMs >= Self.manualLeverDurationMs {
+            stopManualLever()
+        }
+        let dtMs = min(max(now - manualLeverLastSampleMs, 0), 1_500)
+        manualLeverLastSampleMs = now
+        let extracting = manualLeverActive
+        var opening = 0
+        var flowTenths = 0
+        var instantScaleFlowHg = 0
+        if extracting {
+            opening = Self.manualLeverOpeningAt(elapsedMs: elapsedMs)
+            let targetPressureTenths = min(max(Double(opening) * 1.05, 2.0), 92.0)
+            if dtMs > 0 {
+                manualLeverPressureTenths += (targetPressureTenths - manualLeverPressureTenths)
+                    * min(Double(dtMs) / 650.0, 1.0)
+            }
+            flowTenths = min(max(Int(6.0 + Double(opening) * 0.24), 6), 28)
+            manualLeverWaterTenths += Double(flowTenths) * (Double(dtMs) / 1_000.0)
+            let equilibriumHg = max(manualLeverWaterTenths - 90.0, 0.0) * 10.0 * 0.74
+            let deltaHg = max(equilibriumHg - manualLeverWeightHundredths, 0.0)
+            if dtMs > 0 {
+                manualLeverWeightHundredths += deltaHg * min(Double(dtMs) / 900.0, 1.0)
+                idleWeightHundredths = Int(manualLeverWeightHundredths)
+                instantScaleFlowHg = manualLeverWaterTenths > 90.0
+                    ? min(max(Int(deltaHg * 1_000.0 / 900.0), 0), 350)
+                    : 0
+            }
+        }
+        let tempHundredths = brewTemperatureHundredths
+            + (extracting ? Int(sin(Double(elapsedMs) / 4_500.0) * 18.0) : 0)
+        let coffee: HoyiMessage = extracting
+            ? .extraction(ExtractionTelemetry(
+                slotOrPhase: Self.manualLeverSlot,
+                elapsedSeconds: Int(elapsedMs / 1_000),
+                pressureTenthsBar: min(max(Int(manualLeverPressureTenths), 0), 120),
+                totalWaterTenthsMl: min(max(Int(manualLeverWaterTenths), 0), 65_535),
+                brewTemperatureHundredthsC: tempHundredths,
+                flowTenthsMlPerSecond: flowTenths,
+                statusBits: 0x40,
+                manualStageRaw: opening,
+                raw: Self.emptyFrame
+            ))
+            : .idle(makeIdleTelemetry())
+        let weight = extracting ? Int(manualLeverWeightHundredths) : idleWeightHundredths
         return buildSnapshot(now: now, coffee: coffee, weightHundredths: weight, flowHundredths: instantScaleFlowHg)
     }
 

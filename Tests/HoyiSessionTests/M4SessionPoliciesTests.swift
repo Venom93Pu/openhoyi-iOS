@@ -264,11 +264,18 @@ struct M4SessionPoliciesTests {
                     brewPreparationState: preheatState
                 ) == true
             )
-            // Non-brewWait machine write recovery still blocks scale even during normal preheat.
+            // Quiet residual .setting never deadlocks scale auto-reconnect; corrupt .unknown still blocks.
             #expect(
                 check(
                     role: .scale,
                     machineWriteRecoveryKind: .setting,
+                    brewPreparationState: preheatState
+                ) == true
+            )
+            #expect(
+                check(
+                    role: .scale,
+                    machineWriteRecoveryKind: .unknown,
                     brewPreparationState: preheatState
                 ) == false
             )

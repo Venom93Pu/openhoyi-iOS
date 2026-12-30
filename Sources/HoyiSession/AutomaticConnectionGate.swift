@@ -29,6 +29,11 @@ public enum AutomaticConnectionGate {
         let normalPreheat = brewPreparationState == .writing
             || brewPreparationState == .waitingTemp
             || brewPreparationState == .ready
+        // Residual quiet non-safety writes (`setting`, `cupReset`, `sleepSchedule`, `sleepNow`) never
+        // silently deadlock auto-reconnect; active in-flight writes remain gated via `ordinaryWorkBusy`.
+        // Unresolved/cancelling preheat and corrupt `unknown` records still gate both roles.
+        let blockingKind = machineWriteRecoveryKind != nil
+            && !MachineRecoveryWarningPolicy.isQuietNonSafety(machineWriteRecoveryKind)
 
         switch role {
         case .coffee:
@@ -38,7 +43,7 @@ public enum AutomaticConnectionGate {
             if shot == .starting || shot == .running || shot == .stopRequested {
                 return false
             }
-            guard machineWriteRecoveryKind == nil,
+            guard !blockingKind,
                   brewPreparationState == .idle else {
                 return false
             }
@@ -51,11 +56,11 @@ public enum AutomaticConnectionGate {
                 return false
             }
             // Normal Studio preheat uses only the coffee channel and must not block scale auto-reconnect.
-            // Unresolved/cancelling preheat or any other machine write recovery still gates scale auto-connect.
+            // Unresolved/cancelling preheat or safety-critical machine write recovery still gates scale auto-connect.
             if brewPreparationState != .idle && !normalPreheat {
                 return false
             }
-            let writeRecoveryPending = machineWriteRecoveryKind != nil
+            let writeRecoveryPending = blockingKind
                 && !(machineWriteRecoveryKind == .brewWait && normalPreheat)
             return !writeRecoveryPending
         }

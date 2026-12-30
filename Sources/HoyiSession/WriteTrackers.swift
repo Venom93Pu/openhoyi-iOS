@@ -1522,6 +1522,139 @@ public enum MachineWriteAutoClearPolicy {
         case sleepPart = "SLEEP_PART"
     }
 
+    public static let recoveryReadbackGraceMs: Int64 = 3_500
+    public static let recoveryReadbackCooldownMs: Int64 = 15_000
+
+    /// Classifies a live `0x80` `ExtractionTelemetry` frame using both `valveOpen` (`statusBits & 0x40`)
+    /// and `brewWait` (`statusBits & 0x20`):
+    /// - `valveOpen == true` (`0x40` pumping or `0x60` active bloom `闷蒸`) -> `.extractionActive`
+    /// - `!valveOpen && brewWait` (`0x20` Studio `0x11` preheat wait) -> `.extractionBrewWait`
+    /// - `!valveOpen && !brewWait` (`0x00` valve-closing tail) -> `nil` (wait for `0x40` idle)
+    public static func classifyExtractionFrame(valveOpen: Bool, brewWait: Bool) -> LiveStatusFrame? {
+        if valveOpen {
+            return .extractionActive
+        }
+        if brewWait {
+            return .extractionBrewWait
+        }
+        return nil
+    }
+
+    public struct RecoveryReadbackRefreshFacts: Equatable, Sendable {
+        public let recoveryKind: MachineWriteRecoveryState.Kind?
+        public let recoveryMatchesConnectedDevice: Bool
+        public let connectedReady: Bool
+        public let downlinkControlUnresponsive: Bool
+        public let opaqueV2RecoveryFence: Bool
+        public let splitOwned: Bool
+        public let awakeClearIdleFresh: Bool
+        public let extractionActive: Bool
+        public let shotRecoveryPending: Bool
+        public let leverActive: Bool
+        public let otherWriteBusy: Bool
+        public let refreshBusy: Bool
+        public let canRefreshStaleSettings: Bool
+        public let specificRecoveryRefreshEligible: Bool
+        public let alreadyHasFreshEvidence: Bool
+        public let settingsState: SettingsWriteTracker.State
+        public let cupResetState: CupResetTracker.State
+        public let scheduleState: SleepScheduleWriteTracker.State
+        public let elapsedSinceObservedMs: Int64
+        public let elapsedSinceLastRefreshMs: Int64?
+
+        public init(
+            recoveryKind: MachineWriteRecoveryState.Kind?,
+            recoveryMatchesConnectedDevice: Bool,
+            connectedReady: Bool,
+            downlinkControlUnresponsive: Bool,
+            opaqueV2RecoveryFence: Bool,
+            splitOwned: Bool,
+            awakeClearIdleFresh: Bool,
+            extractionActive: Bool,
+            shotRecoveryPending: Bool,
+            leverActive: Bool,
+            otherWriteBusy: Bool,
+            refreshBusy: Bool,
+            canRefreshStaleSettings: Bool,
+            specificRecoveryRefreshEligible: Bool,
+            alreadyHasFreshEvidence: Bool,
+            settingsState: SettingsWriteTracker.State,
+            cupResetState: CupResetTracker.State,
+            scheduleState: SleepScheduleWriteTracker.State,
+            elapsedSinceObservedMs: Int64,
+            elapsedSinceLastRefreshMs: Int64?
+        ) {
+            self.recoveryKind = recoveryKind
+            self.recoveryMatchesConnectedDevice = recoveryMatchesConnectedDevice
+            self.connectedReady = connectedReady
+            self.downlinkControlUnresponsive = downlinkControlUnresponsive
+            self.opaqueV2RecoveryFence = opaqueV2RecoveryFence
+            self.splitOwned = splitOwned
+            self.awakeClearIdleFresh = awakeClearIdleFresh
+            self.extractionActive = extractionActive
+            self.shotRecoveryPending = shotRecoveryPending
+            self.leverActive = leverActive
+            self.otherWriteBusy = otherWriteBusy
+            self.refreshBusy = refreshBusy
+            self.canRefreshStaleSettings = canRefreshStaleSettings
+            self.specificRecoveryRefreshEligible = specificRecoveryRefreshEligible
+            self.alreadyHasFreshEvidence = alreadyHasFreshEvidence
+            self.settingsState = settingsState
+            self.cupResetState = cupResetState
+            self.scheduleState = scheduleState
+            self.elapsedSinceObservedMs = elapsedSinceObservedMs
+            self.elapsedSinceLastRefreshMs = elapsedSinceLastRefreshMs
+        }
+    }
+
+    /// Pure gate deciding whether a residual `setting` / `cupReset` / `sleepSchedule` recovery record
+    /// (including same-connection `cupReset` `.unknown` and post-restart `.idle` trackers) should trigger
+    /// a bounded read-only `0x01` readback refresh so fresh `0x83` frames arrive and auto-clear safely.
+    public static func shouldRequestRecoveryReadback(_ facts: RecoveryReadbackRefreshFacts) -> Bool {
+        guard let kind = facts.recoveryKind else { return false }
+        switch kind {
+        case .setting, .cupReset, .sleepSchedule:
+            break
+        case .sleepNow, .brewWait, .unknown:
+            return false
+        }
+        guard facts.recoveryMatchesConnectedDevice,
+              facts.connectedReady,
+              !facts.downlinkControlUnresponsive,
+              !facts.opaqueV2RecoveryFence,
+              !facts.splitOwned,
+              facts.awakeClearIdleFresh,
+              !facts.extractionActive,
+              !facts.shotRecoveryPending,
+              !facts.leverActive,
+              !facts.otherWriteBusy,
+              !facts.refreshBusy,
+              facts.canRefreshStaleSettings,
+              !facts.specificRecoveryRefreshEligible,
+              !facts.alreadyHasFreshEvidence else {
+            return false
+        }
+        let trackerEligible: Bool
+        switch kind {
+        case .setting:
+            trackerEligible = facts.settingsState == .idle || facts.settingsState == .unknown
+        case .cupReset:
+            trackerEligible = facts.cupResetState == .idle || facts.cupResetState == .unknown
+        case .sleepSchedule:
+            trackerEligible = facts.scheduleState == .idle || facts.scheduleState == .unknown
+        default:
+            trackerEligible = false
+        }
+        guard trackerEligible,
+              facts.elapsedSinceObservedMs >= recoveryReadbackGraceMs else {
+            return false
+        }
+        if let sinceLast = facts.elapsedSinceLastRefreshMs {
+            return sinceLast >= recoveryReadbackCooldownMs
+        }
+        return true
+    }
+
     public struct AutoClearFacts: Equatable, Sendable {
         public let recoveryKind: MachineWriteRecoveryState.Kind?
         public let recoveryMatchesConnectedDevice: Bool

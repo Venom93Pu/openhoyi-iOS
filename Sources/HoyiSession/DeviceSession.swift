@@ -117,6 +117,20 @@ public enum SleepScheduleFreshness {
         hasFreshPair(first: first, firstAtMs: firstAtMs, second: second, secondAtMs: secondAtMs, nowMs: nowMs)
             && WeeklySleepSchedule.fromReadback(first: first, second: second) != nil
     }
+
+    /// True when a fresh, ordered `0x83 0x40` + `0x83 0x80` pair represents valid live machine state,
+    /// including a factory-blank `0xFF` unconfigured EEPROM (used for same-machine recovery auto-clear).
+    public static func hasLiveReadbackPair(
+        first: SleepPart?,
+        firstAtMs: Int64?,
+        second: SleepPart?,
+        secondAtMs: Int64?,
+        nowMs: Int64
+    ) -> Bool {
+        hasFreshPair(first: first, firstAtMs: firstAtMs, second: second, secondAtMs: secondAtMs, nowMs: nowMs)
+            && (WeeklySleepSchedule.fromReadback(first: first, second: second) != nil
+                || isUnconfigured(first: first, second: second))
+    }
 }
 
 public enum BrewTemperaturePolicy {
