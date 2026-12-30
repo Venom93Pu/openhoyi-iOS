@@ -1,6 +1,7 @@
 import Foundation
 import HoyiBluetooth
 import HoyiData
+import HoyiNetwork
 import HoyiPresentation
 import HoyiProtocol
 import HoyiSession
@@ -94,6 +95,7 @@ extension AppShellStore {
         brewJournalStore = nil
         defaultBeanPreferenceStore = nil
         shotReviewAttemptsStore = nil
+        beanSyncLinkStore = nil
         beanBalances = []
         beanInventoryEvents = []
         beanMetadataSnapshot = BeanMetadataSnapshot()
@@ -170,6 +172,7 @@ extension AppShellStore {
         beanPreparationStore = try? BeanPreparationStore(sandbox: targetSandbox)
         defaultBeanPreferenceStore = DefaultBeanPreferenceStore(preferences: preferencesStore)
         shotReviewAttemptsStore = ShotReviewAttemptsStore(sandbox: targetSandbox)
+        beanSyncLinkStore = try? BeanSyncLinkStore(sandbox: targetSandbox)
 
         let historyForTiming = shotHistoryStore
         brewJournalStore = try? BrewJournalStore(
@@ -534,9 +537,12 @@ extension AppShellStore {
 
     /// Routes `openhoyi://curve...`, `https://boolean93.github.io/openhoyi/curve/#...`,
     /// and official xBloom links into the Curves import confirmation flow (never auto-saves or auto-starts).
+    /// Explicitly ignores LAN pairing QR URIs (`openhoyi://sync-pair?...`, `openhoyi://mcp-pair?...`) so they
+    /// never pollute `pendingIncomingCurveImport`.
     func handleIncomingURL(_ url: URL) {
         let raw = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
+        guard !LanEcosystemCoordinator.isLanPairingDeepLink(rawURL: raw) else { return }
         let lower = raw.lowercased()
         let isOpenHoyiDeepLink = lower.hasPrefix("openhoyi://curve")
             || lower.hasPrefix(CurveShareCodec.pagesBaseUrl.lowercased())
@@ -1534,6 +1540,9 @@ extension AppShellStore {
             reason: reason
         )
         await refreshBeanAndJournalSnapshots()
+        if outcome == .reverted {
+            await notifyLanShotReverted(shotId: shotId, reason: reason)
+        }
         return outcome
     }
 
@@ -1549,6 +1558,7 @@ extension AppShellStore {
         transform(&notes)
         try await journal.editUserNotes(id: shotId, notes: notes)
         await refreshBeanAndJournalSnapshots()
+        scheduleLanShotUpdatedEvent(shotId: shotId)
     }
 
     func loadShotSamples(shotId: String) async -> [ShotPoint] {
@@ -1673,6 +1683,14 @@ extension AppShellStore {
             preference: defaultBeanPreferenceStore
         )
         await refreshBeanAndJournalSnapshots()
+        if status == .ended {
+            await notifyLanShotCompleted(
+                shotId: shotId,
+                curveId: curveId,
+                elapsedMs: elapsedMs,
+                finalWeightHundredths: finalWeightHundredths
+            )
+        }
 
         // 4. Local audio encouragement trigger (delegates playback via `onBrewFeedbackReady`).
         if let fbId = activeFeedbackShotId, fbId == shotId {
@@ -1785,11 +1803,13 @@ extension AppShellStore {
         }
         isBackupOperationInFlight = true
         defer { isBackupOperationInFlight = false }
-        let manifest = try await engine.exportBackup(
-            kind: kind,
-            appInfo: makeTraceAppInfoInternal(),
-            to: destinationURL
-        )
+        let manifest = try await withLanExportWriteBarrier {
+            try await engine.exportBackup(
+                kind: kind,
+                appInfo: makeTraceAppInfoInternal(),
+                to: destinationURL
+            )
+        }
         lastBackupManifest = manifest
         return manifest
     }
@@ -1805,14 +1825,17 @@ extension AppShellStore {
         guard let engine = appBackupEngine else {
             throw AppBackupError.ioError("AppBackupEngine unavailable")
         }
-        guard !isDeviceBusyForBackup else {
+        let liveLanWriteBusy = await lanCoordinator?.checkHasInFlightWriteTransaction() ?? false
+        guard !isDeviceBusyForBackup, !liveLanWriteBusy else {
             throw AppBackupError.deviceOperationActive
         }
         isBackupOperationInFlight = true
         defer { isBackupOperationInFlight = false }
-        // Cancel all in-flight AI turns, compaction, OCR, and automatic shot reviews, and invalidate
-        // all DomainEditorDraftTokens, pending proposals, and completion tickets BEFORE swapping disk files.
+        // Cancel all in-flight AI turns, compaction, OCR, and automatic shot reviews, suspend/drain
+        // LAN servers (emitting `: server-reloading-backup`), and invalidate all DomainEditorDraftTokens
+        // BEFORE swapping files on disk.
         await prepareAiForBackupRestore()
+        await prepareLanForBackupRestore()
         do {
             let manifest = try await engine.restoreBackup(
                 from: archiveURL,
@@ -1823,23 +1846,26 @@ extension AppShellStore {
             return manifest
         } catch {
             await reloadAiAfterBackupRestore()
+            await reloadLanAfterBackupRestore()
             throw error
         }
     }
 
-    /// Re-opens all M2/M5a/M5b stores and reloads preferences & snapshots after a backup restore.
+    /// Re-opens all M2/M5a/M5b/M5c stores and reloads preferences & snapshots after a backup restore.
     func reloadAllM2StoresAfterRestore() async {
         stopPendingDeletionCountdown()
         pendingCurveDeletionState.clear()
         pendingDeletionBanner = nil
         setShotHistoryStoreInternal(try? ShotHistoryStore(sandbox: sandbox))
         await instantiateM2Stores(sandbox: sandbox)
+        try? await beanSyncLinkStore?.reloadFromDisk()
         await defaultBeanPreferenceStore?.reloadAfterExternalChange()
         await shotReviewAttemptsStore?.reloadFromDisk()
         await reloadPreferencesFromExtension()
         await reloadM2PreferencesAndSnapshots()
         await refreshHistory()
         await reloadAiAfterBackupRestore()
+        await reloadLanAfterBackupRestore()
         await refreshDiagnosticsStorage()
     }
 

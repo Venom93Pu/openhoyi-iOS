@@ -129,6 +129,12 @@ final class AppShellStore {
     private(set) var aiCoordinator: AppAiCoordinator?
     var activeAiWorkbenchRequest: AiWorkbenchSheetRequest?
 
+    // M5c LAN Ecosystem (BeanShelf Sync + Open MCP) Coordinator & Proposal Handoff
+    private(set) var lanCoordinator: AppLanCoordinator?
+    var activeMcpEditorHandoffRequest: McpEditorHandoffRequest?
+    var beanSyncLinkStore: BeanSyncLinkStore?
+    @ObservationIgnored var lanShotUpdatedDebounceTasks: [String: Task<Void, Never>] = [:]
+
     // Live / mock hardware telemetry projections driving shell status, Home, Extraction & locks
     private(set) var shotState: ExtractionState = .idle
     private(set) var manualShotActive: Bool = false
@@ -345,7 +351,11 @@ final class AppShellStore {
     }
 
     var isDeviceBusyForBackup: Bool {
-        isNavigationLocked || isUnknownOutcomeActive || isShotActiveOrUnsettled || isStartingOrStopping
+        isNavigationLocked
+            || isUnknownOutcomeActive
+            || isShotActiveOrUnsettled
+            || isStartingOrStopping
+            || hasLanInFlightWriteTransaction
     }
 
     var preheatSnapshot: PreheatShellSnapshot {
@@ -370,7 +380,8 @@ final class AppShellStore {
             isAwake: machineAwake,
             isConnected: deviceConnected,
             isBrewing: isNavigationLocked,
-            isPreheating: preheatSnapshot.isWarming
+            isPreheating: preheatSnapshot.isWarming,
+            isLanServiceRunning: isAnyLanServiceRunning
         )
     }
 
@@ -831,6 +842,34 @@ final class AppShellStore {
 
     func setAiCoordinatorInternal(_ coordinator: AppAiCoordinator?) {
         aiCoordinator = coordinator
+    }
+
+    func setLanCoordinatorInternal(_ coordinator: AppLanCoordinator?) {
+        lanCoordinator = coordinator
+    }
+
+    var appInForegroundInternal: Bool {
+        appInForeground
+    }
+
+    func pauseCoffeeAutoConnectForManualDisconnectInternal(nowMs: Int64) {
+        coffeeAutoConnectPolicy.pauseForManualDisconnect(nowMs: nowMs)
+        updateAutoConnectPauseDisplays(nowMs: nowMs)
+    }
+
+    func pauseScaleAutoConnectForManualDisconnectInternal(nowMs: Int64) {
+        scaleAutoConnectPolicy.pauseForManualDisconnect(nowMs: nowMs)
+        updateAutoConnectPauseDisplays(nowMs: nowMs)
+    }
+
+    func clearCoffeeDeviceAddressForMcpDisconnectInternal() {
+        coffeeDeviceAddress = nil
+        pendingCoffeePasswordToPersist = nil
+        coffeeAuthFailureAddress = nil
+    }
+
+    func clearScaleDeviceAddressForMcpDisconnectInternal() {
+        scaleDeviceAddress = nil
     }
 
     func wallNowMsInternal() -> Int64 {
@@ -2583,6 +2622,7 @@ final class AppShellStore {
     // MARK: - Sandbox Activation
 
     private func activateSandbox(for mode: AppRuntimeMode) async {
+        await teardownLanForSandboxSwitch()
         await teardownAiForSandboxSwitch()
         stopMockPolling()
         stopLivePolling()
@@ -2737,6 +2777,8 @@ final class AppShellStore {
                 statusBannerMessage = error.localizedDescription
             }
         }
+        await bootstrapLanForCurrentSandbox()
+        guard runtimeMode == mode else { return }
         syncIslandState()
         syncIdleTimer()
     }
@@ -3218,6 +3260,7 @@ final class AppShellStore {
             }
         }
 
+        forwardCurrentDeviceTelemetryToLanIfActive()
         syncIslandState()
         syncIdleTimer()
     }
@@ -3402,6 +3445,7 @@ final class AppShellStore {
             if preheatCurveName != nil { preheatCurveName = nil }
         }
 
+        forwardCurrentDeviceTelemetryToLanIfActive()
         syncIslandState()
         syncIdleTimer()
 

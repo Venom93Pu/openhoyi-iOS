@@ -48,6 +48,10 @@ struct HoyiAppMain: App {
             }
             .onChange(of: scenePhase) { _, newPhase in
                 store.handleForegroundStateChange(isActive: newPhase == .active)
+                store.handleLanScenePhaseChange(
+                    isActive: newPhase == .active,
+                    isBackground: newPhase == .background
+                )
                 if newPhase == .active {
                     Task { await runBackupLifecycleCheck() }
                 } else if newPhase == .background {
@@ -88,11 +92,22 @@ struct HoyiAppMain: App {
               let engine = store.appBackupEngine else {
             return
         }
-        _ = await coordinator.runAutoBackupIfDue(
-            engine: engine,
-            appInfo: store.makeTraceAppInfoInternal(),
-            isDeviceOperationActive: store.isDeviceBusyForBackup,
-            nowMs: nowMs
-        )
+        if coordinator.scheduleState.isDue(nowMs: nowMs, hasFolderAccess: coordinator.hasAuthorizedFolder) {
+            _ = await store.withLanExportWriteBarrier {
+                await coordinator.runAutoBackupIfDue(
+                    engine: engine,
+                    appInfo: store.makeTraceAppInfoInternal(),
+                    isDeviceOperationActive: store.isDeviceBusyForBackup,
+                    nowMs: nowMs
+                )
+            }
+        } else {
+            _ = await coordinator.runAutoBackupIfDue(
+                engine: engine,
+                appInfo: store.makeTraceAppInfoInternal(),
+                isDeviceOperationActive: store.isDeviceBusyForBackup,
+                nowMs: nowMs
+            )
+        }
     }
 }
