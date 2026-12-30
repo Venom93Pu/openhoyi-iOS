@@ -132,13 +132,13 @@ public enum CurveImportRouter {
     public static let maxInputBytes = CurveSequenceDocument.maxJsonBytes
 
     /// Local zero-network import router.
-    /// Priority: CurveShareCodec link/payload -> CustomCurveDocument JSON -> CurveSequenceDocument JSON -> XBloomLinkParser -> error.
+    /// Priority: CurveShareCodec link/payload/JSON (incl. Markdown fences, prose-wrapped JSON & bare codes) -> XBloomLinkParser -> error.
     /// Always preserves `CurveShareError.unsupportedVersion` after CRC-16 verification.
     public static func decodeLocal(_ raw: String) throws -> CurveImportRoute {
         guard raw.utf8.count <= maxInputBytes else {
             throw CurveShareError.invalidPayload("Curve import input exceeds 128 KiB")
         }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = CurveShareCodec.stripInvisibleFormatChars(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw CurveShareError.invalidPayload("Empty curve input")
         }
@@ -156,19 +156,13 @@ public enum CurveImportRouter {
         }
 
         do {
-            return .share(try CurveShareCodec.decodeSharePayload(trimmed))
+            return .share(try CurveShareCodec.decodeAnyImportInput(trimmed))
         } catch let error as CurveShareError {
             if case .unsupportedVersion = error {
                 throw error
             }
         }
 
-        if let single = try? CustomCurveDocument.decode(trimmed) {
-            return .share(.singleCurve(single))
-        }
-        if let sequence = try? CurveSequenceDocument.decode(trimmed) {
-            return .share(.sequence(sequence))
-        }
         if let xBloomTarget = XBloomLinkParser.parse(trimmed) {
             return .xBloom(xBloomTarget)
         }
@@ -186,7 +180,7 @@ public enum XBloomLinkParser {
     public static let maxAllowedTemperatureC = 105
     public static let maxTemperatureSpanC = 5
 
-    private static let maxInputUTF16Units = 4096
+    private static let maxInputBytes = CurveSequenceDocument.maxJsonBytes
     private static let maxShareIdUTF16Units = 256
     private static let minPourVolumeMl = 2
     private static let maxPourVolumeMl = 800
@@ -196,12 +190,20 @@ public enum XBloomLinkParser {
 
     private static let urlCandidatePattern = #"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+"#
     private static let officialHostPattern = #"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*xbloom(?:coffee)?\.(?:com|cn)$"#
-    private static let collectivePathPattern = #"^/recipe/(\d+)/?$"#
-    private static let trailingPunctuation: Set<Character> = [".", ",", ";", ")", "]", "}"]
+    private static let collectivePathPattern = #"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/recipes?/(\d+)/?$"#
+    private static let collectiveHosts: Set<String> = [
+        "collective.xbloom.com",
+        "www.collective.xbloom.com",
+        "collective.xbloomcoffee.cn",
+    ]
+    private static let trailingPunctuation: Set<Character> = [
+        ".", ",", ";", "!", "?", ")", "]", "}", ">", "'", "\"",
+        "。", "，", "；", "：", "！", "？", "）", "】", "」", "》", "、",
+    ]
 
     public static func parse(_ raw: String) -> XBloomLinkTarget? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.utf16.count <= maxInputUTF16Units else {
+        let text = CurveShareCodec.stripInvisibleFormatChars(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf8.count <= maxInputBytes else {
             return nil
         }
         if let direct = parseSingleURL(text) {
@@ -213,10 +215,7 @@ public enum XBloomLinkParser {
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         for match in regex.matches(in: text, options: [], range: range) {
             guard let swiftRange = Range(match.range, in: text) else { continue }
-            var candidate = String(text[swiftRange])
-            while let last = candidate.last, trailingPunctuation.contains(last) {
-                candidate.removeLast()
-            }
+            let candidate = trimTrailingPunctuation(String(text[swiftRange]))
             if let parsed = parseSingleURL(candidate) {
                 return parsed
             }
@@ -224,10 +223,19 @@ public enum XBloomLinkParser {
         return nil
     }
 
+    private static func trimTrailingPunctuation(_ value: String) -> String {
+        var out = value
+        while let last = out.last, trailingPunctuation.contains(last) {
+            out.removeLast()
+        }
+        return out
+    }
+
     private static func parseSingleURL(_ candidate: String) -> XBloomLinkTarget? {
-        guard !candidate.isEmpty,
-              !candidate.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }),
-              let components = URLComponents(string: candidate),
+        let cleaned = trimTrailingPunctuation(candidate.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !cleaned.isEmpty,
+              !cleaned.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }),
+              let components = URLComponents(string: cleaned),
               let scheme = components.scheme?.lowercased(),
               scheme == "https" || scheme == "http",
               components.user == nil,
@@ -237,12 +245,26 @@ public enum XBloomLinkParser {
             return nil
         }
 
+        var querySources: [String] = []
         if let rawQuery = components.percentEncodedQuery, !rawQuery.isEmpty {
+            querySources.append(rawQuery)
+        }
+        if let rawFragment = components.percentEncodedFragment,
+           let qIdx = rawFragment.firstIndex(of: "?") {
+            let fragQuery = String(rawFragment[rawFragment.index(after: qIdx)...])
+            if !fragQuery.isEmpty {
+                querySources.append(fragQuery)
+            }
+        }
+
+        for rawQuery in querySources {
             for part in rawQuery.split(separator: "&") {
                 guard let eq = part.firstIndex(of: "="), eq > part.startIndex else { continue }
-                if part[..<eq] == "id" {
-                    let encodedValue = String(part[part.index(after: eq)...])
-                    guard let decoded = encodedValue.removingPercentEncoding?
+                if part[..<eq].lowercased() == "id" {
+                    let encodedValue = trimTrailingPunctuation(String(part[part.index(after: eq)...]))
+                    // Preserve literal '+' inside Base64 RSA IDs before percent-decoding.
+                    let safeEncoded = encodedValue.replacingOccurrences(of: "+", with: "%2B")
+                    guard let decoded = safeEncoded.removingPercentEncoding?
                         .trimmingCharacters(in: .whitespacesAndNewlines),
                           !decoded.isEmpty,
                           decoded.utf16.count <= maxShareIdUTF16Units,
@@ -255,8 +277,8 @@ public enum XBloomLinkParser {
             }
         }
 
-        if host == "collective.xbloom.com",
-           let regex = try? NSRegularExpression(pattern: collectivePathPattern, options: []) {
+        if collectiveHosts.contains(host),
+           let regex = try? NSRegularExpression(pattern: collectivePathPattern, options: [.caseInsensitive]) {
             let path = components.path
             let range = NSRange(path.startIndex..<path.endIndex, in: path)
             if let match = regex.firstMatch(in: path, options: [], range: range),

@@ -1273,19 +1273,64 @@ public enum CurveShareCodec {
         }
     }
 
+    private static let trailingLinkPunctuation: Set<Character> = [
+        ".", ",", ";", ":", "!", "?", ")", "]", "}", ">", "'", "\"",
+        "。", "，", "；", "：", "！", "？", "）", "】", "」", "》", "、",
+    ]
+
+    private static let embeddedLinkPattern = #"(?:https://boolean93\.github\.io/openhoyi/curve(?:/index\.html|/)?(?:\?[^\s#"')\]}>，。！？、；：）】」》]*)?#(?:(?:c|d)=)?[A-Za-z0-9_-]+|https://boolean93\.github\.io/openhoyi/curve(?:/index\.html|/)?\?(?:[^\s#"')\]}>，。！？、；：）】」》]*&)?(?:d|c)=[A-Za-z0-9_-]+|openhoyi://curve(?:/|\?[^\s#"')\]}>，。！？、；：）】」》]*)?#(?:(?:c|d)=)?[A-Za-z0-9_-]+|openhoyi://curve/?\?(?:[^\s#"')\]}>，。！？、；：）】」》]*&)?(?:d|c)=[A-Za-z0-9_-]+)"#
+
+    private static let markdownCodeFencePattern = #"```(?:json)?\s*(\{[\s\S]*?\})\s*```"#
+
+    public static func stripInvisibleFormatChars(_ raw: String) -> String {
+        var result = String.UnicodeScalarView()
+        result.reserveCapacity(raw.unicodeScalars.count)
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if (0x200B...0x200F).contains(v)
+                || (0x202A...0x202E).contains(v)
+                || v == 0x2060
+                || v == 0xFEFF
+                || v == 0x00AD {
+                continue
+            }
+            result.append(scalar)
+        }
+        return String(result)
+    }
+
     public static func extractPayloadFromLink(_ raw: String) -> String? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty && text.count <= maxPayloadChars + 1024 else { return nil }
+        let text = stripInvisibleFormatChars(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty && text.utf8.count <= CurveSequenceDocument.maxJsonBytes else { return nil }
         if let exact = extractPayloadFromExactUri(text) {
             return exact
         }
-        if text.contains(where: { $0.isWhitespace }) {
-            let pattern = #"(?:https://boolean93\.github\.io/openhoyi/curve(?:/index\.html|/)?(?:\?[^\s#]*)?#[A-Za-z0-9_=+-]+|openhoyi://curve(?:/|\?[^\s#]*)?#[A-Za-z0-9_=+-]+|openhoyi://curve\?(?:d|c)=[A-Za-z0-9_-]+)"#
-            if let range = text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
-                return extractPayloadFromExactUri(String(text[range]))
+        guard let regex = try? NSRegularExpression(pattern: embeddedLinkPattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var candidates: [String] = []
+        for match in regex.matches(in: text, options: [], range: range) {
+            guard let swiftRange = Range(match.range, in: text) else { continue }
+            if let extracted = extractPayloadFromExactUri(String(text[swiftRange])) {
+                candidates.append(extracted)
             }
         }
-        return nil
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0] }
+        for candidate in candidates {
+            do {
+                _ = try decodeSharePayload(candidate)
+                return candidate
+            } catch let error as CurveShareError {
+                if case .unsupportedVersion = error {
+                    return candidate
+                }
+            } catch {
+                continue
+            }
+        }
+        return candidates[0]
     }
 
     public static func formatShareMessage(
@@ -1307,17 +1352,98 @@ public enum CurveShareCodec {
     }
 
     public static func decodeAnyImportInput(_ raw: String) throws -> DecodedCurveShare {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = stripInvisibleFormatChars(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw CurveShareError.invalidPayload("Empty curve input")
         }
         if let linkPayload = extractPayloadFromLink(trimmed) {
             return try decodeSharePayload(linkPayload)
         }
-        if let single = try? CustomCurveDocument.decode(trimmed) {
-            return .singleCurve(single)
+        if let decoded = decodeJsonCandidate(trimmed) {
+            return decoded
+        }
+        if let fenceRegex = try? NSRegularExpression(pattern: markdownCodeFencePattern, options: [.caseInsensitive]) {
+            let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+            for match in fenceRegex.matches(in: trimmed, options: [], range: range) {
+                guard match.numberOfRanges >= 2,
+                      let groupRange = Range(match.range(at: 1), in: trimmed) else {
+                    continue
+                }
+                if let decoded = decodeJsonCandidate(String(trimmed[groupRange])) {
+                    return decoded
+                }
+            }
+        }
+        if trimmed.range(of: "openhoyi.", options: .caseInsensitive) != nil,
+           trimmed.contains("{"),
+           trimmed.contains("}"),
+           let embedded = extractEmbeddedJsonObject(trimmed),
+           let decoded = decodeJsonCandidate(embedded) {
+            return decoded
+        }
+        if let bareCandidate = normalizeExtractedPayload(stripPayloadPrefix(trimmed)) {
+            do {
+                return try decodeSharePayload(bareCandidate)
+            } catch let error as CurveShareError {
+                if case .unsupportedVersion = error {
+                    throw error
+                }
+            } catch {
+                // Fall through to standard JSON decode error below.
+            }
         }
         return .sequence(try CurveSequenceDocument.decode(trimmed))
+    }
+
+    private static func decodeJsonCandidate(_ candidate: String) -> DecodedCurveShare? {
+        let clean = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.hasPrefix("{"), clean.hasSuffix("}") else { return nil }
+        if let single = try? CustomCurveDocument.decode(clean) {
+            return .singleCurve(single)
+        }
+        if let seq = try? CurveSequenceDocument.decode(clean) {
+            return .sequence(seq)
+        }
+        return nil
+    }
+
+    private static func extractEmbeddedJsonObject(_ text: String) -> String? {
+        guard let start = text.firstIndex(of: "{"),
+              let end = text.lastIndex(of: "}"),
+              end > start else {
+            return nil
+        }
+        return String(text[start...end])
+    }
+
+    private static func trimTrailingLinkPunctuation(_ text: String) -> String {
+        var out = text
+        while let last = out.last, trailingLinkPunctuation.contains(last) {
+            out.removeLast()
+        }
+        return out
+    }
+
+    private static func stripPayloadPrefix(_ raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("#") {
+            trimmed = String(trimmed.dropFirst())
+        }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("c=") || lower.hasPrefix("d=") {
+            return String(trimmed.dropFirst(2))
+        }
+        return trimmed
+    }
+
+    private static func normalizeExtractedPayload(_ raw: String) -> String? {
+        let cleaned = trimTrailingLinkPunctuation(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !cleaned.isEmpty,
+              cleaned.count <= maxPayloadChars,
+              cleaned.utf8.allSatisfy(isBase64UrlChar) else {
+            return nil
+        }
+        return cleaned
     }
 
     /// CRC-16/CCITT-FALSE (init 0xFFFF, poly 0x1021, non-reflected, xorout 0x0000).
@@ -1338,9 +1464,10 @@ public enum CurveShareCodec {
     }
 
     private static func extractPayloadFromExactUri(_ text: String) -> String? {
-        guard text.count <= maxPayloadChars + 128,
-              !text.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }),
-              let components = URLComponents(string: text),
+        let cleaned = trimTrailingLinkPunctuation(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard cleaned.count <= maxPayloadChars + 256,
+              !cleaned.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }),
+              let components = URLComponents(string: cleaned),
               let scheme = components.scheme?.lowercased(),
               let host = components.host?.lowercased() else {
             return nil
@@ -1359,18 +1486,15 @@ public enum CurveShareCodec {
         guard matchesTarget else { return nil }
         if let fragment = components.percentEncodedFragment,
            !fragment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            var value = fragment
-            if value.hasPrefix("c=") { value = String(value.dropFirst(2)) }
-            if value.hasPrefix("d=") { value = String(value.dropFirst(2)) }
-            return value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return normalizeExtractedPayload(stripPayloadPrefix(fragment))
         }
         guard let query = components.percentEncodedQuery else { return nil }
         for part in query.split(separator: "&") {
-            guard let eq = part.firstIndex(of: "=") else { continue }
-            let key = String(part[..<eq])
+            guard let eq = part.firstIndex(of: "="), eq > part.startIndex else { continue }
+            let key = String(part[..<eq]).lowercased()
             if key == "d" || key == "c" {
-                let value = String(part[part.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                return value.isEmpty ? nil : value
+                let rawValue = String(part[part.index(after: eq)...])
+                return normalizeExtractedPayload(rawValue)
             }
         }
         return nil
