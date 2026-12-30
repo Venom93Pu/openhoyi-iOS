@@ -514,22 +514,28 @@ struct M5bToolsAndProposalsTests {
                 slot: 6
             )
         )
-        let points = (0..<4).map { idx in
-            ShotPoint(
-                elapsedMs: Int64(idx) * 500,
-                pressureTenthsBar: 20 + idx * 15,
+        let points: [ShotPoint] = (0..<4).map { (idx: Int) -> ShotPoint in
+            let elapsedMs = Int64(idx) * 500
+            let pressure = 20 + idx * 15
+            let water = idx * 10
+            let weight = idx * 150
+            let beverage = idx * 140
+            let leverOpening = idx * 25
+            return ShotPoint(
+                elapsedMs: elapsedMs,
+                pressureTenthsBar: pressure,
                 machineFlowTenthsMlPerSecond: 20,
-                waterTenthsMl: idx * 10,
+                waterTenthsMl: water,
                 temperatureHundredthsC: 9300,
-                weightHundredthsGram: idx * 150,
+                weightHundredthsGram: weight,
                 scaleFlowHundredths: 120,
                 brewing: true,
                 statusBits: 0x40,
-                beverageHundredthsGram: idx * 140,
+                beverageHundredthsGram: beverage,
                 beverageSource: .confirmed,
                 beverageSegmentId: 0,
                 brewCompensationTenthsC: 0,
-                leverOpeningPercent: idx * 25
+                leverOpeningPercent: leverOpening
             )
         }
         try await ds.shotStore.saveSamples(id: "shot-v5-lever", points: points)

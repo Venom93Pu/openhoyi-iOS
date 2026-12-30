@@ -57,22 +57,28 @@ struct M5bShotReviewAndMockTests {
     }
 
     private func makeSamplePoints(count: Int, includeLever: Bool = true) -> [ShotPoint] {
-        (0..<count).map { idx in
-            ShotPoint(
-                elapsedMs: Int64(idx) * 200,
-                pressureTenthsBar: min(90, 20 + idx),
+        (0..<count).map { (idx: Int) -> ShotPoint in
+            let elapsedMs = Int64(idx) * 200
+            let pressure = min(90, 20 + idx)
+            let water = idx * 5
+            let weight = idx * 30
+            let beverage = idx * 25
+            let leverOpening: Int? = includeLever ? 65 : nil
+            return ShotPoint(
+                elapsedMs: elapsedMs,
+                pressureTenthsBar: pressure,
                 machineFlowTenthsMlPerSecond: 22,
-                waterTenthsMl: idx * 5,
+                waterTenthsMl: water,
                 temperatureHundredthsC: 9400,
-                weightHundredthsGram: idx * 30,
+                weightHundredthsGram: weight,
                 scaleFlowHundredths: 180,
                 brewing: true,
                 statusBits: 0x40,
-                beverageHundredthsGram: idx * 25,
+                beverageHundredthsGram: beverage,
                 beverageSource: .confirmed,
                 beverageSegmentId: 0,
                 brewCompensationTenthsC: 10, // Display temp = 93.00°C
-                leverOpeningPercent: includeLever ? 65 : nil
+                leverOpeningPercent: leverOpening
             )
         }
     }

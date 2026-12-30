@@ -192,18 +192,23 @@ struct M5bRestoreConcurrencyTests {
     }
 
     private func makeSamplePoints(count: Int = 40) -> [ShotPoint] {
-        (0..<count).map { idx in
-            ShotPoint(
-                elapsedMs: Int64(idx) * 250,
-                pressureTenthsBar: min(90, 25 + idx),
+        (0..<count).map { (idx: Int) -> ShotPoint in
+            let elapsedMs = Int64(idx) * 250
+            let pressure = min(90, 25 + idx)
+            let water = idx * 4
+            let weight = idx * 25
+            let beverage = idx * 20
+            return ShotPoint(
+                elapsedMs: elapsedMs,
+                pressureTenthsBar: pressure,
                 machineFlowTenthsMlPerSecond: 20,
-                waterTenthsMl: idx * 4,
+                waterTenthsMl: water,
                 temperatureHundredthsC: 9350,
-                weightHundredthsGram: idx * 25,
+                weightHundredthsGram: weight,
                 scaleFlowHundredths: 160,
                 brewing: true,
                 statusBits: 0x40,
-                beverageHundredthsGram: idx * 20,
+                beverageHundredthsGram: beverage,
                 beverageSource: .confirmed,
                 beverageSegmentId: 0,
                 brewCompensationTenthsC: 5
