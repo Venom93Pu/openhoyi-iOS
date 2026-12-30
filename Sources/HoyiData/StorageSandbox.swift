@@ -37,6 +37,7 @@ public struct StorageSandbox: Equatable, Sendable {
     public var backupsDirectory: URL { rootDirectory.appendingPathComponent("backups", isDirectory: true) }
     public var exportsDirectory: URL { rootDirectory.appendingPathComponent("exports", isDirectory: true) }
     public var aiDirectory: URL { rootDirectory.appendingPathComponent("ai", isDirectory: true) }
+    public var networkDirectory: URL { rootDirectory.appendingPathComponent("network", isDirectory: true) }
 
     public var keychainServiceSuffix: String {
         switch mode {
@@ -80,6 +81,7 @@ public struct StorageSandbox: Equatable, Sendable {
             backupsDirectory,
             exportsDirectory,
             aiDirectory,
+            networkDirectory,
         ]
     }
 
@@ -89,6 +91,7 @@ public struct StorageSandbox: Equatable, Sendable {
             try ensurePrivateDirectory(directory, fileManager: fileManager)
         }
         try hardenBackupExcludedDirectory(aiDirectory)
+        try hardenBackupExcludedDirectory(networkDirectory)
     }
 
     public func contains(_ url: URL) -> Bool {

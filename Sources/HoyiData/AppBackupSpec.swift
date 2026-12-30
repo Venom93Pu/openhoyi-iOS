@@ -325,6 +325,14 @@ public enum AppBackupSpec {
         "logs/",
         "draft-*.jpg",
         "ai/",
+        "network/",
+        "beanshelf_sync_secrets_v1.json",
+        "open_mcp_clients_v1.json",
+        "open_mcp_proposals_v1.json",
+        "open_mcp_audit_v1.json",
+        "open_mcp_events_v1.json",
+        "open_mcp_service",
+        "lan_device_identity",
     ]
 
     static let coreFileSet: Set<String> = Set(coreFiles)

@@ -15,6 +15,7 @@ let package = Package(
         .library(name: "HoyiPresentation", targets: ["HoyiPresentation"]),
         .library(name: "HoyiBluetooth", targets: ["HoyiBluetooth"]),
         .library(name: "HoyiAI", targets: ["HoyiAI"]),
+        .library(name: "HoyiNetwork", targets: ["HoyiNetwork"]),
     ],
     targets: [
         .target(
@@ -42,6 +43,10 @@ let package = Package(
         ),
         .target(
             name: "HoyiAI",
+            dependencies: ["HoyiProtocol", "HoyiSession", "HoyiData", "HoyiDiagnostics"]
+        ),
+        .target(
+            name: "HoyiNetwork",
             dependencies: ["HoyiProtocol", "HoyiSession", "HoyiData", "HoyiDiagnostics"]
         ),
         .testTarget(
@@ -73,6 +78,10 @@ let package = Package(
         .testTarget(
             name: "HoyiAITests",
             dependencies: ["HoyiAI", "HoyiProtocol", "HoyiSession", "HoyiData", "HoyiDiagnostics"]
+        ),
+        .testTarget(
+            name: "HoyiNetworkTests",
+            dependencies: ["HoyiNetwork", "HoyiProtocol", "HoyiSession", "HoyiData", "HoyiDiagnostics"]
         ),
     ]
 )

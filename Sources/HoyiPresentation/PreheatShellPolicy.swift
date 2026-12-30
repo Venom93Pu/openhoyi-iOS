@@ -127,8 +127,43 @@ public enum IdleTimerPolicy {
         isAwake: Bool,
         isConnected: Bool,
         isBrewing: Bool,
-        isPreheating: Bool
+        isPreheating: Bool,
+        isLanServiceRunning: Bool = false
     ) -> Bool {
-        isAwake || isConnected || isBrewing || isPreheating
+        isAwake || isConnected || isBrewing || isPreheating || isLanServiceRunning
+    }
+
+    public static func shouldDisableIdleTimer(
+        isAwake: Bool,
+        isConnected: Bool,
+        isBrewing: Bool,
+        isPreheating: Bool,
+        lanServiceActive: Bool
+    ) -> Bool {
+        shouldDisableIdleTimer(
+            isAwake: isAwake,
+            isConnected: isConnected,
+            isBrewing: isBrewing,
+            isPreheating: isPreheating,
+            isLanServiceRunning: lanServiceActive
+        )
+    }
+
+    public static func shouldDisableIdleTimer(
+        keepScreenAwakeEnabled: Bool,
+        isAwake: Bool,
+        isConnected: Bool,
+        isBrewing: Bool,
+        isPreheating: Bool,
+        isLanServiceRunning: Bool = false
+    ) -> Bool {
+        guard keepScreenAwakeEnabled else { return false }
+        return shouldDisableIdleTimer(
+            isAwake: isAwake,
+            isConnected: isConnected,
+            isBrewing: isBrewing,
+            isPreheating: isPreheating,
+            isLanServiceRunning: isLanServiceRunning
+        )
     }
 }

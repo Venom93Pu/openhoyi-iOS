@@ -94,6 +94,8 @@ public struct LiveRuntimeSnapshot: Sendable {
     /// Raw unfiltered unconfirmed-write / in-flight state for conservative remote control (e.g. Open MCP sleep).
     /// NEVER reuses `#371` UI-silenced `unknownWriteKind`.
     public let hasRawUnconfirmedMachineWriteForRemoteControl: Bool
+    /// True while a sleep command write or readback confirmation is actively in progress.
+    public let sleepWriteInProgress: Bool
 
     public init(
         nowMs: Int64,
@@ -139,7 +141,8 @@ public struct LiveRuntimeSnapshot: Sendable {
         rightLeverAutoActive: Bool = false,
         canDismissUnconfirmedWriteReminder: Bool = false,
         latestLeverOpeningPercent: Int? = nil,
-        hasRawUnconfirmedMachineWriteForRemoteControl: Bool = false
+        hasRawUnconfirmedMachineWriteForRemoteControl: Bool = false,
+        sleepWriteInProgress: Bool = false
     ) {
         self.nowMs = nowMs
         self.coffeeState = coffeeState
@@ -185,6 +188,139 @@ public struct LiveRuntimeSnapshot: Sendable {
         self.canDismissUnconfirmedWriteReminder = canDismissUnconfirmedWriteReminder
         self.latestLeverOpeningPercent = latestLeverOpeningPercent
         self.hasRawUnconfirmedMachineWriteForRemoteControl = hasRawUnconfirmedMachineWriteForRemoteControl
+        self.sleepWriteInProgress = sleepWriteInProgress
+    }
+}
+
+/// Raw unfiltered 12-gate safety snapshot projected 1:1 with `LiveRuntimeBridge.canAcceptRemoteSleepCommand()`.
+///
+/// Explicitly folds `boilerTargetSteps.active || autoRefreshInFlight` into `anyControlWriteInFlight`,
+/// `pendingIdleFreshStart != nil` into `extractionActive`, and `downlinkRecovery.snapshot.isControlUnresponsive`
+/// into `downlinkUnresponsive` so 12-gate remote error codes and actual sleep acceptance can NEVER diverge.
+public struct LiveRuntimeRemoteSleepGateSnapshot: Equatable, Sendable {
+    public let nowMonotonicMs: Int64
+    public let serviceAvailable: Bool
+    public let coffeeState: DeviceState
+    public let downlinkUnresponsive: Bool
+    public let observedFirmware: CoffeeFirmware?
+    public let firmwareSupported: Bool
+    public let hasIdleTelemetry: Bool
+    public let lastIdleAtMs: Int64?
+    public let idleTelemetryFresh: Bool
+    public let lastCoffeeFrame: HoyiMessage?
+    public let lastCoffeeAtMs: Int64?
+    public let sleepStateRaw: Int?
+    public let alarmBits: UInt16?
+    public let blockingAlarm: Bool
+    public let shotState: ExtractionState
+    public let sequenceActive: Bool
+    public let manualShotActive: Bool
+    public let pendingIdleFreshStartActive: Bool
+    public let extractionActive: Bool
+    public let brewPreparationState: BrewPreparation.State
+    public let sleepWriteInProgress: Bool
+    public let anyControlWriteInFlight: Bool
+    public let machineWriteRecoveryPending: Bool
+    public let restoredMachineWriteOrphan: Bool
+    public let shotRecoveryPending: Bool
+    public let restoredShotRecoveryOrphan: Bool
+    public let manualSafetyActive: Bool
+    public let anyWriteTrackerUnknown: Bool
+    public let hasRawUnconfirmedMachineWrite: Bool
+    public let scaleState: DeviceState
+    public let scaleTareState: StandaloneTare.State
+    public let scaleTareInFlight: Bool
+    public let scalePreflightActive: Bool
+    public let sequenceScaleModeActive: Bool
+
+    public var canAcceptRemoteSleep: Bool {
+        serviceAvailable
+            && coffeeState == .ready
+            && !downlinkUnresponsive
+            && firmwareSupported
+            && hasIdleTelemetry
+            && idleTelemetryFresh
+            && sleepStateRaw == 0
+            && !blockingAlarm
+            && !extractionActive
+            && !manualShotActive
+            && !scalePreflightActive
+            && brewPreparationState == .idle
+            && !sleepWriteInProgress
+            && !anyControlWriteInFlight
+            && !hasRawUnconfirmedMachineWrite
+    }
+
+    public init(
+        nowMonotonicMs: Int64,
+        serviceAvailable: Bool,
+        coffeeState: DeviceState,
+        downlinkUnresponsive: Bool,
+        observedFirmware: CoffeeFirmware?,
+        firmwareSupported: Bool,
+        hasIdleTelemetry: Bool,
+        lastIdleAtMs: Int64?,
+        idleTelemetryFresh: Bool,
+        lastCoffeeFrame: HoyiMessage?,
+        lastCoffeeAtMs: Int64?,
+        sleepStateRaw: Int?,
+        alarmBits: UInt16?,
+        blockingAlarm: Bool,
+        shotState: ExtractionState,
+        sequenceActive: Bool,
+        manualShotActive: Bool,
+        pendingIdleFreshStartActive: Bool,
+        extractionActive: Bool,
+        brewPreparationState: BrewPreparation.State,
+        sleepWriteInProgress: Bool,
+        anyControlWriteInFlight: Bool,
+        machineWriteRecoveryPending: Bool,
+        restoredMachineWriteOrphan: Bool,
+        shotRecoveryPending: Bool,
+        restoredShotRecoveryOrphan: Bool,
+        manualSafetyActive: Bool,
+        anyWriteTrackerUnknown: Bool,
+        hasRawUnconfirmedMachineWrite: Bool,
+        scaleState: DeviceState,
+        scaleTareState: StandaloneTare.State,
+        scaleTareInFlight: Bool,
+        scalePreflightActive: Bool = false,
+        sequenceScaleModeActive: Bool = false
+    ) {
+        self.nowMonotonicMs = nowMonotonicMs
+        self.serviceAvailable = serviceAvailable
+        self.coffeeState = coffeeState
+        self.downlinkUnresponsive = downlinkUnresponsive
+        self.observedFirmware = observedFirmware
+        self.firmwareSupported = firmwareSupported
+        self.hasIdleTelemetry = hasIdleTelemetry
+        self.lastIdleAtMs = lastIdleAtMs
+        self.idleTelemetryFresh = idleTelemetryFresh
+        self.lastCoffeeFrame = lastCoffeeFrame
+        self.lastCoffeeAtMs = lastCoffeeAtMs
+        self.sleepStateRaw = sleepStateRaw
+        self.alarmBits = alarmBits
+        self.blockingAlarm = blockingAlarm
+        self.shotState = shotState
+        self.sequenceActive = sequenceActive
+        self.manualShotActive = manualShotActive
+        self.pendingIdleFreshStartActive = pendingIdleFreshStartActive
+        self.extractionActive = extractionActive
+        self.brewPreparationState = brewPreparationState
+        self.sleepWriteInProgress = sleepWriteInProgress
+        self.anyControlWriteInFlight = anyControlWriteInFlight
+        self.machineWriteRecoveryPending = machineWriteRecoveryPending
+        self.restoredMachineWriteOrphan = restoredMachineWriteOrphan
+        self.shotRecoveryPending = shotRecoveryPending
+        self.restoredShotRecoveryOrphan = restoredShotRecoveryOrphan
+        self.manualSafetyActive = manualSafetyActive
+        self.anyWriteTrackerUnknown = anyWriteTrackerUnknown
+        self.hasRawUnconfirmedMachineWrite = hasRawUnconfirmedMachineWrite
+        self.scaleState = scaleState
+        self.scaleTareState = scaleTareState
+        self.scaleTareInFlight = scaleTareInFlight
+        self.scalePreflightActive = scalePreflightActive
+        self.sequenceScaleModeActive = sequenceScaleModeActive
     }
 }
 
@@ -952,6 +1088,7 @@ public final class LiveRuntimeBridge {
             observed: coffeeSession.lastSettings?.steamTemperatureC
         )
         let hasRawUnconfirmed = hasRawUnconfirmedMachineWriteState()
+        let sleepBusy = MachineRecoveryActivity.isBusy(sleepNowTracker.state) || coffeeSession.sleepWriteBusy
 
         return LiveRuntimeSnapshot(
             nowMs: nowMs,
@@ -997,7 +1134,8 @@ public final class LiveRuntimeBridge {
             rightLeverAutoActive: rightLeverAutoActive,
             canDismissUnconfirmedWriteReminder: canDismissUnconfirmedWriteReminder,
             latestLeverOpeningPercent: (manualShotActive && !rightLeverAutoActive) ? latestLeverOpeningPercent : nil,
-            hasRawUnconfirmedMachineWriteForRemoteControl: hasRawUnconfirmed
+            hasRawUnconfirmedMachineWriteForRemoteControl: hasRawUnconfirmed,
+            sleepWriteInProgress: sleepBusy
         )
     }
 
@@ -1074,36 +1212,85 @@ public final class LiveRuntimeBridge {
             || isAnyControlWriteInFlight()
     }
 
-    /// Conservative readiness predicate for remote Open MCP `sleep_coffee_machine`.
+    /// Single-source-of-truth raw safety snapshot shared 1:1 with `canAcceptRemoteSleepCommand()`.
     /// Inspects raw unfiltered recovery & in-flight state — NEVER reuses `#371` UI-silenced
     /// `unknownWriteKind` and NEVER triggers `clearQuietNonSafetyRecoveryIfIdle`.
-    public func canAcceptRemoteSleepCommand() -> Bool {
+    public func remoteSleepGateSnapshot() -> LiveRuntimeRemoteSleepGateSnapshot {
         let now = clock()
-        guard !isShutDown, !shutdownInFlight else { return false }
-        guard coffeeSession.state == .ready else { return false }
-        guard !coffeeSession.downlinkUnresponsive, !downlinkRecovery.snapshot.isControlUnresponsive else { return false }
-        guard let firmware = coffeeSession.observedFirmware,
-              firmware.isControlSupported else {
-            return false
-        }
-        guard let idle = coffeeSession.lastIdle,
-              TelemetryFreshness.isFresh(atMs: coffeeSession.lastIdleAtMs, nowMs: now),
-              idle.sleepStateRaw == 0,
-              CoffeeAlarmPolicy.permitsNewControl(idle.alarmBits) else {
-            return false
-        }
+        let serviceAvailable = !isShutDown && !shutdownInFlight
+        let downlinkUnresponsive = coffeeSession.downlinkUnresponsive
+            || downlinkRecovery.snapshot.isControlUnresponsive
+        let observedFirmware = coffeeSession.observedFirmware
+        let firmwareSupported = observedFirmware?.isControlSupported == true
+        let idle = coffeeSession.lastIdle
+        let lastIdleAtMs = coffeeSession.lastIdleAtMs
+        let idleTelemetryFresh = idle != nil && TelemetryFreshness.isFresh(atMs: lastIdleAtMs, nowMs: now)
+        let sleepStateRaw = idle?.sleepStateRaw
+        let alarmBits = idle?.alarmBits
+        let blockingAlarm = idle.map { !CoffeeAlarmPolicy.permitsNewControl($0.alarmBits) } ?? false
         let effectiveShot = currentEffectiveShotState()
-        guard effectiveShot == .idle || effectiveShot == .endedObserved else { return false }
-        guard activeSequence == nil, !manualShotActive, pendingIdleFreshStart == nil else { return false }
-        guard brewPreparation.state == .idle else { return false }
-        guard !isAnyControlWriteInFlight(),
-              !boilerTargetSteps.active,
-              !autoRefreshInFlight,
-              !coffeeSession.sleepWriteBusy else {
-            return false
-        }
-        guard !hasRawUnconfirmedMachineWriteState() else { return false }
-        return true
+        let sequenceActive = activeSequence != nil
+        let pendingFreshStart = pendingIdleFreshStart != nil
+        let extractionActive = !(effectiveShot == .idle || effectiveShot == .endedObserved)
+            || sequenceActive
+            || pendingFreshStart
+        let sleepBusy = MachineRecoveryActivity.isBusy(sleepNowTracker.state) || coffeeSession.sleepWriteBusy
+        let controlWriteBusy = isAnyControlWriteInFlight()
+            || boilerTargetSteps.active
+            || autoRefreshInFlight
+            || coffeeSession.sleepWriteBusy
+        let anyTrackerUnknown = settingsTracker.state == .unknown
+            || cupResetTracker.state == .unknown
+            || sleepNowTracker.state == .unknown
+            || sleepScheduleTracker.state == .unknown
+            || brewPreparation.state == .unknown
+        let rawUnconfirmed = hasRawUnconfirmedMachineWriteState()
+        let tareState = standaloneTare.state
+        let tareInFlight = tareState == .writing || tareState == .waitingZero
+
+        return LiveRuntimeRemoteSleepGateSnapshot(
+            nowMonotonicMs: now,
+            serviceAvailable: serviceAvailable,
+            coffeeState: coffeeSession.state,
+            downlinkUnresponsive: downlinkUnresponsive,
+            observedFirmware: observedFirmware,
+            firmwareSupported: firmwareSupported,
+            hasIdleTelemetry: idle != nil,
+            lastIdleAtMs: lastIdleAtMs,
+            idleTelemetryFresh: idleTelemetryFresh,
+            lastCoffeeFrame: lastCoffeeFrame,
+            lastCoffeeAtMs: lastCoffeeAtMs,
+            sleepStateRaw: sleepStateRaw,
+            alarmBits: alarmBits,
+            blockingAlarm: blockingAlarm,
+            shotState: effectiveShot,
+            sequenceActive: sequenceActive,
+            manualShotActive: manualShotActive,
+            pendingIdleFreshStartActive: pendingFreshStart,
+            extractionActive: extractionActive,
+            brewPreparationState: brewPreparation.state,
+            sleepWriteInProgress: sleepBusy,
+            anyControlWriteInFlight: controlWriteBusy,
+            machineWriteRecoveryPending: machineWriteRecovery.pending,
+            restoredMachineWriteOrphan: restoredMachineWriteOrphan,
+            shotRecoveryPending: shotRecovery.pending,
+            restoredShotRecoveryOrphan: restoredShotRecoveryOrphan,
+            manualSafetyActive: manualSafetyKey != nil,
+            anyWriteTrackerUnknown: anyTrackerUnknown,
+            hasRawUnconfirmedMachineWrite: rawUnconfirmed,
+            scaleState: scaleSession.state,
+            scaleTareState: tareState,
+            scaleTareInFlight: tareInFlight,
+            scalePreflightActive: extractionController.preparingScale,
+            sequenceScaleModeActive: sequenceActive && sequenceScaleMode
+        )
+    }
+
+    /// Conservative readiness predicate for remote Open MCP `sleep_coffee_machine`.
+    /// Shares 1:1 predicate evaluation with `remoteSleepGateSnapshot()` — NEVER reuses `#371`
+    /// UI-silenced `unknownWriteKind` and NEVER triggers `clearQuietNonSafetyRecoveryIfIdle`.
+    public func canAcceptRemoteSleepCommand() -> Bool {
+        remoteSleepGateSnapshot().canAcceptRemoteSleep
     }
 
     private func computeRawUnconfirmedMachineWriteKind() -> MachineWriteRecoveryState.Kind? {
