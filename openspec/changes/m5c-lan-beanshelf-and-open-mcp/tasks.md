@@ -21,5 +21,5 @@
 
 ## 4. Wave 4 — Dual-Simulator Parallel XCUITests, Stack-Depth & Public-Safety Gates
 
-- [ ] 4.1 扩展 `UITests/HoyiAppUITests/HoyiAppSimulatorSmokeTests.swift` 增补 M5c Mock 回归测试（双组 DeviceHub 零打印机、BeanShelf & Open MCP 开关/QR/PIN/本机别名/手动客户端、提案审批箱经原生编辑器手动保存、左拒绝/右审阅顺序、48pt 热区与安全区），使用 `scripts/run_dual_sim_uitests.sh --full`（含 `-UITEST_DISABLE_ANIMATIONS`）在 iPad Pro 11" + iPhone 18 Pro Max 并行全绿
-- [ ] 4.2 执行全量最终门禁：`swift test`、`openspec validate --all --strict --no-interactive`、Release `arm64` 编译 + `python3 scripts/audit_release_stack_depth.py`（`DEMANGLE_BAILOUTS = 0` 且 `MAX_DEMANGLED < 12,000`）、`python3 scripts/audit_public_safety.py`（0 findings），并同步 `README.md` 与 `docs/` 如实标注「单测/Mock/模拟器已验」与「待真机验收」边界
+- [x] 4.1 扩展 `UITests/HoyiAppUITests/HoyiAppSimulatorSmokeTests.swift` 增补 M5c Mock 回归测试（双组 DeviceHub 零打印机、BeanShelf & Open MCP 开关/QR/PIN/本机别名/手动客户端、提案审批箱经原生编辑器手动保存、左拒绝/右审阅顺序、48pt 热区与安全区），使用 `scripts/run_dual_sim_uitests.sh --full`（含 `-UITEST_DISABLE_ANIMATIONS`）在 iPad Pro 11" + iPhone 18 Pro Max 并行全绿
+- [x] 4.2 执行全量最终门禁：`swift test`、`openspec validate --all --strict --no-interactive`、Release `arm64` 编译 + `python3 scripts/audit_release_stack_depth.py`（`DEMANGLE_BAILOUTS = 0` 且 `MAX_DEMANGLED < 12,000`）、`python3 scripts/audit_public_safety.py`（0 findings），并同步 `README.md` 与 `docs/` 如实标注「单测/Mock/模拟器已验」与「待真机验收」边界

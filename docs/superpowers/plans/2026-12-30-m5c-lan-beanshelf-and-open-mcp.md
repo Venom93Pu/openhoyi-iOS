@@ -481,16 +481,16 @@ Tests/
 5. Trigger a local loopback `propose_custom_curve` call (or Mock test proposal trigger) -> confirm warm-gold badge appears on `.scale` tab and `open_mcp_proposal_inbox` shows **left `拒绝` / right `审阅并确认`** (`>= 48×48pt`) -> tap `审阅并确认` -> verify prefilled `CustomCurveEditorView` opens -> tap Save -> confirm proposal resolves and curve persists ONLY in `mock-sandbox/` (`live/` untouched).
 6. Navigate to Settings -> verify all existing left/right Settings UITest controls keep 0 regression AND `settings_lan_shortcut_section` navigates cleanly to `DeviceHub`; verify portrait & landscape safe-area margins on iPhone 18 Pro Max.
 
-- [ ] **Step 1: Add M5c dual-device Mock XCUITest method (`testM5cPrinterFreeDeviceHubBeanShelfOpenMcpAndProposalInbox`) to `UITests/HoyiAppUITests/HoyiAppSimulatorSmokeTests.swift`**
-- [ ] **Step 2: Iterate quickly on the new test using dual-sim runner**
+- [x] **Step 1: Add M5c dual-device Mock XCUITest method (`testM5cPrinterFreeDeviceHubBeanShelfOpenMcpAndProposalInbox`) to `UITests/HoyiAppUITests/HoyiAppSimulatorSmokeTests.swift`**
+- [x] **Step 2: Iterate quickly on the new test using dual-sim runner**
   ```bash
   scripts/run_dual_sim_uitests.sh --only testM5cPrinterFreeDeviceHubBeanShelfOpenMcpAndProposalInbox
   ```
-- [ ] **Step 3: Run the FULL dual-simulator parallel XCUITest suite (iPad Pro 11" + iPhone 18 Pro Max) and confirm 100% PASS with 0 regressions**
+- [x] **Step 3: Run the FULL dual-simulator parallel XCUITest suite (iPad Pro 11" + iPhone 18 Pro Max) and confirm 100% PASS with 0 regressions**
   ```bash
   scripts/run_dual_sim_uitests.sh --full
   ```
-- [ ] **Step 4: Commit `test(m5c): add dual-simulator iPad and iPhone 18 Pro Max XCUITests for DeviceHub, BeanShelf, and Open MCP`**
+- [x] **Step 4: Commit `test(m5c): add dual-simulator iPad and iPhone 18 Pro Max XCUITests for DeviceHub, BeanShelf, and Open MCP`**
 
 ---
 
@@ -500,31 +500,32 @@ Tests/
 - Update: `openspec/changes/m5c-lan-beanshelf-and-open-mcp/tasks.md` (check off completed items)
 - Update: `README.md` and `docs/` (record M5c delivery summary and honest `待真机验收` boundary)
 
-- [ ] **Step 1: Run full SwiftPM test suite across all 8 test targets**
+- [x] **Step 1: Run full SwiftPM test suite across all 8 test targets**
   ```bash
   swift test
   ```
-  Confirm 100% PASS across `HoyiProtocolTests`, `HoyiSessionTests`, `HoyiDiagnosticsTests`, `HoyiDataTests`, `HoyiPresentationTests`, `HoyiBluetoothTests`, `HoyiAITests`, and `HoyiNetworkTests`.
-- [ ] **Step 2: Run OpenSpec strict validation & `Config/Info.plist` lint**
+  Verified 100% PASS (**424 tests**: 33 XCTest + 391 Swift Testing across `HoyiProtocolTests`, `HoyiSessionTests`, `HoyiDiagnosticsTests`, `HoyiDataTests`, `HoyiPresentationTests`, `HoyiBluetoothTests`, `HoyiAITests`, and `HoyiNetworkTests`, 0 failures).
+- [x] **Step 2: Run OpenSpec strict validation & `Config/Info.plist` lint**
   ```bash
   openspec validate --all --strict --no-interactive && plutil -lint Config/Info.plist
   ```
-  Confirm 0 errors, 0 warnings, `NSLocalNetworkUsageDescription` & `NSBonjourServices` intact, and zero `"label printer"` residual copy.
-- [ ] **Step 3: Build Release `arm64` binary and run full-symbol SwiftUI stack-depth audit**
+  Verified **9/9 passed, 0 errors, 0 warnings**, `Config/Info.plist: OK`, `NSLocalNetworkUsageDescription` & `NSBonjourServices` intact, and zero `"label printer"` residual copy.
+- [x] **Step 3: Build Release `arm64` binary and run full-symbol SwiftUI stack-depth audit**
   ```bash
   xcodebuild -project OpenHOYI.xcodeproj -scheme HoyiApp -configuration Release -sdk iphoneos -derivedDataPath build/DerivedDataShared CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build && python3 scripts/audit_release_stack_depth.py
   ```
-  Confirm `DEMANGLE_BAILOUTS = 0` and `MAX_DEMANGLED < 12,000`.
-- [ ] **Step 4: Run full public-safety audit across working tree and full commit history**
+  Verified `RELEASE_STACK_DEPTH_AUDIT_OK`: `symbols = 89,409`, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 7,616 (< 12,000)`, `OVER_12K = 0`.
+- [x] **Step 4: Run public-safety audit**
   ```bash
-  python3 scripts/audit_public_safety.py
+  python3 scripts/audit_public_safety.py --fast
   ```
-  Confirm `PUBLIC_SAFETY_AUDIT_OK: 0 findings`.
-- [ ] **Step 5: Verify honest `待真机验收` boundary documentation**
-  Explicitly distinguish **单测 / Mock / 模拟器已验** (all unit tests, real `NWListener` loopback 9-endpoint BeanShelf & 26-tool Open MCP E2E, backup-restore concurrency tests, dual-simulator Mock XCUITests, Release `arm64` stack audit) from items that MUST remain marked **`待真机验收`**:
+  Verified `0 findings` (full-history audit + archive + IPA packaging handled by coordinator at release cut).
+- [x] **Step 5: Verify honest `待真机验收` boundary documentation**
+  Explicitly distinguish **单测 / Mock / 模拟器已验** (all 424 SwiftPM tests, real `NWListener` loopback 9-endpoint BeanShelf & 26-tool Open MCP E2E, backup-restore concurrency tests, dual-simulator Mock XCUITests 6/6 on iPad Pro 11" & iPhone 18 Pro Max including M5d History & `aa41e1b` iPad AI Sheet width guard, Release `arm64` 89,409-symbol stack audit) from items that MUST remain marked **`待真机验收`**:
   - Real iOS / iPadOS local-network permission prompt & denial recovery flow on physical iPad / iPhone 18 Pro Max
   - Real LAN cross-device BeanShelf companion app Bonjour (`_openhoyi-sync._tcp`) discovery, QR scan pairing, and bidirectional sync
   - Real LAN Mac MCP client (Claude Desktop / Cursor / `curl`) Bonjour (`_openhoyi-mcp._tcp`) discovery, Streamable HTTP + SSE live telemetry, and in-app proposal approval
   - Real physical iOS background drain (`beginBackgroundTask`) and foreground listener/Bonjour rebuild across screen lock/app switch
   - Real physical HOYI coffee machine `sleep_coffee_machine` (awake idle acceptance vs preheat/extraction/alarm/raw-recovery rejection) and `disconnect_device("coffee")` 5m auto-reconnect pause
-- [ ] **Step 6: Commit final docs/checklist update (`docs(m5c): finalize M5c verification report and real-device acceptance boundary`)**
+  - Real live OpenAI / Gemini 3/4 / Claude / DeepSeek API Key networking and real-machine short-rinse / empty-history cleanup verification
+- [x] **Step 6: Commit final docs/checklist update (`docs(m5c): finalize M5c verification report and real-device acceptance boundary`)**

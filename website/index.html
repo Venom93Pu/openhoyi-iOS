@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#F2F2EF" id="meta-theme-color">
   <title>OpenHOYI for iOS &amp; iPadOS — 原生 SwiftUI 咖啡机中控工作台</title>
-  <meta name="description" content="独立个人开源的纯 Swift 6 / SwiftUI HOYI 咖啡机 iOS 与 iPadOS 客户端。iPad 横屏桌面中控主力 + iPhone 18 Pro Max Universal 单 Target 自签适配，支持硬件安全门禁、12 类蓝牙秤、6+1 平滑曲线、豆仓 3 层 Bento、23 组 Android 双向备份与四协议原生 HOYI.AI 顾问。">
+  <meta name="description" content="独立个人开源的纯 Swift 6 / SwiftUI HOYI 咖啡机 iOS 与 iPadOS 客户端。iPad 横屏桌面中控主力 + iPhone 18 Pro Max Universal 单 Target 自签适配，支持硬件安全门禁、12 类蓝牙秤、6+1 平滑曲线、豆仓 3 层 Bento、23 组 Android 双向备份、四协议原生 HOYI.AI 顾问与局域网 BeanShelf 同步 / Open MCP 生态。">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/brand/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/brand/apple-touch-icon-180.png">
   <link rel="stylesheet" href="./styles.css">
@@ -61,23 +61,23 @@
             <span class="hero-accent-line" data-i18n="hero_h1_line2">原生地带到 iPad 与 iPhone</span>
           </h1>
           <p class="hero-lede" data-i18n="hero_lede">
-            独立个人纯 Swift / SwiftUI 客户端。沿袭 OpenHOYI Studio 瓷白与 OLED 深黑工业仪器美学，逐字节对齐 HOYI 协议与 12 类蓝牙秤、守住硬件安全门禁，集成 6+1 平滑曲线、23 组 Android 双向备份与四协议原生 HOYI.AI 顾问。零第三方埋点，单 Target 自签友好。
+            独立个人纯 Swift / SwiftUI 客户端。沿袭 OpenHOYI Studio 瓷白与 OLED 深黑工业仪器美学，逐字节对齐 HOYI 协议与 12 类蓝牙秤、守住硬件安全门禁，集成 6+1 平滑曲线、23 组 Android 双向备份、四协议原生 HOYI.AI 顾问以及局域网 BeanShelf 同步与 Open MCP 26 工具生态。零第三方埋点，单 Target 自签友好。
           </p>
 
           <!-- Live GitHub Releases Hydration Bar -->
           <div class="release-bar" aria-label="Latest Release Download">
             <div class="release-meta">
               <div class="release-row">
-                <span class="release-tag" id="rel-tag">v0.5.0-m5b</span>
-                <span class="release-spec" id="rel-spec" data-i18n="rel_spec">Universal arm64 未签名 IPA · iOS/iPadOS 17.0+ · 20.2 MB</span>
+                <span class="release-tag" id="rel-tag">v0.5.0-m5c</span>
+                <span class="release-spec" id="rel-spec" data-i18n="rel_spec">Universal arm64 未签名 IPA · iOS/iPadOS 17.0+</span>
               </div>
               <div class="release-hash-row">
                 <span data-i18n="rel_sha_label">SHA-256</span>
                 <span class="hash-chip">
-                  <code id="rel-sha-short">f4b58399…e6c267</code>
-                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="f4b5839972adf40803bbf4023996f6cf4262773b776dad8c566c7b4779e6c267" data-i18n="copy_btn">复制</button>
+                  <code id="rel-sha-short">SHA256SUMS.txt</code>
+                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="shasum -a 256 -c SHA256SUMS.txt" data-i18n="copy_btn">复制</button>
                 </span>
-                <span id="rel-status" data-i18n="rel_status_fallback">里程碑构建 M1–M5b · 71,193 符号栈审 0 越界</span>
+                <span id="rel-status" data-i18n="rel_status_fallback">里程碑构建 M1–M5d · 89,409 符号栈审 0 越界</span>
               </div>
             </div>
             <div class="release-actions">
@@ -527,12 +527,12 @@
             </div>
           </article>
 
-          <!-- Feature 5: BeanShelf LAN Sync & Open MCP (M5c Evolving) -->
+          <!-- Feature 5: BeanShelf LAN Sync & Open MCP (M5c Shipped) -->
           <article class="card span-7">
-            <span class="card-tag card-tag-gold" data-i18n="f5_tag">生态互联 · M5c 演进中</span>
-            <h3 data-i18n="f5_title">局域网 BeanShelf 双向同步 &amp; Open MCP 生态</h3>
+            <span class="card-tag card-tag-ok" data-i18n="f5_tag">生态互联 · M5c 已交付</span>
+            <h3 data-i18n="f5_title">局域网 BeanShelf 双向同步 &amp; Open MCP 26 工具生态</h3>
             <p data-i18n="f5_desc">
-              正在 M5c 里程碑稳步推进：吧台 iPad 作为离线优先的局域网 Server，通过 mDNS 自动发现与 6 位配对码握手，与随身 BeanShelf 豆仓及 Open MCP 客户端实现零账号本地互通；远程休眠门禁遵循底层保守安全校验。
+              已交付纯 Network.framework 局域网服务端（仅前台常亮活跃，零后台保活）：包含 BeanShelf 9 端点 HMAC-SHA256 双向豆仓同步与 Open MCP 26 工具 / 12 项保守休眠门禁 / 8 路 SSE Hub；通过 Bonjour 自动发现、6 位 PIN + 白底 QR 配对，并在无打印机双组 DeviceHub 审批箱经原生编辑器确认保存。
             </p>
             <div class="lan-bridge" aria-hidden="true">
               <div class="lan-node">
@@ -570,7 +570,7 @@
               </li>
               <li>
                 <span class="commit-badge">STACK</span>
-                <span data-i18n="f6_c4"><strong>71,193 符号栈深门禁</strong>：0 bailouts / max 7,324 (&lt;12,000)，守护真机 1 MB 主线程栈。</span>
+                <span data-i18n="f6_c4"><strong>89,409 符号栈深门禁</strong>：0 bailouts / max 7,616 (&lt;12,000)，守护真机 1 MB 主线程栈。</span>
               </li>
             </ul>
           </article>
@@ -603,7 +603,7 @@
                   <span class="step-num">1</span>
                   <div>
                     <h4 data-i18n="ss_1_t">下载未签名 IPA 并核对 SHA-256</h4>
-                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-M5b-unsigned.ipa 至 iPad / iPhone「文件」App，核对同页 SHA256SUMS.txt 完整性。</p>
+                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-M5c-unsigned.ipa 至 iPad / iPhone「文件」App，核对同页 SHA256SUMS.txt 完整性。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -635,7 +635,7 @@
                   <span class="step-num">2</span>
                   <div>
                     <h4 data-i18n="as_2_t">将 IPA 导入 AltStore 安装</h4>
-                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 页面点击左上角「+」导入 OpenHOYI-M5b-unsigned.ipa。</p>
+                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 页面点击左上角「+」导入 OpenHOYI-M5c-unsigned.ipa。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -653,7 +653,7 @@
                   <span class="step-num">1</span>
                   <div>
                     <h4 data-i18n="sl_1_t">USB 连接设备并拖入 IPA</h4>
-                    <p data-i18n="sl_1_d">在 macOS / Windows 打开 Sideloadly，连接 iPad / iPhone，将 OpenHOYI-M5b-unsigned.ipa 拖入窗口。</p>
+                    <p data-i18n="sl_1_d">在 macOS / Windows 打开 Sideloadly，连接 iPad / iPhone，将 OpenHOYI-M5c-unsigned.ipa 拖入窗口。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -727,20 +727,20 @@
 
         <div class="boundary-grid">
           <article class="boundary-card is-verified">
-            <h3 data-i18n="bnd_ok_t">✓ 单测 / Mock / 模拟器已验（M1–M5b）</h3>
+            <h3 data-i18n="bnd_ok_t">✓ 单测 / Mock / 模拟器已验（M1–M5d）</h3>
             <ul>
-              <li data-i18n="bnd_ok_1">全量 Swift 单元测试（协议编解码、安全状态机、12 类秤协议、23 组备份往返、1€ 滤波前缀不变性、HOYI.AI 四协议 SSE / SSRF / 防 ABA 校验）。</li>
-              <li data-i18n="bnd_ok_2">隔离 Mock 沙盒与 iPad 11" 横屏 + iPhone 18 Pro Max 竖/横屏双端 XCUITests 回归。</li>
-              <li data-i18n="bnd_ok_3">Release arm64 二进制全符号栈深度审计：71,193 符号，0 bailouts，最大长度 7,324（远低于 12,000 红线）。</li>
-              <li data-i18n="bnd_ok_4">OpenSpec 严格校验 0 报错 0 警告，公开仓库全历史隐私安全审计 0 命中。</li>
+              <li data-i18n="bnd_ok_1">全量 424 项 Swift 单元测试（协议编解码、安全状态机、12 类秤协议、23 组备份往返、M5d 历史短放水过滤与清理、HOYI.AI 四协议热修、BeanShelf 9 端点与 Open MCP 26 工具真实环回 E2E）。</li>
+              <li data-i18n="bnd_ok_2">隔离 Mock 沙盒与 iPad 11" 横屏 + iPhone 18 Pro Max 竖/横屏 6/6 双端 XCUITests 回归（含无打印机双组 DeviceHub 与真实环回提案审批）。</li>
+              <li data-i18n="bnd_ok_3">Release arm64 二进制全符号栈深度审计：89,409 符号，0 bailouts，最大长度 7,616（远低于 12,000 红线）。</li>
+              <li data-i18n="bnd_ok_4">OpenSpec 严格校验 9/9 通过（0 报错 0 警告），公开仓库隐私安全审计 0 命中。</li>
             </ul>
           </article>
 
           <article class="boundary-card is-pending">
-            <h3 data-i18n="bnd_wait_t">! 待真机硬件与真实 API Key 验收</h3>
+            <h3 data-i18n="bnd_wait_t">! 待真机硬件、局域网与真实 API Key 验收</h3>
             <ul>
-              <li data-i18n="bnd_wait_1">真实 HOYI 咖啡机（固件 1.1.3–1.1.6）与实体蓝牙电子秤的真机控机、到重停液、被动左拨杆开度（0x80）与低压防洗头实测。</li>
-              <li data-i18n="bnd_wait_2">真实付费多 Provider API Key 联网对话、DeepSeek 云端 OCR 与后台自动 3 行单杯点评实网验收。</li>
+              <li data-i18n="bnd_wait_1">真实 HOYI 咖啡机（固件 1.1.3–1.1.6）与实体蓝牙电子秤的真机控机、到重停液、被动左拨杆（0x80）、休眠/断开门禁及实机短放水过滤验收。</li>
+              <li data-i18n="bnd_wait_2">真机 iOS/iPadOS 本地网络权限弹窗与后台排空/前台重建、跨设备 BeanShelf / Mac MCP Bonjour 实网互通，以及真实付费多 Provider API Key（含 OpenAI / Gemini 3/4 / DeepSeek OCR）验收。</li>
               <li data-i18n="bnd_wait_3"><strong>安全提醒：请勿无人看守萃取</strong>；初次连接真机请留在机旁，确认读数正常刷新并保持机身物理停水可随时操作。</li>
             </ul>
           </article>
