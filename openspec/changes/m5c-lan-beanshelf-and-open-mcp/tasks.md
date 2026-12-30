@@ -1,0 +1,25 @@
+# Tasks: m5c-lan-beanshelf-and-open-mcp
+
+> **高并行交付波次**：Wave 1 极简脚手架 → Wave 2 双路真并行（Track 2A `BeanShelf` ‖ Track 2B `Open MCP`，零文件冲突）→ Wave 3 协调器生命周期与无打印机双组 `DeviceHub` UI → Wave 4 双模拟器并行 XCUITest、Release 栈深度与安全门禁。
+
+## 1. Wave 1 — Foundation Scaffolding, Sandbox Isolation & Native Network.framework Transport
+
+- [ ] 1.1 在 `HoyiData` 新增 `StorageSandbox.networkDirectory`（`0o700` + `isExcludedFromBackup = true`）与 `BeanSyncLinkStore`（读写 `files/bean_sync_links_v1.json`，`CanonicalJSONChecksum` + `F_FULLFSYNC`），更新 `AppBackupSpec.excludedArtifacts`（保持 23 组与 `beanshelf_sync_prefs`），清理 `Config/Info.plist` `"and label printer"`，扩展 `IdleTimerPolicy` 与 `LiveRuntimeBridge` 远程休眠只读忙态，并在 `Package.swift`/`project.yml` 新增 `HoyiNetwork` 与 `HoyiNetworkTests`；验证：`swift test --filter "HoyiDataTests|HoyiPresentationTests|HoyiBluetoothTests" && plutil -lint Config/Info.plist`
+- [ ] 1.2 在 `Sources/HoyiNetwork/Transport/` 与 `Core/` 实现 `LanWireIdentity`（解耦 Bundle ID：Live `:19731/:19733` vs Mock `:19732/:19734` + 本机非备份展示名别名 `<=32B`）、`HoyiHTTPModels`/`HoyiHTTPParser`（限头 `<=16 KiB/64`、体 `4/2 MiB`、禁 `Transfer-Encoding`、拒路径穿越）、`HoyiNWHTTPServer`（`NWListener`/`NWConnection`、端口降级、本地网络权限拒绝检测、15s 读超时、16/4 并发上限与 SSE 移交）、`BonjourServiceAdvertiser` 与 `LANAddressMonitor`；验证：`swift test --filter HoyiNetworkTransportTests`
+
+## 2. Wave 2 — Dual-Track Parallel Protocol Implementation (Zero File Conflicts)
+
+- [ ] 2.1 [Track 2A — BeanShelf Core] 在 `Sources/HoyiNetwork/BeanShelf/` 实现 `SyncProtocol`、`SyncSigner`（HMAC-SHA256 5 行规范串常量时间验签、±300s、4096 条 5m Nonce、6 位 PIN 60s TTL 与 `clientId`+`IP` 5 错锁 5m）、`SyncPairingQRCodec`、`SyncDTOs`、`SyncMatcher`（中英归一化、1 天容差、`、`↔` · ` 风味桥接、LWW、正数优先 + `sync-floor-clamp` `>=0g` 保底）与 `BeanSyncSecretsStore`（`.live` Keychain / `.mock` 内存隔离）；验证：`swift test --filter "SyncSignerTests|SyncMatcherTests"`
+- [ ] 2.2 [Track 2A — BeanShelf Server & Loopback E2E] 实现 `BeanShelfSyncBackend`（5 步同步：reconcile、beans、ledger P0 双重防重扣且禁导暂存备豆、brews PR #327 补偿温与历史回填 `deductedDoseMg=0`、commit ACK 写 `BeanSyncLinkStore`）与 `BeanShelfSyncServerHost`（全量 9 端点 + 串行 `syncTxLock` actor），补齐真实 `NWListener` 环回 E2E 测试；验证：`swift test --filter BeanShelfLoopbackE2ETests`
+- [ ] 2.3 [Track 2B — Open MCP Core, SSE & Normalizer] 在 `Sources/HoyiNetwork/OpenMCP/` 实现 `OpenMcpProtocol`（`2025-03-26` 协商、7 级 Scope、`ohmcp_<48hex>` SHA-256 常量时间比对、`openhoyi://mcp-pair` QR）、`OpenMcpStores`（Keychain/内存客户端 + `<root>/network/` 200 事件/20 提案/200 审计）、独立 8 路 `OpenMcpSseHub`（64 帧缓冲、遥测丢旧保新、业务溢出断连、EOF 回收、25s 心跳）与 `OpenMcpDeviceStateNormalizer`（过渡态屏蔽、10s 离线防抖、15s 休眠/离线消歧、防 `0x80` 误清告警）；验证：`swift test --filter "OpenMcpCoreAndSseTests|OpenMcpDeviceStateNormalizerTests"`
+- [ ] 2.4 [Track 2B — Open MCP 26 Tools, 12-Gate Control & Loopback E2E] 实现 `HoyiNetworkDeviceBridge`、`OpenMcpDeviceControl`（`disconnect_device` 含无打印机幂等 + `sleep_coffee_machine` 12 项原始门禁直查 `canAcceptRemoteSleepCommand()`）、`OpenMcpToolRegistry`（复用 `HoyiData/DomainBridge/` 全量 26 工具与动态 Scope 裁剪）与 `OpenMcpServerHost`（`/v1/mcp` + `/v1/mcp-pair/*` + 16 会话 30m + `Last-Event-ID` 补推 + 客户端 JSON 生成），补齐真实 `NWListener` 环回 E2E 测试；验证：`swift test --filter OpenMcpLoopbackE2ETests`
+
+## 3. Wave 3 — App Lifecycle Coordination & Printer-Free Dual-Group DeviceHub UI
+
+- [ ] 3.1 在 `Sources/HoyiNetwork/Runtime/LanEcosystemCoordinator.swift` 与 `Sources/HoyiApp/Shell/`（`AppShellStore`、`AppShellStore+M2`、`AppShellStore+M5cLan`、`HoyiAppMain`）接入前台常亮活跃生命周期（`beginBackgroundTask` `<=15s` 排空停服 + SSE `: server-suspending-background\n\n` + 回前台重建）、`IdleTimerPolicy` 防熄屏、Live/Mock 设备桥接（Live 走 `canAcceptRemoteSleepCommand()` + `enterSleep(cancelPreheatFirst: false, allowSilentRecoveryClear: false)`，Mock 走 `MockDeviceRuntime.sleepNow()`）、`isDeviceBusyForBackup` 与 `restoreBackup` 停服/令牌失效/重载并发互斥、`.live`↔`.mock` 切换清理及 `handleIncomingURL` 安全忽略配对 URI；验证：`swift test --filter M5cRestoreConcurrencyTests`
+- [ ] 3.2 在 `Sources/HoyiApp/Devices/` 与 `Shell/` 实现无打印机双组 `DeviceHubWorkbenchView`（拆分咖啡机/电子秤/机器设置复用原连接逻辑 + `BeanShelfSyncPaneView` + `OpenMcpPaneView` + `OpenMcpProposalInboxView` + `OpenMcpManualClientSheet` + `OpenMcpAuditLogSheet` + `LanQrCodeView` + 共享 `DomainEditorDraftTokens.shared` 原生编辑器 handoff），升级 `AdaptiveRootShell` `.scale` Tab（保持 6-Tab 与预热卡 `0pt` 不变式、暖金待审角标）并在 `AppSettingsM1View` 左栏底部挂载快捷入口（零 UITest 位移），全部新视图扁平拆分加 `.hoyiTypeBoundary()`，运行 `xcodegen generate`；验证：`xcodegen generate && xcodebuild -project OpenHOYI.xcodeproj -scheme OpenHOYI-Mock -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`
+
+## 4. Wave 4 — Dual-Simulator Parallel XCUITests, Stack-Depth & Public-Safety Gates
+
+- [ ] 4.1 扩展 `UITests/HoyiAppUITests/HoyiAppSimulatorSmokeTests.swift` 增补 M5c Mock 回归测试（双组 DeviceHub 零打印机、BeanShelf & Open MCP 开关/QR/PIN/本机别名/手动客户端、提案审批箱经原生编辑器手动保存、左拒绝/右审阅顺序、48pt 热区与安全区），使用 `scripts/run_dual_sim_uitests.sh --full`（含 `-UITEST_DISABLE_ANIMATIONS`）在 iPad Pro 11" + iPhone 18 Pro Max 并行全绿
+- [ ] 4.2 执行全量最终门禁：`swift test`、`openspec validate --all --strict --no-interactive`、Release `arm64` 编译 + `python3 scripts/audit_release_stack_depth.py`（`DEMANGLE_BAILOUTS = 0` 且 `MAX_DEMANGLED < 12,000`）、`python3 scripts/audit_public_safety.py`（0 findings），并同步 `README.md` 与 `docs/` 如实标注「单测/Mock/模拟器已验」与「待真机验收」边界
