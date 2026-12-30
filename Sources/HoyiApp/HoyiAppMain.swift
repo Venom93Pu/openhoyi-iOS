@@ -16,6 +16,9 @@ struct HoyiAppMain: App {
         #if canImport(UIKit)
         if ProcessInfo.processInfo.arguments.contains("-UITEST_DISABLE_ANIMATIONS") {
             UIView.setAnimationsEnabled(false)
+            UIScrollView.appearance().showsVerticalScrollIndicator = false
+            UIScrollView.appearance().showsHorizontalScrollIndicator = false
+            UIScrollView.appearance().decelerationRate = .fast
         }
         #endif
     }
@@ -37,6 +40,7 @@ struct HoyiAppMain: App {
             .environment(\.locale, Locale(identifier: store.language.rawValue))
             .hoyiFontRoot(size: store.fontSize)
             .preferredColorScheme(store.appearance.dark ? .dark : .light)
+            .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
             .task {
                 await store.bootstrap()
                 bindAudioHookIfNeeded()

@@ -33,7 +33,7 @@ final class AppShellStore {
     private(set) var bluetoothCoordinator: CentralManagerCoordinator?
     private(set) var liveBridge: LiveRuntimeBridge?
     private(set) var mockRuntime: MockDeviceRuntime?
-    private(set) var mockSnapshot: MockSnapshot?
+    @ObservationIgnored private(set) var mockSnapshot: MockSnapshot?
 
     var selectedDestination: TaskDestination = .brew
     private(set) var appearance: AppAppearance = AppAppearance()
@@ -224,7 +224,9 @@ final class AppShellStore {
     private(set) var isBootstrapped: Bool = false
     private(set) var strings: HoyiStrings
 
-    private var mockPollingTask: Task<Void, Never>?
+    @ObservationIgnored private var mockPollingTask: Task<Void, Never>?
+    @ObservationIgnored private var mockPollingIdleMode: Bool = false
+    @ObservationIgnored private var mockLastObservedMonotonicMs: Int64 = 0
     private var livePollingTask: Task<Void, Never>?
     private var liveNotificationTask: Task<Void, Never>?
     private var lastDrainedExtractionSampleSeq: UInt64 = 0
@@ -375,8 +377,8 @@ final class AppShellStore {
     var machineHomeReadings: MachineHomeReadings {
         MachineHomeReadings.from(
             frame: latestCoffeeFrame,
-            receivedAtMs: latestCoffeeAtMs,
-            nowMs: currentMonotonicNowMs,
+            receivedAtMs: effectiveCoffeeAtMs,
+            nowMs: effectiveFreshnessNowMs,
             brewCompensationTenthsC: latestSettings?.brewCompensationTenthsC
         )
     }
@@ -393,16 +395,16 @@ final class AppShellStore {
     var freshWeightText: String {
         MachineHomeReadings.formattedWeight(
             hundredthsGram: latestScaleObservation?.hundredthsGram,
-            receivedAtMs: latestScaleObservation?.receivedAtMs,
-            nowMs: currentMonotonicNowMs
+            receivedAtMs: effectiveScaleAtMs,
+            nowMs: effectiveFreshnessNowMs
         )
     }
 
     var freshScaleFlowText: String {
         MachineHomeReadings.formattedFlow(
             hundredthsPerSec: latestScaleObservation?.hundredthsGramPerSecond,
-            receivedAtMs: latestScaleObservation?.receivedAtMs,
-            nowMs: currentMonotonicNowMs
+            receivedAtMs: effectiveScaleAtMs,
+            nowMs: effectiveFreshnessNowMs
         )
     }
 
@@ -413,7 +415,7 @@ final class AppShellStore {
 
     var activeAlarms: [CoffeeAlarm] {
         guard let bits = latestAlarmBits,
-              TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentMonotonicNowMs) else {
+              TelemetryFreshness.isFresh(atMs: effectiveAlarmAtMs, nowMs: effectiveFreshnessNowMs) else {
             return []
         }
         return CoffeeAlarmCatalog.decode(bits)
@@ -421,7 +423,7 @@ final class AppShellStore {
 
     var primaryBlockingAlarm: CoffeeAlarm? {
         guard let bits = latestAlarmBits,
-              TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentMonotonicNowMs) else {
+              TelemetryFreshness.isFresh(atMs: effectiveAlarmAtMs, nowMs: effectiveFreshnessNowMs) else {
             return nil
         }
         return CoffeeAlarmPolicy.firstBlockingAlarm(for: bits)
@@ -433,7 +435,7 @@ final class AppShellStore {
 
     var extractionIslandFacts: ExtractionIslandFacts {
         let freshAlarmBits: UInt16?
-        if TelemetryFreshness.isFresh(atMs: latestAlarmAtMs, nowMs: currentMonotonicNowMs) {
+        if TelemetryFreshness.isFresh(atMs: effectiveAlarmAtMs, nowMs: effectiveFreshnessNowMs) {
             freshAlarmBits = latestAlarmBits
         } else {
             freshAlarmBits = nil
@@ -491,6 +493,56 @@ final class AppShellStore {
 
     private var currentMonotonicNowMs: Int64 {
         max(lastObservedMonotonicMs, Self.monotonicNowMs())
+    }
+
+    private var effectiveFreshnessNowMs: Int64 {
+        if runtimeMode == .mock {
+            return max(mockLastObservedMonotonicMs, Self.monotonicNowMs())
+        }
+        return currentMonotonicNowMs
+    }
+
+    private var effectiveCoffeeAtMs: Int64? {
+        if runtimeMode == .mock {
+            guard coffeeState == .ready, latestCoffeeFrame != nil else { return nil }
+            return effectiveFreshnessNowMs
+        }
+        return latestCoffeeAtMs
+    }
+
+    private var effectiveAlarmAtMs: Int64? {
+        if runtimeMode == .mock {
+            guard coffeeState == .ready, latestAlarmBits != nil else { return nil }
+            return effectiveFreshnessNowMs
+        }
+        return latestAlarmAtMs
+    }
+
+    private var effectiveSettingsAtMs: Int64? {
+        if runtimeMode == .mock {
+            guard coffeeState == .ready, latestSettings != nil else { return nil }
+            return effectiveFreshnessNowMs
+        }
+        return latestSettingsAtMs
+    }
+
+    private var effectiveScaleAtMs: Int64? {
+        if runtimeMode == .mock {
+            guard scaleState == .ready, latestScaleObservation != nil else { return nil }
+            return effectiveFreshnessNowMs
+        }
+        return latestScaleObservation?.receivedAtMs
+    }
+
+    private var isMockActivelySimulating: Bool {
+        shotState == .starting
+            || shotState == .running
+            || shotState == .stopRequested
+            || manualShotActive
+            || mockManualLeverActive
+            || mockSequenceTask != nil
+            || brewPreparationState == .waitingTemp
+            || preheatTargetC != nil
     }
 
     init(
@@ -758,7 +810,23 @@ final class AppShellStore {
     }
 
     var currentMonotonicNowMsInternal: Int64 {
-        currentMonotonicNowMs
+        effectiveFreshnessNowMs
+    }
+
+    var effectiveCoffeeAtMsInternal: Int64? {
+        effectiveCoffeeAtMs
+    }
+
+    var effectiveAlarmAtMsInternal: Int64? {
+        effectiveAlarmAtMs
+    }
+
+    var effectiveSettingsAtMsInternal: Int64? {
+        effectiveSettingsAtMs
+    }
+
+    var effectiveScaleAtMsInternal: Int64? {
+        effectiveScaleAtMs
     }
 
     func setAiCoordinatorInternal(_ coordinator: AppAiCoordinator?) {
@@ -891,7 +959,10 @@ final class AppShellStore {
     // MARK: - Dynamic Island Controls
 
     func syncIslandState() {
-        islandState = islandController.update(extractionIslandEvaluation.items)
+        let next = islandController.update(extractionIslandEvaluation.items)
+        if islandState != next {
+            islandState = next
+        }
     }
 
     func collapseIslandTop() {
@@ -2502,7 +2573,10 @@ final class AppShellStore {
 
     func syncIdleTimer() {
         #if canImport(UIKit)
-        UIApplication.shared.isIdleTimerDisabled = appInForeground && shouldDisableIdleTimer
+        let shouldDisable = appInForeground && shouldDisableIdleTimer
+        if UIApplication.shared.isIdleTimerDisabled != shouldDisable {
+            UIApplication.shared.isIdleTimerDisabled = shouldDisable
+        }
         #endif
     }
 
@@ -2775,10 +2849,15 @@ final class AppShellStore {
 
     private func startMockPolling() {
         stopMockPolling()
+        let uiTestQuietIdle = HoyiMotion.isDisabledForUITests
         mockPollingTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled, let self else { break }
+                guard let self else { break }
+                let idleQuiet = uiTestQuietIdle && !self.isMockActivelySimulating
+                self.mockPollingIdleMode = idleQuiet
+                let intervalMs: Int = idleQuiet ? 5_000 : 250
+                try? await Task.sleep(for: .milliseconds(intervalMs))
+                guard !Task.isCancelled else { break }
                 await self.refreshMockSnapshot()
             }
         }
@@ -2787,6 +2866,7 @@ final class AppShellStore {
     private func stopMockPolling() {
         mockPollingTask?.cancel()
         mockPollingTask = nil
+        mockPollingIdleMode = false
     }
 
     private func startLivePolling() {
@@ -3142,6 +3222,23 @@ final class AppShellStore {
         syncIdleTimer()
     }
 
+    private static func scaleObservationContentEqual(_ lhs: ScaleObservation?, _ rhs: ScaleObservation?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case let (l?, r?):
+            return l.hundredthsGram == r.hundredthsGram
+                && l.hundredthsGramPerSecond == r.hundredthsGramPerSecond
+                && l.batteryPercent == r.batteryPercent
+                && l.unitVerified == r.unitVerified
+                && l.raw == r.raw
+                && l.secondaryHundredthsGram == r.secondaryHundredthsGram
+                && l.evidence == r.evidence
+        default:
+            return false
+        }
+    }
+
     private func refreshMockSnapshot() async {
         guard let mock = mockRuntime else { return }
         let now = Self.monotonicNowMs()
@@ -3152,26 +3249,54 @@ final class AppShellStore {
         let isMockLeverRunning = await mock.manualLeverActive
         guard ownsMockRuntime(mock) else { return }
 
-        lastObservedMonotonicMs = now
+        mockLastObservedMonotonicMs = now
         mockSnapshot = snapshot
-        coffeeState = snapshot.coffeeState
-        scaleState = snapshot.scaleState
-        latestCoffeeFrame = snapshot.coffee
-        latestCoffeeAtMs = snapshot.coffeeAt
-        latestSettings = snapshot.settings
-        latestSettingsAtMs = snapshot.settingsAt
-        effectiveBrewTargetC = snapshot.settings?.brewTemperatureC
-        effectiveSteamTargetC = snapshot.settings?.steamTemperatureC
-        latestSleepSchedule = WeeklySleepSchedule.fromReadback(
+
+        // Strict diff-before-assign on every `@Observable` property so idle Mock snapshots
+        // emit zero SwiftUI invalidations and keep XCTest quiescence instantaneous.
+        if coffeeState != snapshot.coffeeState { coffeeState = snapshot.coffeeState }
+        if scaleState != snapshot.scaleState { scaleState = snapshot.scaleState }
+
+        let coffeeFrameChanged = (latestCoffeeFrame != snapshot.coffee)
+        if coffeeFrameChanged { latestCoffeeFrame = snapshot.coffee }
+        if coffeeFrameChanged || ((latestCoffeeAtMs == nil) != (snapshot.coffeeAt == nil)) {
+            latestCoffeeAtMs = snapshot.coffeeAt
+        }
+
+        let settingsChanged = (latestSettings != snapshot.settings)
+        if settingsChanged { latestSettings = snapshot.settings }
+        if settingsChanged || ((latestSettingsAtMs == nil) != (snapshot.settingsAt == nil)) {
+            latestSettingsAtMs = snapshot.settingsAt
+        }
+
+        let nextBrewTarget = snapshot.settings?.brewTemperatureC
+        if effectiveBrewTargetC != nextBrewTarget { effectiveBrewTargetC = nextBrewTarget }
+        let nextSteamTarget = snapshot.settings?.steamTemperatureC
+        if effectiveSteamTargetC != nextSteamTarget { effectiveSteamTargetC = nextSteamTarget }
+
+        let nextSleepSchedule = WeeklySleepSchedule.fromReadback(
             first: snapshot.sleepFirst,
             second: snapshot.sleepSecond
         )
-        latestAlarmBits = snapshot.alarmBits
-        latestAlarmAtMs = snapshot.alarmAt
-        latestScaleObservation = snapshot.scaleObservation
-        latestScaleBatteryPercent = snapshot.scaleObservation?.batteryPercent
+        if latestSleepSchedule != nextSleepSchedule { latestSleepSchedule = nextSleepSchedule }
+
+        let alarmChanged = (latestAlarmBits != snapshot.alarmBits)
+        if alarmChanged { latestAlarmBits = snapshot.alarmBits }
+        if alarmChanged || ((latestAlarmAtMs == nil) != (snapshot.alarmAt == nil)) {
+            latestAlarmAtMs = snapshot.alarmAt
+        }
+
+        if !Self.scaleObservationContentEqual(latestScaleObservation, snapshot.scaleObservation) {
+            latestScaleObservation = snapshot.scaleObservation
+        }
+        let nextScaleBattery = snapshot.scaleObservation?.batteryPercent
+        if latestScaleBatteryPercent != nextScaleBattery {
+            latestScaleBatteryPercent = nextScaleBattery
+        }
+
+        let nextScaleCaps: ScaleCapabilities?
         if mockReadOnlyScaleMode {
-            latestScaleCapabilities = ScaleCapabilities(
+            nextScaleCaps = ScaleCapabilities(
                 weight: true,
                 tare: false,
                 deviceFlow: true,
@@ -3183,9 +3308,14 @@ final class AppShellStore {
                 readOnlyTransport: true
             )
         } else {
-            latestScaleCapabilities = snapshot.scaleCapabilities
+            nextScaleCaps = snapshot.scaleCapabilities
         }
-        sleepRaw = isSleeping ? 1 : 0
+        if latestScaleCapabilities != nextScaleCaps {
+            latestScaleCapabilities = nextScaleCaps
+        }
+
+        let nextSleepRaw = isSleeping ? 1 : 0
+        if sleepRaw != nextSleepRaw { sleepRaw = nextSleepRaw }
 
         let compensationTenths = snapshot.settings?.brewCompensationTenthsC ?? 0
         if let frame = snapshot.coffee {
@@ -3199,7 +3329,10 @@ final class AppShellStore {
             case .extraction(let ext):
                 rawHundredths = ext.brewTemperatureHundredthsC
                 if mockManualLeverActive {
-                    latestLeverOpeningPercent = ManualLeverOpening.extractPercent(ext)
+                    let nextOpening = ManualLeverOpening.extractPercent(ext)
+                    if latestLeverOpeningPercent != nextOpening {
+                        latestLeverOpeningPercent = nextOpening
+                    }
                 }
                 if mockSequenceTask == nil {
                     appendLiveShotPointIfNeeded(
@@ -3220,10 +3353,13 @@ final class AppShellStore {
             default:
                 rawHundredths = correctedTempHundredthsC ?? 0
             }
-            correctedTempHundredthsC = BrewPreparation.correctedTemperature(
+            let nextCorrected = BrewPreparation.correctedTemperature(
                 rawHundredthsC: rawHundredths,
                 compensationTenthsC: compensationTenths
             )
+            if correctedTempHundredthsC != nextCorrected {
+                correctedTempHundredthsC = nextCorrected
+            }
         }
 
         // Complete Mock 30s left-lever simulation when MockDeviceRuntime finishes naturally.
@@ -3240,7 +3376,9 @@ final class AppShellStore {
 
         if !injectedUnknownActive && mockSequenceTask == nil && !activeShotIsPassive {
             let previousShot = shotState
-            shotState = currentShotState
+            if shotState != currentShotState {
+                shotState = currentShotState
+            }
             if previousShot == .running && currentShotState == .endedObserved && activeShotId != nil {
                 await finalizeActiveShotIfNeeded(status: .ended, reason: strings("history_status_ended"))
                 guard ownsMockRuntime(mock) else { return }
@@ -3248,20 +3386,29 @@ final class AppShellStore {
         }
 
         if isPreheatActive, let targetC = preheatTargetC {
+            let nextPrep: BrewPreparation.State
             if let corrected = correctedTempHundredthsC,
                BrewPreparation.isAtTarget(correctedHundredthsC: corrected, targetC: targetC) {
-                brewPreparationState = .ready
+                nextPrep = .ready
             } else {
-                brewPreparationState = .waitingTemp
+                nextPrep = .waitingTemp
+            }
+            if brewPreparationState != nextPrep {
+                brewPreparationState = nextPrep
             }
         } else if !isPreheatActive && brewPreparationState != .idle && !injectedUnknownActive {
             brewPreparationState = .idle
-            preheatTargetC = nil
-            preheatCurveName = nil
+            if preheatTargetC != nil { preheatTargetC = nil }
+            if preheatCurveName != nil { preheatCurveName = nil }
         }
 
         syncIslandState()
         syncIdleTimer()
+
+        // Wake quiet-idle UITest polling immediately at 250ms whenever Mock transitions into an active simulation.
+        if mockPollingIdleMode && (isMockActivelySimulating || isPreheatActive || isMockLeverRunning) {
+            startMockPolling()
+        }
     }
 
     private func appendLiveShotPointIfNeeded(

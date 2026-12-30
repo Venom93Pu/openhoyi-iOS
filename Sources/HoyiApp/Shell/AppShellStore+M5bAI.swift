@@ -393,7 +393,7 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
 
             let nowMs = store.currentMonotonicNowMsInternal
             let readings = store.machineHomeReadings
-            let coffeeAgeMs = store.latestCoffeeAtMs.map { max(0, nowMs - $0) }
+            let coffeeAgeMs = store.effectiveCoffeeAtMsInternal.map { max(0, nowMs - $0) }
             let observedMode: String
             var brewPressureBar: Double?
             var steamPressureBar: Double?
@@ -435,7 +435,7 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
             }
 
             let freshAlarmBits: UInt16?
-            if TelemetryFreshness.isFresh(atMs: store.latestAlarmAtMs, nowMs: nowMs) {
+            if TelemetryFreshness.isFresh(atMs: store.effectiveAlarmAtMsInternal, nowMs: nowMs) {
                 freshAlarmBits = store.latestAlarmBits
             } else {
                 freshAlarmBits = nil
@@ -461,8 +461,9 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
             )
 
             let scaleObs = store.latestScaleObservation
-            let scaleAgeMs = scaleObs.map { max(0, nowMs - $0.receivedAtMs) }
-            let scaleFresh = TelemetryFreshness.isFresh(atMs: scaleObs?.receivedAtMs, nowMs: nowMs)
+            let scaleAtMs = store.effectiveScaleAtMsInternal
+            let scaleAgeMs = scaleAtMs.map { max(0, nowMs - $0) }
+            let scaleFresh = TelemetryFreshness.isFresh(atMs: scaleAtMs, nowMs: nowMs)
             let scaleSnap = DomainReadOnlyQuery.ScaleStatusSnapshot(
                 connectionStatus: Self.connectionStatusString(for: store.scaleState),
                 connectionState: store.scaleState.rawValue,
@@ -487,8 +488,8 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
                 )
             }
             let nowMs = store.currentMonotonicNowMsInternal
-            let settingsAgeMs = store.latestSettingsAtMs.map { max(0, nowMs - $0) }
-            let freshAlarmBits: UInt16? = TelemetryFreshness.isFresh(atMs: store.latestAlarmAtMs, nowMs: nowMs)
+            let settingsAgeMs = store.effectiveSettingsAtMsInternal.map { max(0, nowMs - $0) }
+            let freshAlarmBits: UInt16? = TelemetryFreshness.isFresh(atMs: store.effectiveAlarmAtMsInternal, nowMs: nowMs)
                 ? store.latestAlarmBits
                 : nil
 

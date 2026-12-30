@@ -1174,7 +1174,9 @@ private struct LeverOpeningFollowPillOverlay: View {
             .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.14), radius: 4, x: 0, y: 1)
             .position(x: trailingX - 38, y: clampedY)
             .animation(
-                .easeOut(duration: Double(ChartThemeTokens.leverOpeningPillInterpolationMs) / 1_000.0),
+                HoyiMotion.isDisabledForUITests
+                    ? nil
+                    : .easeOut(duration: Double(ChartThemeTokens.leverOpeningPillInterpolationMs) / 1_000.0),
                 value: clamped
             )
             .accessibilityIdentifier("chart_lever_opening_pill")

@@ -191,6 +191,7 @@ struct AdaptiveRootShell: View {
                         coordinator: coordinator,
                         request: request
                     )
+                    .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
                     .aiPagePresentationSizing()
                 } else {
                     AiWorkbenchBootstrapFallbackView {
@@ -263,7 +264,7 @@ struct AdaptiveRootShell: View {
                 }
 
                 ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: decision.compactHome) {
+                    ScrollView(.vertical, showsIndicators: !HoyiMotion.isDisabledForUITests && decision.compactHome) {
                         VStack(spacing: decision.compactHome ? 0 : 8) {
                             ForEach(store.visiblePrimaryDestinations, id: \.self) { destination in
                                 railTabButton(destination, compact: decision.compactHome)
@@ -283,7 +284,7 @@ struct AdaptiveRootShell: View {
                         .padding(.bottom, decision.compactHome ? 0 : 8)
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .scrollIndicators(decision.compactHome ? .visible : .automatic)
+                    .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : (decision.compactHome ? .visible : .automatic))
                     .frame(maxHeight: .infinity)
                     .accessibilityIdentifier("nav_rail_scroll")
                     .onChange(of: store.selectedDestination) { _, destination in

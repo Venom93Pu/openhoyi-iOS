@@ -3,10 +3,67 @@ import XCTest
 @MainActor
 final class HoyiAppSimulatorSmokeTests: XCTestCase {
     private var app: XCUIApplication!
+    private var cachedWindowFrame: CGRect?
 
     override func setUp() async throws {
         continueAfterFailure = false
+        cachedWindowFrame = nil
         app = XCUIApplication()
+        ensureDisableAnimationsLaunchArg(on: app)
+    }
+
+    private func ensureDisableAnimationsLaunchArg(on application: XCUIApplication) {
+        if !application.launchArguments.contains("-UITEST_DISABLE_ANIMATIONS") {
+            application.launchArguments.append("-UITEST_DISABLE_ANIMATIONS")
+        }
+    }
+
+    private func launchApp() {
+        cachedWindowFrame = nil
+        ensureDisableAnimationsLaunchArg(on: app)
+        app.launch()
+    }
+
+    private func setOrientation(_ orientation: UIDeviceOrientation) {
+        XCUIDevice.shared.orientation = orientation
+        cachedWindowFrame = nil
+    }
+
+    private func currentWindowFrame() -> CGRect {
+        if let cached = cachedWindowFrame, cached.width > 1, cached.height > 1 {
+            return cached
+        }
+        let frame = app.windows.firstMatch.frame
+        if frame.width > 1, frame.height > 1 {
+            cachedWindowFrame = frame
+        }
+        return frame
+    }
+
+    // Short-circuiting `.firstMatch` lookup helpers avoid scanning all 6 keep-alive tabs
+    // and 100 factory curve rows on every query (~4x–8x faster AX snapshots).
+    private func button(_ id: String) -> XCUIElement {
+        app.buttons.matching(identifier: id).firstMatch
+    }
+
+    private func anyEl(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func switchEl(_ id: String) -> XCUIElement {
+        app.switches.matching(identifier: id).firstMatch
+    }
+
+    private func segmented(_ id: String) -> XCUIElement {
+        app.segmentedControls.matching(identifier: id).firstMatch
+    }
+
+    private func textView(_ id: String) -> XCUIElement {
+        app.textViews.matching(identifier: id).firstMatch
+    }
+
+    private func staticText(_ id: String) -> XCUIElement {
+        app.staticTexts.matching(identifier: id).firstMatch
     }
 
     override func tearDown() async throws {
@@ -20,58 +77,176 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         add(attachment)
     }
 
-    private func tapNav(_ destination: String) {
-        let rail = app.buttons["nav_rail_\(destination)"]
-        if rail.waitForExistence(timeout: 2) {
-            if !rail.isHittable {
-                let railScroll = app.scrollViews["nav_rail_scroll"]
-                if railScroll.exists {
-                    for _ in 0..<3 where !rail.isHittable {
-                        railScroll.swipeUp()
-                    }
-                    for _ in 0..<3 where !rail.isHittable {
-                        railScroll.swipeDown()
-                    }
-                }
-            }
-            XCTAssertTrue(rail.isHittable, "Rail nav button for \(destination) should be hittable after scrolling")
-            rail.tap()
-            return
-        }
-        let bottom = app.buttons["nav_bottom_\(destination)"]
-        XCTAssertTrue(bottom.waitForExistence(timeout: 4), "Missing nav button for \(destination)")
-        bottom.tap()
+    private enum ViewportPosition {
+        case hittable
+        case above
+        case below
+        case offscreenOrNotHittable
+        case missing
     }
 
-    private func isSafelyHittableInViewport(_ element: XCUIElement) -> Bool {
-        guard element.exists else { return false }
-        let winFrame = app.windows.firstMatch.frame
-        let f = element.frame
-        guard f.width > 1, f.height > 1 else { return false }
-        guard f.minY >= winFrame.minY + 16, f.maxY <= winFrame.maxY - 16,
-              f.minX >= winFrame.minX + 4, f.maxX <= winFrame.maxX - 4 else {
-            return false
-        }
-        return element.isHittable
-    }
-
-    private func scrollToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
-        if isSafelyHittableInViewport(element) {
+    /// Immediate-first existence check that avoids XCTest's built-in 1.0s initial poll delay
+    /// inside `XCUIElement.waitForExistence(timeout:)`, cutting ~1s per already-present control.
+    @discardableResult
+    private func waitForElement(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        if element.exists {
             return true
         }
-        for _ in 0..<maxSwipes {
-            app.swipeUp()
-            if isSafelyHittableInViewport(element) {
-                return true
-            }
-        }
-        for _ in 0..<maxSwipes {
-            app.swipeDown()
-            if isSafelyHittableInViewport(element) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+            if element.exists {
                 return true
             }
         }
         return element.exists
+    }
+
+    @discardableResult
+    private func waitUntilElementGone(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        if !element.exists {
+            return true
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+            if !element.exists {
+                return true
+            }
+        }
+        return !element.exists
+    }
+
+    /// Fast zero-momentum drag: `withVelocity: .fast` + `thenHoldForDuration` keeps drags
+    /// snappy while stopping scroll momentum before touch-up (extra hold on downward drags
+    /// prevents triggering iOS sheet interactive pull-to-dismiss).
+    private func fastDrag(from start: XCUICoordinate, to end: XCUICoordinate, hold: TimeInterval = 0.03) {
+        start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: hold)
+    }
+
+    private func viewportPosition(of element: XCUIElement, in winFrame: CGRect) -> ViewportPosition {
+        guard element.exists else { return .missing }
+        let f = element.frame
+        guard f.width > 1, f.height > 1 else { return .offscreenOrNotHittable }
+        if f.minY < winFrame.minY + 16 { return .above }
+        if f.maxY > winFrame.maxY - 16 { return .below }
+        if f.minX < winFrame.minX + 4 || f.maxX > winFrame.maxX - 4 {
+            return .offscreenOrNotHittable
+        }
+        // Only query `isHittable` once frame is verified inside viewport so XCTest never aborts
+        // with "Activation point invalid" on off-screen ScrollView children.
+        return element.isHittable ? .hittable : .offscreenOrNotHittable
+    }
+
+    private func tapNav(_ destination: String) {
+        let rail = button("nav_rail_\(destination)")
+        if waitForElement(rail, timeout: 1.5) {
+            var hittable = rail.isHittable
+            if !hittable {
+                let railScroll = app.scrollViews.matching(identifier: "nav_rail_scroll").firstMatch
+                if railScroll.exists {
+                    for _ in 0..<3 where !hittable {
+                        railScroll.swipeUp()
+                        hittable = rail.isHittable
+                    }
+                    for _ in 0..<3 where !hittable {
+                        railScroll.swipeDown()
+                        hittable = rail.isHittable
+                    }
+                }
+            }
+            XCTAssertTrue(hittable, "Rail nav button for \(destination) should be hittable after scrolling")
+            rail.tap()
+            return
+        }
+        let bottom = button("nav_bottom_\(destination)")
+        XCTAssertTrue(waitForElement(bottom, timeout: 4), "Missing nav button for \(destination)")
+        bottom.tap()
+    }
+
+    private func isSafelyHittableInViewport(_ element: XCUIElement, windowFrame: CGRect? = nil) -> Bool {
+        let winFrame = windowFrame ?? currentWindowFrame()
+        return viewportPosition(of: element, in: winFrame) == .hittable
+    }
+
+    private func scrollAxisToElement(
+        _ element: XCUIElement,
+        in container: XCUIElement,
+        windowFrame: CGRect,
+        xNormalized: CGFloat,
+        topY: CGFloat = 0.30,
+        bottomY: CGFloat = 0.72,
+        upFirstWhenMissing: Bool = false,
+        maxSwipes: Int = 6
+    ) -> Bool {
+        var pos = viewportPosition(of: element, in: windowFrame)
+        if pos == .hittable {
+            return true
+        }
+        let topPt = container.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: topY))
+        let bottomPt = container.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: bottomY))
+        // Safe mid-sheet drag bounds for scrolling UP (finger moves downward) so we never
+        // grab the modal sheet header or trigger iOS interactive pull-to-dismiss on iPhone.
+        let safeDownStart = container.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: max(topY, 0.36)))
+        let safeDownEnd = container.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: min(bottomY, 0.68)))
+
+        let firstScrollUp: Bool
+        switch pos {
+        case .above: firstScrollUp = true
+        case .below: firstScrollUp = false
+        default: firstScrollUp = upFirstWhenMissing
+        }
+
+        // Phase 1: move in the known or primary direction, homing dynamically if we overshoot.
+        var scrollingUp = firstScrollUp
+        var flippedOnce = false
+        for _ in 0..<(maxSwipes + 2) {
+            if scrollingUp {
+                fastDrag(from: safeDownStart, to: safeDownEnd, hold: 0.06)
+            } else {
+                fastDrag(from: bottomPt, to: topPt, hold: 0.03)
+            }
+            pos = viewportPosition(of: element, in: windowFrame)
+            if pos == .hittable {
+                return true
+            }
+            if pos == .above && !scrollingUp {
+                scrollingUp = true
+                flippedOnce = true
+            } else if pos == .below && scrollingUp {
+                scrollingUp = false
+                flippedOnce = true
+            }
+        }
+        // Phase 2: only if element was never seen (lazy off-screen) and we haven't tried the opposite direction.
+        if !flippedOnce && pos == .missing {
+            let oppositeUp = !firstScrollUp
+            for _ in 0..<maxSwipes {
+                if oppositeUp {
+                    fastDrag(from: safeDownStart, to: safeDownEnd, hold: 0.06)
+                } else {
+                    fastDrag(from: bottomPt, to: topPt, hold: 0.03)
+                }
+                pos = viewportPosition(of: element, in: windowFrame)
+                if pos == .hittable {
+                    return true
+                }
+                if (oppositeUp && pos == .below) || (!oppositeUp && pos == .above) {
+                    break
+                }
+            }
+        }
+        return element.exists
+    }
+
+    private func scrollToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
+        scrollAxisToElement(
+            element,
+            in: app.windows.firstMatch,
+            windowFrame: currentWindowFrame(),
+            xNormalized: 0.5,
+            maxSwipes: maxSwipes
+        )
     }
 
     private func selectCurve90C() {
@@ -98,7 +273,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
 
     func testFullMockBrewPreheatExtractionHistoryAndDiagnosticsFlow() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        app.launch()
+        launchApp()
 
         // 1. Verify landscape Rail navigation & Boiler dial in-place readback (0pt layout shift).
         let railCard = app.otherElements["preheat_rail_card"]
@@ -260,7 +435,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
 
     func testBilingualEnglishAndLargeFontScaleVisualResilience() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        app.launch()
+        launchApp()
 
         // Switch to Large (1.1x) font via Preview -> Apply (idempotent even if a prior run left Large active),
         // and switch language to English.
@@ -366,7 +541,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
     }
 
     private func attachQAScreenshot(_ name: String) {
-        settle(0.8)
+        settle(0.15)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
@@ -380,13 +555,13 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
             ).firstMatch
             if dismissKey.exists && dismissKey.isHittable {
                 dismissKey.tap()
-                settle(0.4)
+                settle(0.1)
                 return
             }
             let navTitle = app.navigationBars.firstMatch
             if navTitle.exists && navTitle.isHittable {
                 navTitle.tap()
-                settle(0.4)
+                settle(0.1)
             }
         }
     }
@@ -395,132 +570,100 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         let closeBtn = app.navigationBars.buttons.matching(
             NSPredicate(format: "label IN {'关闭', 'Close', '取消', 'Cancel'}")
         ).firstMatch
-        if closeBtn.waitForExistence(timeout: 3) && closeBtn.isHittable {
+        if waitForElement(closeBtn, timeout: 3) && closeBtn.isHittable {
             closeBtn.tap()
-            settle(0.6)
+            settle(0.15)
             return
         }
         let firstNavBtn = app.navigationBars.buttons.element(boundBy: 0)
         if firstNavBtn.exists && firstNavBtn.isHittable {
             firstNavBtn.tap()
-            settle(0.6)
+            settle(0.15)
             return
         }
         app.swipeDown()
-        settle(0.6)
+        settle(0.15)
     }
 
     private func scrollInRightPaneToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
-        if isSafelyHittableInViewport(element) {
-            return true
-        }
-        let win = app.windows.firstMatch
-        let start = win.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.72))
-        let end = win.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.25))
-        for _ in 0..<maxSwipes {
-            start.press(forDuration: 0.05, thenDragTo: end)
-            settle(0.3)
-            if isSafelyHittableInViewport(element) {
-                return true
-            }
-        }
-        for _ in 0..<maxSwipes {
-            end.press(forDuration: 0.05, thenDragTo: start)
-            settle(0.3)
-            if isSafelyHittableInViewport(element) {
-                return true
-            }
-        }
-        return element.exists
+        scrollAxisToElement(
+            element,
+            in: app.windows.firstMatch,
+            windowFrame: currentWindowFrame(),
+            xNormalized: 0.72,
+            maxSwipes: maxSwipes
+        )
     }
 
     private func scrollInLeftPaneToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
-        if isSafelyHittableInViewport(element) {
-            return true
-        }
-        let win = app.windows.firstMatch
-        let start = win.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.72))
-        let end = win.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.25))
-        for _ in 0..<maxSwipes {
-            start.press(forDuration: 0.05, thenDragTo: end)
-            settle(0.3)
-            if isSafelyHittableInViewport(element) {
-                return true
-            }
-        }
-        for _ in 0..<maxSwipes {
-            end.press(forDuration: 0.05, thenDragTo: start)
-            settle(0.3)
-            if isSafelyHittableInViewport(element) {
-                return true
-            }
-        }
-        return element.exists
+        scrollAxisToElement(
+            element,
+            in: app.windows.firstMatch,
+            windowFrame: currentWindowFrame(),
+            xNormalized: 0.32,
+            maxSwipes: maxSwipes
+        )
     }
 
     private func scrollCenterToElement(_ element: XCUIElement, maxSwipes: Int = 8) -> Bool {
-        if isSafelyHittableInViewport(element) {
-            return true
-        }
-        let win = app.windows.firstMatch
-        let start = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.70))
-        let end = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
-        for _ in 0..<maxSwipes {
-            start.press(forDuration: 0.05, thenDragTo: end)
-            settle(0.3)
-            if isSafelyHittableInViewport(element) {
-                return true
-            }
-        }
-        for _ in 0..<maxSwipes {
-            end.press(forDuration: 0.05, thenDragTo: start)
-            settle(0.3)
-            if isSafelyHittableInViewport(element) {
-                return true
-            }
-        }
-        return element.exists
+        scrollAxisToElement(
+            element,
+            in: app.windows.firstMatch,
+            windowFrame: currentWindowFrame(),
+            xNormalized: 0.50,
+            maxSwipes: maxSwipes
+        )
     }
 
     private func runQuickMockExtraction(durationSeconds: TimeInterval = 2.0) {
-        let openExt = app.buttons["home_open_extraction"]
-        if openExt.exists && openExt.isHittable {
-            openExt.tap()
-        } else if scrollToElement(openExt) {
+        let openExt = button("home_open_extraction")
+        if scrollToElement(openExt) {
             openExt.tap()
         }
-        let startExt = app.buttons["extraction_start_button"]
-        XCTAssertTrue(startExt.waitForExistence(timeout: 5), "Expected extraction start button")
+        let startExt = button("extraction_start_button")
+        XCTAssertTrue(waitForElement(startExt, timeout: 5), "Expected extraction start button")
         if !startExt.isEnabled {
             // Ensure clean state before starting mock extraction.
-            let backBtn = app.buttons["extraction_back_button"]
+            let backBtn = button("extraction_back_button")
             if backBtn.exists && backBtn.isHittable { backBtn.tap() }
             return
         }
         startExt.tap()
-        let confirmSheetBtn = app.sheets.buttons.matching(
-            NSPredicate(format: "label CONTAINS '开始' OR label CONTAINS 'Start'")
-        ).firstMatch
-        let confirmAlertBtn = app.alerts.buttons.matching(
-            NSPredicate(format: "label CONTAINS '开始' OR label CONTAINS 'Start'")
-        ).firstMatch
-        if confirmSheetBtn.waitForExistence(timeout: 2) {
-            confirmSheetBtn.tap()
-        } else if confirmAlertBtn.waitForExistence(timeout: 2) {
-            confirmAlertBtn.tap()
-        } else {
-            let popoverBtn = app.buttons.matching(
-                NSPredicate(format: "label CONTAINS '开始' OR label CONTAINS 'Start'")
-            ).element(boundBy: 0)
-            XCTAssertTrue(popoverBtn.waitForExistence(timeout: 3), "Expected start confirmation button")
-            popoverBtn.tap()
+        let startPredicate = NSPredicate(format: "label CONTAINS '开始' OR label CONTAINS 'Start'")
+        let confirmSheetBtn = app.sheets.buttons.matching(startPredicate).firstMatch
+        let confirmAlertBtn = app.alerts.buttons.matching(startPredicate).firstMatch
+        let confirmPopoverBtn = app.popovers.buttons.matching(startPredicate).firstMatch
+        var confirmed = false
+        let confirmDeadline = Date().addingTimeInterval(4.0)
+        while Date() < confirmDeadline {
+            if confirmSheetBtn.exists {
+                confirmSheetBtn.tap()
+                confirmed = true
+                break
+            }
+            if confirmAlertBtn.exists {
+                confirmAlertBtn.tap()
+                confirmed = true
+                break
+            }
+            if confirmPopoverBtn.exists {
+                confirmPopoverBtn.tap()
+                confirmed = true
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+        }
+        if !confirmed {
+            let fallbackBtn = app.buttons.matching(startPredicate).element(boundBy: 0)
+            XCTAssertTrue(waitForElement(fallbackBtn, timeout: 2), "Expected start confirmation button")
+            fallbackBtn.tap()
         }
 
-        let stopBtn = app.buttons["extraction_emergency_stop"]
-        XCTAssertTrue(stopBtn.waitForExistence(timeout: 5), "Expected emergency stop during mock extraction")
+        let stopBtn = button("extraction_emergency_stop")
+        XCTAssertTrue(waitForElement(stopBtn, timeout: 5), "Expected emergency stop during mock extraction")
         settle(durationSeconds)
         stopBtn.tap()
-        XCTAssertTrue(startExt.waitForExistence(timeout: 6), "Expected extraction to return idle after stop")
+        XCTAssertTrue(waitForElement(startExt, timeout: 6), "Expected extraction to return idle after stop")
     }
 
     private func setDarkMode(_ enabled: Bool) {
@@ -586,7 +729,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
 
     func testM2DailyDriverWorkflowsAcrossTabs() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        app.launch()
+        launchApp()
         settle(1.0)
         let landscapePrefix = deviceLandscapePrefix
         let capturePortrait = !isPadDevice || isIPad11Device
@@ -947,7 +1090,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
 
     func testM5aUpstreamSyncSmoothingLeftLeverBentoDefaultBeanAndSixCurves() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        app.launch()
+        launchApp()
         settle(1.0)
         let landscapePrefix = deviceLandscapePrefix
 
@@ -1238,147 +1381,137 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
     // MARK: - M5b Four-Protocol Offline Mock HOYI.AI Workbench, Proposals, Dual-Track OCR & Auto Shot Review E2E
 
     func testM5bFourProtocolMockAiWorkbenchProposalsDualOcrAndAutoShotReview() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        app.launch()
-        settle(1.0)
+        setOrientation(.landscapeLeft)
+        launchApp()
+        settle(0.15)
         let landscapePrefix = deviceLandscapePrefix
 
         // 0. Settings left-column 0 regression (`#378` Chart Display + `AiSettingsSectionCard` + reasoning effort + sub-sheets)
         tapNav("settings")
-        let langPickerInit = app.segmentedControls["settings_language_picker"]
+        let langPickerInit = segmented("settings_language_picker")
         if scrollInRightPaneToElement(langPickerInit, maxSwipes: 4) {
             langPickerInit.buttons.element(boundBy: 0).tap()
-            settle(0.3)
         }
 
         // Verify existing Settings left-column `#378` Chart Display control keeps 0 regression
-        let smoothingToggle = app.switches["settings_chart_smoothing_toggle"]
+        let smoothingToggle = switchEl("settings_chart_smoothing_toggle")
         XCTAssertTrue(
             scrollInLeftPaneToElement(smoothingToggle, maxSwipes: 10) || scrollToElement(smoothingToggle, maxSwipes: 10),
             "Existing settings_chart_smoothing_toggle must keep 0 regression"
         )
 
         // Verify new `AiSettingsSectionCard` sits cleanly below `chartDisplayCard` at bottom of Settings left column
-        let aiSettingsOpenBtn = app.buttons["settings_ai_open_button"]
+        let aiSettingsOpenBtn = button("settings_ai_open_button")
         XCTAssertTrue(
             scrollInLeftPaneToElement(aiSettingsOpenBtn, maxSwipes: 4) || scrollToElement(aiSettingsOpenBtn, maxSwipes: 4),
             "Expected settings_ai_open_button at bottom of Settings left column"
         )
         XCTAssertTrue(
-            app.descendants(matching: .any)["settings_ai_section"].exists,
+            anyEl("settings_ai_section").exists,
             "Expected settings_ai_section header"
         )
         XCTAssertGreaterThanOrEqual(aiSettingsOpenBtn.frame.height, 47.5, "Settings AI open button must be >= 48pt")
 
         // Verify persisted reasoning effort segmented control (`PreferenceGroup.aiReasoning`)
-        let settingsReasoningPicker = app.segmentedControls["settings_ai_reasoning_picker"]
+        let settingsReasoningPicker = segmented("settings_ai_reasoning_picker")
         if scrollInLeftPaneToElement(settingsReasoningPicker, maxSwipes: 3) || settingsReasoningPicker.exists {
             settingsReasoningPicker.buttons.element(boundBy: 2).tap()
-            settle(0.3)
             XCTAssertTrue(settingsReasoningPicker.buttons.element(boundBy: 2).isSelected, "Reasoning effort 'Max' must select")
             settingsReasoningPicker.buttons.element(boundBy: 1).tap()
-            settle(0.3)
             XCTAssertTrue(settingsReasoningPicker.buttons.element(boundBy: 1).isSelected, "Reasoning effort 'High' must restore")
         }
 
         // Open Usage directly from Settings (`initialSection == .usage`)
-        let aiSettingsUsageBtn = app.buttons["settings_ai_usage_button"]
+        let aiSettingsUsageBtn = button("settings_ai_usage_button")
         XCTAssertTrue(
             scrollInLeftPaneToElement(aiSettingsUsageBtn, maxSwipes: 3) || scrollToElement(aiSettingsUsageBtn, maxSwipes: 3),
             "Expected settings_ai_usage_button"
         )
-        tapElementCenterOrDirect(aiSettingsUsageBtn)
-        let workbenchRoot = app.descendants(matching: .any)["ai_workbench_root"]
-        XCTAssertTrue(workbenchRoot.waitForExistence(timeout: 6), "Expected ai_workbench_root from Settings Usage")
-        let usageRoot = app.descendants(matching: .any)["ai_usage_sheet_root"]
-        XCTAssertTrue(usageRoot.waitForExistence(timeout: 5), "Expected auto-presented ai_usage_sheet_root")
-        let usageClose = app.buttons["ai_usage_close_button"]
-        XCTAssertTrue(usageClose.waitForExistence(timeout: 4))
+        tapFixedButton(aiSettingsUsageBtn)
+        let workbenchRoot = anyEl("ai_workbench_root")
+        XCTAssertTrue(waitForElement(workbenchRoot, timeout: 6), "Expected ai_workbench_root from Settings Usage")
+        let usageRoot = anyEl("ai_usage_sheet_root")
+        XCTAssertTrue(waitForElement(usageRoot, timeout: 5), "Expected auto-presented ai_usage_sheet_root")
+        let usageClose = button("ai_usage_close_button")
+        XCTAssertTrue(waitForElement(usageClose, timeout: 4))
         usageClose.tap()
-        settle(0.4)
         closeAiWorkbenchSheet()
 
         // Open Provider Manager directly from Settings (`initialSection == .providerManager`)
         // and switch through ALL 4 demo Provider Profiles (OpenAI compat + Test Connection -> Claude -> Gemini -> DeepSeek V4 Pro)
-        let aiSettingsProvidersBtn = app.buttons["settings_ai_providers_button"]
+        let aiSettingsProvidersBtn = button("settings_ai_providers_button")
         XCTAssertTrue(
             scrollInLeftPaneToElement(aiSettingsProvidersBtn, maxSwipes: 4) || scrollToElement(aiSettingsProvidersBtn, maxSwipes: 4),
             "Expected settings_ai_providers_button"
         )
-        tapElementCenterOrDirect(aiSettingsProvidersBtn)
-        XCTAssertTrue(workbenchRoot.waitForExistence(timeout: 6), "Expected ai_workbench_root from Settings Providers")
-        let providerManagerRoot = app.descendants(matching: .any)["ai_provider_manager_root"]
-        XCTAssertTrue(providerManagerRoot.waitForExistence(timeout: 5), "Expected auto-presented ai_provider_manager_root")
+        tapFixedButton(aiSettingsProvidersBtn)
+        XCTAssertTrue(waitForElement(workbenchRoot, timeout: 6), "Expected ai_workbench_root from Settings Providers")
+        let providerManagerRoot = anyEl("ai_provider_manager_root")
+        XCTAssertTrue(waitForElement(providerManagerRoot, timeout: 5), "Expected auto-presented ai_provider_manager_root")
 
         // OpenAI Compatible + offline Test Connection
-        let selectOpenAI = app.buttons["ai_provider_select_mock-openai-compat"]
+        let selectOpenAI = button("ai_provider_select_mock-openai-compat")
         XCTAssertTrue(scrollCenterToElement(selectOpenAI, maxSwipes: 8), "Expected OpenAI Compatible demo profile")
         selectOpenAI.tap()
-        settle(0.35)
-        let testOpenAI = app.buttons["ai_provider_test_mock-openai-compat"]
+        let testOpenAI = button("ai_provider_test_mock-openai-compat")
         XCTAssertTrue(scrollCenterToElement(testOpenAI, maxSwipes: 4), "Expected Test Connection button on OpenAI demo")
         testOpenAI.tap()
         XCTAssertTrue(
-            app.descendants(matching: .any)["ai_provider_test_result_mock-openai-compat"].waitForExistence(timeout: 4),
+            waitForElement(anyEl("ai_provider_test_result_mock-openai-compat"), timeout: 4),
             "Expected instant offline test-connection result for OpenAI Compatible demo"
         )
 
         // Claude Native
-        let selectClaude = app.buttons["ai_provider_select_mock-claude-native"]
+        let selectClaude = button("ai_provider_select_mock-claude-native")
         XCTAssertTrue(scrollCenterToElement(selectClaude, maxSwipes: 8), "Expected Claude Native demo profile")
         selectClaude.tap()
-        settle(0.35)
 
         // Gemini Native
-        let selectGemini = app.buttons["ai_provider_select_mock-gemini-native"]
+        let selectGemini = button("ai_provider_select_mock-gemini-native")
         XCTAssertTrue(scrollCenterToElement(selectGemini, maxSwipes: 8), "Expected Gemini Native demo profile")
         selectGemini.tap()
-        settle(0.35)
 
         // Scroll UP back to DeepSeek Official and switch to DeepSeek V4 Pro (non-vision, cloud OCR track)
-        let selectDeepSeek = app.buttons["ai_provider_select_mock-deepseek-flash"]
+        let selectDeepSeek = button("ai_provider_select_mock-deepseek-flash")
         XCTAssertTrue(scrollCenterUpFirstToElement(selectDeepSeek, maxSwipes: 10), "Expected DeepSeek Official demo profile")
         selectDeepSeek.tap()
-        settle(0.35)
-        let v4ProModelBtn = app.buttons["ai_deepseek_model_deepseek-v4-pro"]
+        let v4ProModelBtn = button("ai_deepseek_model_deepseek-v4-pro")
         XCTAssertTrue(scrollCenterUpFirstToElement(v4ProModelBtn, maxSwipes: 4), "Expected DeepSeek V4 Pro model toggle")
         v4ProModelBtn.tap()
-        settle(0.35)
         attachQAScreenshot("\(landscapePrefix)_m5b_01_provider_manager_four_protocols")
 
-        let providerManagerClose = app.buttons["ai_provider_manager_close"]
-        XCTAssertTrue(providerManagerClose.waitForExistence(timeout: 4))
+        let providerManagerClose = button("ai_provider_manager_close")
+        XCTAssertTrue(waitForElement(providerManagerClose, timeout: 4))
         providerManagerClose.tap()
-        settle(0.4)
         closeAiWorkbenchSheet()
 
         // 1. Run a quick Mock extraction to persist a fresh confirmed ENDED shot + automatic 3-line review
         tapNav("brew")
-        runQuickMockExtraction(durationSeconds: 1.6)
-        let backFromExt = app.buttons["extraction_back_button"]
+        runQuickMockExtraction(durationSeconds: 1.5)
+        let backFromExt = button("extraction_back_button")
         if backFromExt.exists && backFromExt.isHittable {
             backFromExt.tap()
-            settle(0.5)
         }
 
         // 2. Open HOYI.AI from HomeView (`home_open_ai_button`), verify Mock pill, >=48pt targets & iPad dual-pane sidebar
-        let homeAiBtn = app.buttons["home_open_ai_button"]
-        XCTAssertTrue(homeAiBtn.waitForExistence(timeout: 5), "Expected home_open_ai_button on HomeView")
-        XCTAssertGreaterThanOrEqual(homeAiBtn.frame.width, 47.5)
-        XCTAssertGreaterThanOrEqual(homeAiBtn.frame.height, 47.5)
-        tapElementCenterOrDirect(homeAiBtn)
+        let homeAiBtn = button("home_open_ai_button")
+        XCTAssertTrue(waitForElement(homeAiBtn, timeout: 5), "Expected home_open_ai_button on HomeView")
+        let homeAiFrame = homeAiBtn.frame
+        XCTAssertGreaterThanOrEqual(homeAiFrame.width, 47.5)
+        XCTAssertGreaterThanOrEqual(homeAiFrame.height, 47.5)
+        tapFixedButton(homeAiBtn)
 
-        XCTAssertTrue(workbenchRoot.waitForExistence(timeout: 6), "Expected ai_workbench_root from HomeView")
-        let mockPill = app.descendants(matching: .any)["ai_mock_demo_pill"]
-        XCTAssertTrue(mockPill.waitForExistence(timeout: 4), "Expected MOCK · 离线演示 pill in Mock mode")
-        let switcherBtn = app.buttons["ai_provider_model_switcher"]
-        let reasoningBtn = app.buttons["ai_reasoning_switcher"]
-        let attachBtn = app.buttons["ai_composer_attach_button"]
-        let sendBtn = app.buttons["ai_composer_send_button"]
-        XCTAssertTrue(switcherBtn.waitForExistence(timeout: 4), "Expected ai_provider_model_switcher")
-        XCTAssertTrue(reasoningBtn.waitForExistence(timeout: 4), "Expected ai_reasoning_switcher")
-        XCTAssertTrue(attachBtn.waitForExistence(timeout: 4), "Expected ai_composer_attach_button")
-        XCTAssertTrue(sendBtn.waitForExistence(timeout: 4), "Expected ai_composer_send_button")
+        XCTAssertTrue(waitForElement(workbenchRoot, timeout: 6), "Expected ai_workbench_root from HomeView")
+        let mockPill = anyEl("ai_mock_demo_pill")
+        XCTAssertTrue(waitForElement(mockPill, timeout: 4), "Expected MOCK · 离线演示 pill in Mock mode")
+        let switcherBtn = button("ai_provider_model_switcher")
+        let reasoningBtn = button("ai_reasoning_switcher")
+        let attachBtn = button("ai_composer_attach_button")
+        let sendBtn = button("ai_composer_send_button")
+        XCTAssertTrue(waitForElement(switcherBtn, timeout: 4), "Expected ai_provider_model_switcher")
+        XCTAssertTrue(waitForElement(reasoningBtn, timeout: 4), "Expected ai_reasoning_switcher")
+        XCTAssertTrue(waitForElement(attachBtn, timeout: 4), "Expected ai_composer_attach_button")
+        XCTAssertTrue(waitForElement(sendBtn, timeout: 4), "Expected ai_composer_send_button")
         XCTAssertGreaterThanOrEqual(switcherBtn.frame.height, 47.5)
         XCTAssertGreaterThanOrEqual(attachBtn.frame.height, 47.5)
         XCTAssertGreaterThanOrEqual(sendBtn.frame.height, 47.5)
@@ -1389,111 +1522,108 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
 
         // On iPad wide-landscape, verify collapsible 288pt dual-pane context sidebar & capability matrix
         if isPadDevice {
-            let sidebarToggle = app.buttons["ai_sidebar_toggle"]
-            let contextSidebar = app.descendants(matching: .any)["ai_context_sidebar"]
-            if !contextSidebar.exists && sidebarToggle.waitForExistence(timeout: 3) {
+            let sidebarToggle = button("ai_sidebar_toggle")
+            let contextSidebar = anyEl("ai_context_sidebar")
+            if !contextSidebar.exists && waitForElement(sidebarToggle, timeout: 3) {
                 sidebarToggle.tap()
-                settle(0.4)
             }
-            XCTAssertTrue(contextSidebar.waitForExistence(timeout: 4), "Expected iPad dual-pane ai_context_sidebar")
+            XCTAssertTrue(waitForElement(contextSidebar, timeout: 4), "Expected iPad dual-pane ai_context_sidebar")
             XCTAssertTrue(
-                app.descendants(matching: .any)["ai_sidebar_capabilities_card"].exists,
+                anyEl("ai_sidebar_capabilities_card").exists,
                 "Expected capability matrix card in sidebar"
             )
             XCTAssertTrue(
-                app.descendants(matching: .any)["ai_sidebar_context_budget_card"].exists,
+                anyEl("ai_sidebar_context_budget_card").exists,
                 "Expected 200k compaction budget card in sidebar"
             )
             attachQAScreenshot("\(landscapePrefix)_m5b_02_ai_workbench_dual_pane_v4pro")
             if sidebarToggle.exists && sidebarToggle.isHittable {
                 sidebarToggle.tap()
-                settle(0.3)
             }
         } else {
             attachQAScreenshot("\(landscapePrefix)_m5b_02_ai_workbench_home")
         }
 
         // 2a. Verify non-vision DeepSeek V4 Pro guard (no silent fallback) + DeepSeek Paid OCR strip in ONE `+` menu pass
-        let screenshotChip = app.buttons["ai_template_chip_transcribe_screenshot"]
+        let screenshotChip = button("ai_template_chip_transcribe_screenshot")
         if scrollHorizontalChipIfNeeded(screenshotChip) {
             screenshotChip.tap()
-            settle(0.4)
             let visionBlockNotice = app.staticTexts.matching(
                 NSPredicate(format: "label CONTAINS '纯文本' OR label CONTAINS '不支持' OR label CONTAINS 'text-only'")
             ).firstMatch
-            XCTAssertTrue(visionBlockNotice.waitForExistence(timeout: 3), "Expected pure-text vision guard notice under V4 Pro")
+            XCTAssertTrue(waitForElement(visionBlockNotice, timeout: 3), "Expected pure-text vision guard notice under V4 Pro")
             XCTAssertTrue(switcherBtn.label.contains("V4 Pro"), "Vision guard must NOT silently fall back to DeepSeek Flash")
         }
 
         attachBtn.tap()
-        let disabledCameraItem = app.buttons["ai_attach_camera_button"]
-        XCTAssertTrue(disabledCameraItem.waitForExistence(timeout: 4), "Expected camera item in + popover")
+        let disabledCameraItem = button("ai_attach_camera_button")
+        XCTAssertTrue(waitForElement(disabledCameraItem, timeout: 4), "Expected camera item in + popover")
         XCTAssertFalse(disabledCameraItem.isEnabled, "Camera item MUST be disabled under non-vision DeepSeek V4 Pro")
-        let disabledPhotoItem = app.buttons["ai_attach_photo_library_button"]
-        XCTAssertTrue(disabledPhotoItem.waitForExistence(timeout: 3), "Expected photo library item in + popover")
+        let disabledPhotoItem = button("ai_attach_photo_library_button")
+        XCTAssertTrue(waitForElement(disabledPhotoItem, timeout: 3), "Expected photo library item in + popover")
         XCTAssertFalse(disabledPhotoItem.isEnabled, "Photo Library item MUST be disabled under non-vision DeepSeek V4 Pro")
 
-        let samplePdfItem = app.buttons["ai_attach_mock_sample_pdf_button"]
-        XCTAssertTrue(samplePdfItem.waitForExistence(timeout: 4), "Expected Mock sample PDF item in + popover")
+        let samplePdfItem = button("ai_attach_mock_sample_pdf_button")
+        XCTAssertTrue(waitForElement(samplePdfItem, timeout: 4), "Expected Mock sample PDF item in + popover")
         tapFixedButton(samplePdfItem)
-        settle(0.5)
 
         // Verify DeepSeek paid OCR confirmation strip (`待确认文字提取`) & zero internal enum strings
-        let ocrStrip = app.descendants(matching: .any)["ai_ocr_confirm_strip"]
-        XCTAssertTrue(ocrStrip.waitForExistence(timeout: 4), "Expected ai_ocr_confirm_strip for DeepSeek paid OCR")
-        let ocrConfirmBtn = app.buttons["ai_ocr_confirm_button"]
-        let ocrLocalFallbackBtn = app.buttons["ai_ocr_local_fallback_button"]
-        XCTAssertTrue(ocrConfirmBtn.waitForExistence(timeout: 3), "Expected DeepSeek paid OCR confirm button")
+        let ocrStrip = anyEl("ai_ocr_confirm_strip")
+        XCTAssertTrue(waitForElement(ocrStrip, timeout: 4), "Expected ai_ocr_confirm_strip for DeepSeek paid OCR")
+        let ocrConfirmBtn = button("ai_ocr_confirm_button")
+        let ocrLocalFallbackBtn = button("ai_ocr_local_fallback_button")
+        XCTAssertTrue(waitForElement(ocrConfirmBtn, timeout: 3), "Expected DeepSeek paid OCR confirm button")
         XCTAssertTrue(ocrLocalFallbackBtn.exists, "Expected free offline fallback button on DeepSeek OCR strip")
         assertZeroInternalAiEnumStringsOnScreen()
         attachQAScreenshot("\(landscapePrefix)_m5b_03_deepseek_ocr_confirm_strip")
 
         ocrConfirmBtn.tap()
-        settle(0.5)
         let extractedPaidText = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS '已提取' OR label CONTAINS 'Extracted'")
         ).firstMatch
-        XCTAssertTrue(extractedPaidText.waitForExistence(timeout: 4), "Expected natural-language extracted banner after OCR confirmation")
+        XCTAssertTrue(waitForElement(extractedPaidText, timeout: 4), "Expected natural-language extracted banner after OCR confirmation")
         assertZeroInternalAiEnumStringsOnScreen()
         removeAllDraftAttachmentsIfPresent()
 
         // 3. Switch via top bar `ai_provider_model_switcher` to Claude Native -> verify free local offline document extraction
         switcherBtn.tap()
-        let claudeMenuItem = app.buttons["ai_switcher_profile_mock-claude-native"]
-        XCTAssertTrue(claudeMenuItem.waitForExistence(timeout: 4), "Expected Claude profile in top switcher popover")
+        let claudeMenuItem = button("ai_switcher_profile_mock-claude-native")
+        XCTAssertTrue(waitForElement(claudeMenuItem, timeout: 4), "Expected Claude profile in top switcher popover")
         if !claudeMenuItem.isHittable {
-            let popover = app.descendants(matching: .any)["ai_provider_switcher_popover"]
+            let popover = anyEl("ai_provider_switcher_popover")
             if popover.exists {
                 popover.swipeUp()
-                settle(0.25)
             }
         }
         tapFixedButton(claudeMenuItem)
-        settle(0.5)
+        let switchedToClaude = NSPredicate(format: "label CONTAINS 'Claude'")
+        let claudeDeadline = Date().addingTimeInterval(3.0)
+        while Date() < claudeDeadline && !switchedToClaude.evaluate(with: switcherBtn) {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+        }
         XCTAssertTrue(
             switcherBtn.label.contains("Claude"),
             "Expected top bar switcher to reflect Claude Native, got: \(switcherBtn.label)"
         )
 
         attachBtn.tap()
-        XCTAssertTrue(samplePdfItem.waitForExistence(timeout: 4))
+        XCTAssertTrue(waitForElement(samplePdfItem, timeout: 4))
         tapFixedButton(samplePdfItem)
-        settle(0.5)
-        XCTAssertTrue(ocrStrip.waitForExistence(timeout: 4), "Expected local offline extraction status strip for Claude")
+        XCTAssertTrue(waitForElement(ocrStrip, timeout: 4), "Expected local offline extraction status strip for Claude")
         let localExtractedText = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS '本机已提取' OR label CONTAINS 'offline on device'")
         ).firstMatch
-        XCTAssertTrue(localExtractedText.waitForExistence(timeout: 4), "Expected free offline extraction confirmation under non-DeepSeek provider")
+        XCTAssertTrue(waitForElement(localExtractedText, timeout: 4), "Expected free offline extraction confirmation under non-DeepSeek provider")
         XCTAssertFalse(ocrConfirmBtn.exists, "Non-DeepSeek local offline extraction must NOT show paid DeepSeek confirm button")
         assertZeroInternalAiEnumStringsOnScreen()
         removeAllDraftAttachmentsIfPresent()
 
         // Switch back to DeepSeek Flash via top switcher popover before running 4-domain proposals
         switcherBtn.tap()
-        let flashMenuItem = app.buttons["ai_switcher_deepseek_deepseek-flash"]
-        XCTAssertTrue(flashMenuItem.waitForExistence(timeout: 4), "Expected DeepSeek Flash option in top switcher popover")
+        let flashMenuItem = button("ai_switcher_deepseek_deepseek-flash")
+        XCTAssertTrue(waitForElement(flashMenuItem, timeout: 4), "Expected DeepSeek Flash option in top switcher popover")
         tapFixedButton(flashMenuItem)
-        settle(0.5)
+        settle(0.1)
 
         // 4. Trigger & Manually Save Proposals 1–3 (Custom Curve, Bean Entry, Curve Sequence) into `mock-sandbox/`
         // 4a. Custom Curve Proposal -> Native CustomCurveEditorView -> Manual Save
@@ -1508,16 +1638,15 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         XCTAssertTrue(noDirectWriteHint.exists, "Proposal card must explicitly state zero direct write")
         attachQAScreenshot("\(landscapePrefix)_m5b_04_curve_proposal_card")
 
-        tapElementCenterOrDirect(curveOpenBtn)
+        tapFixedButton(curveOpenBtn)
         XCTAssertTrue(
-            app.descendants(matching: .any)["custom_curve_ai_draft_banner"].waitForExistence(timeout: 5),
+            waitForElement(anyEl("custom_curve_ai_draft_banner"), timeout: 5),
             "Expected AI draft banner in CustomCurveEditorView"
         )
-        let saveCurveBtn = app.buttons["custom_curve_save_button"]
+        let saveCurveBtn = button("custom_curve_save_button")
         XCTAssertTrue(scrollCenterToElement(saveCurveBtn, maxSwipes: 10), "Expected manual Save button in CustomCurveEditorView")
         saveCurveBtn.tap()
-        settle(0.8)
-        XCTAssertFalse(curveOpenBtn.exists, "Curve proposal open CTA should transition to Saved badge after manual Save")
+        XCTAssertTrue(waitUntilElementGone(curveOpenBtn, timeout: 4), "Curve proposal open CTA should transition to Saved badge after manual Save")
 
         // 4b. Bean Entry Proposal -> Native AddBeanBatchSheet -> Manual Save
         sendAiComposerMessage("Add a washed Ethiopia bean")
@@ -1525,16 +1654,15 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
             NSPredicate(format: "identifier BEGINSWITH 'ai_action_proposal_open_'")
         ).firstMatch
         XCTAssertTrue(scrollTranscriptToElement(beanOpenBtn, maxSwipes: 6), "Expected bean proposal open-in-editor CTA")
-        tapElementCenterOrDirect(beanOpenBtn)
+        tapFixedButton(beanOpenBtn)
         XCTAssertTrue(
-            app.descendants(matching: .any)["beans_ai_draft_banner"].waitForExistence(timeout: 5),
+            waitForElement(anyEl("beans_ai_draft_banner"), timeout: 5),
             "Expected AI draft banner in AddBeanBatchSheet"
         )
-        let saveBeanBtn = app.buttons["beans_batch_save_button"]
-        XCTAssertTrue(saveBeanBtn.waitForExistence(timeout: 4), "Expected manual Save button in AddBeanBatchSheet")
+        let saveBeanBtn = button("beans_batch_save_button")
+        XCTAssertTrue(waitForElement(saveBeanBtn, timeout: 4), "Expected manual Save button in AddBeanBatchSheet")
         saveBeanBtn.tap()
-        settle(0.8)
-        XCTAssertFalse(beanOpenBtn.exists, "Bean proposal open CTA should transition to Saved badge after manual Save")
+        XCTAssertTrue(waitUntilElementGone(beanOpenBtn, timeout: 4), "Bean proposal open CTA should transition to Saved badge after manual Save")
 
         // 4c. Curve Sequence Proposal -> Native CurveSequenceEditorView -> Manual Save
         sendAiComposerMessage("Design a pour over sequence")
@@ -1542,39 +1670,38 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
             NSPredicate(format: "identifier BEGINSWITH 'ai_action_proposal_open_'")
         ).firstMatch
         XCTAssertTrue(scrollTranscriptToElement(seqOpenBtn, maxSwipes: 6), "Expected sequence proposal open-in-editor CTA")
-        tapElementCenterOrDirect(seqOpenBtn)
+        tapFixedButton(seqOpenBtn)
         XCTAssertTrue(
-            app.descendants(matching: .any)["sequence_ai_draft_banner"].waitForExistence(timeout: 5),
+            waitForElement(anyEl("sequence_ai_draft_banner"), timeout: 5),
             "Expected AI draft banner in CurveSequenceEditorView"
         )
-        let saveSeqBtn = app.buttons["sequence_save_button"]
+        let saveSeqBtn = button("sequence_save_button")
         XCTAssertTrue(scrollCenterToElement(saveSeqBtn, maxSwipes: 10), "Expected manual Save button in CurveSequenceEditorView")
         saveSeqBtn.tap()
-        settle(0.8)
-        XCTAssertFalse(seqOpenBtn.exists, "Sequence proposal open CTA should transition to Saved badge after manual Save")
+        XCTAssertTrue(waitUntilElementGone(seqOpenBtn, timeout: 4), "Sequence proposal open CTA should transition to Saved badge after manual Save")
 
         // Verify iPhone 18 Pro Max portrait safe-area ergonomics inside HOYI.AI Sheet
         if !isPadDevice {
-            XCUIDevice.shared.orientation = .portrait
-            settle(1.0)
-            let winFrame = app.windows.firstMatch.frame
+            setOrientation(.portrait)
+            settle(0.25)
+            let winFrame = currentWindowFrame()
             XCTAssertTrue(workbenchRoot.exists, "ai_workbench_root must survive portrait rotation")
-            let closeBtn = app.buttons["ai_workbench_close"]
-            XCTAssertTrue(closeBtn.waitForExistence(timeout: 4))
-            XCTAssertGreaterThanOrEqual(closeBtn.frame.minY, winFrame.minY + 16, "Close button must clear Dynamic Island safe area")
-            XCTAssertGreaterThanOrEqual(closeBtn.frame.height, 47.5)
+            let closeBtn = button("ai_workbench_close")
+            XCTAssertTrue(waitForElement(closeBtn, timeout: 4))
+            let closeFrame = closeBtn.frame
+            XCTAssertGreaterThanOrEqual(closeFrame.minY, winFrame.minY + 16, "Close button must clear Dynamic Island safe area")
+            XCTAssertGreaterThanOrEqual(closeFrame.height, 47.5)
             XCTAssertLessThanOrEqual(sendBtn.frame.maxY, winFrame.maxY + 0.5, "Composer send button must stay within Home Indicator safe area")
             attachQAScreenshot("iphone_portrait_m5b_workbench")
-            XCUIDevice.shared.orientation = .landscapeLeft
-            settle(1.0)
+            setOrientation(.landscapeLeft)
+            settle(0.25)
         }
 
         closeAiWorkbenchSheet()
 
         // 5. History 3-line automatic shot review card + exact `shotId` deep analysis + Proposal 4 (Brew Review manual save)
         tapNav("history")
-        settle(0.8)
-        let historyReviewCard = app.descendants(matching: .any)["history_ai_review_card"]
+        let historyReviewCard = anyEl("history_ai_review_card")
         XCTAssertTrue(
             scrollInRightPaneToElement(historyReviewCard, maxSwipes: 8) || scrollToElement(historyReviewCard, maxSwipes: 8),
             "Expected inline 3-line AiAutoShotReviewCardView in History detail"
@@ -1588,43 +1715,42 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         let nextCupLabel = app.staticTexts.matching(
             NSPredicate(format: "label == '下一杯建议' OR label == 'Next Cup'")
         ).firstMatch
-        XCTAssertTrue(highlightLabel.waitForExistence(timeout: 5), "Expected 3-line review Highlight badge on latest Mock shot")
+        XCTAssertTrue(waitForElement(highlightLabel, timeout: 5), "Expected 3-line review Highlight badge on latest Mock shot")
         XCTAssertTrue(deviationLabel.exists, "Expected 3-line review Deviation badge")
         XCTAssertTrue(nextCupLabel.exists, "Expected 3-line review Next Cup badge")
         assertZeroInternalAiEnumStringsOnScreen()
         attachQAScreenshot("\(landscapePrefix)_m5b_05_history_three_line_review")
 
         // Tap "AI 深入分析本杯" -> verify workbench opens scoped to exact `shotId`
-        let deepAnalysisBtn = app.buttons["history_ai_deep_analysis_button"]
+        let deepAnalysisBtn = button("history_ai_deep_analysis_button")
         XCTAssertTrue(
             scrollInRightPaneToElement(deepAnalysisBtn, maxSwipes: 4) || scrollToElement(deepAnalysisBtn, maxSwipes: 4),
             "Expected history_ai_deep_analysis_button"
         )
         XCTAssertGreaterThanOrEqual(deepAnalysisBtn.frame.height, 47.5)
-        tapElementCenterOrDirect(deepAnalysisBtn)
+        tapFixedButton(deepAnalysisBtn)
 
-        XCTAssertTrue(workbenchRoot.waitForExistence(timeout: 6), "Expected ai_workbench_root from History deep analysis")
-        let scopedBanner = app.descendants(matching: .any)["ai_scoped_shot_context_banner"]
-        XCTAssertTrue(scopedBanner.waitForExistence(timeout: 4), "Expected exact shotId scoped context banner")
+        XCTAssertTrue(waitForElement(workbenchRoot, timeout: 6), "Expected ai_workbench_root from History deep analysis")
+        let scopedBanner = anyEl("ai_scoped_shot_context_banner")
+        XCTAssertTrue(waitForElement(scopedBanner, timeout: 4), "Expected exact shotId scoped context banner")
         let scopedShotId = (scopedBanner.value as? String) ?? ""
         XCTAssertFalse(scopedShotId.isEmpty, "Scoped shot context banner must carry exact non-empty shotId")
 
         // Send prefilled deep-analysis prompt first, then trigger Proposal 4 (Brew Review) on this exact fresh shot
-        XCTAssertTrue(sendBtn.waitForExistence(timeout: 4) && sendBtn.isEnabled, "Prefilled deep-analysis prompt should enable send button")
+        XCTAssertTrue(waitForElement(sendBtn, timeout: 4) && sendBtn.isEnabled, "Prefilled deep-analysis prompt should enable send button")
         sendBtn.tap()
-        settle(0.8)
+        settle(0.15)
 
         sendAiComposerMessage("Write a brew review")
         let reviewOpenBtn = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'ai_action_proposal_open_'")
         ).firstMatch
         XCTAssertTrue(scrollTranscriptToElement(reviewOpenBtn, maxSwipes: 6), "Expected brew review proposal open CTA")
-        tapElementCenterOrDirect(reviewOpenBtn)
-        let saveReviewBtn = app.buttons["ai_review_draft_save_button"]
+        tapFixedButton(reviewOpenBtn)
+        let saveReviewBtn = button("ai_review_draft_save_button")
         XCTAssertTrue(scrollCenterToElement(saveReviewBtn, maxSwipes: 8), "Expected manual Save button in BrewReviewDraftSheet")
         saveReviewBtn.tap()
-        settle(0.8)
-        XCTAssertFalse(reviewOpenBtn.exists, "Brew review proposal open CTA should transition to Saved badge after manual Save")
+        XCTAssertTrue(waitUntilElementGone(reviewOpenBtn, timeout: 4), "Brew review proposal open CTA should transition to Saved badge after manual Save")
 
         closeAiWorkbenchSheet()
     }
@@ -1640,66 +1766,51 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
     }
 
     private func closeAiWorkbenchSheet() {
-        let closeBtn = app.buttons["ai_workbench_close"]
-        if closeBtn.waitForExistence(timeout: 4) {
+        let closeBtn = button("ai_workbench_close")
+        if waitForElement(closeBtn, timeout: 4) {
             tapFixedButton(closeBtn)
-            settle(0.6)
+            _ = waitUntilElementGone(closeBtn, timeout: 3)
         }
     }
 
     private func scrollCenterUpFirstToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
-        if isSafelyHittableInViewport(element) {
-            return true
-        }
-        let win = app.windows.firstMatch
-        let topPt = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
-        let bottomPt = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
-        for _ in 0..<maxSwipes {
-            topPt.press(forDuration: 0.05, thenDragTo: bottomPt)
-            settle(0.25)
-            if isSafelyHittableInViewport(element) {
-                return true
-            }
-        }
-        for _ in 0..<maxSwipes {
-            bottomPt.press(forDuration: 0.05, thenDragTo: topPt)
-            settle(0.25)
-            if isSafelyHittableInViewport(element) {
-                return true
-            }
-        }
-        return element.exists
+        scrollAxisToElement(
+            element,
+            in: app.windows.firstMatch,
+            windowFrame: currentWindowFrame(),
+            xNormalized: 0.50,
+            upFirstWhenMissing: true,
+            maxSwipes: maxSwipes
+        )
     }
 
     private func sendAiComposerMessage(_ text: String) {
-        let input = app.textViews["ai_composer_input"]
-        XCTAssertTrue(input.waitForExistence(timeout: 5), "Expected ai_composer_input text view")
+        let input = textView("ai_composer_input")
+        XCTAssertTrue(waitForElement(input, timeout: 5), "Expected ai_composer_input text view")
         input.tap()
-        settle(0.3)
         input.typeText(text)
-        settle(0.3)
-        let sendBtn = app.buttons["ai_composer_send_button"]
-        XCTAssertTrue(sendBtn.waitForExistence(timeout: 4), "Expected ai_composer_send_button")
+        let sendBtn = button("ai_composer_send_button")
+        XCTAssertTrue(waitForElement(sendBtn, timeout: 4), "Expected ai_composer_send_button")
         if !sendBtn.isHittable {
             dismissKeyboardIfPresent()
         }
         tapFixedButton(sendBtn)
-        settle(0.9)
+        settle(0.15)
         dismissKeyboardIfPresent()
     }
 
     private func scrollTranscriptToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
-        if element.exists && isSafelyHittableInViewport(element) {
+        let winFrame = currentWindowFrame()
+        if viewportPosition(of: element, in: winFrame) == .hittable {
             return true
         }
-        let list = app.scrollViews["ai_transcript_list"]
-        let container = list.exists ? list : app.windows.firstMatch
+        let list = app.scrollViews.matching(identifier: "ai_transcript_list").firstMatch
+        let container: XCUIElement = list.exists ? list : app.windows.firstMatch
         let start = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
-        let end = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.24))
+        let end = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
         for _ in 0..<maxSwipes {
-            start.press(forDuration: 0.05, thenDragTo: end)
-            settle(0.3)
-            if element.exists && isSafelyHittableInViewport(element) {
+            fastDrag(from: start, to: end)
+            if viewportPosition(of: element, in: winFrame) == .hittable {
                 return true
             }
         }
@@ -1708,9 +1819,8 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
             return true
         }
         for _ in 0..<maxSwipes {
-            end.press(forDuration: 0.05, thenDragTo: start)
-            settle(0.3)
-            if element.exists && isSafelyHittableInViewport(element) {
+            fastDrag(from: end, to: start)
+            if viewportPosition(of: element, in: winFrame) == .hittable {
                 return true
             }
         }
@@ -1718,20 +1828,20 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
     }
 
     private func scrollHorizontalChipIfNeeded(_ element: XCUIElement) -> Bool {
-        if element.exists && element.isHittable {
+        let winFrame = currentWindowFrame()
+        if viewportPosition(of: element, in: winFrame) == .hittable {
             return true
         }
         let win = app.windows.firstMatch
         let start = win.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.82))
         let end = win.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.82))
         for _ in 0..<4 {
-            if element.exists && element.isHittable {
+            if viewportPosition(of: element, in: winFrame) == .hittable {
                 return true
             }
-            start.press(forDuration: 0.05, thenDragTo: end)
-            settle(0.25)
+            fastDrag(from: start, to: end)
         }
-        return element.exists && element.isHittable
+        return viewportPosition(of: element, in: winFrame) == .hittable
     }
 
     private func removeAllDraftAttachmentsIfPresent() {
@@ -1741,19 +1851,21 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
             ).firstMatch
             guard removeBtn.exists && removeBtn.isHittable else { break }
             removeBtn.tap()
-            settle(0.35)
         }
     }
 
     private func assertZeroInternalAiEnumStringsOnScreen() {
         let forbidden = ["IN_FLIGHT", "UNKNOWN", "READY", "STAGED", "PENDING", "FAILED"]
-        for token in forbidden {
-            let match = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", token)).firstMatch
-            XCTAssertFalse(
-                match.exists,
-                "User-facing AI UI must NEVER expose internal enum token '\(token)' (found: \(match.exists ? match.label : ""))"
-            )
-        }
+        let predicate = NSCompoundPredicate(
+            orPredicateWithSubpredicates: forbidden.map {
+                NSPredicate(format: "label CONTAINS %@", $0)
+            }
+        )
+        let match = app.staticTexts.matching(predicate).firstMatch
+        XCTAssertFalse(
+            match.exists,
+            "User-facing AI UI must NEVER expose internal enum token (found: \(match.exists ? match.label : ""))"
+        )
     }
 
     private func tapElementCenterOrDirect(_ element: XCUIElement) {

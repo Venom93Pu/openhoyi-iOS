@@ -9,9 +9,20 @@ import SwiftUI
 /// - Mid-frequency press/selection: crisp ease-out (`<= 150ms`, never ease-in).
 /// - Low-frequency sheets/disclosures: damped spring.
 enum HoyiMotion {
-    static let microPress: Animation = .timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.12)
-    static let quickFade: Animation = .easeOut(duration: 0.14)
-    static let sheetSpring: Animation = .spring(duration: 0.32, bounce: 0.15)
+    static let isDisabledForUITests: Bool =
+        ProcessInfo.processInfo.arguments.contains("-UITEST_DISABLE_ANIMATIONS")
+
+    static var microPress: Animation? {
+        isDisabledForUITests ? nil : .timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.12)
+    }
+
+    static var quickFade: Animation? {
+        isDisabledForUITests ? nil : .easeOut(duration: 0.14)
+    }
+
+    static var sheetSpring: Animation? {
+        isDisabledForUITests ? nil : .spring(duration: 0.32, bounce: 0.15)
+    }
 }
 
 /// Graded tactile feedback roles. Bind ONLY to explicit user-action triggers

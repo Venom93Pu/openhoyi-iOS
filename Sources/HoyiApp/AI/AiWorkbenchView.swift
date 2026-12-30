@@ -142,6 +142,7 @@ struct AiWorkbenchView: View {
                 presentedInSheet: true,
                 onDismiss: { viewModel.isShowingProviderManager = false }
             )
+            .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
         }
         .sheet(isPresented: $viewModel.isShowingUsageSheet) {
             AiUsageSheetView(
@@ -150,6 +151,7 @@ struct AiWorkbenchView: View {
                 presentedInSheet: true,
                 onDismiss: { viewModel.isShowingUsageSheet = false }
             )
+            .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
         }
         .sheet(item: $coordinator.activeEditorHandoff) { handoffRequest in
             AiEditorHandoffSheetHost(
@@ -157,6 +159,7 @@ struct AiWorkbenchView: View {
                 request: handoffRequest,
                 onDismiss: { coordinator.dismissEditorHandoff() }
             )
+            .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
         }
         .sheet(isPresented: $isShowingNarrowContextSheet) {
             NavigationStack {
