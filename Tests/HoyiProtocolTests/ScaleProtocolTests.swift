@@ -473,7 +473,7 @@ struct ScaleProtocolTests {
         #expect(ozUnit.unit == 5 && ozUnit.batteryPercent == 96)
 
         // Status battery bit7 timer flag masked (0x80 | 96 -> 96%), 0xFF -> nil.
-        guard case .valid(.unit(let masked)) = AcaiaCodec.decode(acaiaFrame(type: 8, payload: [3, 0x80 | 96, 2])) else {
+        guard case .valid(.unit(let masked)) = AcaiaCodec.decode(acaiaFrame(type: 8, payload: [3, UInt8(0x80 | 96), 2])) else {
             Issue.record("Expected masked battery unit"); return
         }
         #expect(masked.batteryPercent == 96)
