@@ -22,6 +22,7 @@ struct HistoryListAndDetailView: View {
     @State private var showingCleanupEmptyDialog: Bool = false
     @State private var showingComparison: Bool = false
     @State private var showingShareWorkbench: Bool = false
+    @State private var filterCriteria = ShotHistoryFilterCriteria()
 
     // Inline BrewJournal review editor state (never mutated in View.body)
     @State private var loadedJournalShotId: String?
@@ -59,8 +60,18 @@ struct HistoryListAndDetailView: View {
         return "\(entry.id)|\(entry.status.rawValue)|\(entry.endedAtMs ?? 0)|\(store.selectedDestination == .history)"
     }
 
+    private var displayedHistoryEntries: [ShotHistoryEntry] {
+        let baseVisible = store.visibleHistoryEntries
+        guard filterCriteria.isActive else { return baseVisible }
+        let matchedIds = Set(
+            ShotHistoryFilterEngine.filter(baseVisible.map(filterItem(for:)), criteria: filterCriteria)
+                .map(\.id)
+        )
+        return baseVisible.filter { matchedIds.contains($0.id) }
+    }
+
     private var selectedEntry: ShotHistoryEntry? {
-        let visible = store.visibleHistoryEntries
+        let visible = displayedHistoryEntries
         guard let id = store.selectedHistoryId else { return visible.first }
         return visible.first(where: { $0.id == id }) ?? visible.first
     }
@@ -242,14 +253,32 @@ struct HistoryListAndDetailView: View {
     }
 
     private var listPane: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let baseEntries = store.visibleHistoryEntries
+        let baseItems = baseEntries.map(filterItem(for:))
+        let matchedItems = ShotHistoryFilterEngine.filter(baseItems, criteria: filterCriteria)
+        let entriesToDisplay: [ShotHistoryEntry] = {
+            guard filterCriteria.isActive else { return baseEntries }
+            let matchedIds = Set(matchedItems.map(\.id))
+            return baseEntries.filter { matchedIds.contains($0.id) }
+        }()
+        let summary = ShotHistoryFilterEngine.summarize(matchedItems)
+        let beanOptions = ShotHistoryFilterEngine.distinctBeans(baseItems).map {
+            HistoryFacetOption(id: $0.id, name: $0.name, count: $0.count)
+        }
+        let curveOptions = ShotHistoryFilterEngine.distinctCurves(baseItems).map {
+            HistoryFacetOption(id: $0.id, name: $0.name, count: $0.count)
+        }
+
+        return VStack(alignment: .leading, spacing: decision.compactHome ? 8 : 10) {
             if decision.navigation == .rail {
                 HStack {
                     Text(strings("ui_history"))
                         .hoyiTypography(.title, weightOverride: 700)
                         .foregroundStyle(theme.ink)
                     Spacer()
-                    Text("\(store.visibleHistoryEntries.count)")
+                    Text(verbatim: filterCriteria.isActive
+                        ? "\(entriesToDisplay.count)/\(baseEntries.count)"
+                        : "\(entriesToDisplay.count)")
                         .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .monospacedDigit()
@@ -271,15 +300,53 @@ struct HistoryListAndDetailView: View {
             )
             .hoyiTypeBoundary()
 
-            if store.visibleHistoryEntries.isEmpty {
+            HistorySearchAndFilterStrip(
+                criteria: $filterCriteria,
+                beanOptions: beanOptions,
+                curveOptions: curveOptions,
+                photoWallpaper: isPhotoWallpaper,
+                compactSpacing: decision.compactHome,
+                resolveFallbackBeanName: { beanId in
+                    let custom = store.beanMetadataSnapshot.beans[beanId]?.displayName
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (custom?.isEmpty == false) ? custom : nil
+                },
+                resolveFallbackCurveName: { curveId in
+                    store.factoryCurveCatalog?.curve(id: curveId)?.name
+                        ?? store.allCurveLibraryItems.first(where: { $0.id == curveId })?.name
+                },
+                onFilterMutated: {
+                    selectionHapticTrigger &+= 1
+                }
+            )
+            .hoyiTypeBoundary()
+
+            if filterCriteria.isActive && summary.totalMatched > 0 {
+                HistoryFilterSummaryStrip(
+                    summary: summary,
+                    photoWallpaper: isPhotoWallpaper
+                )
+                .hoyiTypeBoundary()
+            }
+
+            if baseEntries.isEmpty {
                 filteredEmptyCard.hoyiTypeBoundary()
+            } else if entriesToDisplay.isEmpty {
+                HistorySearchEmptyCard(
+                    photoWallpaper: isPhotoWallpaper,
+                    onClearFilters: {
+                        filterCriteria = ShotHistoryFilterCriteria()
+                        selectionHapticTrigger &+= 1
+                    }
+                )
+                .hoyiTypeBoundary()
             } else if decision.twoPaneAllowed {
                 ScrollView {
-                    historyRows
+                    historyRows(entriesToDisplay)
                 }
                 .id(historyListThemeIdentity)
             } else {
-                historyRows
+                historyRows(entriesToDisplay)
             }
         }
     }
@@ -317,9 +384,9 @@ struct HistoryListAndDetailView: View {
         .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
     }
 
-    private var historyRows: some View {
+    private func historyRows(_ entries: [ShotHistoryEntry]) -> some View {
         LazyVStack(spacing: 8) {
-            ForEach(store.visibleHistoryEntries, id: \.id) { entry in
+            ForEach(entries, id: \.id) { entry in
                 let isSelected = decision.twoPaneAllowed && selectedEntry?.id == entry.id
                 let curveName = resolvedCurveName(for: entry)
                 let notes = store.brewJournalEntries[entry.id]?.notes
@@ -345,7 +412,7 @@ struct HistoryListAndDetailView: View {
                                     Image(systemName: "star.fill")
                                         .font(.system(size: 10, weight: .medium))
                                         .foregroundStyle(theme.preheatAmber)
-                                    Text("\(rating)")
+                                    Text(verbatim: "\(rating)")
                                         .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                                         .foregroundStyle(theme.muted)
                                         .monospacedDigit()
@@ -619,10 +686,15 @@ struct HistoryListAndDetailView: View {
                 Text(strings.bi("暂无可展示记录", "No records selected"))
                     .hoyiTypography(.section, weightOverride: 700)
                     .foregroundStyle(theme.ink)
-                Text(strings.bi(
-                    "可点击左侧「显示全部记录」查看隐藏的空记录，或点击「清理空记录」批量清理。",
-                    "Tap “Show all records” on the left to inspect hidden empty shots, or clean them up."
-                ))
+                Text(filterCriteria.isActive && !store.visibleHistoryEntries.isEmpty
+                    ? strings.bi(
+                        "当前筛选条件暂无匹配记录，可在左侧调整或清除筛选。",
+                        "No records match your active search or filters. Adjust or clear filters on the left."
+                    )
+                    : strings.bi(
+                        "可点击左侧「显示全部记录」查看隐藏的空记录，或点击「清理空记录」批量清理。",
+                        "Tap “Show all records” on the left to inspect hidden empty shots, or clean them up."
+                    ))
                     .hoyiTypography(.body)
                     .foregroundStyle(theme.muted)
                     .multilineTextAlignment(.center)
@@ -816,6 +888,49 @@ struct HistoryListAndDetailView: View {
             ?? entry.curveId
     }
 
+    private func filterItem(for entry: ShotHistoryEntry) -> ShotHistoryFilterItem {
+        let notes = store.brewJournalEntries[entry.id]?.notes
+        let rawBeanId = notes?.beanId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let beanId = (rawBeanId?.isEmpty == false) ? notes?.beanId : nil
+        let beanMeta = beanId.flatMap { store.beanMetadataSnapshot.beans[$0] }
+
+        let customBeanName = beanMeta?.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let journalBeanName = notes?.beanName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let beanName = (customBeanName?.isEmpty == false ? customBeanName : nil)
+            ?? (journalBeanName?.isEmpty == false ? journalBeanName : nil)
+
+        let rawRoaster = beanMeta?.roaster.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roaster = (rawRoaster?.isEmpty == false) ? rawRoaster : nil
+
+        let notesText: String = {
+            guard let notes else { return "" }
+            return [notes.grind, notes.taste, notes.nextAdjustment, notes.curveExpectation]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+        }()
+
+        let review = store.shotReviewResult(for: entry.id)
+        let hasAiReview = review?.status == .ready
+            && !(review?.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+
+        return ShotHistoryFilterItem(
+            id: entry.id,
+            curveId: entry.curveId,
+            curveName: resolvedCurveName(for: entry),
+            beanId: beanId,
+            beanName: beanName,
+            roaster: roaster,
+            notesText: notesText,
+            rating: notes?.rating,
+            hasAiReview: hasAiReview,
+            status: entry.status,
+            elapsedMs: entry.elapsedMs,
+            yieldGrams: nil,
+            rawScaleGrams: entry.weightHundredthsGram.map { Double($0) / 100.0 }
+        )
+    }
+
     private func tasteSeparator() -> String {
         store.language == .chinese ? "、" : ", "
     }
@@ -844,11 +959,18 @@ struct HistoryListAndDetailView: View {
     }
 
     private func suggestedComparisonPartner(for entry: ShotHistoryEntry) -> ShotHistoryEntry? {
-        let candidates = store.visibleHistoryEntries
-        if let sameCurve = candidates.first(where: { $0.id != entry.id && $0.curveId == entry.curveId }) {
+        let filteredCandidates = displayedHistoryEntries
+        if let sameCurve = filteredCandidates.first(where: { $0.id != entry.id && $0.curveId == entry.curveId }) {
             return sameCurve
         }
-        return candidates.first(where: { $0.id != entry.id })
+        if let anyFiltered = filteredCandidates.first(where: { $0.id != entry.id }) {
+            return anyFiltered
+        }
+        let allVisible = store.visibleHistoryEntries
+        if let sameCurve = allVisible.first(where: { $0.id != entry.id && $0.curveId == entry.curveId }) {
+            return sameCurve
+        }
+        return allVisible.first(where: { $0.id != entry.id })
     }
 
     private func syncReviewDraftIfNeeded(force: Bool) {
@@ -1117,5 +1239,380 @@ private struct HistoryToolbarStrip: View {
                 Spacer(minLength: 0)
             }
         }
+    }
+}
+
+private struct HistoryFacetOption: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let count: Int
+}
+
+/// Flat non-generic search input + horizontal filter pill strip for `HistoryListAndDetailView` (1 MB stack-safe).
+private struct HistorySearchAndFilterStrip: View {
+    @Binding var criteria: ShotHistoryFilterCriteria
+    let beanOptions: [HistoryFacetOption]
+    let curveOptions: [HistoryFacetOption]
+    let photoWallpaper: Bool
+    let compactSpacing: Bool
+    let resolveFallbackBeanName: (String) -> String?
+    let resolveFallbackCurveName: (String) -> String?
+    let onFilterMutated: () -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private var activeBeanLabel: String {
+        guard let beanId = criteria.beanId, !beanId.isEmpty else {
+            return strings.bi("豆子", "Bean")
+        }
+        if let option = beanOptions.first(where: { $0.id == beanId }) {
+            return option.name
+        }
+        return resolveFallbackBeanName(beanId) ?? strings.bi("已选豆子", "Bean")
+    }
+
+    private var activeCurveLabel: String {
+        guard let curveId = criteria.curveId, !curveId.isEmpty else {
+            return strings.bi("曲线", "Curve")
+        }
+        if let option = curveOptions.first(where: { $0.id == curveId }) {
+            return option.name
+        }
+        return resolveFallbackCurveName(curveId) ?? curveId
+    }
+
+    private func ratingShortLabel(_ rating: ShotRatingFilter) -> String {
+        switch rating {
+        case .all:
+            return strings.bi("评分", "Rating")
+        case .liked:
+            return strings.bi("好评", "Liked")
+        case .neutral:
+            return strings.bi("一般", "Neutral")
+        case .disliked:
+            return strings.bi("不满意", "Disliked")
+        case .unrated:
+            return strings.bi("未评分", "Unrated")
+        }
+    }
+
+    private func ratingMenuLabel(_ rating: ShotRatingFilter) -> String {
+        switch rating {
+        case .all:
+            return strings.bi("全部评分", "All Ratings")
+        case .liked:
+            return strings.bi("好评 (5★)", "Liked (5★)")
+        case .neutral:
+            return strings.bi("一般 (3★)", "Neutral (3★)")
+        case .disliked:
+            return strings.bi("不满意 (1★)", "Disliked (1★)")
+        case .unrated:
+            return strings.bi("未评分", "Unrated")
+        }
+    }
+
+    private func menuPillLabel(
+        icon: String,
+        title: String,
+        isActive: Bool,
+        maxTextWidth: CGFloat? = nil
+    ) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+            Text(title)
+                .hoyiTypography(.caption, weightOverride: isActive ? 700 : 500, singleLine: true)
+                .lineLimit(1)
+                .frame(maxWidth: maxTextWidth, alignment: .leading)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .opacity(0.75)
+        }
+        .foregroundStyle(isActive ? theme.onPrimary : theme.ink)
+        .padding(.horizontal, 12)
+        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        .background(
+            Capsule(style: .continuous)
+                .fill(isActive ? theme.primary : theme.innerCellFill)
+        )
+        .contentShape(Capsule(style: .continuous))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compactSpacing ? 6 : 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(theme.muted)
+                TextField(
+                    strings.bi("搜索曲线、豆子、烘焙商或笔记", "Search curves, beans, roasters, notes"),
+                    text: $criteria.query
+                )
+                .hoyiTypography(.body)
+                .foregroundStyle(theme.ink)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .accessibilityIdentifier("history_search_field")
+
+                if !criteria.query.isEmpty {
+                    Button {
+                        criteria.query = ""
+                        onFilterMutated()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15, weight: .regular))
+                            .foregroundStyle(theme.muted)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiChrome)
+                    .accessibilityLabel(strings.bi("清空搜索", "Clear search"))
+                    .accessibilityIdentifier("history_search_clear_button")
+                }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, criteria.query.isEmpty ? 12 : 0)
+            .frame(minHeight: 48)
+            .hoyiSurface(.inputField, photoWallpaper: photoWallpaper)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Menu {
+                        ForEach(ShotRatingFilter.allCases, id: \.self) { option in
+                            Button {
+                                criteria.rating = option
+                                onFilterMutated()
+                            } label: {
+                                if criteria.rating == option {
+                                    Label(ratingMenuLabel(option), systemImage: "checkmark")
+                                } else {
+                                    Text(ratingMenuLabel(option))
+                                }
+                            }
+                        }
+                    } label: {
+                        menuPillLabel(
+                            icon: criteria.rating == .all ? "star" : "star.fill",
+                            title: ratingShortLabel(criteria.rating),
+                            isActive: criteria.rating != .all
+                        )
+                    }
+                    .accessibilityIdentifier("history_filter_rating_menu")
+
+                    Menu {
+                        Button {
+                            criteria.beanId = nil
+                            onFilterMutated()
+                        } label: {
+                            if criteria.beanId == nil {
+                                Label(strings.bi("全部豆子", "All Beans"), systemImage: "checkmark")
+                            } else {
+                                Text(strings.bi("全部豆子", "All Beans"))
+                            }
+                        }
+
+                        if !beanOptions.isEmpty {
+                            Divider()
+                            ForEach(beanOptions) { option in
+                                Button {
+                                    criteria.beanId = option.id
+                                    onFilterMutated()
+                                } label: {
+                                    let labelText = "\(option.name) (\(option.count))"
+                                    if criteria.beanId == option.id {
+                                        Label {
+                                            Text(verbatim: labelText)
+                                        } icon: {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    } else {
+                                        Text(verbatim: labelText)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        menuPillLabel(
+                            icon: criteria.beanId != nil ? "leaf.fill" : "leaf",
+                            title: activeBeanLabel,
+                            isActive: criteria.beanId != nil,
+                            maxTextWidth: 136
+                        )
+                    }
+                    .accessibilityIdentifier("history_filter_bean_menu")
+
+                    Menu {
+                        Button {
+                            criteria.curveId = nil
+                            onFilterMutated()
+                        } label: {
+                            if criteria.curveId == nil {
+                                Label(strings.bi("全部曲线", "All Curves"), systemImage: "checkmark")
+                            } else {
+                                Text(strings.bi("全部曲线", "All Curves"))
+                            }
+                        }
+
+                        if !curveOptions.isEmpty {
+                            Divider()
+                            ForEach(curveOptions) { option in
+                                Button {
+                                    criteria.curveId = option.id
+                                    onFilterMutated()
+                                } label: {
+                                    let labelText = "\(option.name) (\(option.count))"
+                                    if criteria.curveId == option.id {
+                                        Label {
+                                            Text(verbatim: labelText)
+                                        } icon: {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    } else {
+                                        Text(verbatim: labelText)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        menuPillLabel(
+                            icon: "waveform.path.ecg",
+                            title: activeCurveLabel,
+                            isActive: criteria.curveId != nil,
+                            maxTextWidth: 136
+                        )
+                    }
+                    .accessibilityIdentifier("history_filter_curve_menu")
+
+                    Button {
+                        criteria.onlyWithNotesOrAiReview.toggle()
+                        onFilterMutated()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: criteria.onlyWithNotesOrAiReview ? "doc.text.fill" : "doc.text")
+                                .font(.system(size: 12, weight: .medium))
+                            Text(strings.bi("笔记/AI", "Notes/AI"))
+                                .hoyiTypography(.caption, weightOverride: criteria.onlyWithNotesOrAiReview ? 700 : 500, singleLine: true)
+                                .fixedSize()
+                        }
+                        .padding(.horizontal, 12)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(criteria.onlyWithNotesOrAiReview ? .hoyiPrimary(shape: .capsule) : .hoyiSubtle(shape: .capsule))
+                    .accessibilityIdentifier("history_filter_notes_toggle")
+
+                    if criteria.isActive {
+                        Button {
+                            criteria = ShotHistoryFilterCriteria()
+                            onFilterMutated()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.counterclockwise")
+                                    .font(.system(size: 12, weight: .medium))
+                                Text(strings.bi("重置", "Reset"))
+                                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                    .fixedSize()
+                            }
+                            .padding(.horizontal, 12)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .buttonStyle(.hoyiDestructive(prominent: false, shape: .capsule))
+                        .accessibilityIdentifier("history_filter_reset_button")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Compact single-line Studio metrics bar summarizing the active filtered history slice (1 MB stack-safe).
+private struct HistoryFilterSummaryStrip: View {
+    let summary: ShotHistorySummaryMetrics
+    let photoWallpaper: Bool
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private var summaryLine: String {
+        var parts: [String] = [
+            strings.bi(
+                "\(summary.totalMatched) 杯",
+                summary.totalMatched == 1 ? "1 shot" : "\(summary.totalMatched) shots"
+            ),
+        ]
+        if let avgDuration = summary.averageDurationSeconds {
+            let formatted = String(format: "%.1f", avgDuration)
+            parts.append(strings.bi("均时 \(formatted)s", "Avg \(formatted)s"))
+        }
+        if let avgYield = summary.averageYieldGrams {
+            let formatted = String(format: "%.1f", avgYield)
+            if summary.usesRawScaleFallback {
+                parts.append(strings.bi("均秤 \(formatted)g", "Scale \(formatted)g"))
+            } else {
+                parts.append(strings.bi("均液 \(formatted)g", "Yield \(formatted)g"))
+            }
+        }
+        parts.append(strings.bi("好评 \(summary.likedCount)", "Liked \(summary.likedCount)"))
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "chart.bar.xaxis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(theme.primary)
+            Text(verbatim: summaryLine)
+                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                .foregroundStyle(theme.ink)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: photoWallpaper)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("history_summary_bar")
+    }
+}
+
+/// Empty-result card when M6b search or filter criteria match zero history records (1 MB stack-safe).
+private struct HistorySearchEmptyCard: View {
+    let photoWallpaper: Bool
+    let onClearFilters: () -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 28, weight: .regular))
+                .foregroundStyle(theme.muted)
+            Text(strings.bi("没有符合筛选条件的记录", "No matching extraction records"))
+                .hoyiTypography(.action, weightOverride: 700)
+                .foregroundStyle(theme.ink)
+                .multilineTextAlignment(.center)
+            Text(strings.bi(
+                "当前搜索或筛选条件未命中记录，可调整条件或一键清除全部筛选。",
+                "No shots match your search or filters. Adjust criteria or clear all filters below."
+            ))
+            .hoyiTypography(.caption)
+            .foregroundStyle(theme.muted)
+            .multilineTextAlignment(.center)
+            Button(action: onClearFilters) {
+                Text(strings.bi("清除筛选", "Clear Filters"))
+                    .hoyiTypography(.action, weightOverride: 550, singleLine: true)
+                    .padding(.horizontal, 16)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiTinted(shape: .capsule))
+            .accessibilityIdentifier("history_clear_filters_empty_button")
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity)
+        .hoyiSurface(.card, photoWallpaper: photoWallpaper)
     }
 }
