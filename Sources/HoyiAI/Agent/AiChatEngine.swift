@@ -1,0 +1,851 @@
+import Foundation
+import HoyiData
+
+/// Input bundle for a single user chat turn submitted to `AiChatEngine`.
+public struct AiTurnInput: Equatable, Sendable, CustomStringConvertible {
+    public let text: String
+    public let images: [AiInlineImagePayload]
+    public let textAttachmentContents: [String]
+    public let availableImageIds: Set<String>
+    public let selectedHistoryId: String?
+    public let authorizedShotId: String?
+    public let thinkingEnabled: Bool
+    public let reasoningEffort: AiReasoningEffort
+    public let localeIsZh: Bool
+
+    public init(
+        text: String,
+        images: [AiInlineImagePayload] = [],
+        textAttachmentContents: [String] = [],
+        availableImageIds: Set<String> = [],
+        selectedHistoryId: String? = nil,
+        authorizedShotId: String? = nil,
+        thinkingEnabled: Bool = true,
+        reasoningEffort: AiReasoningEffort = .defaultEffort,
+        localeIsZh: Bool = true
+    ) {
+        self.text = text
+        self.images = images
+        self.textAttachmentContents = textAttachmentContents
+        self.availableImageIds = availableImageIds
+        self.selectedHistoryId = selectedHistoryId
+        self.authorizedShotId = authorizedShotId
+        self.thinkingEnabled = thinkingEnabled
+        self.reasoningEffort = reasoningEffort
+        self.localeIsZh = localeIsZh
+    }
+
+    public var description: String {
+        "AiTurnInput(textChars=\(text.count), images=\(images.count), textAttachments=\(textAttachmentContents.count), thinking=\(thinkingEnabled))"
+    }
+}
+
+/// Final persisted outcome returned after a completed (or length-truncated partial) turn.
+public struct AiTurnOutcome: Equatable, Sendable, CustomStringConvertible {
+    public let profileId: String
+    public let modelId: String
+    public let assistantMessage: AiTranscriptMessage
+    public let isPartial: Bool
+    public let didCompact: Bool
+    public let usage: AiTokenUsage
+    public let session: AiChatSessionSnapshot
+
+    public init(
+        profileId: String,
+        modelId: String,
+        assistantMessage: AiTranscriptMessage,
+        isPartial: Bool,
+        didCompact: Bool,
+        usage: AiTokenUsage,
+        session: AiChatSessionSnapshot
+    ) {
+        self.profileId = profileId
+        self.modelId = modelId
+        self.assistantMessage = assistantMessage
+        self.isPartial = isPartial
+        self.didCompact = didCompact
+        self.usage = usage
+        self.session = session
+    }
+
+    public var description: String {
+        "AiTurnOutcome(profile=\(profileId), model=\(modelId), partial=\(isPartial), compacted=\(didCompact), tokens=\(usage.totalTokens))"
+    }
+}
+
+/// Load state of the active `(profileId, modelId)` encrypted session slot.
+public enum AiSessionState: Equatable, Sendable {
+    case empty
+    case ready(AiChatSessionSnapshot)
+    case locked(AiSessionUnreadableReason)
+}
+
+/// Multi-provider canonical chat engine orchestrating:
+/// - Active `AiProviderProfile` resolution to its matching native wire-protocol adapter
+///   (`deepseekOfficial`, `openAICompatible`, `anthropicNative`, `geminiNative`)
+/// - Strict `supportsVision` image gating (blocking images when `false`, e.g. `deepseek-v4-pro`,
+///   with zero silent fallback or `GET /models` probes)
+/// - `AiSessionStore.hasTurnHeadroom` & fail-closed locked-session guard
+/// - Lossless 200k compaction with atomic checkpoint persistence (`.compactFailed` preserves 100% history)
+/// - Bounded multi-step tool loop (`<= 16` tools, `<= 4` searches, `<= 50` model requests / `104` steps,
+///   `<= 16 MiB` tool bytes, `<= 120s` wall timeout)
+/// - Atomic profile/model switching cancelling pending proposals first and incrementing ONLY `revision`
+///   (preserving every profile's `credentialEpoch` and encrypted session slots)
+/// - Instant `cancelActiveTurn()` cancellation
+public actor AiChatEngine {
+    private final class TurnCancelGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var onCancelHooks: [UUID: @Sendable () -> Void] = [:]
+
+        var isCancelled: Bool {
+            lock.withLock { cancelled }
+        }
+
+        func registerOnCancel(_ hook: @escaping @Sendable () -> Void) -> UUID {
+            let id = UUID()
+            let alreadyCancelled = lock.withLock { () -> Bool in
+                if cancelled { return true }
+                onCancelHooks[id] = hook
+                return false
+            }
+            if alreadyCancelled {
+                hook()
+            }
+            return id
+        }
+
+        func unregisterOnCancel(_ id: UUID) {
+            _ = lock.withLock {
+                onCancelHooks.removeValue(forKey: id)
+            }
+        }
+
+        func cancel() {
+            let hooks = lock.withLock { () -> [@Sendable () -> Void] in
+                guard !cancelled else { return [] }
+                cancelled = true
+                let snapshot = Array(onCancelHooks.values)
+                onCancelHooks.removeAll()
+                return snapshot
+            }
+            for hook in hooks {
+                hook()
+            }
+        }
+    }
+
+    public let profileStore: AiProviderProfileStore
+    public let keyStore: AiKeyStore
+    public let sessionStore: AiSessionStore
+    public let usageStore: AiUsageStore
+    public let transport: AiSafeTransport
+    public let toolExecutor: any AiToolExecutor
+    public let proposalCoordinators: AiProposalSessionCoordinators
+    public let diagnostics: AiDiagnosticRecorder
+
+    private let adapterProvider: @Sendable (AiProviderProtocol) -> any AiProviderWireAdapter
+    private let budgetConfiguration: AiRequestBudgetConfiguration
+    private let nowSeconds: @Sendable () -> TimeInterval
+    private let nowMs: @Sendable () -> Int64
+    private let compactionTimeoutSeconds: TimeInterval
+
+    private var activeSession: AiChatSessionSnapshot?
+    private var preview: AiStreamPreview = AiStreamPreview()
+    private var activeCancelGate: TurnCancelGate?
+    private var turnSequence: UInt64 = 0
+
+    public init(
+        profileStore: AiProviderProfileStore,
+        keyStore: AiKeyStore,
+        sessionStore: AiSessionStore,
+        usageStore: AiUsageStore,
+        transport: AiSafeTransport,
+        toolExecutor: any AiToolExecutor,
+        proposalCoordinators: AiProposalSessionCoordinators = AiProposalSessionCoordinators(),
+        diagnostics: AiDiagnosticRecorder = AiDiagnosticRecorder(),
+        budgetConfiguration: AiRequestBudgetConfiguration = AiRequestBudgetConfiguration(),
+        compactionTimeoutSeconds: TimeInterval = AiChatPolicy.compactionTimeoutSeconds,
+        adapterProvider: (@Sendable (AiProviderProtocol) -> any AiProviderWireAdapter)? = nil,
+        nowSeconds: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
+    ) {
+        self.profileStore = profileStore
+        self.keyStore = keyStore
+        self.sessionStore = sessionStore
+        self.usageStore = usageStore
+        self.transport = transport
+        self.toolExecutor = toolExecutor
+        self.proposalCoordinators = proposalCoordinators
+        self.diagnostics = diagnostics
+        self.budgetConfiguration = budgetConfiguration
+        self.compactionTimeoutSeconds = compactionTimeoutSeconds
+        self.adapterProvider = adapterProvider ?? { protocolKind in
+            AiWireAdapterFactory.makeAdapter(for: protocolKind, transport: transport)
+        }
+        self.nowSeconds = nowSeconds
+        self.nowMs = nowMs
+    }
+
+    // MARK: - Session & Selection Lifecycle
+
+    public func currentPreview() -> AiStreamPreview {
+        preview
+    }
+
+    public func activeSessionSnapshot() -> AiChatSessionSnapshot? {
+        activeSession
+    }
+
+    /// Loads the encrypted session slot for the currently active `(profileId, modelId)`.
+    public func loadActiveSession() async throws -> AiSessionState {
+        let profile = await profileStore.activeProfile()
+        return try await loadSlot(for: profile)
+    }
+
+    /// Durably archives and verifies an unreadable encrypted session slot so a fresh session can open.
+    @discardableResult
+    public func preserveUnreadableSession() async throws -> URL {
+        cancelActiveTurn()
+        await proposalCoordinators.cancelAll()
+        let profile = await profileStore.activeProfile()
+        let preservedURL = try await sessionStore.preserveUnreadable(
+            forProfileId: profile.id,
+            modelId: profile.modelId,
+            atMs: nowMs()
+        )
+        activeSession = AiChatSessionSnapshot(
+            profileId: profile.id,
+            modelId: profile.modelId,
+            updatedAtMs: nowMs()
+        )
+        preview = AiStreamPreview()
+        return preservedURL
+    }
+
+    /// Clears the active readable session slot ("New Chat") after cancelling any active turn and proposals.
+    public func startNewSession() async throws {
+        cancelActiveTurn()
+        await proposalCoordinators.cancelAll()
+        let profile = await profileStore.activeProfile()
+        try await sessionStore.clearReadableSlot(forProfileId: profile.id, modelId: profile.modelId)
+        activeSession = AiChatSessionSnapshot(
+            profileId: profile.id,
+            modelId: profile.modelId,
+            updatedAtMs: nowMs()
+        )
+        preview = AiStreamPreview()
+    }
+
+    /// Atomically switches the active Provider Profile:
+    /// 1. Cancels any in-flight turn immediately.
+    /// 2. Cancels all pending unconfirmed proposals.
+    /// 3. Commits active profile change (increments ONLY `revision`, NEVER rotates `credentialEpoch`).
+    /// 4. Loads the target profile's intact encrypted session slot.
+    public func switchActiveProfile(id: String) async throws -> (profile: AiProviderProfile, sessionState: AiSessionState) {
+        cancelActiveTurn()
+        await proposalCoordinators.cancelAll()
+        let target = try await profileStore.setActiveProfile(id: id)
+        let state = try await loadSlot(for: target)
+        return (target, state)
+    }
+
+    /// Atomically switches the active model on a profile:
+    /// 1. Cancels any in-flight turn immediately.
+    /// 2. Cancels all pending unconfirmed proposals.
+    /// 3. Commits active model change (increments ONLY `revision`, NEVER rotates `credentialEpoch`).
+    /// 4. Loads the target `(profileId, modelId)` intact encrypted session slot.
+    public func switchActiveModel(
+        profileId: String,
+        modelId: String
+    ) async throws -> (profile: AiProviderProfile, sessionState: AiSessionState) {
+        cancelActiveTurn()
+        await proposalCoordinators.cancelAll()
+        let updated = try await profileStore.setActiveModel(profileId: profileId, modelId: modelId)
+        let state = try await loadSlot(for: updated)
+        return (updated, state)
+    }
+
+    /// Immediately cancels any active streaming/compacting/tool-executing turn.
+    public func cancelActiveTurn() {
+        turnSequence &+= 1
+        activeCancelGate?.cancel()
+        activeCancelGate = nil
+        if preview.phase != .idle && preview.phase != .completed {
+            preview.phase = .idle
+            preview.isCompacting = false
+        }
+    }
+
+    // MARK: - Main Multi-Provider Turn Execution
+
+    public func sendTurn(
+        _ input: AiTurnInput,
+        onPreview: (@Sendable (AiStreamPreview) -> Void)? = nil
+    ) async throws -> AiTurnOutcome {
+        // Abort any previously active turn before starting a fresh turn.
+        cancelActiveTurn()
+        turnSequence &+= 1
+        let myTurnSequence = turnSequence
+        let cancelGate = TurnCancelGate()
+        activeCancelGate = cancelGate
+
+        let expectedRevision = keyStore.revision
+        let mutationToken = keyStore.observeMutation { _ in
+            cancelGate.cancel()
+        }
+        defer {
+            keyStore.removeObserver(mutationToken)
+            if self.turnSequence == myTurnSequence {
+                self.activeCancelGate = nil
+            }
+        }
+
+        let keyStoreRef = keyStore
+        let sendPermit: @Sendable () -> Bool = {
+            !cancelGate.isCancelled && keyStoreRef.isCurrent(revision: expectedRevision)
+        }
+
+        func checkNotCancelled() throws {
+            if Task.isCancelled || !sendPermit() {
+                throw AiFailure(kind: .cancelled)
+            }
+        }
+
+        try checkNotCancelled()
+
+        // 1. Resolve active profile & enforce hard pre-flight capability/size gates (zero network).
+        let profile = await profileStore.activeProfile()
+        let capabilities = profile.capabilities
+
+        if !input.images.isEmpty && !AiModelPolicy.supportsVision(for: profile) {
+            throw AiFailure(kind: .visionUnsupported)
+        }
+
+        let composedText = Self.composeUserText(
+            prompt: input.text,
+            textAttachments: input.textAttachmentContents
+        )
+        guard !composedText.isEmpty || !input.images.isEmpty else {
+            throw AiFailure(kind: .badRequest, providerReason: .invalidRequest)
+        }
+        guard composedText.utf8.count <= AiChatPolicy.maxInputBytes else {
+            throw AiFailure(kind: .inputTooLarge)
+        }
+
+        let turnImageBytes = input.images.reduce(0) { $0 + $1.estimatedDecodedBytes }
+        guard turnImageBytes <= AiContextPolicy.hardInlineImageBytes else {
+            throw AiFailure(kind: .inputTooLarge)
+        }
+
+        // 2. Load active session slot (fail-closed if unreadable) & verify write headroom.
+        var workingSession = try await loadOrInitializeMutableSession(for: profile)
+        let hasHeadroom = await sessionStore.hasTurnHeadroom(
+            forProfileId: profile.id,
+            modelId: profile.modelId
+        )
+        guard hasHeadroom else {
+            throw AiFailure(kind: .storage)
+        }
+        guard workingSession.transcript.count + 2 <= AiChatPolicy.maxTranscriptRows,
+              workingSession.totalTranscriptChars + composedText.utf16.count <= AiChatPolicy.maxTranscriptChars else {
+            throw AiFailure(kind: .storage)
+        }
+
+        let userMessage = AiCanonicalMessage(
+            role: .user,
+            text: composedText,
+            images: input.images
+        )
+        let systemPrompt = AiPromptTemplates.buildSystemPrompt(
+            capabilities: capabilities,
+            selectedHistoryId: input.selectedHistoryId,
+            localeIsZh: input.localeIsZh
+        )
+        let adapter = adapterProvider(profile.protocolKind)
+
+        let contextWindow = AiModelPolicy.effectiveWorkingContextTokens(for: profile)
+        let workingBudget = AiContextPolicy.workingBudgetTokens(for: contextWindow)
+        let assessment = AiContextCompactor.assess(
+            profile: profile,
+            systemPrompt: systemPrompt,
+            history: workingSession.protocolHistory,
+            pendingUserMessage: userMessage,
+            pendingTextAttachmentBytes: input.textAttachmentContents.map { $0.utf8.count }
+        )
+
+        var currentPreview = AiStreamPreview(
+            phase: .thinking,
+            maxToolCalls: budgetConfiguration.maxToolCalls,
+            maxWebSearches: capabilities.supportsWebSearch ? budgetConfiguration.maxWebSearches : 0,
+            estimatedContextTokens: assessment.estimatedTokens,
+            contextBudgetTokens: workingBudget,
+            isCompacting: false,
+            startedAtMs: nowMs()
+        )
+        preview = currentPreview
+        onPreview?(currentPreview)
+
+        // 3. Execute lossless 200k compaction BEFORE main turn if any trigger fired and history is non-empty.
+        var didCompact = false
+        var totalUsage = AiTokenUsage()
+        var totalRequestsLogged: Int64 = 0
+
+        if assessment.shouldCompact && !workingSession.protocolHistory.messages.isEmpty {
+            try checkNotCancelled()
+            currentPreview.phase = .compacting
+            currentPreview.isCompacting = true
+            preview = currentPreview
+            onPreview?(currentPreview)
+
+            let snapshotBeforeCompaction = workingSession
+            let sessionStoreRef = sessionStore
+            let timestampProvider = nowMs
+
+            let compactionResult = try await Self.runCancellable(gate: cancelGate) {
+                try await AiContextCompactor.compact(
+                    history: snapshotBeforeCompaction.protocolHistory,
+                    profile: profile,
+                    adapter: adapter,
+                    expectedRevision: expectedRevision,
+                    sendPermit: sendPermit,
+                    diagnostics: self.diagnostics,
+                    timeoutSeconds: self.compactionTimeoutSeconds
+                ) { compactedHistory, _ in
+                    var checkpoint = snapshotBeforeCompaction
+                    checkpoint.protocolHistory = compactedHistory
+                    checkpoint.updatedAtMs = timestampProvider()
+                    let encoded = try checkpoint.encodedData()
+                    try await sessionStoreRef.save(
+                        payload: encoded,
+                        forProfileId: profile.id,
+                        modelId: profile.modelId
+                    )
+                }
+            }
+
+            // Compaction checkpoint is now durably persisted; mirror into workingSession.
+            workingSession.protocolHistory = compactionResult.history
+            workingSession.updatedAtMs = nowMs()
+            activeSession = workingSession
+            didCompact = true
+            totalRequestsLogged += 1
+            if let compUsage = compactionResult.usage {
+                totalUsage.inputTokens += compUsage.inputTokens
+                totalUsage.outputTokens += compUsage.outputTokens
+                totalUsage.reasoningTokens += compUsage.reasoningTokens
+            }
+
+            currentPreview.isCompacting = false
+            currentPreview.phase = .thinking
+            currentPreview.estimatedContextTokens = AiContextCompactor.estimateContextTokens(
+                systemPrompt: systemPrompt,
+                messages: workingSession.protocolHistory.messages + [userMessage]
+            )
+            preview = currentPreview
+            onPreview?(currentPreview)
+        }
+
+        // Enforce hard inline image cap after compaction.
+        let postCompactionImageBytes = workingSession.protocolHistory.inlineImageBytes + turnImageBytes
+        guard postCompactionImageBytes <= AiContextPolicy.hardInlineImageBytes else {
+            throw AiFailure(kind: .inputTooLarge)
+        }
+
+        // 4. Prepare per-turn tool state & request budget.
+        await toolExecutor.beginTurn()
+        await proposalCoordinators.beginTurn()
+        let budget = AiRequestBudget(configuration: budgetConfiguration, nowSeconds: nowSeconds)
+        let toolDeclarations = toolExecutor.toolDeclarations(for: capabilities)
+
+        var workingHistory = workingSession.protocolHistory
+        try workingHistory.append(userMessage)
+
+        let toolScope = AiReadOnlyToolScope(
+            selectedHistoryId: input.selectedHistoryId,
+            authorizedShotId: input.authorizedShotId,
+            availableImageIds: input.availableImageIds,
+            capturedAtEpochMs: nowMs()
+        )
+
+        var finalAnswerText = ""
+        var finalReasoningText: String?
+        var finalIsPartial = false
+        var turnWebSearchesUsed: Int64 = 0
+
+        // 5. Bounded multi-step tool loop.
+        while true {
+            try checkNotCancelled()
+            try await budget.consumeModelRequest()
+            let remainingTimeout = try await budget.remainingWallTimeoutSeconds()
+
+            let budgetSnap = await budget.snapshot()
+            currentPreview.modelRequestsUsed = budgetSnap.modelRequestsUsed
+            currentPreview.phase = input.thinkingEnabled && capabilities.supportsReasoningEffort ? .thinking : .answering
+            preview = currentPreview
+            onPreview?(currentPreview)
+
+            let turnRequest = AiCanonicalTurnRequest(
+                profile: profile,
+                modelId: profile.modelId,
+                systemPrompt: systemPrompt,
+                messages: workingHistory.messages,
+                tools: toolDeclarations,
+                thinkingEnabled: input.thinkingEnabled && capabilities.supportsReasoningEffort,
+                reasoningEffort: input.reasoningEffort,
+                maxTokens: AiChatPolicy.defaultChatMaxTokens,
+                timeoutSeconds: remainingTimeout,
+                maxResponseBytes: AiChatPolicy.maxResponseBytes,
+                allowPreWriteRetry: true,
+                expectJSONObject: false
+            )
+
+            let previewBox = PreviewStreamBridge(initial: currentPreview, onPreview: onPreview)
+            let completion = try await Self.runCancellable(gate: cancelGate) {
+                try await adapter.streamTurn(
+                    turnRequest,
+                    expectedRevision: expectedRevision,
+                    sendPermit: sendPermit
+                ) { event in
+                    previewBox.handle(event)
+                }
+            }
+            currentPreview = previewBox.snapshot()
+            preview = currentPreview
+
+            try checkNotCancelled()
+            totalRequestsLogged += 1
+            if let usage = completion.usage {
+                totalUsage.inputTokens += usage.inputTokens
+                totalUsage.outputTokens += usage.outputTokens
+                totalUsage.reasoningTokens += usage.reasoningTokens
+                workingHistory.recordReportedUsage(usage)
+            }
+
+            switch completion.finishReason {
+            case .refused:
+                currentPreview.phase = .failed
+                preview = currentPreview
+                onPreview?(currentPreview)
+                throw AiFailure(kind: .refused)
+
+            case .length:
+                // Length truncation MUST execute zero partial tools and return AiPartialCompletion cleanly.
+                let boundedText = Self.prefixUTF16(completion.text, maxUnits: AiChatPolicy.maxVisibleAnswerChars)
+                let assistantMsg = AiCanonicalMessage(
+                    role: .assistant,
+                    text: boundedText,
+                    reasoningContent: completion.reasoningContent,
+                    reasoningSignature: completion.reasoningSignature,
+                    thoughtSignature: completion.thoughtSignature,
+                    toolCalls: []
+                )
+                try workingHistory.append(assistantMsg)
+                finalAnswerText = boundedText
+                finalReasoningText = completion.reasoningContent
+                finalIsPartial = true
+
+            case .stop:
+                let boundedText = Self.prefixUTF16(completion.text, maxUnits: AiChatPolicy.maxVisibleAnswerChars)
+                let assistantMsg = AiCanonicalMessage(
+                    role: .assistant,
+                    text: boundedText,
+                    reasoningContent: completion.reasoningContent,
+                    reasoningSignature: completion.reasoningSignature,
+                    thoughtSignature: completion.thoughtSignature,
+                    toolCalls: []
+                )
+                try workingHistory.append(assistantMsg)
+                finalAnswerText = boundedText
+                finalReasoningText = completion.reasoningContent
+                finalIsPartial = false
+
+            case .toolCalls:
+                guard !completion.toolCalls.isEmpty else {
+                    throw AiFailure(kind: .protocol)
+                }
+                let assistantMsg = AiCanonicalMessage(
+                    role: .assistant,
+                    text: completion.text,
+                    reasoningContent: completion.reasoningContent,
+                    reasoningSignature: completion.reasoningSignature,
+                    thoughtSignature: completion.thoughtSignature,
+                    toolCalls: completion.toolCalls
+                )
+                try workingHistory.append(assistantMsg)
+
+                var results: [AiToolResult] = []
+                results.reserveCapacity(completion.toolCalls.count)
+
+                for call in completion.toolCalls {
+                    try checkNotCancelled()
+                    try await budget.consumeToolCall()
+
+                    let stepIndex = currentPreview.toolSteps.count + 1
+                    currentPreview.phase = .runningTool
+                    currentPreview.toolCallsUsed = (await budget.snapshot()).toolCallsUsed
+                    currentPreview.toolSteps.append(
+                        AiToolStepPreview(id: call.id, toolName: call.name, stepIndex: stepIndex)
+                    )
+                    preview = currentPreview
+                    onPreview?(currentPreview)
+
+                    let toolContext = AiToolExecutionContext(
+                        profile: profile,
+                        capabilities: capabilities,
+                        expectedRevision: expectedRevision,
+                        scope: toolScope,
+                        sendPermit: sendPermit,
+                        tryConsumeWebSearch: {
+                            await budget.tryConsumeWebSearch()
+                        }
+                    )
+
+                    let result = await toolExecutor.execute(call: call, context: toolContext)
+                    try checkNotCancelled()
+                    try await budget.recordToolOutputBytes(result.contentJSON.utf8.count)
+                    results.append(result)
+
+                    let snapAfterTool = await budget.snapshot()
+                    turnWebSearchesUsed = Int64(snapAfterTool.webSearchesUsed)
+                    currentPreview.webSearchesUsed = snapAfterTool.webSearchesUsed
+                    if let idx = currentPreview.toolSteps.lastIndex(where: { $0.id == call.id }) {
+                        currentPreview.toolSteps[idx].isFinished = true
+                        currentPreview.toolSteps[idx].isError = result.isError
+                    }
+                    preview = currentPreview
+                    onPreview?(currentPreview)
+                }
+
+                let toolMsg = AiCanonicalMessage(
+                    role: .tool,
+                    text: "",
+                    toolResults: results
+                )
+                try workingHistory.append(toolMsg)
+                continue
+            }
+
+            break
+        }
+
+        // 6. Atomic commit to encrypted AiSessionStore after final cancellation/revision verification.
+        try checkNotCancelled()
+        let commitTs = nowMs()
+        let finalBudgetSnap = await budget.snapshot()
+
+        let proposalsSnap = await proposalCoordinators.snapshot()
+        let actionCardPayloads: [String] = proposalsSnap.pendingActions.compactMap { try? $0.card.encode() }
+        let curveCardIds = await toolExecutor.presentedCurveCardIds()
+
+        let userRow = AiTranscriptMessage(
+            role: .user,
+            text: input.text,
+            createdAtMs: commitTs,
+            attachmentCount: input.images.count + input.textAttachmentContents.count
+        )
+        let assistantRow = AiTranscriptMessage(
+            role: .assistant,
+            text: finalAnswerText,
+            reasoningSummary: finalReasoningText.flatMap { $0.isEmpty ? nil : Self.prefixUTF16($0, maxUnits: AiChatPolicy.maxVisibleAnswerChars) },
+            isPartial: finalIsPartial,
+            createdAtMs: commitTs,
+            toolCallCount: finalBudgetSnap.toolCallsUsed,
+            curveCardIds: curveCardIds,
+            actionCardPayloads: actionCardPayloads
+        )
+
+        workingSession.protocolHistory = workingHistory
+        workingSession.transcript.append(userRow)
+        workingSession.transcript.append(assistantRow)
+        workingSession.updatedAtMs = commitTs
+
+        let encodedSession = try workingSession.encodedData()
+        do {
+            try await sessionStore.save(
+                payload: encodedSession,
+                forProfileId: profile.id,
+                modelId: profile.modelId
+            )
+        } catch let storeError as AiSessionStoreError {
+            switch storeError {
+            case .unreadableSessionMustBePreserved:
+                throw AiFailure(kind: .sessionLocked)
+            default:
+                throw AiFailure(kind: .storage)
+            }
+        } catch let failure as AiFailure {
+            throw failure
+        } catch {
+            throw AiFailure(kind: .storage)
+        }
+
+        activeSession = workingSession
+
+        // Best-effort local non-sensitive usage counter update.
+        try? await usageStore.record(
+            profileId: profile.id,
+            modelId: profile.modelId,
+            requests: totalRequestsLogged,
+            inputTokens: Int64(totalUsage.inputTokens),
+            outputTokens: Int64(totalUsage.outputTokens),
+            reasoningTokens: Int64(totalUsage.reasoningTokens),
+            ocrPages: 0,
+            webSearches: turnWebSearchesUsed,
+            atMs: commitTs
+        )
+
+        currentPreview.phase = .completed
+        currentPreview.answerText = finalAnswerText
+        preview = currentPreview
+        onPreview?(currentPreview)
+
+        return AiTurnOutcome(
+            profileId: profile.id,
+            modelId: profile.modelId,
+            assistantMessage: assistantRow,
+            isPartial: finalIsPartial,
+            didCompact: didCompact,
+            usage: totalUsage,
+            session: workingSession
+        )
+    }
+
+    // MARK: - Internal Helpers
+
+    private func loadSlot(for profile: AiProviderProfile) async throws -> AiSessionState {
+        let result: AiSessionLoadResult
+        do {
+            result = try await sessionStore.load(forProfileId: profile.id, modelId: profile.modelId)
+        } catch {
+            throw AiFailure(kind: .storage)
+        }
+        switch result {
+        case .empty:
+            let empty = AiChatSessionSnapshot(
+                profileId: profile.id,
+                modelId: profile.modelId,
+                updatedAtMs: nowMs()
+            )
+            activeSession = empty
+            preview = AiStreamPreview()
+            return .empty
+
+        case .loaded(let data):
+            let decoded = try AiChatSessionSnapshot.decode(from: data)
+            activeSession = decoded
+            preview = AiStreamPreview()
+            return .ready(decoded)
+
+        case .unreadable(let reason):
+            activeSession = nil
+            preview = AiStreamPreview()
+            return .locked(reason)
+        }
+    }
+
+    private func loadOrInitializeMutableSession(for profile: AiProviderProfile) async throws -> AiChatSessionSnapshot {
+        let state = try await loadSlot(for: profile)
+        switch state {
+        case .empty:
+            return AiChatSessionSnapshot(
+                profileId: profile.id,
+                modelId: profile.modelId,
+                updatedAtMs: nowMs()
+            )
+        case .ready(let snapshot):
+            return snapshot
+        case .locked:
+            throw AiFailure(kind: .sessionLocked)
+        }
+    }
+
+    private static func runCancellable<T: Sendable>(
+        gate: TurnCancelGate,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        if Task.isCancelled || gate.isCancelled {
+            throw AiFailure(kind: .cancelled)
+        }
+        let child = Task<T, Error> {
+            try await operation()
+        }
+        let hookId = gate.registerOnCancel {
+            child.cancel()
+        }
+        defer {
+            gate.unregisterOnCancel(hookId)
+        }
+        return try await withTaskCancellationHandler {
+            do {
+                return try await child.value
+            } catch is CancellationError {
+                throw AiFailure(kind: .cancelled)
+            }
+        } onCancel: {
+            gate.cancel()
+            child.cancel()
+        }
+    }
+
+    private static func composeUserText(prompt: String, textAttachments: [String]) -> String {
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !textAttachments.isEmpty else {
+            return trimmedPrompt
+        }
+        var parts: [String] = []
+        if !trimmedPrompt.isEmpty {
+            parts.append(trimmedPrompt)
+        }
+        for (idx, content) in textAttachments.enumerated() {
+            parts.append("<attached_text index=\"\(idx + 1)\" untrusted=\"true\">\n\(content)\n</attached_text>")
+        }
+        return parts.joined(separator: "\n\n")
+    }
+
+    private static func prefixUTF16(_ value: String, maxUnits: Int) -> String {
+        guard maxUnits > 0 else { return "" }
+        guard value.utf16.count > maxUnits else { return value }
+        var out = ""
+        var used = 0
+        for scalar in value.unicodeScalars {
+            let cost = scalar.utf16.count
+            if used + cost > maxUnits { break }
+            out.unicodeScalars.append(scalar)
+            used += cost
+        }
+        return out
+    }
+}
+
+/// Lock-protected incremental stream preview bridge allowing synchronous `@Sendable` wire callbacks
+/// to update preview state safely under Swift 6 strict concurrency.
+private final class PreviewStreamBridge: @unchecked Sendable {
+    private let lock = NSLock()
+    private var state: AiStreamPreview
+    private let onPreview: (@Sendable (AiStreamPreview) -> Void)?
+
+    init(initial: AiStreamPreview, onPreview: (@Sendable (AiStreamPreview) -> Void)?) {
+        self.state = initial
+        self.onPreview = onPreview
+    }
+
+    func handle(_ event: AiStreamEvent) {
+        let next: AiStreamPreview = lock.withLock {
+            switch event {
+            case .reasoningDelta(let piece):
+                state.appendReasoning(piece)
+            case .textDelta(let piece):
+                state.appendAnswer(piece)
+            case .toolCallDelta, .usage:
+                break
+            }
+            return state
+        }
+        onPreview?(next)
+    }
+
+    func snapshot() -> AiStreamPreview {
+        lock.withLock { state }
+    }
+}
