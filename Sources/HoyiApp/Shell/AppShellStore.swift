@@ -249,6 +249,7 @@ final class AppShellStore {
     private let baseDirectoryOverride: URL?
     private var cachedTraceStores: [AppRuntimeMode: TraceStore] = [:]
     private var cachedCrashStores: [AppRuntimeMode: CrashReportStore] = [:]
+    private var cachedExitReasonStores: [AppRuntimeMode: ExitReasonStore] = [:]
 
     var isStartingOrStopping: Bool {
         isStartingExtraction || isStoppingExtraction
@@ -587,6 +588,13 @@ final class AppShellStore {
         guard !isBootstrapped else { return }
         factoryCurveCatalog = try? BundledFactoryCurveCatalog.loadBundled()
         await activateSandbox(for: runtimeMode)
+        if runtimeMode == .live {
+            let liveSandbox = Self.makeSandbox(mode: .live, baseDirectory: baseDirectoryOverride)
+            await MetricKitBridge.shared.attach(
+                liveCrashStore: cachedOrMakeCrashStore(for: .live, sandbox: liveSandbox),
+                liveExitReasonStore: cachedOrMakeExitReasonStore(for: .live, sandbox: liveSandbox)
+            )
+        }
         isBootstrapped = true
         syncIslandState()
         syncIdleTimer()
@@ -2745,18 +2753,26 @@ final class AppShellStore {
             diagnosticsStorageFiles = 0
             return
         }
+        let exitReasonStore = cachedOrMakeExitReasonStore(for: runtimeMode, sandbox: sandbox)
+        let exitSummary = await exitReasonStore.storageSummary()
+        let crashFiles = await crashReportStore?.listCrashFiles().count ?? 0
+        let crashBytes = await crashReportStore?.storageBytes() ?? 0
         if let info = try? await traceStore.storageInfo() {
-            diagnosticsStorageBytes = info.bytes
-            diagnosticsStorageFiles = info.files
+            diagnosticsStorageBytes = info.bytes + crashBytes + exitSummary.bytes
+            diagnosticsStorageFiles = info.files + crashFiles + exitSummary.files
+        } else {
+            diagnosticsStorageBytes = crashBytes + exitSummary.bytes
+            diagnosticsStorageFiles = crashFiles + exitSummary.files
         }
     }
 
     func clearDiagnosticsLogs() async {
         guard let traceStore else { return }
-        if let info = try? await traceStore.clear() {
-            diagnosticsStorageBytes = info.bytes
-            diagnosticsStorageFiles = info.files
-        }
+        let exitReasonStore = cachedOrMakeExitReasonStore(for: runtimeMode, sandbox: sandbox)
+        _ = try? await traceStore.clear()
+        _ = await crashReportStore?.clear()
+        try? await exitReasonStore.clearAll()
+        await refreshDiagnosticsStorage()
     }
 
     func exportDiagnosticsZip() async -> URL? {
@@ -2768,13 +2784,16 @@ final class AppShellStore {
         isExportingDiagnostics = true
         defer { isExportingDiagnostics = false }
 
+        let exitReasonStore = cachedOrMakeExitReasonStore(for: runtimeMode, sandbox: sandbox)
         let exportsDir = sandbox.exportsDirectory
         let timestamp = Int64(Date().timeIntervalSince1970)
         let zipURL = exportsDir.appendingPathComponent("openhoyi-diagnostics-\(runtimeMode.rawValue)-\(timestamp).zip")
         do {
+            let exitReasons = await exitReasonStore.allExitReasons()
             let exported = try await DiagnosticsExporter.exportZip(
                 traceStore: traceStore,
                 crashStore: crashStore,
+                exitReasons: exitReasons,
                 to: zipURL
             )
             lastExportedZipURL = exported
@@ -3156,6 +3175,15 @@ final class AppShellStore {
         }
         let store = CrashReportStore(directory: sandbox.crashesDirectory)
         cachedCrashStores[mode] = store
+        return store
+    }
+
+    private func cachedOrMakeExitReasonStore(for mode: AppRuntimeMode, sandbox: StorageSandbox) -> ExitReasonStore {
+        if let existing = cachedExitReasonStores[mode] {
+            return existing
+        }
+        let store = ExitReasonStore(directory: sandbox.crashesDirectory)
+        cachedExitReasonStores[mode] = store
         return store
     }
 
