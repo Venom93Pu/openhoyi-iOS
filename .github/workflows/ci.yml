@@ -1,0 +1,107 @@
+name: CI Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  safety-and-spec:
+    name: Safety Audit, OpenSpec & Static Site Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure ephemeral personal git identity for safety audit
+        run: |
+          git config --local user.name "PuGuanyu"
+          git config --local user.email "PuGuanyu@users.noreply.github.com"
+
+      - name: Run full public safety audit
+        run: python3 scripts/audit_public_safety.py
+
+      - name: Run public safety script unit tests
+        run: python3 -m unittest scripts/test_audit_public_safety.py -v
+
+      - name: Verify static website bundle safety
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path("website")
+          required = [
+              "index.html",
+              "styles.css",
+              "app.js",
+              ".nojekyll",
+              "assets/brand/favicon-32.png",
+              "assets/brand/apple-touch-icon-180.png",
+              "assets/brand/icon-256.png",
+              "curve/index.html",
+              "curve/curve.css",
+              "curve/curve.js",
+          ]
+          for rel in required:
+              p = root / rel
+              if not p.is_file():
+                  sys.exit(f"Missing required site asset: {p}")
+
+          forbidden = [
+              ("local_abs_path", re.compile(r"/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|C:\\\\Users\\\\")),
+              ("corp_email_or_domain", re.compile(r"-inc\.com\b|\.(corp|internal)\.", re.I)),
+              ("external_script_or_stylesheet", re.compile(r"<(?:script|link)\b[^>]*(?:src|href)=[\"']https?://", re.I)),
+              ("third_party_telemetry", re.compile(r"googletagmanager|google-analytics|aegis\.qq\.com|rum\.qcloud|sentry\.io", re.I)),
+          ]
+          for path in root.rglob("*"):
+              if not path.is_file() or path.suffix.lower() in {".png", ".jpg", ".webp", ".ico"}:
+                  continue
+              text = path.read_text(encoding="utf-8")
+              for label, pat in forbidden:
+                  m = pat.search(text)
+                  if m:
+                      sys.exit(f"Forbidden pattern ({label}) in {path}: {m.group(0)!r}")
+          print("WEBSITE_STATIC_BUNDLE_OK")
+          PY
+
+      - name: Setup Node.js for OpenSpec CLI
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate OpenSpec active & archived specs
+        run: |
+          npx -y @fission-ai/openspec@1.11.0 validate --all --strict --no-interactive
+          npx -y @fission-ai/openspec@1.11.0 validate --archived --strict --no-interactive
+
+  swift-unit-tests:
+    name: SwiftPM Unit Tests (8 Targets)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Show Swift toolchain
+        run: swift --version
+
+      - name: Lint Info.plist
+        run: plutil -lint Config/Info.plist
+
+      - name: Run SwiftPM test suite
+        run: swift test

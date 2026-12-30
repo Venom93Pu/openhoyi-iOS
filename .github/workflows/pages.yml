@@ -1,11 +1,8 @@
 name: Deploy GitHub Pages
 
+# GitHub Pages is paused while the repository remains private.
+# Keep deployment manual-only so pushes updating website/ do not fail CI.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'website/**'
-      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
