@@ -43,6 +43,8 @@ targets:
         product: HoyiPresentation
       - package: OpenHoyiIpad
         product: HoyiBluetooth
+      - package: OpenHoyiIpad
+        product: HoyiAI
     settings:
       base:
         # Single Universal target (iPhone + iPad, including iPhone 18 Pro Max) consumes only 1 free App ID.

@@ -459,6 +459,24 @@ public actor PreferencesStore {
         try writeEntries(entries, group: .chartDisplay)
     }
 
+    // MARK: - AI Reasoning Effort (Backed-Up PreferenceGroup.aiReasoning)
+
+    public static let aiReasoningEffortKey = "effort"
+
+    public func readAiReasoningEffortRaw() throws -> String? {
+        let entries = try readEntries(group: .aiReasoning)
+        if case .string(let raw) = entries[Self.aiReasoningEffortKey] {
+            return raw
+        }
+        return nil
+    }
+
+    public func writeAiReasoningEffortRaw(_ raw: String) throws {
+        var entries = try readEntries(group: .aiReasoning)
+        entries[Self.aiReasoningEffortKey] = .string(raw)
+        try writeEntries(entries, group: .aiReasoning)
+    }
+
     // MARK: - Navigation Visibility
 
     public static let localDevicesGroup = "devices"

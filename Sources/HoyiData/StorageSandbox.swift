@@ -36,6 +36,7 @@ public struct StorageSandbox: Equatable, Sendable {
     public var recoveryDirectory: URL { rootDirectory.appendingPathComponent("recovery", isDirectory: true) }
     public var backupsDirectory: URL { rootDirectory.appendingPathComponent("backups", isDirectory: true) }
     public var exportsDirectory: URL { rootDirectory.appendingPathComponent("exports", isDirectory: true) }
+    public var aiDirectory: URL { rootDirectory.appendingPathComponent("ai", isDirectory: true) }
 
     public var keychainServiceSuffix: String {
         switch mode {
@@ -78,6 +79,7 @@ public struct StorageSandbox: Equatable, Sendable {
             recoveryDirectory,
             backupsDirectory,
             exportsDirectory,
+            aiDirectory,
         ]
     }
 
@@ -86,6 +88,7 @@ public struct StorageSandbox: Equatable, Sendable {
         for directory in allSubdirectories {
             try ensurePrivateDirectory(directory, fileManager: fileManager)
         }
+        try hardenBackupExcludedDirectory(aiDirectory)
     }
 
     public func contains(_ url: URL) -> Bool {
@@ -121,5 +124,27 @@ public struct StorageSandbox: Equatable, Sendable {
             attributes: [.posixPermissions: 0o700]
         )
         _ = chmod(url.path, S_IRWXU)
+    }
+
+    private func hardenBackupExcludedDirectory(_ url: URL) throws {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else {
+            throw StorageSandboxError.directoryUnavailable(url.path)
+        }
+        if (st.st_mode & S_IFMT) == S_IFLNK {
+            throw StorageSandboxError.symlinkPath(url.path)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFDIR else {
+            throw StorageSandboxError.directoryUnavailable(url.path)
+        }
+        if (st.st_mode & 0o777) != 0o700 {
+            guard chmod(url.path, S_IRWXU) == 0 else {
+                throw StorageSandboxError.directoryUnavailable(url.path)
+            }
+        }
+        var mutableURL = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try mutableURL.setResourceValues(values)
     }
 }

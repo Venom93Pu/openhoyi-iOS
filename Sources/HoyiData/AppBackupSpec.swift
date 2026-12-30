@@ -324,6 +324,7 @@ public enum AppBackupSpec {
         "traces/",
         "logs/",
         "draft-*.jpg",
+        "ai/",
     ]
 
     static let coreFileSet: Set<String> = Set(coreFiles)

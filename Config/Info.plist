@@ -37,6 +37,11 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>OpenHOYI uses Bluetooth to connect to your HOYI coffee machine, Bluetooth scales, and label printer.</string>
 	<key>NSBonjourServices</key>
