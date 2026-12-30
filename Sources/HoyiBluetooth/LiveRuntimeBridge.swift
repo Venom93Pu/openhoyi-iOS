@@ -11,19 +11,28 @@ public struct BufferedExtractionSample: Equatable, Sendable {
     public let frame: ExtractionTelemetry
     public let scaleObservation: ScaleObservation?
     public let brewCompensationTenthsC: Int
+    public let scaleReady: Bool
+    public let scaleEpoch: Int64
+    public let confirmedBeverageHundredthsGram: Int?
 
     public init(
         seq: UInt64,
         receivedAtMs: Int64,
         frame: ExtractionTelemetry,
         scaleObservation: ScaleObservation?,
-        brewCompensationTenthsC: Int
+        brewCompensationTenthsC: Int,
+        scaleReady: Bool = false,
+        scaleEpoch: Int64 = 0,
+        confirmedBeverageHundredthsGram: Int? = nil
     ) {
         self.seq = seq
         self.receivedAtMs = receivedAtMs
         self.frame = frame
         self.scaleObservation = scaleObservation
         self.brewCompensationTenthsC = brewCompensationTenthsC
+        self.scaleReady = scaleReady
+        self.scaleEpoch = scaleEpoch
+        self.confirmedBeverageHundredthsGram = confirmedBeverageHundredthsGram
     }
 }
 
@@ -96,6 +105,11 @@ public struct LiveRuntimeSnapshot: Sendable {
     public let hasRawUnconfirmedMachineWriteForRemoteControl: Bool
     /// True while a sleep command write or readback confirmation is actively in progress.
     public let sleepWriteInProgress: Bool
+    /// Monotonic display/recording scale coordinate epoch (incremented on scale switch, disconnect/reconnect, or tare).
+    public let scaleEpoch: Int64
+    /// Read-only confirmed net beverage weight (`>= 0`, hundredths of a gram) above an active confirmed tare baseline.
+    /// Display/recording only; never grants pump-stop, tare, or extraction-start authority.
+    public let confirmedBeverageHundredthsGram: Int?
 
     public init(
         nowMs: Int64,
@@ -142,7 +156,9 @@ public struct LiveRuntimeSnapshot: Sendable {
         canDismissUnconfirmedWriteReminder: Bool = false,
         latestLeverOpeningPercent: Int? = nil,
         hasRawUnconfirmedMachineWriteForRemoteControl: Bool = false,
-        sleepWriteInProgress: Bool = false
+        sleepWriteInProgress: Bool = false,
+        scaleEpoch: Int64 = 0,
+        confirmedBeverageHundredthsGram: Int? = nil
     ) {
         self.nowMs = nowMs
         self.coffeeState = coffeeState
@@ -189,6 +205,8 @@ public struct LiveRuntimeSnapshot: Sendable {
         self.latestLeverOpeningPercent = latestLeverOpeningPercent
         self.hasRawUnconfirmedMachineWriteForRemoteControl = hasRawUnconfirmedMachineWriteForRemoteControl
         self.sleepWriteInProgress = sleepWriteInProgress
+        self.scaleEpoch = scaleEpoch
+        self.confirmedBeverageHundredthsGram = confirmedBeverageHundredthsGram
     }
 }
 
@@ -557,6 +575,10 @@ public final class LiveRuntimeBridge {
     private var lastAlarmAtMs: Int64?
     private var lastScaleObservation: ScaleObservation?
     private var scaleSampleSerial: UInt64 = 0
+    /// Monotonic display/recording coordinate epoch (incremented on scale switch, disconnect/reconnect, or tare).
+    private var scaleEpoch: Int64 = 1
+    private var lastKnownScaleState: DeviceState = .disconnected
+    private var lastObservedPassiveBaselineGen: Int = 0
     private struct PendingIdleFreshStart {
         let profile: CurveProfile
         let generation: UInt64
@@ -852,6 +874,9 @@ public final class LiveRuntimeBridge {
         self.extractionController = controller
         self.activeScaleAdapter = adapter
         self.activeScaleProtocolId = protocolId
+        self.scaleEpoch += 1
+        self.lastKnownScaleState = .disconnected
+        self.lastObservedPassiveBaselineGen = 0
         _ = scaleDriverBridge.rebind(to: session) { events in
             scaleFactory(adapter, events)
         }
@@ -920,12 +945,51 @@ public final class LiveRuntimeBridge {
             receivedAtMs: receivedAtMs,
             frame: frame,
             scaleObservation: lastScaleObservation,
-            brewCompensationTenthsC: coffeeSession.lastSettings?.brewCompensationTenthsC ?? 0
+            brewCompensationTenthsC: coffeeSession.lastSettings?.brewCompensationTenthsC ?? 0,
+            scaleReady: scaleSession.state == .ready,
+            scaleEpoch: scaleEpoch,
+            confirmedBeverageHundredthsGram: currentConfirmedBeverageHundredthsGram(nowMs: receivedAtMs)
         )
         if bufferedExtractionSamples.count >= Self.maxBufferedExtractionSamples {
             bufferedExtractionSamples.removeFirst(bufferedExtractionSamples.count - Self.maxBufferedExtractionSamples + 1)
         }
         bufferedExtractionSamples.append(sample)
+    }
+
+    /// Display/recording only: projects confirmed net beverage weight (`>= 0`) above an active
+    /// confirmed tare baseline without modifying any tare, pump-stop, or start-gate policy.
+    private func currentConfirmedBeverageHundredthsGram(nowMs: Int64) -> Int? {
+        guard scaleSession.state == .ready,
+              let obs = lastScaleObservation,
+              ScaleReadingPolicy.isFresh(
+                  hundredthsGram: obs.hundredthsGram,
+                  atMs: obs.receivedAtMs,
+                  nowMs: nowMs
+              ) else {
+            return nil
+        }
+        if activeSequence != nil {
+            guard sequenceScaleMode,
+                  let baseline = sequenceScaleBaselineHundredths,
+                  ScaleObservation.isEligibleForTargetWeight(
+                      evidence: obs.evidence,
+                      capabilities: scaleSession.scaleCapabilities
+                  ) else {
+                return nil
+            }
+            return max(0, obs.hundredthsGram - baseline)
+        }
+        if manualShotActive {
+            return passiveScaleTare.confirmedBeverageHundredthsGram(
+                for: obs,
+                scaleReady: true,
+                nowMs: nowMs
+            )
+        }
+        return extractionController.confirmedBeverageHundredthsGram(
+            for: obs,
+            nowMs: nowMs
+        )
     }
 
     // MARK: - Periodic Tick & Snapshot Projection
@@ -1135,7 +1199,9 @@ public final class LiveRuntimeBridge {
             canDismissUnconfirmedWriteReminder: canDismissUnconfirmedWriteReminder,
             latestLeverOpeningPercent: (manualShotActive && !rightLeverAutoActive) ? latestLeverOpeningPercent : nil,
             hasRawUnconfirmedMachineWriteForRemoteControl: hasRawUnconfirmed,
-            sleepWriteInProgress: sleepBusy
+            sleepWriteInProgress: sleepBusy,
+            scaleEpoch: scaleEpoch,
+            confirmedBeverageHundredthsGram: currentConfirmedBeverageHundredthsGram(nowMs: nowMs)
         )
     }
 
@@ -2475,7 +2541,7 @@ public final class LiveRuntimeBridge {
                 case .unknown(let reason):
                     self?.setLastMessage(reason)
                 case .succeeded:
-                    break
+                    self?.scaleEpoch += 1
                 }
             }
         )
@@ -3972,6 +4038,7 @@ public final class LiveRuntimeBridge {
                     scaleReadyAtStart: scaleSession.state == .ready,
                     initialScaleEpoch: scaleSession.generation
                 )
+                lastObservedPassiveBaselineGen = 0
                 latestLeverOpeningPercent = (kind == .manual) ? ManualLeverOpening.extractPercent(second.frame) : nil
                 traceStore?.record(kind: "shot.passive_started", fields: [
                     "kind": kind.rawValue,
@@ -4000,6 +4067,7 @@ public final class LiveRuntimeBridge {
             case .ended:
                 latestLeverOpeningPercent = nil
                 passiveScaleTare.reset()
+                lastObservedPassiveBaselineGen = 0
                 if passiveCommitted || passiveArmedRecovery {
                     clearPassiveRecovery(requireDeviceMatch: true)
                 }
@@ -4009,6 +4077,7 @@ public final class LiveRuntimeBridge {
             case .interrupted:
                 latestLeverOpeningPercent = nil
                 passiveScaleTare.reset()
+                lastObservedPassiveBaselineGen = 0
             }
         }
     }
@@ -4314,7 +4383,14 @@ public final class LiveRuntimeBridge {
     }
 
     private func handleScaleStateChanged(_ newState: DeviceState) {
+        let previousState = lastKnownScaleState
+        lastKnownScaleState = newState
+        if previousState != newState,
+           (newState == .disconnected || newState == .failed || newState == .ready) {
+            scaleEpoch += 1
+        }
         if newState == .disconnected || newState == .failed {
+            lastObservedPassiveBaselineGen = 0
             scaleControl.disconnected()
             extractionController.scaleDisconnected()
             passiveScaleTare.onScaleDisconnected()
@@ -4602,6 +4678,15 @@ public final class LiveRuntimeBridge {
                 tareBusy: standaloneTare.unresolved,
                 scaleCanSoftwareTare: !caps.tare && caps.weight
             )
+            if action == .cupPlacementRetare {
+                scaleEpoch += 1
+            }
+            if let confirmedGen = passiveScaleTare.confirmedBaseline?.generation {
+                if lastObservedPassiveBaselineGen > 0 && confirmedGen != lastObservedPassiveBaselineGen && action != .cupPlacementRetare {
+                    scaleEpoch += 1
+                }
+                lastObservedPassiveBaselineGen = confirmedGen
+            }
             if action == .tare || action == .cupPlacementRetare {
                 scaleControl.tareBestEffort(
                     beforeDispatch: { [weak self] in

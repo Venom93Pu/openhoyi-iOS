@@ -186,6 +186,7 @@ final class AppShellStore {
 
     // Live extraction chart & shot persistence
     private(set) var liveShotPoints: [ShotPoint] = []
+    @ObservationIgnored private var beverageWeightEstimator = BeverageWeightEstimator()
     private(set) var activeShotId: String?
     private(set) var activeShotStartWallMs: Int64?
     private(set) var activeShotStartMonotonicMs: Int64?
@@ -745,10 +746,66 @@ final class AppShellStore {
 
     func setLiveShotPointsInternal(_ points: [ShotPoint]) {
         liveShotPoints = points
+        if points.isEmpty {
+            beverageWeightEstimator.reset()
+        }
     }
 
     func appendShotPointInternal(_ point: ShotPoint) {
         guard liveShotPoints.count < Self.maxLivePoints else { return }
+        liveShotPoints.append(point)
+    }
+
+    func appendProjectedSequenceShotPointInternal(
+        rawElapsedMs: Int64,
+        frame: ExtractionTelemetry,
+        brewing: Bool,
+        observation: ScaleObservation?,
+        scaleReady: Bool,
+        scaleEpoch: Int64,
+        confirmedBeverageHundredthsGram: Int?,
+        nowMonoMs: Int64,
+        compensationTenths: Int
+    ) {
+        guard liveShotPoints.count < Self.maxLivePoints else { return }
+        let lastElapsed = liveShotPoints.last?.elapsedMs ?? -1
+        let elapsed = max(max(0, rawElapsedMs), lastElapsed + 1)
+        activeShotElapsedMs = elapsed
+
+        let freshWeight: Int? = {
+            guard scaleReady,
+                  let obs = observation,
+                  ScaleReadingPolicy.isFresh(
+                      hundredthsGram: obs.hundredthsGram,
+                      atMs: obs.receivedAtMs,
+                      nowMs: nowMonoMs
+                  ) else {
+                return nil
+            }
+            return obs.hundredthsGram
+        }()
+        let beverage = beverageWeightEstimator.observe(
+            elapsedMs: elapsed,
+            freshRaw: freshWeight,
+            scaleEpoch: scaleEpoch,
+            confirmedNet: confirmedBeverageHundredthsGram
+        )
+
+        let point = ShotPoint(
+            elapsedMs: elapsed,
+            pressureTenthsBar: frame.pressureTenthsBar,
+            machineFlowTenthsMlPerSecond: frame.flowTenthsMlPerSecond,
+            waterTenthsMl: frame.totalWaterTenthsMl,
+            temperatureHundredthsC: frame.brewTemperatureHundredthsC,
+            weightHundredthsGram: freshWeight,
+            scaleFlowHundredths: freshWeight != nil ? observation?.hundredthsGramPerSecond : nil,
+            brewing: brewing,
+            statusBits: frame.statusBits,
+            beverageHundredthsGram: beverage?.hundredthsGram,
+            beverageSource: beverage?.source,
+            beverageSegmentId: beverage?.segmentId,
+            brewCompensationTenthsC: compensationTenths
+        )
         liveShotPoints.append(point)
     }
 
@@ -1608,6 +1665,7 @@ final class AppShellStore {
                     }
                 }
                 liveShotPoints.removeAll(keepingCapacity: true)
+                beverageWeightEstimator.reset()
                 activeShotId = createdShotId
                 activeShotCurveId = curve.id
                 activeShotSlot = 7
@@ -1643,6 +1701,7 @@ final class AppShellStore {
                 activeShotSequenceDoc = nil
                 activeFeedbackShotId = nil
                 brewFeedbackTracker = BrewFeedbackTracker()
+                beverageWeightEstimator.reset()
                 activeShotStartWallMs = nil
                 activeShotStartMonotonicMs = nil
                 activeShotObservedRunning = false
@@ -1729,6 +1788,7 @@ final class AppShellStore {
                 return
             }
             liveShotPoints.removeAll(keepingCapacity: true)
+            beverageWeightEstimator.reset()
             activeShotId = createdShotId
             activeShotCurveId = curve.id
             activeShotSlot = 7
@@ -1820,6 +1880,7 @@ final class AppShellStore {
         let curveId = rightLeverAuto ? ShotHistoryStore.leverAutoCurveId : ShotHistoryStore.manualCurveId
         let slot = rightLeverAuto ? ShotHistoryStore.rightLeverSlot : 6
         liveShotPoints.removeAll(keepingCapacity: true)
+        beverageWeightEstimator.reset()
         activeShotIsPassive = true
         activeShotPassiveRightLever = rightLeverAuto
         activeShotCurveId = curveId
@@ -1852,6 +1913,7 @@ final class AppShellStore {
             activeShotSequenceDoc = nil
             activeFeedbackShotId = nil
             brewFeedbackTracker = BrewFeedbackTracker()
+            beverageWeightEstimator.reset()
             activeShotStartWallMs = nil
             activeShotStartMonotonicMs = nil
             activeShotObservedRunning = false
@@ -1925,6 +1987,7 @@ final class AppShellStore {
         activeShotStartWallMs = nil
         activeShotStartMonotonicMs = nil
         activeShotObservedRunning = false
+        beverageWeightEstimator.reset()
         await refreshHistory()
         if let persistedEntry = historyEntries.first(where: { $0.id == shotId }) {
             selectedHistoryId = shotId
@@ -2996,6 +3059,7 @@ final class AppShellStore {
         activeShotElapsedMs = 0
         activeShotObservedRunning = false
         liveShotPoints.removeAll()
+        beverageWeightEstimator.reset()
         mockReadOnlyScaleMode = false
         islandController.reset()
         islandState = ExtractionIslandController.State(items: [], collapsed: false, popoverOpen: false)
@@ -3251,6 +3315,9 @@ final class AppShellStore {
                 appendLiveShotPointIfNeeded(
                     ext: sample.frame,
                     observation: sample.scaleObservation,
+                    scaleReady: sample.scaleReady,
+                    scaleEpoch: sample.scaleEpoch,
+                    confirmedBeverageHundredthsGram: sample.confirmedBeverageHundredthsGram,
                     nowMonoMs: sample.receivedAtMs,
                     compensationTenths: sample.brewCompensationTenthsC
                 )
@@ -3264,6 +3331,9 @@ final class AppShellStore {
                 appendLiveShotPointIfNeeded(
                     ext: ext,
                     observation: snap.scaleObservation,
+                    scaleReady: snap.scaleState == .ready,
+                    scaleEpoch: snap.scaleEpoch,
+                    confirmedBeverageHundredthsGram: snap.confirmedBeverageHundredthsGram,
                     nowMonoMs: snap.nowMs,
                     compensationTenths: snap.settings?.brewCompensationTenthsC ?? 0
                 )
@@ -3351,6 +3421,7 @@ final class AppShellStore {
             activeShotSequenceDoc = nil
             activeFeedbackShotId = nil
             brewFeedbackTracker = BrewFeedbackTracker()
+            beverageWeightEstimator.reset()
             activeShotStartWallMs = nil
             activeShotStartMonotonicMs = nil
             activeShotObservedRunning = false
@@ -3498,6 +3569,9 @@ final class AppShellStore {
                     appendLiveShotPointIfNeeded(
                         ext: ext,
                         observation: snapshot.scaleObservation,
+                        scaleReady: snapshot.scaleState == .ready,
+                        scaleEpoch: snapshot.scaleEpoch,
+                        confirmedBeverageHundredthsGram: snapshot.confirmedBeverageHundredthsGram,
                         nowMonoMs: now,
                         compensationTenths: compensationTenths
                     )
@@ -3575,6 +3649,9 @@ final class AppShellStore {
     private func appendLiveShotPointIfNeeded(
         ext: ExtractionTelemetry,
         observation: ScaleObservation?,
+        scaleReady: Bool,
+        scaleEpoch: Int64,
+        confirmedBeverageHundredthsGram: Int?,
         nowMonoMs: Int64,
         compensationTenths: Int
     ) {
@@ -3591,16 +3668,38 @@ final class AppShellStore {
             : nil
         let isBrewing = ext.valveOpen && !ext.brewWait
 
+        let freshWeight: Int? = {
+            guard scaleReady,
+                  let obs = observation,
+                  ScaleReadingPolicy.isFresh(
+                      hundredthsGram: obs.hundredthsGram,
+                      atMs: obs.receivedAtMs,
+                      nowMs: nowMonoMs
+                  ) else {
+                return nil
+            }
+            return obs.hundredthsGram
+        }()
+        let beverage = beverageWeightEstimator.observe(
+            elapsedMs: elapsed,
+            freshRaw: freshWeight,
+            scaleEpoch: scaleEpoch,
+            confirmedNet: confirmedBeverageHundredthsGram
+        )
+
         let point = ShotPoint(
             elapsedMs: elapsed,
             pressureTenthsBar: ext.pressureTenthsBar,
             machineFlowTenthsMlPerSecond: ext.flowTenthsMlPerSecond,
             waterTenthsMl: ext.totalWaterTenthsMl,
             temperatureHundredthsC: ext.brewTemperatureHundredthsC,
-            weightHundredthsGram: observation?.hundredthsGram,
-            scaleFlowHundredths: observation?.hundredthsGramPerSecond,
+            weightHundredthsGram: freshWeight,
+            scaleFlowHundredths: freshWeight != nil ? observation?.hundredthsGramPerSecond : nil,
             brewing: isBrewing,
             statusBits: ext.statusBits,
+            beverageHundredthsGram: beverage?.hundredthsGram,
+            beverageSource: beverage?.source,
+            beverageSegmentId: beverage?.segmentId,
             brewCompensationTenthsC: compensationTenths,
             leverOpeningPercent: leverOpening
         )

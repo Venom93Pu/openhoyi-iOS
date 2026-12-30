@@ -1909,11 +1909,11 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "get_curve_document",
                 title: "Get Complete Curve Document or Factory Copy Template",
-                description: "Read one exact editable local curve document (draft-UUID) or read-only factory curve copy template (factory-v3-001..100).",
+                description: "Primary read-only tool to inspect target brew temperature, target beverage weight/yield, and per-stage recipe for BOTH bundled factory curves (factory-v3-001..100, read-only copyTemplate) AND editable local custom curves (draft-UUID).",
                 requiredScope: .read,
                 isMutating: false,
                 inputSchema: McpSchema.object(required: ["id"], properties: [
-                    "id": McpSchema.string("Exact draft-UUID or factory-v3-001..100 curve ID", maxLength: 80),
+                    "id": McpSchema.string("Exact factory-v3-001..100 or draft-UUID curve ID", maxLength: 80),
                 ]),
                 annotations: readAnn
             ),

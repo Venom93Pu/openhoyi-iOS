@@ -236,6 +236,30 @@ public final class PassiveScaleTareController {
         active && !scaleDisarmed && (cupPlacementPending || (cupPlacementRetareUsed && confirmedBaseline == nil && !retareFailed))
     }
 
+    /// Display/recording only: returns confirmed net beverage weight (`>= 0`, hundredths of a gram)
+    /// above the passive shot's confirmed tare baseline. Never grants target-weight stop or write authority.
+    public func confirmedBeverageHundredthsGram(
+        for observation: ScaleObservation?,
+        scaleReady: Bool,
+        nowMs: Int64
+    ) -> Int? {
+        guard active,
+              !scaleDisarmed,
+              scaleReady,
+              let baseline = confirmedBaseline,
+              let observation,
+              ScaleReadingPolicy.isFresh(
+                  hundredthsGram: observation.hundredthsGram,
+                  atMs: observation.receivedAtMs,
+                  nowMs: nowMs,
+                  maxAgeMs: maxSampleAgeMs
+              ),
+              observation.receivedAtMs >= baseline.confirmedAtMs else {
+            return nil
+        }
+        return max(0, observation.hundredthsGram - baseline.baselineHundredthsGram)
+    }
+
     private var startedAtMs: Int64 = 0
     private var armedScaleEpoch: UInt64 = 0
     private var tareRequestedAtMs: Int64?

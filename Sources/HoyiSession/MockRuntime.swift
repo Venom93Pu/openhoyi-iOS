@@ -40,6 +40,8 @@ public struct MockSnapshot: Equatable, Sendable {
     public let sleepFirst: SleepPart?
     public let sleepSecond: SleepPart?
     public let scaleObservation: ScaleObservation?
+    public let scaleEpoch: Int64
+    public let confirmedBeverageHundredthsGram: Int?
     public let message: String
     public let coffeeFailure: CoffeeSessionFailure?
 
@@ -59,7 +61,9 @@ public struct MockSnapshot: Equatable, Sendable {
         sleepSecond: SleepPart?,
         scaleObservation: ScaleObservation?,
         message: String,
-        coffeeFailure: CoffeeSessionFailure? = nil
+        coffeeFailure: CoffeeSessionFailure? = nil,
+        scaleEpoch: Int64 = 0,
+        confirmedBeverageHundredthsGram: Int? = nil
     ) {
         self.coffeeState = coffeeState
         self.scaleState = scaleState
@@ -75,6 +79,8 @@ public struct MockSnapshot: Equatable, Sendable {
         self.sleepFirst = sleepFirst
         self.sleepSecond = sleepSecond
         self.scaleObservation = scaleObservation
+        self.scaleEpoch = scaleEpoch
+        self.confirmedBeverageHundredthsGram = confirmedBeverageHundredthsGram
         self.message = message
         self.coffeeFailure = coffeeFailure
     }
@@ -103,6 +109,8 @@ public actor MockDeviceRuntime {
     private var sleeping: Bool = false
     private var injectedScaleWeightHundredths: Int?
     private var injectedScaleFlowHundredthsPerSec: Int?
+    private var scaleEpoch: Int64 = 1
+    private var confirmedTareBaselineHundredths: Int?
 
     public private(set) var lastSetting: MachineSettingChange?
     public private(set) var scheduleChanged: Bool = false
@@ -212,7 +220,13 @@ public actor MockDeviceRuntime {
     }
 
     public func setScaleConnected(_ connected: Bool) {
+        if connected != scaleConnected {
+            scaleEpoch += 1
+        }
         scaleConnected = connected
+        if !connected {
+            confirmedTareBaselineHundredths = nil
+        }
     }
 
     public func setScaleBatteryPercent(_ percent: Int?) {
@@ -226,6 +240,7 @@ public actor MockDeviceRuntime {
     public func setScaleWeight(hundredthsGram: Int, flowHundredthsPerSec: Int? = nil) {
         injectedScaleWeightHundredths = hundredthsGram
         injectedScaleFlowHundredthsPerSec = flowHundredthsPerSec
+        confirmedTareBaselineHundredths = nil
     }
 
     public func resetScaleWeightOverride() {
@@ -269,6 +284,7 @@ public actor MockDeviceRuntime {
         startedAtMs = at
         lastShotElapsedMs = 0
         idleWeightHundredths = 0
+        confirmedTareBaselineHundredths = (scaleConnected && injectedScaleWeightHundredths == nil) ? 0 : nil
         if let parameters {
             brewTemperatureHundredths = parameters.temperatureC * 100 + settings.brewCompensationTenthsC * 10
         }
@@ -288,6 +304,7 @@ public actor MockDeviceRuntime {
             sequenceCompletedWaterTenths = 0
             sequenceDrippedHundredths = 0
             idleWeightHundredths = 0
+            confirmedTareBaselineHundredths = (scaleConnected && injectedScaleWeightHundredths == nil) ? 0 : nil
             brewTemperatureHundredths = parameters.temperatureC * 100 + settings.brewCompensationTenthsC * 10
         }
     }
@@ -332,6 +349,7 @@ public actor MockDeviceRuntime {
         manualLeverWeightHundredths = 0.0
         manualLeverPressureTenths = 4.0
         idleWeightHundredths = 0
+        confirmedTareBaselineHundredths = (scaleConnected && injectedScaleWeightHundredths == nil) ? 0 : nil
         return nil
     }
 
@@ -450,6 +468,8 @@ public actor MockDeviceRuntime {
         idleWeightHundredths = 0
         injectedScaleWeightHundredths = nil
         injectedScaleFlowHundredthsPerSec = nil
+        scaleEpoch += 1
+        confirmedTareBaselineHundredths = scaleConnected ? 0 : nil
         tareChanged = true
         return nil
     }
@@ -799,6 +819,14 @@ public actor MockDeviceRuntime {
                 receivedAtMs: now
             )
         }
+        let confirmedBeverage: Int? = {
+            guard scaleConnected,
+                  let obs = observation,
+                  let baseline = confirmedTareBaselineHundredths else {
+                return nil
+            }
+            return max(0, obs.hundredthsGram - baseline)
+        }()
         return MockSnapshot(
             coffeeState: coffeeState,
             scaleState: scaleConnected ? .ready : .disconnected,
@@ -815,7 +843,9 @@ public actor MockDeviceRuntime {
             sleepSecond: coffeeReady ? sleepSecond : nil,
             scaleObservation: observation,
             message: noticeMessage,
-            coffeeFailure: coffeeFailure
+            coffeeFailure: coffeeFailure,
+            scaleEpoch: scaleEpoch,
+            confirmedBeverageHundredthsGram: confirmedBeverage
         )
     }
 }

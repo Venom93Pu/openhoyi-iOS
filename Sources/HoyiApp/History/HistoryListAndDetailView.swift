@@ -521,13 +521,13 @@ struct HistoryListAndDetailView: View {
                     }
                     .padding(.horizontal, 4)
 
-                    // Mandatory persistent uncalibrated scale weight notice (preserves UITest ID)
+                    // Persistent scale / net beverage provenance notice (preserves UITest ID)
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "scalemass")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(theme.muted)
                             .padding(.top, 2)
-                        Text(strings("history_scale_disclaimer"))
+                        Text(scaleWeightDisclaimerText(for: currentSamples))
                             .hoyiTypography(.caption)
                             .foregroundStyle(theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1015,6 +1015,29 @@ struct HistoryListAndDetailView: View {
         formatter.timeStyle = .short
         formatter.locale = Locale(identifier: store.language.rawValue)
         return formatter.string(from: date)
+    }
+
+    private func scaleWeightDisclaimerText(for samples: [ShotPoint]) -> String {
+        let hasConfirmed = samples.contains { $0.beverageHundredthsGram != nil && $0.beverageSource == .confirmed }
+        let hasEstimated = samples.contains { $0.beverageHundredthsGram != nil && $0.beverageSource == .estimated }
+        if hasConfirmed && hasEstimated {
+            return strings.bi(
+                "本杯净液重含去皮确认段与 2 秒后基线估算段，分段处不自动连线；原始秤读数仍单独保留用于核对。",
+                "This shot includes both tare-confirmed and post-2s baseline-estimated net beverage segments (never connected across breaks); raw scale readings are preserved separately."
+            )
+        } else if hasConfirmed {
+            return strings.bi(
+                "本杯已记录去皮确认的出液净重；原始秤读数仍单独保留用于核对。",
+                "This shot records tare-confirmed net beverage weight; raw scale readings are preserved separately."
+            )
+        } else if hasEstimated {
+            return strings.bi(
+                "本杯净液重由萃取 2 秒后的秤重基线估算，未经去皮确认，仅供参考；原始秤读数仍单独保留。",
+                "This shot's net beverage weight is estimated from the post-2s scale baseline without confirmed tare; for reference only, with raw scale readings preserved."
+            )
+        } else {
+            return strings("history_scale_disclaimer")
+        }
     }
 
     private func loadSamplesForSelected() async {

@@ -689,6 +689,31 @@ public final class ExtractionController {
         return confirmedDisplayBaseline
     }
 
+    /// Display/recording only: returns confirmed net beverage weight (`>= 0`, hundredths of a gram)
+    /// above the active shot's confirmed tare baseline when a fresh, eligible, post-confirmation
+    /// scale observation is supplied. Never sends tare, stops a pump, or grants an extraction permit.
+    public func confirmedBeverageHundredthsGram(
+        for observation: ScaleObservation?,
+        nowMs: Int64
+    ) -> Int? {
+        guard let baseline = displayTareBaseline,
+              let observation,
+              scale.ready,
+              ScaleObservation.isEligibleForTargetWeight(
+                  evidence: observation.evidence,
+                  capabilities: scale.capabilities
+              ),
+              ScaleReadingPolicy.isFresh(
+                  hundredthsGram: observation.hundredthsGram,
+                  atMs: observation.receivedAtMs,
+                  nowMs: nowMs
+              ),
+              observation.receivedAtMs >= baseline.confirmedAtMs else {
+            return nil
+        }
+        return max(0, observation.hundredthsGram - baseline.baselineHundredthsGram)
+    }
+
     public init(
         coffee: any CoffeeControl,
         scale: any ScaleControl,

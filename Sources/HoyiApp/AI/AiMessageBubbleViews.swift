@@ -462,7 +462,10 @@ private struct AiMarkdownBlockView: View {
             .hoyiTypeBoundary()
 
         case .table(let table):
-            AiMarkdownTableView(table: table)
+            AiMarkdownTableView(
+                table: table,
+                onRequestOpenExternalURL: onRequestOpenExternalURL
+            )
 
         case .thematicBreak:
             HoyiHairlineDivider()
@@ -595,6 +598,7 @@ private struct AiMarkdownCodeBlockView: View {
 
 private struct AiMarkdownTableView: View {
     let table: AiMarkdownTable
+    let onRequestOpenExternalURL: (URL) -> Void
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiIsNarrow) private var isNarrow
@@ -613,16 +617,23 @@ private struct AiMarkdownTableView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(card.enumerated()), id: \.offset) { pairIdx, pair in
                         HStack(alignment: .top, spacing: 8) {
-                            Text(pair.key)
-                                .hoyiTypography(.caption, weightOverride: 550)
-                                .foregroundStyle(theme.muted)
-                                .frame(minWidth: 72, alignment: .leading)
+                            AiMarkdownInlineTextView(
+                                inlines: pair.parsedKeyInlines(),
+                                baseRole: .caption,
+                                weightOverride: 550,
+                                textColor: theme.muted,
+                                onRequestOpenExternalURL: onRequestOpenExternalURL
+                            )
+                            .frame(minWidth: 72, alignment: .leading)
                             Spacer(minLength: 4)
-                            Text(pair.value)
-                                .hoyiTypography(.auxiliary)
-                                .foregroundStyle(theme.ink)
-                                .multilineTextAlignment(.trailing)
-                                .fixedSize(horizontal: false, vertical: true)
+                            AiMarkdownInlineTextView(
+                                inlines: pair.parsedValueInlines(),
+                                baseRole: .auxiliary,
+                                weightOverride: nil,
+                                textColor: theme.ink,
+                                onRequestOpenExternalURL: onRequestOpenExternalURL
+                            )
+                            .multilineTextAlignment(.trailing)
                         }
                         if pairIdx < card.count - 1 {
                             HoyiHairlineDivider()
@@ -638,28 +649,37 @@ private struct AiMarkdownTableView: View {
     }
 
     private var wideGridTable: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let parsedHeaders = table.parsedHeaderInlines()
+        let parsedRows = table.parsedRowInlines()
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
-                ForEach(Array(table.headers.enumerated()), id: \.offset) { _, header in
-                    Text(header)
-                        .hoyiTypography(.caption, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(Array(parsedHeaders.enumerated()), id: \.offset) { _, headerInlines in
+                    AiMarkdownInlineTextView(
+                        inlines: headerInlines,
+                        baseRole: .caption,
+                        weightOverride: 700,
+                        textColor: theme.ink,
+                        onRequestOpenExternalURL: onRequestOpenExternalURL
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(theme.innerCellFill)
 
-            ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
+            ForEach(Array(parsedRows.enumerated()), id: \.offset) { _, rowCells in
                 HoyiHairlineDivider()
                 HStack(alignment: .top, spacing: 10) {
-                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                        Text(cell)
-                            .hoyiTypography(.auxiliary)
-                            .foregroundStyle(theme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    ForEach(Array(rowCells.enumerated()), id: \.offset) { _, cellInlines in
+                        AiMarkdownInlineTextView(
+                            inlines: cellInlines,
+                            baseRole: .auxiliary,
+                            weightOverride: nil,
+                            textColor: theme.ink,
+                            onRequestOpenExternalURL: onRequestOpenExternalURL
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .padding(.horizontal, 10)

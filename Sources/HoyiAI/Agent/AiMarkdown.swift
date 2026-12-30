@@ -20,6 +20,16 @@ public struct AiMarkdownTable: Equatable, Hashable, Sendable {
             self.key = key
             self.value = value
         }
+
+        /// Bounded linear inline parse of `key` (bold, italic, inline code, safe public links, plain-text images).
+        public func parsedKeyInlines(maxTokens: Int = AiMarkdown.defaultInlineSpanTokens) -> [AiMarkdownInline] {
+            AiMarkdown.parseInlineSpans(key, maxTokens: maxTokens)
+        }
+
+        /// Bounded linear inline parse of `value` (bold, italic, inline code, safe public links, plain-text images).
+        public func parsedValueInlines(maxTokens: Int = AiMarkdown.defaultInlineSpanTokens) -> [AiMarkdownInline] {
+            AiMarkdown.parseInlineSpans(value, maxTokens: maxTokens)
+        }
     }
 
     public let headers: [String]
@@ -28,6 +38,18 @@ public struct AiMarkdownTable: Equatable, Hashable, Sendable {
     public init(headers: [String], rows: [[String]]) {
         self.headers = headers
         self.rows = rows
+    }
+
+    /// Bounded linear inline spans for every table header cell.
+    public func parsedHeaderInlines(maxTokens: Int = AiMarkdown.defaultInlineSpanTokens) -> [[AiMarkdownInline]] {
+        headers.map { AiMarkdown.parseInlineSpans($0, maxTokens: maxTokens) }
+    }
+
+    /// Bounded linear inline spans for every table data row and cell.
+    public func parsedRowInlines(maxTokens: Int = AiMarkdown.defaultInlineSpanTokens) -> [[[AiMarkdownInline]]] {
+        rows.map { row in
+            row.map { AiMarkdown.parseInlineSpans($0, maxTokens: maxTokens) }
+        }
     }
 
     /// Key-value card projection for compact iPhone / narrow-split layouts.
@@ -80,6 +102,30 @@ public enum AiMarkdown {
     public static let maxTableChars = 24_000
     public static let maxTableColumns = 16
     public static let maxTableRows = 200
+    public static let maxInlineSpanChars = 4_096
+    public static let defaultInlineSpanTokens = 128
+
+    /// Bounded linear-time inline parser for single Markdown fragments (such as table headers and cells).
+    ///
+    /// Preserves all `AiMarkdown` safety invariants:
+    /// - Input capped at `maxInlineSpanChars` (`4,096` UTF-16 code units).
+    /// - Token budget clamped to `1...maxTokens`.
+    /// - Image syntax `![alt](url)` stays verbatim plain `.text(...)` (never fetched or clickable).
+    /// - Every `[label](url)` link passes `AiWebSearch.safeUrl`; unsafe URLs degrade cleanly to plain text.
+    public static func parseInlineSpans(
+        _ rawInput: String,
+        maxTokens: Int = defaultInlineSpanTokens
+    ) -> [AiMarkdownInline] {
+        let budget = min(max(maxTokens, 1), Self.maxTokens)
+        let normalized = rawInput
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let bounded = normalized.utf16.count > maxInlineSpanChars
+            ? prefixUTF16(normalized, maxUnits: maxInlineSpanChars)
+            : normalized
+        let (inlines, _, _) = parseInlines(bounded, maxBudget: budget)
+        return inlines
+    }
 
     public static func parse(_ rawInput: String) -> AiMarkdownDocument {
         let normalized = rawInput

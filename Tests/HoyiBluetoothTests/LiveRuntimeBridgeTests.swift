@@ -2888,4 +2888,120 @@ struct LiveRuntimeBridgeTests {
         #expect(cleared.tareStatus == .idle)
         try await bridge.shutdown()
     }
+
+    @Test("M5f: LiveRuntimeBridge propagates monotonic scaleEpoch and read-only confirmedBeverageHundredthsGram")
+    func m5fScaleEpochAndConfirmedBeveragePropagation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = BridgeFakeClock()
+
+        let params = StartParameters(
+            pressureLogic: true,
+            variableFlowLogic: false,
+            segmentCount: 2,
+            slot: 7,
+            temperatureC: 93,
+            maximumWaterMl: 70,
+            firstSegmentFlowMode: false,
+            preinfusionSeconds: 3,
+            target1: 30,
+            target2: 90,
+            target3: 0,
+            target4: 0,
+            firstFlowTenths: 150,
+            firstDurationSeconds: 8,
+            secondFlowTenths: 400,
+            thirdFlowTenths: 0,
+            fourthFlowTenths: 0
+        )
+        let startFrame = try CoffeeCommands.start(params)
+        let (bridge, _, box) = try await makeBridge(
+            dir: dir,
+            clock: clock,
+            allowedStartFrames: [startFrame.frame.hex],
+            customCurveStartPermit: { $0 == params }
+        )
+        try await authenticateCoffeeReady(bridge: bridge, driverBox: box, clock: clock, brewTempC: 93)
+        let epochBeforeScale = await bridge.snapshot().scaleEpoch
+
+        let scaleDriver = try await connectScaleReady(bridge: bridge, driverBox: box, clock: clock)
+        let scaleBinding = BookooScaleProtocolAdapter.binding!
+        let notifyEndpoint = GattEndpoint(serviceUUID: scaleBinding.serviceUUID, characteristicUUID: scaleBinding.notifyUUID)
+        let epochReady = await bridge.snapshot().scaleEpoch
+        #expect(epochReady > epochBeforeScale)
+
+        // Explicit standalone tare increments scaleEpoch when write succeeds.
+        scaleDriver.autoAckWrite = false
+        let writesBeforeTare = scaleDriver.recordedWrites().count
+        #expect(await bridge.tareScale() == nil)
+        #expect(await waitUntilCondition(bridge) { _ in scaleDriver.recordedWrites().count == writesBeforeTare + 1 })
+        scaleDriver.completeLastWrite(.succeeded())
+        let afterTareSnap = await waitUntil(bridge) { $0.scaleEpoch > epochReady }
+        let epochAfterTare = afterTareSnap.scaleEpoch
+        #expect(epochAfterTare > epochReady)
+
+        // Confirm standalone tare zero so ExtractionStartGate allows target-weight start.
+        clock.advance(by: 100)
+        scaleDriver.notify(bytes: bookooWeightFrame(grams: 0.0), endpoint: notifyEndpoint, atMs: clock.now())
+        _ = await waitUntil(bridge) { $0.tareStatus == .confirmed }
+
+        // Keep coffee idle fresh and start a 36.00g target-weight extraction.
+        clock.advance(by: 50)
+        let preStartAt = clock.now()
+        box.coffee?.notify(bytes: sampleIdleFrame(brewTempHundredths: 9300), atMs: preStartAt)
+        scaleDriver.notify(bytes: bookooWeightFrame(grams: 12.0), endpoint: notifyEndpoint, atMs: preStartAt)
+        _ = await waitUntil(bridge) { $0.coffeeAtMs == preStartAt && $0.scaleObservation?.receivedAtMs == preStartAt }
+
+        let profile = CurveProfile(
+            id: "factory-v3-001",
+            name: "Test Target Shot",
+            endMode: "WEIGHT",
+            targetHundredthsGram: 3_600,
+            parameters: params,
+            compensationHundredthsGram: 0,
+            scaleMode: true
+        )
+        let tareWritesBeforePreflight = scaleDriver.recordedWrites().count
+        let startErr = await bridge.startExtraction(profile: profile)
+        #expect(startErr == nil)
+
+        // Complete preflight tare write, wait for .waitingZero, then emit confirmed near-zero reading (0.10g -> baseline 10).
+        #expect(await waitUntilCondition(bridge) { _ in scaleDriver.recordedWrites().count > tareWritesBeforePreflight })
+        scaleDriver.completeLastWrite(.succeeded())
+        _ = await waitUntil(bridge) { $0.tareStatus == .waitingZero }
+        clock.advance(by: 80)
+        let zeroAt = clock.now()
+        scaleDriver.notify(bytes: bookooWeightFrame(grams: 0.10), endpoint: notifyEndpoint, atMs: zeroAt)
+        _ = await waitUntil(bridge) { $0.scaleObservation?.receivedAtMs == zeroAt }
+
+        // Complete 0x02 coffee start write so extractionController transitions to .running with confirmed displayTareBaseline.
+        #expect(await waitUntilCondition(bridge) { _ in (box.coffee?.recordedWrites().last?.frame?.bytes.first == 0x02) })
+        box.coffee?.completeLastWrite(.succeeded())
+        let runningSnap = await waitUntil(bridge) { $0.shotState == .running }
+        #expect(runningSnap.shotState == .running)
+
+        // Emit fresh scale reading 18.60g (1860 - 10 = 1850 confirmed net) and 0x80 extraction frame.
+        let beforeSeq = runningSnap.latestExtractionSampleSeq
+        clock.advance(by: 200)
+        scaleDriver.notify(bytes: bookooWeightFrame(grams: 18.60), endpoint: notifyEndpoint, atMs: clock.now())
+        clock.advance(by: 20)
+        box.coffee?.notify(bytes: sampleExtractionFrame(slotOrPhase: 7, elapsedSeconds: 3, waterTenths: 250, tempHundredths: 9300), atMs: clock.now())
+        let sampleSnap = await waitUntil(bridge) { $0.latestExtractionSampleSeq > beforeSeq }
+        #expect(sampleSnap.confirmedBeverageHundredthsGram == 1_850)
+
+        let drained = await bridge.drainExtractionSamples(afterSeq: beforeSeq)
+        let latestSample = try #require(drained.last)
+        #expect(latestSample.scaleReady == true)
+        #expect(latestSample.scaleEpoch == epochAfterTare)
+        #expect(latestSample.confirmedBeverageHundredthsGram == 1_850)
+
+        // Unexpected mid-shot BLE scale drop increments scaleEpoch and clears confirmedBeverageHundredthsGram.
+        let activeScaleGen = scaleDriver.connectGenerations().last ?? 1
+        scaleDriver.events.onDisconnected(activeScaleGen, "mid-shot scale drop")
+        let disconnectedSnap = await waitUntil(bridge) { $0.scaleState == .disconnected }
+        #expect(disconnectedSnap.scaleEpoch > epochAfterTare)
+        #expect(disconnectedSnap.confirmedBeverageHundredthsGram == nil)
+
+        try await bridge.shutdown()
+    }
 }

@@ -1030,37 +1030,35 @@ extension AppShellStore {
                         let projected = await controller.projectExtractionFrame(ext, nowMs: now)
                         guard self.ownsMockRuntimeInternal(mock) else { return }
                         let elapsed = max(0, now - startMonoMs)
-                        self.appendShotPointInternal(ShotPoint(
-                            elapsedMs: elapsed,
-                            pressureTenthsBar: projected.pressureTenthsBar,
-                            machineFlowTenthsMlPerSecond: projected.flowTenthsMlPerSecond,
-                            waterTenthsMl: projected.totalWaterTenthsMl,
-                            temperatureHundredthsC: projected.brewTemperatureHundredthsC,
-                            weightHundredthsGram: snap.scaleObservation?.hundredthsGram,
-                            scaleFlowHundredths: snap.scaleObservation?.hundredthsGramPerSecond,
+                        self.appendProjectedSequenceShotPointInternal(
+                            rawElapsedMs: elapsed,
+                            frame: projected,
                             brewing: projected.valveOpen && !projected.brewWait,
-                            statusBits: projected.statusBits,
-                            brewCompensationTenthsC: compTenths
-                        ))
+                            observation: snap.scaleObservation,
+                            scaleReady: snap.scaleState == .ready,
+                            scaleEpoch: snap.scaleEpoch,
+                            confirmedBeverageHundredthsGram: snap.confirmedBeverageHundredthsGram,
+                            nowMonoMs: now,
+                            compensationTenths: compTenths
+                        )
                         if let fbId = self.activeFeedbackShotId {
-                            self.brewFeedbackTracker.observe(shotId: fbId, frame: projected, atElapsedMs: elapsed)
+                            self.brewFeedbackTracker.observe(shotId: fbId, frame: projected, atElapsedMs: self.activeShotElapsedMs)
                         }
                     case .idle(let idle):
                         if let restFrame = await controller.projectRestFrame(idle, nowMs: now) {
                             guard self.ownsMockRuntimeInternal(mock) else { return }
                             let elapsed = max(0, now - startMonoMs)
-                            self.appendShotPointInternal(ShotPoint(
-                                elapsedMs: elapsed,
-                                pressureTenthsBar: restFrame.pressureTenthsBar,
-                                machineFlowTenthsMlPerSecond: restFrame.flowTenthsMlPerSecond,
-                                waterTenthsMl: restFrame.totalWaterTenthsMl,
-                                temperatureHundredthsC: restFrame.brewTemperatureHundredthsC,
-                                weightHundredthsGram: snap.scaleObservation?.hundredthsGram,
-                                scaleFlowHundredths: snap.scaleObservation?.hundredthsGramPerSecond,
+                            self.appendProjectedSequenceShotPointInternal(
+                                rawElapsedMs: elapsed,
+                                frame: restFrame,
                                 brewing: false,
-                                statusBits: restFrame.statusBits,
-                                brewCompensationTenthsC: compTenths
-                            ))
+                                observation: snap.scaleObservation,
+                                scaleReady: snap.scaleState == .ready,
+                                scaleEpoch: snap.scaleEpoch,
+                                confirmedBeverageHundredthsGram: snap.confirmedBeverageHundredthsGram,
+                                nowMonoMs: now,
+                                compensationTenths: compTenths
+                            )
                         }
                     default:
                         break
@@ -1663,6 +1661,17 @@ extension AppShellStore {
         // 3. Delayed bean settlement + DefaultBeanShotBinder post-shot cleanup, dose memory & skip reset.
         let wasPassiveClaimed = await beanPreparationStore?.isPassiveClaimed(shotId: shotId) ?? false
         let lowPressure = await isLowPressureProfile(curveId: curveId, sequenceDocument: sequenceDocument)
+        let confirmedBeverageFinal = points
+            .last(where: { $0.beverageSource == .confirmed && $0.beverageHundredthsGram != nil })?
+            .beverageHundredthsGram
+        let classifierCompletionWeight: RealExtractionClassifier.CompletionWeight? = {
+            if let confirmedBeverageFinal {
+                return RealExtractionClassifier.CompletionWeight(hundredthsGram: confirmedBeverageFinal, source: .beverage)
+            }
+            return finalWeightHundredths.map {
+                RealExtractionClassifier.CompletionWeight(hundredthsGram: $0, source: .rawScale)
+            }
+        }()
         let evidence = BeanPreparationShotEvidence(
             status: status,
             curveId: curveId,
@@ -1675,9 +1684,7 @@ extension AppShellStore {
             endedAtMs: endedAtMs,
             isLowPressureProfile: lowPressure,
             points: points,
-            completionWeight: finalWeightHundredths.map {
-                RealExtractionClassifier.CompletionWeight(hundredthsGram: $0, source: .beverage)
-            }
+            completionWeight: classifierCompletionWeight
         )
         let settlement = try? await settleBeanPreparationIfNeeded(shotId: shotId, evidence: evidence)
         await DefaultBeanShotBinder.onShotFinished(
@@ -1703,9 +1710,14 @@ extension AppShellStore {
         // 4. Local audio encouragement trigger (delegates playback via `onBrewFeedbackReady`).
         if let fbId = activeFeedbackShotId, fbId == shotId {
             let observedEnd = (status == .ended)
-            let completionWeight = finalWeightHundredths.map {
-                CompletionWeight(hundredthsGram: $0, source: .beverage)
-            }
+            let completionWeight: CompletionWeight? = {
+                if let confirmedBeverageFinal {
+                    return CompletionWeight(hundredthsGram: confirmedBeverageFinal, source: .beverage)
+                }
+                return finalWeightHundredths.map {
+                    CompletionWeight(hundredthsGram: $0, source: .rawScale)
+                }
+            }()
             let feedback = brewFeedbackTracker.finish(
                 shotId: fbId,
                 observedEnd: observedEnd,

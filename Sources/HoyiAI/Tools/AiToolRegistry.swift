@@ -844,12 +844,12 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .customCurveDocument:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Read full schema-3 JSON document for a custom curve (`draft-*`) or a read-only copyTemplate + sourceFingerprint for a factory curve (`factory-v3-*`).",
+                description: "Primary read-only tool to inspect full recipe parameters—including target brew temperature, target beverage weight/yield, and per-stage pressure/flow/water profile—for BOTH bundled factory curves (`factory-v3-001`..`factory-v3-100`, returning read-only `copyTemplate` + `sourceFingerprint`) AND local custom curves (`draft-*`, returning full schema-3 document).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
-                    "id": {"type": "string", "description": "Curve ID (`draft-<uuid>` or `factory-v3-001`..`factory-v3-100`)."}
+                    "id": {"type": "string", "description": "Curve ID (`factory-v3-001`..`factory-v3-100` for factory curves, or `draft-<uuid>` for custom curves)."}
                   },
                   "required": ["id"]
                 }
