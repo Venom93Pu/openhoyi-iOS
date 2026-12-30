@@ -387,13 +387,26 @@ Tests/
 - `HomeView` / `DeviceConnectionView` / `MachineSettingsView`: plain-language recovery copy (`关闭提醒` / `Dismiss`), `76pt` wide-landscape end-margin avoidance, offline dismiss, `steps = []` when dismissible, quiet non-safety suppression, downlink danger banner.
 - `AppSettingsM1View`: left-column bottom `chartDisplayCard` (`settings_chart_display_section` / `settings_chart_smoothing_toggle`, `图表显示` / `Chart Display`, `曲线自适应平滑` / `Adaptive curve smoothing`, `waveform.path.ecg`, `.tint(theme.switchOn)`, `softImpact` haptic, `.hoyiTypeBoundary()`).
 
-- [ ] **Step 1: Implement `StudioDotMatrixView`, `BeanDetailBentoViews`, `BeansWorkbenchView`, `BeanEditorSheets`, recovery UX updates, and `AppSettingsM1View` left-column `chartDisplayCard`**
-- [ ] **Step 2: Run `xcodegen generate` and extend `UITests/HoyiAppUITests/HoyiAppSimulatorSmokeTests.swift` with M5a Mock E2E checks (including `settings_chart_smoothing_toggle`, Mock 30s left lever hiding red stop, 3-layer Bento & default bean)**
-- [ ] **Step 3: Run full verification gates:**
+- [x] **Step 1: Implement `StudioDotMatrixView`, `BeanDetailBentoViews`, `BeansWorkbenchView`, `BeanEditorSheets`, recovery UX updates, and `AppSettingsM1View` left-column `chartDisplayCard`**
+- [x] **Step 2: Run `xcodegen generate` and extend `UITests/HoyiAppUITests/HoyiAppSimulatorSmokeTests.swift` with M5a Mock E2E checks (including `settings_chart_smoothing_toggle`, Mock 30s left lever hiding red stop, 3-layer Bento & default bean)**
+- [x] **Step 3: Run full verification gates:**
   ```bash
   openspec validate --all --strict --no-interactive
   swift test
   xcodebuild -project OpenHOYI.xcodeproj -scheme HoyiApp -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
   ```
-- [ ] **Step 4: Run Release `arm64` all-symbol SwiftUI type-depth audit (`DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED < 12,000`), iPad 11" + iPhone 18 Pro Max simulator XCUITest regression, and `python3 scripts/audit_public_safety.py` (0 findings)**
-- [ ] **Step 5: Update docs with verification boundary matrix (`单测 / Mock / 模拟器已验`, real physical-lever/BLE paths `待真机验收`) and commit `feat(app): deliver M5a 3-layer bean Bento, recovery UX polish, and toggleable chart smoothing`**
+- [x] **Step 4: Run Release `arm64` all-symbol SwiftUI type-depth audit (`DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED < 12,000`), iPad 11" + iPhone 18 Pro Max simulator XCUITest regression, and `python3 scripts/audit_public_safety.py` (0 findings)**
+- [x] **Step 5: Update docs with verification boundary matrix (`单测 / Mock / 模拟器已验`, real physical-lever/BLE paths `待真机验收`) and commit**
+
+---
+
+## Verification Evidence & Hardware Acceptance Boundary (M5a)
+
+| Verification Layer | Scope & Evidence | Status |
+|---|---|---|
+| **SwiftPM Unit & Integration (`swift test`)** | All 6 test targets (`HoyiProtocolTests`: 27, `HoyiSessionTests`: 42, `HoyiDiagnosticsTests`: 11, `HoyiDataTests`: 96 [33 XCTest + 63 Swift Testing], `HoyiPresentationTests`: 62, `HoyiBluetoothTests`: 68 — **306 tests total**, 0 failures, 0 warnings) | **单测已验** |
+| **Xcode Build (`HoyiApp` Debug / `OpenHOYI-Mock` Debug / `HoyiApp` Release `arm64`)** | Universal single-target iOS/iPadOS builds succeed with 0 Swift warnings (`xcodegen generate` synced) | **构建已验** |
+| **Release `arm64` All-Symbol Stack Audit** | `52,200` Swift symbols scanned via `nm -U` + `xcrun swift demangle`: **`DEMANGLE_BAILOUTS = 0`**, **`MAX_DEMANGLED = 7,324`** (hard gate: `0` bailouts, `< 12,000`) | **栈审已验** |
+| **Simulator Mock XCUITest (iPad Pro 11" M5 + iPhone 18 Pro Max)** | 4/4 tests PASS on iPad Pro 11" landscape/portrait + 4/4 tests PASS on iPhone 18 Pro Max landscape/portrait (M1–M4 full regression + M5a `#378` left-column smoothing toggle, 3-layer Bento `<1` cup & zero print placeholder, default bean flow, 6+1 curves, Mock 30s left-lever `observeOnly` strictly hiding red BLE stop + portrait dock collapse, `v5` History `/7` curve replay) | **Mock / 模拟器已验** |
+| **OpenSpec & Public Safety Gates** | `openspec validate --all --strict --no-interactive` (6/6 passed, 0 errors, 0 warnings); `python3 scripts/audit_public_safety.py` (`0 findings`) | **门禁已验** |
+| **Real HOYI Hardware BLE Paths** | Physical left/right lever start-stop detection, Studio preheat passive-lever handoff, real-machine rinse-guard deduction boundary, physical `0x80` `byte[12]` lever-opening calibration, and live BLE disconnect/reconnect `0x01` readback recovery | **待真机验收** |

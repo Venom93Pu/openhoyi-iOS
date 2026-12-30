@@ -43,19 +43,31 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         bottom.tap()
     }
 
+    private func isSafelyHittableInViewport(_ element: XCUIElement) -> Bool {
+        guard element.exists else { return false }
+        let winFrame = app.windows.firstMatch.frame
+        let f = element.frame
+        guard f.width > 1, f.height > 1 else { return false }
+        guard f.minY >= winFrame.minY + 16, f.maxY <= winFrame.maxY - 16,
+              f.minX >= winFrame.minX + 4, f.maxX <= winFrame.maxX - 4 else {
+            return false
+        }
+        return element.isHittable
+    }
+
     private func scrollToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
-        if element.exists && element.isHittable {
+        if isSafelyHittableInViewport(element) {
             return true
         }
         for _ in 0..<maxSwipes {
             app.swipeUp()
-            if element.exists && element.isHittable {
+            if isSafelyHittableInViewport(element) {
                 return true
             }
         }
         for _ in 0..<maxSwipes {
             app.swipeDown()
-            if element.exists && element.isHittable {
+            if isSafelyHittableInViewport(element) {
                 return true
             }
         }
@@ -399,7 +411,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
     }
 
     private func scrollInRightPaneToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
-        if element.exists && element.isHittable {
+        if isSafelyHittableInViewport(element) {
             return true
         }
         let win = app.windows.firstMatch
@@ -408,14 +420,14 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         for _ in 0..<maxSwipes {
             start.press(forDuration: 0.05, thenDragTo: end)
             settle(0.3)
-            if element.exists && element.isHittable {
+            if isSafelyHittableInViewport(element) {
                 return true
             }
         }
         for _ in 0..<maxSwipes {
             end.press(forDuration: 0.05, thenDragTo: start)
             settle(0.3)
-            if element.exists && element.isHittable {
+            if isSafelyHittableInViewport(element) {
                 return true
             }
         }
@@ -423,7 +435,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
     }
 
     private func scrollInLeftPaneToElement(_ element: XCUIElement, maxSwipes: Int = 6) -> Bool {
-        if element.exists && element.isHittable {
+        if isSafelyHittableInViewport(element) {
             return true
         }
         let win = app.windows.firstMatch
@@ -432,14 +444,14 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         for _ in 0..<maxSwipes {
             start.press(forDuration: 0.05, thenDragTo: end)
             settle(0.3)
-            if element.exists && element.isHittable {
+            if isSafelyHittableInViewport(element) {
                 return true
             }
         }
         for _ in 0..<maxSwipes {
             end.press(forDuration: 0.05, thenDragTo: start)
             settle(0.3)
-            if element.exists && element.isHittable {
+            if isSafelyHittableInViewport(element) {
                 return true
             }
         }
@@ -447,7 +459,7 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
     }
 
     private func scrollCenterToElement(_ element: XCUIElement, maxSwipes: Int = 8) -> Bool {
-        if element.exists && element.isHittable {
+        if isSafelyHittableInViewport(element) {
             return true
         }
         let win = app.windows.firstMatch
@@ -456,14 +468,14 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         for _ in 0..<maxSwipes {
             start.press(forDuration: 0.05, thenDragTo: end)
             settle(0.3)
-            if element.exists && element.isHittable {
+            if isSafelyHittableInViewport(element) {
                 return true
             }
         }
         for _ in 0..<maxSwipes {
             end.press(forDuration: 0.05, thenDragTo: start)
             settle(0.3)
-            if element.exists && element.isHittable {
+            if isSafelyHittableInViewport(element) {
                 return true
             }
         }
@@ -780,16 +792,18 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         waitForExpectations(timeout: 6)
         attachQAScreenshot("\(landscapePrefix)_06_history_journal")
 
-        // Open DualShotComparison & verify strictly 5 metrics (zero FLOW)
+        // Open DualShotComparison & verify M5a 6-metric comparison (includes WATER_FLOW, strictly excludes cup FLOW)
         let compareBtn = app.buttons["history_compare_button"]
         XCTAssertTrue(scrollInRightPaneToElement(compareBtn), "Expected History Compare button")
         compareBtn.tap()
+        let compareSeriesBtn = app.buttons["comparison_series_selector_button"]
+        XCTAssertTrue(compareSeriesBtn.waitForExistence(timeout: 5), "Expected DualShotComparison series selector button")
         let metricsContainer = app.descendants(matching: .any)["comparison_5_metrics_container"]
-        XCTAssertTrue(scrollToElement(metricsContainer, maxSwipes: 6), "Expected 5-metric comparison container")
-        let forbiddenFlowLabels = metricsContainer.staticTexts.matching(
-            NSPredicate(format: "label == 'FLOW' OR label CONTAINS[c] '流速' OR label CONTAINS[c] 'ml/s'")
+        XCTAssertTrue(scrollToElement(metricsContainer, maxSwipes: 6), "Expected DualShotComparison metrics container")
+        let forbiddenCupFlowLabels = metricsContainer.staticTexts.matching(
+            NSPredicate(format: "label == 'FLOW' OR label CONTAINS[c] '液流速' OR label CONTAINS[c] 'Cup flow' OR label CONTAINS[c] 'g/s'")
         )
-        XCTAssertEqual(forbiddenFlowLabels.count, 0, "DualShotComparison must strictly exclude FLOW metric")
+        XCTAssertEqual(forbiddenCupFlowLabels.count, 0, "DualShotComparison must strictly exclude live-only cup FLOW metric")
         attachQAScreenshot("\(landscapePrefix)_07_dual_shot_comparison_5metrics")
         if isIPad11Device {
             for _ in 0..<4 {
@@ -926,6 +940,311 @@ final class HoyiAppSimulatorSmokeTests: XCTestCase {
         if clearRestore.exists && clearRestore.isHittable {
             clearRestore.tap()
             settle(0.4)
+        }
+    }
+
+    // MARK: - M5a Upstream Sync, #378 Smoothing Toggle, Mock 30s Left Lever & 3-Layer Bento E2E
+
+    func testM5aUpstreamSyncSmoothingLeftLeverBentoDefaultBeanAndSixCurves() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        settle(1.0)
+        let landscapePrefix = deviceLandscapePrefix
+
+        // Ensure Chinese + Medium baseline for deterministic assertions
+        tapNav("settings")
+        let langPickerInit = app.segmentedControls["settings_language_picker"]
+        if scrollInRightPaneToElement(langPickerInit, maxSwipes: 5) {
+            langPickerInit.buttons.element(boundBy: 0).tap()
+            settle(0.3)
+        }
+
+        // 1. Settings left-column bottom `#378` Chart Display smoothing toggle
+        let chartDisplaySection = app.descendants(matching: .any)["settings_chart_display_section"]
+        let smoothingToggle = app.switches["settings_chart_smoothing_toggle"]
+        XCTAssertTrue(
+            scrollInLeftPaneToElement(smoothingToggle, maxSwipes: 12) || scrollToElement(smoothingToggle, maxSwipes: 12),
+            "Expected settings_chart_smoothing_toggle at bottom of Settings left column"
+        )
+        XCTAssertTrue(chartDisplaySection.exists, "Expected settings_chart_display_section header")
+        let initialSmoothing = (smoothingToggle.value as? String) ?? "1"
+        XCTAssertEqual(initialSmoothing, "1", "Adaptive curve smoothing (#378) must default to ON")
+        tapElementCenterOrDirect(smoothingToggle)
+        settle(0.5)
+        XCTAssertEqual(smoothingToggle.value as? String, "0", "Adaptive curve smoothing toggle must switch OFF")
+        tapElementCenterOrDirect(smoothingToggle)
+        settle(0.5)
+        XCTAssertEqual(smoothingToggle.value as? String, "1", "Adaptive curve smoothing toggle must switch back ON")
+        attachQAScreenshot("\(landscapePrefix)_m5a_01_settings_chart_smoothing")
+
+        // 2. Beans 3-layer Bento (zero print placeholder), <1 cup highlight, and Default Bean flow
+        tapNav("beans")
+        settle(0.5)
+        // Ensure inventory list mode (exit Today Menu if previously active)
+        let todayToggle = app.buttons["beans_today_menu_toggle"]
+        if todayToggle.waitForExistence(timeout: 4), todayToggle.isSelected {
+            todayToggle.tap()
+            settle(0.4)
+        }
+
+        // 2a. Add a low-stock (<1 cup: 12g vs 18g default dose) batch to verify `<1` warm-gold Bento card
+        let addBatchBtn = app.buttons["beans_add_batch_button"]
+        XCTAssertTrue(addBatchBtn.waitForExistence(timeout: 5), "Expected Beans Add Batch button")
+        addBatchBtn.tap()
+
+        let batchNameField = app.textFields["beans_batch_name_field"]
+        XCTAssertTrue(batchNameField.waitForExistence(timeout: 5), "Expected Bean Name field")
+        batchNameField.tap()
+        batchNameField.typeText("Kenya M5a Low")
+
+        let batchWeightField = app.textFields["beans_batch_weight_field"]
+        XCTAssertTrue(batchWeightField.exists, "Expected Bean Weight field")
+        batchWeightField.tap()
+        batchWeightField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6) + "12")
+        dismissKeyboardIfPresent()
+
+        let entryPreview = app.descendants(matching: .any)["beans_entry_cups_preview"]
+        XCTAssertTrue(
+            entryPreview.waitForExistence(timeout: 4),
+            "Expected live cup estimate preview in Add Bean sheet"
+        )
+        let saveBatchBtn = app.buttons["beans_batch_save_button"]
+        XCTAssertTrue(saveBatchBtn.waitForExistence(timeout: 4), "Expected Save Bean Batch button")
+        saveBatchBtn.tap()
+        settle(0.6)
+
+        // Verify 3-layer Bento cards, `<1` badge, edit-only header, and ZERO print button/placeholder
+        let cupMatrixCard = app.descendants(matching: .any)["beans_bento_cup_matrix_card"]
+        XCTAssertTrue(
+            scrollInRightPaneToElement(cupMatrixCard, maxSwipes: 5) || scrollToElement(cupMatrixCard, maxSwipes: 5),
+            "Expected Bento Card 1 (dual dot-matrix cup card)"
+        )
+        XCTAssertTrue(
+            app.descendants(matching: .any)["beans_bento_cups_value"].exists,
+            "Expected dot-matrix cups value inside Bento Card 1"
+        )
+        let lowCupBadge = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS '不足 1 杯' OR label CONTAINS '<1 cup' OR label CONTAINS '<1'")
+        ).firstMatch
+        XCTAssertTrue(lowCupBadge.exists, "Expected <1 cup highlight for 12g batch")
+
+        let editBtn = app.buttons["beans_detail_edit_button"]
+        XCTAssertTrue(
+            scrollInRightPaneToElement(editBtn, maxSwipes: 4) || editBtn.exists,
+            "Expected edit-only pencil button in Bento header"
+        )
+        let forbiddenPrintButtons = app.buttons.matching(
+            NSPredicate(format: "identifier CONTAINS[c] 'print' OR label CONTAINS[c] '打印' OR label CONTAINS[c] 'Print'")
+        )
+        XCTAssertEqual(forbiddenPrintButtons.count, 0, "Bean detail must have strictly zero print button / printer placeholder")
+
+        let freshnessCard = app.descendants(matching: .any)["beans_bento_freshness_card"]
+        XCTAssertTrue(
+            scrollInRightPaneToElement(freshnessCard, maxSwipes: 6) || scrollToElement(freshnessCard, maxSwipes: 6),
+            "Expected Bento Card 2 (freshness progress + 3-col dates)"
+        )
+        let defaultLedgerCard = app.descendants(matching: .any)["beans_bento_default_ledger_card"]
+        XCTAssertTrue(
+            scrollInRightPaneToElement(defaultLedgerCard, maxSwipes: 6) || scrollToElement(defaultLedgerCard, maxSwipes: 6),
+            "Expected Bento Card 3 (default bean + ledger)"
+        )
+        attachQAScreenshot("\(landscapePrefix)_m5a_02_beans_bento_low_cup")
+
+        // 2b. Add a full 250g batch and set it as Default Extraction Bean
+        XCTAssertTrue(addBatchBtn.waitForExistence(timeout: 5))
+        addBatchBtn.tap()
+        XCTAssertTrue(batchNameField.waitForExistence(timeout: 5))
+        batchNameField.tap()
+        batchNameField.typeText("Colombia M5a Default")
+        dismissKeyboardIfPresent()
+        XCTAssertTrue(saveBatchBtn.waitForExistence(timeout: 4))
+        saveBatchBtn.tap()
+        settle(0.6)
+
+        // Clear any leftover explicit prepared dose so Default Bean resolves directly to `.defaultReady`
+        let clearPreparedBtn = app.buttons["beans_clear_prepared_button"]
+        if clearPreparedBtn.exists && clearPreparedBtn.isHittable {
+            clearPreparedBtn.tap()
+            settle(0.4)
+        }
+
+        let defaultBeanToggle = app.switches["beans_default_bean_toggle"]
+        XCTAssertTrue(
+            scrollInRightPaneToElement(defaultBeanToggle, maxSwipes: 8) || scrollToElement(defaultBeanToggle, maxSwipes: 8),
+            "Expected Studio monochrome default bean toggle in Bento Card 3"
+        )
+        if (defaultBeanToggle.value as? String) != "1" {
+            defaultBeanToggle.tap()
+            settle(0.6)
+        }
+        XCTAssertEqual(defaultBeanToggle.value as? String, "1", "Default bean toggle must persist ON")
+        XCTAssertTrue(
+            app.buttons["beans_default_dose_chip"].waitForExistence(timeout: 4),
+            "Expected default bean dose chip when default bean is active"
+        )
+        attachQAScreenshot("\(landscapePrefix)_m5a_03_beans_default_active")
+
+        // 3. Extraction: Default Bean Pill, 6+1 Curve Selector, and Mock 30s Left Lever (`observeOnly` hides red stop!)
+        tapNav("brew")
+        let openExt = app.buttons["home_open_extraction"]
+        XCTAssertTrue(scrollToElement(openExt, maxSwipes: 5), "Expected open extraction button")
+        openExt.tap()
+
+        let startExt = app.buttons["extraction_start_button"]
+        XCTAssertTrue(startExt.waitForExistence(timeout: 5), "Expected idle extraction start button")
+
+        // 3a. Verify Default Bean Pill in Extraction Header & Skip action in sheet
+        let beanPill = app.buttons["extraction_header_bean_pill"]
+        XCTAssertTrue(beanPill.waitForExistence(timeout: 4), "Expected Studio monochrome extraction header bean pill")
+        tapElementCenterOrDirect(beanPill)
+        let skipBeanBtn = app.buttons["extraction_bean_skip_button"]
+        XCTAssertTrue(
+            scrollCenterToElement(skipBeanBtn, maxSwipes: 4) && skipBeanBtn.exists,
+            "Expected Skip-for-next-shot action in extraction default bean sheet"
+        )
+        closeTopModalSheet()
+
+        // 3b. Verify 6-curve selector renders all 6 standard curves cleanly without crash or truncation
+        let seriesSelectorBtn = app.buttons["chart_series_selector_button"]
+        XCTAssertTrue(
+            seriesSelectorBtn.waitForExistence(timeout: 4) || scrollCenterToElement(seriesSelectorBtn, maxSwipes: 4),
+            "Expected 6-curve chart series selector button"
+        )
+        tapElementCenterOrDirect(seriesSelectorBtn)
+        for metricId in [
+            "chart_series_option_pressure",
+            "chart_series_option_water",
+            "chart_series_option_water_flow",
+            "chart_series_option_flow",
+            "chart_series_option_temperature",
+            "chart_series_option_yield",
+        ] {
+            let optionBtn = app.buttons[metricId]
+            XCTAssertTrue(
+                optionBtn.waitForExistence(timeout: 3) || scrollCenterToElement(optionBtn, maxSwipes: 4),
+                "Expected 6-curve selector option \(metricId)"
+            )
+        }
+        // Toggle water_flow off then back on to verify live persistence without crash
+        let waterFlowOpt = app.buttons["chart_series_option_water_flow"]
+        tapElementCenterOrDirect(waterFlowOpt)
+        settle(0.3)
+        tapElementCenterOrDirect(waterFlowOpt)
+        settle(0.3)
+        closeTopModalSheet()
+
+        // 3c. Trigger Mock 30s Left Lever -> verify pure left-lever `observeOnly` STRICTLY HIDES red BLE emergency stop!
+        let mockLeverBtn = app.buttons["extraction_mock_manual_lever_button"]
+        XCTAssertTrue(
+            mockLeverBtn.waitForExistence(timeout: 4) || scrollToElement(mockLeverBtn, maxSwipes: 4),
+            "Expected Mock 30s left lever simulation button"
+        )
+        tapElementCenterOrDirect(mockLeverBtn)
+
+        let manualHeader = app.descendants(matching: .any)["extraction_studio_manual_header"]
+        XCTAssertTrue(manualHeader.waitForExistence(timeout: 5), "Expected Studio monochrome manual header on left lever")
+        let observeBar = app.descendants(matching: .any)["extraction_left_lever_observe_bar"]
+        XCTAssertTrue(observeBar.waitForExistence(timeout: 5), "Expected honest monochrome observe-only bar in landscape")
+
+        // HARDWARE SAFETY RED LINE: red BLE emergency stop MUST NOT exist during pure physical left lever
+        XCTAssertFalse(
+            app.buttons["extraction_emergency_stop"].exists,
+            "Red BLE emergency stop MUST be strictly hidden during pure left-lever observeOnly"
+        )
+
+        // Allow Mock 30s left lever samples (`v5`, leverOpeningPercent) to accumulate for 2.2s
+        settle(2.2)
+        XCTAssertFalse(
+            app.buttons["extraction_emergency_stop"].exists,
+            "Red BLE emergency stop MUST remain strictly hidden throughout left-lever shot"
+        )
+        attachQAScreenshot("\(landscapePrefix)_m5a_04_mock_left_lever_observe_only")
+
+        // Verify 6+1 curve selector now exposes the 7th monochrome `lever_opening` curve
+        XCTAssertTrue(seriesSelectorBtn.waitForExistence(timeout: 4))
+        XCTAssertTrue(
+            seriesSelectorBtn.label.contains("/7"),
+            "Expected 6+1 curve fraction (/7) when leverOpening samples are present, got: \(seriesSelectorBtn.label)"
+        )
+        tapElementCenterOrDirect(seriesSelectorBtn)
+        let leverOption = app.buttons["chart_series_option_lever_opening"]
+        XCTAssertTrue(
+            leverOption.waitForExistence(timeout: 3) || scrollCenterToElement(leverOption, maxSwipes: 5),
+            "Expected 7th lever_opening option in chart series selector during left-lever shot"
+        )
+        closeTopModalSheet()
+
+        // On iPhone, also verify portrait pure-left-lever collapses bottom dock while keeping red stop strictly hidden
+        if !isPadDevice {
+            XCUIDevice.shared.orientation = .portrait
+            settle(1.0)
+            XCTAssertFalse(
+                app.buttons["extraction_emergency_stop"].exists,
+                "iPhone portrait pure left-lever must strictly hide red BLE emergency stop"
+            )
+            XCTAssertFalse(
+                app.descendants(matching: .any)["extraction_left_lever_observe_bar"].exists,
+                "iPhone portrait pure left-lever must collapse bottom dock to give vertical height to chart"
+            )
+            attachQAScreenshot("iphone_portrait_m5a_04_mock_left_lever_collapsed_dock")
+            XCUIDevice.shared.orientation = .landscapeLeft
+            settle(1.0)
+        }
+
+        // Stop Mock 30s Left Lever and verify clean return to idle + v5 history entry
+        XCTAssertTrue(mockLeverBtn.waitForExistence(timeout: 4))
+        tapElementCenterOrDirect(mockLeverBtn)
+        XCTAssertTrue(startExt.waitForExistence(timeout: 6), "Expected clean return to idle after stopping Mock left lever")
+
+        let backBtn = app.buttons["extraction_back_button"]
+        if backBtn.exists && backBtn.isHittable {
+            backBtn.tap()
+            settle(0.4)
+        }
+
+        // 4. Verify saved v5 left-lever shot renders 6+1 curves cleanly in History Detail
+        tapNav("history")
+        settle(0.6)
+        let histSampleCount = app.staticTexts["history_sample_count_value"]
+        XCTAssertTrue(
+            scrollInRightPaneToElement(histSampleCount, maxSwipes: 5) || histSampleCount.waitForExistence(timeout: 5),
+            "Expected sample count tile in History detail"
+        )
+        let loadedSamplesPred = NSPredicate(format: "label != '0' AND label != '…'")
+        expectation(for: loadedSamplesPred, evaluatedWith: histSampleCount)
+        waitForExpectations(timeout: 6)
+
+        let histSeriesBtn = app.buttons["chart_series_selector_button"]
+        XCTAssertTrue(
+            scrollInRightPaneToElement(histSeriesBtn, maxSwipes: 6) || scrollToElement(histSeriesBtn, maxSwipes: 6),
+            "Expected 6+1 chart series selector in History detail"
+        )
+        let leverSelectorPred = NSPredicate(format: "label CONTAINS '/7'")
+        expectation(for: leverSelectorPred, evaluatedWith: histSeriesBtn)
+        waitForExpectations(timeout: 5)
+        attachQAScreenshot("\(landscapePrefix)_m5a_05_history_v5_lever_curve")
+
+        // Cleanup: turn off default bean toggle so simulator sandbox stays neutral
+        tapNav("beans")
+        let defaultCleanupToggle = app.switches["beans_default_bean_toggle"]
+        if (scrollInRightPaneToElement(defaultCleanupToggle, maxSwipes: 8) || scrollToElement(defaultCleanupToggle, maxSwipes: 8)),
+           (defaultCleanupToggle.value as? String) == "1"
+        {
+            defaultCleanupToggle.tap()
+            settle(0.4)
+        }
+    }
+
+    private func tapElementCenterOrDirect(_ element: XCUIElement) {
+        if isSafelyHittableInViewport(element) {
+            element.tap()
+            return
+        }
+        _ = scrollCenterToElement(element, maxSwipes: 4)
+        if isSafelyHittableInViewport(element) {
+            element.tap()
+        } else {
+            element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
     }
 }

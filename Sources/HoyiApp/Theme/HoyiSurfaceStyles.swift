@@ -443,6 +443,7 @@ struct HoyiGroupedSection: View {
     let photoWallpaper: Bool
     let contentPadding: CGFloat
     let spacing: CGFloat
+    let titleAccessibilityIdentifier: String?
     private let content: AnyView
 
     @Environment(\.hoyiTheme) private var theme
@@ -453,6 +454,7 @@ struct HoyiGroupedSection: View {
         photoWallpaper: Bool = false,
         contentPadding: CGFloat = CGFloat(HoyiDesignMetrics.cardPaddingPt),
         spacing: CGFloat = CGFloat(HoyiDesignMetrics.compactGroupGapPt),
+        titleAccessibilityIdentifier: String? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
@@ -460,16 +462,22 @@ struct HoyiGroupedSection: View {
         self.photoWallpaper = photoWallpaper
         self.contentPadding = contentPadding
         self.spacing = spacing
+        self.titleAccessibilityIdentifier = titleAccessibilityIdentifier
         self.content = AnyView(content())
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let title, !title.isEmpty {
-                Text(title)
+                let header = Text(title)
                     .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                     .foregroundStyle(theme.muted)
                     .padding(.horizontal, 12)
+                if let titleAccessibilityIdentifier {
+                    header.accessibilityIdentifier(titleAccessibilityIdentifier)
+                } else {
+                    header
+                }
             }
 
             VStack(alignment: .leading, spacing: spacing) {

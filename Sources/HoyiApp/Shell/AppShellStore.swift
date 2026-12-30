@@ -1794,6 +1794,9 @@ final class AppShellStore {
         activeShotStartMonotonicMs = nil
         activeShotObservedRunning = false
         await refreshHistory()
+        if historyEntries.contains(where: { $0.id == shotId }) {
+            selectedHistoryId = shotId
+        }
     }
 
     // MARK: - History

@@ -1514,7 +1514,8 @@ struct AppSettingsM1View: View {
                 "Uses 1€ Filter and zero-phase smoothing to reduce visual jitter on live and history charts. Display-only; raw samples, exports, stop-by-weight, and bean deduction stay unchanged."
             ),
             photoWallpaper: isPhotoWallpaper,
-            spacing: 0
+            spacing: 0,
+            titleAccessibilityIdentifier: "settings_chart_display_section"
         ) {
             HoyiGroupedRow(
                 title: strings.bi("曲线自适应平滑", "Adaptive curve smoothing"),
@@ -1533,8 +1534,6 @@ struct AppSettingsM1View: View {
                 .accessibilityIdentifier("settings_chart_smoothing_toggle")
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("settings_chart_display_section")
         .hoyiTypeBoundary()
     }
 

@@ -135,8 +135,10 @@ struct DiagnosticsTests {
             nowMs: { 1_760_000_000_000 }
         )
 
-        // Synchronously burst 900 events; excess over the bounded 512 queue must drop silently.
-        for index in 0..<900 {
+        // Synchronously burst 3,000 events; excess over the bounded 512 queue must drop silently
+        // even if the background drain task pops one batch mid-loop.
+        let burstCount = 3_000
+        for index in 0..<burstCount {
             store.record(kind: "burst", fields: ["i": "\(index)"])
         }
         await store.flush()
@@ -147,7 +149,7 @@ struct DiagnosticsTests {
             .flatMap { String(decoding: $0.data, as: UTF8.self).split(separator: "\n") }
 
         #expect(dropped > 0)
-        #expect(lines.count + Int(dropped) == 900)
+        #expect(lines.count + Int(dropped) == burstCount)
         #expect(snapshot.lastSequence == Int64(lines.count))
     }
 

@@ -484,6 +484,8 @@ struct AdaptiveRootShell: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .opacity(active ? 1 : 0)
                     .allowsHitTesting(active)
+                    .zIndex(active ? 1 : 0)
+                    .offset(x: active ? 0 : 10_000)
                     .accessibilityHidden(!active)
             }
         }
@@ -494,24 +496,18 @@ struct AdaptiveRootShell: View {
     private func tabPlaceholderView(for destination: TaskDestination, decision: TaskLayoutDecision) -> some View {
         switch destination {
         case .brew:
-            ZStack {
-                HomeView(
-                    store: store,
-                    decision: decision,
-                    onOpenExtraction: { showingExtraction = true }
-                )
-                .opacity(showingExtraction ? 0 : 1)
-                .allowsHitTesting(!showingExtraction)
-                .accessibilityHidden(showingExtraction)
-
+            if showingExtraction {
                 ExtractionView(
                     store: store,
                     decision: decision,
                     onBackToHome: { showingExtraction = false }
                 )
-                .opacity(showingExtraction ? 1 : 0)
-                .allowsHitTesting(showingExtraction)
-                .accessibilityHidden(!showingExtraction)
+            } else {
+                HomeView(
+                    store: store,
+                    decision: decision,
+                    onOpenExtraction: { showingExtraction = true }
+                )
             }
         case .curves:
             CurvesM1PickerView(store: store, decision: decision)
