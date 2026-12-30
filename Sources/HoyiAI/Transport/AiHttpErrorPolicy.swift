@@ -117,10 +117,17 @@ public enum AiHttpErrorPolicy {
             || paramStr.contains("reasoning") {
             return .thinking
         }
-        if paramStr.contains("message") || paramStr.contains("content") { return .messages }
-        if paramStr.contains("tool") || paramStr.contains("function") { return .tools }
         if paramStr.contains("image") { return .image }
+        if paramStr.contains("tool") || paramStr.contains("function") { return .tools }
         if paramStr.contains("file") { return .file }
+        if paramStr.contains("message")
+            || paramStr.contains("content")
+            || paramStr.contains("instructions")
+            || paramStr == "input"
+            || paramStr.hasPrefix("input[")
+            || paramStr.hasPrefix("input.") {
+            return .messages
+        }
         if paramStr.contains("temperature") { return .temperature }
         if !paramStr.isEmpty { return .other }
 
@@ -144,6 +151,7 @@ public enum AiHttpErrorPolicy {
         if combined.contains("image") || combined.contains("vision") { return .image }
         if combined.contains("temperature") { return .temperature }
         if combined.contains("reasoning") && !combined.contains("reasoning model") { return .thinking }
+        if combined.contains("instructions") { return .messages }
         return nil
     }
 

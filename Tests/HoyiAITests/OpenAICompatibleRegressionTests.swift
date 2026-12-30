@@ -96,15 +96,15 @@ struct OpenAICompatibleRegressionTests {
         defer { try? FileManager.default.removeItem(at: base) }
 
         let openAIProfile = AiProviderProfile(
-            id: "openai-gpt6",
+            id: "openai-gpt5",
             name: "OpenAI 官方",
             protocolKind: .openAICompatible,
             baseURL: "https://api.openai.com/v1",
-            modelId: "gpt-6.2-sol",
+            modelId: "gpt-5",
             supportsVision: true,
             supportsReasoningEffort: true
         )
-        try keyStore.save(apiKey: "sk-openai-gpt6-test-1234", forProfileId: openAIProfile.id)
+        try keyStore.save(apiKey: "sk-openai-gpt5-test-1234", forProfileId: openAIProfile.id)
 
         let routeId = "oai-gpt6-\(UUID().uuidString)"
         defer { AiStubURLProtocol.unregister(routeId: routeId) }
@@ -208,13 +208,13 @@ struct OpenAICompatibleRegressionTests {
             AiCanonicalMessage(role: .user, text: "turn 4"),
         ]
 
-        // 1. OpenAI-compatible adapter MUST NEVER emit `reasoning_content` in assistant history.
+        // 1. OpenAI-compatible Chat Completions adapter MUST NEVER emit `reasoning_content` in assistant history.
         let oaiProfile = AiProviderProfile(
             id: "oai-multi",
             name: "OpenAI",
             protocolKind: .openAICompatible,
             baseURL: "https://api.openai.com/v1",
-            modelId: "gpt-6.2-sol",
+            modelId: "gpt-5",
             supportsVision: true,
             supportsReasoningEffort: true
         )
@@ -267,14 +267,14 @@ struct OpenAICompatibleRegressionTests {
         let (base, _, keyStore) = try makeSandbox()
         defer { try? FileManager.default.removeItem(at: base) }
 
-        // A. OpenAI gpt-6.2-sol receives max_completion_tokens: 256 and succeeds on finish_reason: "stop".
+        // A. OpenAI gpt-5 (Chat Completions path) receives max_completion_tokens: 256 and succeeds on finish_reason: "stop".
         do {
             let profile = AiProviderProfile(
                 id: "oai-ping-stop",
                 name: "OpenAI 官方",
                 protocolKind: .openAICompatible,
                 baseURL: "https://api.openai.com/v1",
-                modelId: "gpt-6.2-sol",
+                modelId: "gpt-5",
                 supportsVision: true,
                 supportsReasoningEffort: true
             )

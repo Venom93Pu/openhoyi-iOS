@@ -118,7 +118,7 @@ public enum AiEndpointPolicy {
                 allowLocalNetworkHTTP: profile.allowLocalNetworkHTTP
             )
             let normalizedPath = trimTrailingSlashes(base.path)
-            if base.host?.lowercased() == "api.openai.com" && normalizedPath.isEmpty {
+            if normalizedHost(base.host) == "api.openai.com" && normalizedPath.isEmpty {
                 return try appendPathSuffix(base: base, suffix: "/v1/chat/completions")
             }
             return try appendPathSuffix(base: base, suffix: "/chat/completions")
@@ -166,6 +166,51 @@ public enum AiEndpointPolicy {
             }
             return resolved
         }
+    }
+
+    /// Resolves the OpenAI Responses API (`/v1/responses`) streaming endpoint URL for an
+    /// `openAICompatible` provider profile, enforcing the exact same SSRF, HTTPS, and opt-in
+    /// LAN HTTP validation rules as `resolveChatURL(for:modelIdOverride:)`.
+    public static func resolveResponsesURL(
+        for profile: AiProviderProfile,
+        modelIdOverride: String? = nil
+    ) throws -> URL {
+        guard profile.protocolKind == .openAICompatible else {
+            throw AiFailure(kind: .endpointBlocked)
+        }
+        let effectiveModel = (modelIdOverride ?? profile.modelId)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard AiModelPolicy.isValidModelId(effectiveModel, protocolKind: .openAICompatible) else {
+            throw AiFailure(kind: .endpointBlocked)
+        }
+
+        let rawBase = profile.effectiveBaseURL ?? AiProviderProtocol.openAICompatible.defaultBaseURL!
+        let base = try validateCustomBaseURL(
+            rawBase,
+            protocolKind: .openAICompatible,
+            allowLocalNetworkHTTP: profile.allowLocalNetworkHTTP
+        )
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw AiFailure(kind: .endpointBlocked)
+        }
+
+        let normalizedPath = trimTrailingSlashes(components.path)
+        let lowerPath = normalizedPath.lowercased()
+        if lowerPath.hasSuffix("/responses") {
+            components.path = normalizedPath
+        } else if lowerPath.hasSuffix("/chat/completions") {
+            let prefix = String(normalizedPath.dropLast("/chat/completions".count))
+            components.path = prefix + "/responses"
+        } else if normalizedHost(base.host) == "api.openai.com" && normalizedPath.isEmpty {
+            components.path = "/v1/responses"
+        } else {
+            components.path = normalizedPath + "/responses"
+        }
+
+        guard let resolved = components.url else {
+            throw AiFailure(kind: .endpointBlocked)
+        }
+        return resolved
     }
 
     /// Validates public `http`/`https` URLs returned by web search or rendered in Markdown.
@@ -355,6 +400,14 @@ public enum AiEndpointPolicy {
     private static func stripBrackets(_ host: String) -> String {
         if host.hasPrefix("[") && host.hasSuffix("]") {
             return String(host.dropFirst().dropLast())
+        }
+        return host
+    }
+
+    private static func normalizedHost(_ rawHost: String?) -> String {
+        var host = (rawHost ?? "").lowercased()
+        while host.hasSuffix(".") {
+            host.removeLast()
         }
         return host
     }
