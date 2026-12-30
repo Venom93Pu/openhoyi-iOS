@@ -538,7 +538,7 @@ private struct DeviceHubMockPortBadgeView: View {
             Circle()
                 .fill(theme.preheatAmber)
                 .frame(width: 6, height: 6)
-            Text("MOCK · :\(LanWireIdentity.mockBeanShelfPort) / :\(LanWireIdentity.mockOpenMcpPort)")
+            Text(verbatim: "MOCK · :\(LanWireIdentity.mockBeanShelfPort) / :\(LanWireIdentity.mockOpenMcpPort)")
                 .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.ink)
                 .monospacedDigit()

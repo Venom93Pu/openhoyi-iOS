@@ -246,7 +246,7 @@ private struct BeanShelfHeroHeaderView: View {
                         Text(LanUiFormatters.statusLabel(for: coordinator.beanShelfState, strings: strings))
                             .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                             .foregroundStyle(LanUiFormatters.statusDotColor(for: coordinator.beanShelfState, theme: theme))
-                        Text(":\(effectivePort)")
+                        Text(verbatim: ":\(effectivePort)")
                             .hoyiNumericReadout(.caption, weightOverride: 700, rounded: false)
                             .foregroundStyle(theme.muted)
                     }
@@ -259,7 +259,7 @@ private struct BeanShelfHeroHeaderView: View {
                         Circle()
                             .fill(theme.preheatAmber)
                             .frame(width: 6, height: 6)
-                        Text("MOCK · :\(effectivePort)")
+                        Text(verbatim: "MOCK · :\(effectivePort)")
                             .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .monospacedDigit()

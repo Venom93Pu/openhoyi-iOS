@@ -964,44 +964,48 @@ private struct ExtractionMockFaultControlsView: View {
                 .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.ink)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
-                Button {
-                    onActionHaptic()
-                    store.injectMockUnknownOutcome(kind: .generic)
-                } label: {
-                    mockChipLabel(strings.bi("注入 UNKNOWN", "Inject UNKNOWN"))
-                }
-                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
-                .accessibilityIdentifier("mock_inject_unknown")
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        onActionHaptic()
+                        store.injectMockUnknownOutcome(kind: .generic)
+                    } label: {
+                        mockChipLabel(strings.bi("注入 UNKNOWN", "Inject UNKNOWN"))
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityIdentifier("mock_inject_unknown")
 
-                Button {
-                    onActionHaptic()
-                    Task { await store.injectMockAlarm(bits: 0x0400) }
-                } label: {
-                    mockChipLabel(strings.bi("注入 C11 缺水告警", "Inject C11 Tank Alarm"))
+                    Button {
+                        onActionHaptic()
+                        store.setMockReadOnlySoftwareTareScale(!store.mockReadOnlyScaleMode)
+                    } label: {
+                        mockChipLabel(store.mockReadOnlyScaleMode
+                            ? strings.bi("恢复普通秤", "Restore Normal Scale")
+                            : strings.bi("切换只读软去皮秤", "Read-Only Software Tare"))
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityIdentifier("mock_toggle_readonly_scale")
                 }
-                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
-                .accessibilityIdentifier("mock_inject_c11")
 
-                Button {
-                    onActionHaptic()
-                    Task { await store.injectMockAlarm(bits: 0) }
-                } label: {
-                    mockChipLabel(strings.bi("清除模拟告警", "Clear Mock Alarm"))
-                }
-                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
-                .accessibilityIdentifier("mock_clear_alarm")
+                HStack(spacing: 8) {
+                    Button {
+                        onActionHaptic()
+                        Task { await store.injectMockAlarm(bits: 0x0400) }
+                    } label: {
+                        mockChipLabel(strings.bi("注入 C11 缺水告警", "Inject C11 Tank Alarm"))
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityIdentifier("mock_inject_c11")
 
-                Button {
-                    onActionHaptic()
-                    store.setMockReadOnlySoftwareTareScale(!store.mockReadOnlyScaleMode)
-                } label: {
-                    mockChipLabel(store.mockReadOnlyScaleMode
-                        ? strings.bi("恢复普通秤", "Restore Normal Scale")
-                        : strings.bi("切换只读软去皮秤", "Read-Only Software Tare"))
+                    Button {
+                        onActionHaptic()
+                        Task { await store.injectMockAlarm(bits: 0) }
+                    } label: {
+                        mockChipLabel(strings.bi("清除模拟告警", "Clear Mock Alarm"))
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityIdentifier("mock_clear_alarm")
                 }
-                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
-                .accessibilityIdentifier("mock_toggle_readonly_scale")
             }
         }
         .padding(12)

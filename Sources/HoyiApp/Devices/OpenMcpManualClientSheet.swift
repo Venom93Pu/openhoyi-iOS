@@ -93,6 +93,7 @@ struct OpenMcpManualClientSheet: View {
                 .textFieldStyle(.plain)
                 .hoyiTypography(.body)
                 .foregroundStyle(theme.ink)
+                .submitLabel(.done)
                 .padding(.horizontal, 12)
                 .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
                 .hoyiSurface(.inputField)
