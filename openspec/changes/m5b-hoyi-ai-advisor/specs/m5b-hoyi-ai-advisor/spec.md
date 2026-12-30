@@ -1,33 +1,33 @@
 ## Purpose
-规范 OpenHOYI iOS / iPadOS M5b（`HoyiAI` 四协议原生多 Provider 顾问与自动单杯点评）的原生传输安全与 SSRF 防线、按 Profile 隔离的 Keychain 与沙盒边界、200k 无损压缩、零直写 15/16 工具与防 ABA 提案、去 EXIF 图片与双轨文档提取、自动 3 行单杯点评、4 协议离线 Mock 及 Universal 6-Tab 工作台，确保硬件安全门禁与真机 1 MB 栈安全零降级。
+规范 OpenHOYI iOS / iPadOS M5b（`HoyiAI` 四协议原生多 Provider 顾问与自动单杯点评）的原生传输安全、ATS/SSRF 防线、按 Profile 隔离的 Keychain 与解耦版本号、200k 无损压缩、零直写 15/16 工具与防 ABA 提案、去 EXIF 图片与双轨文档提取、自动 3 行单杯点评、4 协议离线 Mock 及 Universal 6-Tab 工作台，确保硬件安全门禁与真机 1 MB 栈安全零降级。
 
 ## ADDED Requirements
 
-### Requirement: Four Native Wire-Protocol Adapters, SSRF Defense, No-Redirect Ephemeral Transport, and Strict SSE
-`HoyiAI` SHALL 以纯 Swift 6 实现统一规范层与 4 个原生线协议适配器：`deepseekOfficial`（4 硬编码官方 HTTPS 端点）、`openAICompatible`（含常见云端及局域网 Ollama/LM Studio 预设）、`anthropicNative`（Messages SSE + `x-api-key` + `anthropic-version: 2023-06-01`）与 `geminiNative`（GenerateContent SSE，Key MUST 仅走 `x-goog-api-key` 头严禁入 URL query）。全协议 MUST 用 `ephemeral` 会话并禁重定向；仅 `openAICompatible` 显式勾选时放行私网/loopback/`.local` HTTP，严禁公网 HTTP 与 `169.254.169.254` 等元数据地址；非 400 读 0 字节，仅写前连接失败重试 `<=5` 次，且 SSE 必须见终结标记。
+### Requirement: Four Native Wire-Protocol Adapters, ATS Local Networking, SSRF Defense, and Strict SSE
+`HoyiAI` SHALL 以纯 Swift 6 实现规范层与 4 个原生适配器：`deepseekOfficial`（4 硬编码 HTTPS）、`openAICompatible`（仅显式局域网 HTTP 放行 loopback/RFC1918/`.local` 且空 Key 省略 `Authorization`）、`anthropicNative`（Messages SSE + `message_stop`）与 `geminiNative`（Key MUST 仅走 `x-goog-api-key` 头严禁入 URL，无 `[DONE]` 须见有效 `finishReason` 后正常 EOF，兼容有/无 `functionCall.id` 并回传 `thoughtSignature`）。`Info.plist` MUST 仅增 `NSAllowsLocalNetworking = true`（禁 `NSAllowsArbitraryLoads`），全协议禁重定向、拒 `169.254.169.254` 与公网 HTTP、非 400 读 0 字节、仅写前重试 `<=5` 次。
 
-#### Scenario: Gemini never leaks API key in URL query and SSRF blocks link-local metadata
-- **GIVEN** 用户配置 `geminiNative` Profile 与自定义 Base URL，或 `openAICompatible` 勾选局域网 HTTP 后输入 `http://169.254.169.254/v1` 或公网 `http://example.com/v1`
-- **WHEN** `AiEndpointPolicy` 与 `AiSafeTransport` 构建并发起请求
-- **THEN** Gemini Key 仅存在于 `x-goog-api-key` 请求头且 URL query 零 Key 出现；`169.254.169.254` 与公网明文 HTTP 被直接拒绝；任何 `3xx` 重定向被无条件阻断
+#### Scenario: Gemini header-only key, no-DONE EOF termination, and LAN Ollama empty-key ATS compliance
+- **GIVEN** `geminiNative` 流缺少 `finishReason` 提前 EOF 或携带无 `id` 的 `functionCall` 与 `thoughtSignature`，或 `openAICompatible` 开启局域网 HTTP 且 Key 为空指向 `http://192.168.1.50:11434/v1`
+- **WHEN** `AiEndpointPolicy`、`AiSafeTransport` 与适配器处理请求和 SSE
+- **THEN** Gemini Key 仅在 `x-goog-api-key` 头不入 URL，无 `finishReason` 提前 EOF 报协议失败，`functionResponse` 与 `thoughtSignature` 精确往返；局域网无 Key 请求省略 `Authorization` 头并在 `NSAllowsLocalNetworking` 下直连，仍校验 `revision` 与 `sendPermit()` 且拦截 `169.254.169.254`、公网 HTTP 与任意 `3xx` 重定向
 
-#### Scenario: Strict terminal markers and length finish guard all four SSE parsers
-- **GIVEN** 任意协议 SSE 在缺少终结帧（`[DONE]` / `message_stop` / 终结 `finishReason`）时 EOF，或以长度截断携带残缺工具调用
-- **WHEN** 对应原生协议适配器解析流事件
-- **THEN** 缺终结帧一律报协议失败不落盘历史，长度截断返回 `AiPartialCompletion` 且零工具执行，拒答/安全拦截优先于普通正文
+#### Scenario: Truncated SSE or length finish never executes partial tools across all four protocols
+- **GIVEN** DeepSeek/OpenAI 缺 `[DONE]`、Anthropic 缺 `message_stop` 或任意协议因长度截断携带残缺工具调用
+- **WHEN** 原生适配器解析流事件
+- **THEN** 缺终结标记一律失败不落盘历史，长度截断返回 `AiPartialCompletion` 且零工具执行，拒答/安全拦截优先于普通正文
 
-### Requirement: Per-Profile Keychain Isolation, Sandbox Exclusion, 23-Group Backup Compatibility, and Instant Abort
-`StorageSandbox` SHALL 新增 `0700` 且 `isExcludedFromBackup = true` 的 `aiDirectory`（`<root>/ai/`），`AppBackupSpec.excludedArtifacts` MUST 补录 `"ai/"`。多 Provider 非敏感配置 MUST 落盘 `<root>/ai/provider_profiles_v1.json`，严禁新增第 24 组备份偏好。Live 各 Profile Key、主密钥与自动点评 Grant MUST 存于独立设备本地 Keychain 槽（禁 iCloud），Mock 仅用内存仓绝不读 Live Keychain。切换 Provider/Model/Base URL 或改删 Key MUST 递增 `revision`、轮换 `epoch` 并秒断一切在途请求与提案；缺主密钥密文 MUST 故障闭锁。
+### Requirement: Per-Profile Keychain Isolation, Decoupled Revision vs CredentialEpoch, and 23-Group Backup Compatibility
+`StorageSandbox` SHALL 新增 `0700` + `isExcludedFromBackup = true` 的 `aiDirectory`（`<root>/ai/`），`AppBackupSpec.excludedArtifacts` MUST 补录 `"ai/"`；多 Provider 非敏感配置落盘 `<root>/ai/provider_profiles_v1.json`，严禁新增第 24 组备份偏好。Live 各 Profile Key 存于独立设备本地 Keychain 槽，Mock 仅用内存仓。切换 Provider/Model、改 Base URL 或改删 Key MUST 递增进程 `revision` 秒断在途请求与提案；仅改删某 Profile 的 Key 或 `baseURL` 时 MUST 轮换该 Profile 独立 `credentialEpoch`（正常切模型不轮换，防毁会话与误撤点评）；缺主密钥密文 MUST 故障闭锁。
 
-#### Scenario: Switching provider or rotating key instantly aborts active tasks without breaking 23-group backup
-- **GIVEN** 当前有在途流式对话或自动单杯点评，且 `provider_profiles_v1.json` 存有多组 Profile
-- **WHEN** 用户切换激活 Provider、修改 Base URL/Key 或执行 `AppBackupEngine` 导出/恢复
-- **THEN** `revision` 递增、`epoch` 轮换，全部在途任务与草稿令牌立即取消失效；ZIP 备份严格维持 23 组且永不含 `ai/` 或任何 Key，同时无损往返 `ai_reasoning.json` 与点评账本
+#### Scenario: Switching models aborts in-flight requests without destroying sessions or shot-review grant
+- **GIVEN** 用户已保存 DeepSeek 与 Claude 加密会话及自动单杯点评授权，当前有在途流式请求
+- **WHEN** 用户在顶栏正常切换 `DeepSeek Flash ↔ V4 Pro` 或 `DeepSeek ↔ Claude`
+- **THEN** 进程 `revision` 递增立即取消在途请求与未保存提案，但各 Profile 的 `credentialEpoch` 保持不变，既有加密会话槽、附件与自动单杯点评授权 100% 完好
 
-#### Scenario: Missing session master key fails closed until verified quarantine
-- **GIVEN** `<root>/ai/session/ai_current_session_v1` 存在旧密文但 Keychain 缺失主密钥
-- **WHEN** `AiSessionStore` 加载会话
-- **THEN** 故障闭锁且不覆盖密文；仅用户显式确认 `preserveUnreadable()` 隔离归档并字节回读核验成功后才允许新建密钥与对话
+#### Scenario: Rotating one profile key or Base URL isolates only that profile and keeps 23-group backup intact
+- **GIVEN** 用户修改某 Profile 的 API Key 或 `baseURL`，并执行 `AppBackupEngine` 导出/恢复
+- **WHEN** `AiKeyStore` 轮换该 Profile 专属 `credentialEpoch` 且备份引擎打包数据
+- **THEN** 仅该 Profile 的旧密文、附件 AAD 与绑定点评授权被精确隔离（不影响其他 Profile）；ZIP 严格保持 23 组且永不含 `ai/` 或 Key，同时无损往返 `ai_reasoning.json` 与点评账本
 
 ### Requirement: Capability Matrix, Lossless 200k Compaction, and Zero-Write 15/16 Tools with Anti-ABA Proposals
 `HoyiAI` SHALL 严格零直写、零控机，复用 `HoyiData/DomainBridge/` 提供 15 个本地只读/选卡/4 类防 ABA 草稿提案工具，并仅对 `deepseekOfficial` 额外声明 `web_search`（`<=4`/轮，公网 URL 过滤）。`supportsVision == false`（含 `deepseek-v4-pro`）MUST 阻断图片附件且绝不静默切模型。达 `>=200k` 估算 tokens、协议 `>=75%` 或内联图 `>=6 MiB` 时 MUST 经当前 Provider 执行单次无工具摘要压缩并原子落盘，失败抛 `.compactFailed` 绝不删历史或重试。4 类提案（含 HOYI 截图重复键扫描与 schema 3 映射）MUST 返回 `awaiting_editor` 并经 `DomainEditorDraftTokens` 手动保存。
@@ -56,7 +56,7 @@
 - **THEN** 确认前 0 次联网；中断后收敛为结果未知且严禁自动重发，`.incomplete` 阻止自动发送
 
 ### Requirement: Multi-Provider Automatic 3-Line Shot Review and Backup-Restore Concurrency Barrier
-自动单杯点评 SHALL 默认关闭，需双门控授权（非备份偏好 + Keychain Grant，双撤销失败示常驻红警），使用当前激活 Provider/Model（DeepSeek 默认 `deepseek-flash`，可指定点评 Profile）对确认无中断 `ENDED` 且采样落盘后的萃取执行单次无工具请求：抽稀 `<=96` 实测点（零笔记/豆名/粉重/曲线名/ID），发前经 `ShotReviewAttemptsStore.reserve(shotId)` 落盘 `PENDING` 永不重放，严校 3 槽单行 JSON（每槽 `1..115` 合 `<=360` 不截断）落盘 `files/ai_automatic_shot_review_attempts_v1.json`。`restoreBackup` 前 MUST 取消在途 AI/点评并失效草稿令牌，恢复后重载账本与思考档位。
+自动单杯点评 SHALL 默认关闭，需双门控授权（非备份偏好绑定目标 Profile `credentialEpoch` + Keychain Grant，双撤销失败示常驻红警），使用当前激活或指定点评 Profile（DeepSeek 默认 `deepseek-flash`）对确认无中断 `ENDED` 且采样落盘后的萃取执行单次无工具请求：抽稀 `<=96` 实测点（零笔记/豆名/粉重/曲线名/ID），发前经 `ShotReviewAttemptsStore.reserve(shotId)` 落盘 `PENDING` 永不重放，严校 3 槽单行 JSON（每槽 `1..115` 合 `<=360` 不截断）落盘 `files/ai_automatic_shot_review_attempts_v1.json`。`restoreBackup` 前 MUST 取消在途 AI/点评并失效草稿令牌，恢复后重载账本与思考档位。
 
 #### Scenario: Backup restore cancels active shot review and reloads restored ledger cleanly
 - **GIVEN** 任一 Provider 正在后台执行自动单杯点评且存在未确认草稿提案令牌
