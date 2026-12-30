@@ -631,11 +631,47 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
     }
 
     func extractionHistoryEntries() async -> [BrewJournalEntry] {
-        let journal = await MainActor.run {
-            guard let store = box.store, store.sandbox == expectedSandbox else { return nil as BrewJournalStore? }
-            return store.brewJournalStore
+        let (journal, history) = await MainActor.run {
+            guard let store = box.store, store.sandbox == expectedSandbox else {
+                return (nil as BrewJournalStore?, nil as ShotHistoryStore?)
+            }
+            return (store.brewJournalStore, store.shotHistoryStore)
         }
-        return await journal?.entries() ?? []
+        let journalEntries = await journal?.entries() ?? []
+        let historyEntries = await history?.entries() ?? []
+        return BrewJournalStore.mergedWithShotHistory(
+            journalEntries: journalEntries,
+            historyEntries: historyEntries
+        )
+    }
+
+    func curveDisplayNames() async -> [String: String] {
+        let (customStore, snapshotNames) = await MainActor.run {
+            guard let store = box.store, store.sandbox == expectedSandbox else {
+                return (nil as CustomCurveStore?, [String: String]())
+            }
+            var names: [String: String] = [:]
+            for item in store.allCurveLibraryItems {
+                names[item.id] = item.name
+            }
+            for factory in store.factoryCurveCatalog?.curves ?? [] where names[factory.id] == nil {
+                names[factory.id] = factory.name
+            }
+            for custom in store.customCurves where names[custom.id] == nil {
+                names[custom.id] = custom.name
+            }
+            for seq in store.userSequences + store.presetSequences where names[seq.id] == nil {
+                names[seq.id] = seq.name
+            }
+            return (store.customCurveStore, names)
+        }
+        var names = snapshotNames
+        if let customStore {
+            for doc in await customStore.list() {
+                names[doc.id] = doc.name
+            }
+        }
+        return names
     }
 
     func loadExtractionSamples(shotId: String) async throws -> [ShotPoint] {

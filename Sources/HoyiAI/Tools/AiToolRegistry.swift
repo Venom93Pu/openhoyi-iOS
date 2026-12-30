@@ -412,6 +412,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
 
         let entries = await dataSource.extractionHistoryEntries()
         let displayNames = await dataSource.beanDisplayNames()
+        let curveNames = await dataSource.curveDisplayNames()
         let json = DomainReadOnlyQuery.extractionHistory(
             entries: entries,
             curveId: curveId,
@@ -420,6 +421,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             offset: offset,
             limit: limit,
             beanDisplayNames: displayNames,
+            curveDisplayNames: curveNames,
             sinceMs: sinceMs,
             updatedSinceMs: updatedSinceMs,
             selectedHistoryId: scope.selectedHistoryId,
@@ -950,7 +952,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .extractionHistory:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "List saved extraction observations and tasting notes, optionally filtered by curve, bean, or timestamps.",
+                description: "List saved extraction observations and tasting notes (authoritative status, stopReason, curveId, curveName, slot, slotLabel, duration, finalWeightGrams, bean/grind/taste notes), optionally filtered by curve, bean, or timestamps.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -970,7 +972,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .extractionSamples:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Read stored 12-column time-series telemetry samples for a saved extraction shot (`shotId`).",
+                description: "Read stored 12-column in-shot (0x80) time-series telemetry samples for a saved extraction shot (`shotId`). Check `extraction_history` for authoritative completion `status`, `stopReason`, `curveId`, and `slotLabel`.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",

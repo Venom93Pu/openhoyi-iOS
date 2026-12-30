@@ -514,9 +514,24 @@ public actor OpenMcpToolRegistry {
             let updatedSinceMs = try optInt64(args, "updatedSinceMs")
             let offset = try optInt(args, "offset", default: 0)
             let limit = max(1, min(try optInt(args, "limit", default: 10), 50))
-            let entries = await brewJournal.entries()
+            let journalEntries = await brewJournal.entries()
+            let historyEntries = await shotHistory.entries()
+            let entries = BrewJournalStore.mergedWithShotHistory(
+                journalEntries: journalEntries,
+                historyEntries: historyEntries
+            )
             let metaAll = await beanMetadata.all()
             let displayNames = metaAll.compactMapValues { $0.displayName.isEmpty ? nil : $0.displayName }
+            var curveNames: [String: String] = [:]
+            for curve in factoryCatalog.curves {
+                curveNames[curve.id] = curve.name
+            }
+            for custom in await customCurves.list() {
+                curveNames[custom.id] = custom.name
+            }
+            for seq in await curveSequences.list() + CurveSequenceCatalog.allPresets where curveNames[seq.id] == nil {
+                curveNames[seq.id] = seq.name
+            }
             let json = DomainReadOnlyQuery.extractionHistory(
                 entries: entries,
                 curveId: curveId,
@@ -526,6 +541,7 @@ public actor OpenMcpToolRegistry {
                 limit: limit,
                 maxLimit: 50,
                 beanDisplayNames: displayNames,
+                curveDisplayNames: curveNames,
                 sinceMs: sinceMs,
                 updatedSinceMs: updatedSinceMs,
                 capturedAtEpochMs: clock()
@@ -542,7 +558,14 @@ public actor OpenMcpToolRegistry {
                 shotId: shotId,
                 offset: offset,
                 limit: limit,
-                observations: { await journal.entries().map(\.observation) },
+                observations: {
+                    let journalEntries = await journal.entries()
+                    let historyEntries = await history.entries()
+                    return BrewJournalStore.mergedWithShotHistory(
+                        journalEntries: journalEntries,
+                        historyEntries: historyEntries
+                    ).map(\.observation)
+                },
                 loadSamples: { id in try await history.loadSamples(id: id) }
             )
             return McpToolResult(contentText: json)
@@ -1737,7 +1760,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "list_extraction_history",
                 title: "List Extraction History",
-                description: "Read bounded recent extraction summaries, review notes, rating, linked bean, and exact shotId selectors with optional curveId/beanId/beanQuery/sinceMs/updatedSinceMs filters.",
+                description: "Read bounded recent extraction summaries (authoritative status, stopReason, curveId, curveName, slot, slotLabel, duration, finalWeightGrams, review notes, rating, linked bean, and exact shotId selectors) with optional curveId/beanId/beanQuery/sinceMs/updatedSinceMs filters.",
                 requiredScope: .read,
                 isMutating: false,
                 inputSchema: McpSchema.object(properties: [
@@ -1754,7 +1777,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "get_extraction_samples",
                 title: "Get Saved Extraction Samples",
-                description: "Read saved historical time-series samples for one exact shotId as fixed 12-column columns+rows arrays.",
+                description: "Read saved historical in-shot (0x80) time-series samples for one exact shotId as fixed 12-column columns+rows arrays. Check list_extraction_history for authoritative completion status, stopReason, curveId, and slotLabel.",
                 requiredScope: .read,
                 isMutating: false,
                 inputSchema: McpSchema.object(required: ["shotId"], properties: [

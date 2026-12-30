@@ -778,10 +778,44 @@ struct OpenMcpLoopbackE2ETests {
         #expect(!t2.isError && (t2.toolResult?["status"] as? String) == "available")
 
         // 3. list_extraction_history (with sinceMs & updatedSinceMs)
+        let recentNowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+        let legacyShotId = try await h.shotHistory.begin(
+            curveId: "factory-v3-001",
+            atMs: recentNowMs - 60_000,
+            slot: 2
+        )
+        try await h.shotHistory.saveSamples(id: legacyShotId, points: [
+            ShotPoint(
+                elapsedMs: 1_000,
+                pressureTenthsBar: 85,
+                machineFlowTenthsMlPerSecond: 18,
+                waterTenthsMl: 240,
+                temperatureHundredthsC: 9_200,
+                weightHundredthsGram: 3_620,
+                scaleFlowHundredths: 180,
+                brewing: true,
+                statusBits: 1
+            ),
+        ])
+        try await h.shotHistory.transition(
+            status: .ended,
+            reason: "TARGET_WEIGHT",
+            weightHundredthsGram: 3_620,
+            atMs: recentNowMs - 28_000,
+            timing: ShotTimingEvidence(shotId: legacyShotId, seconds: 32, sampleCoverageMs: 32_000, interrupted: false)
+        )
         let t3 = try await h.callTool(token: fullToken, name: "list_extraction_history", arguments: ["sinceMs": 0, "updatedSinceMs": 0, "limit": 20])
         #expect(!t3.isError)
         let histItems = try #require(t3.toolResult?["items"] as? [[String: Any]])
         #expect(histItems.contains(where: { ($0["shotId"] as? String) == h.seededShotId }))
+        let legacyItem = try #require(histItems.first(where: { ($0["shotId"] as? String) == legacyShotId }))
+        #expect(legacyItem["status"] as? String == "ENDED")
+        #expect(legacyItem["stopReason"] as? String == "TARGET_WEIGHT")
+        #expect((legacyItem["slot"] as? NSNumber)?.intValue == 2)
+        #expect(legacyItem["slotLabel"] as? String == "B")
+        #expect((legacyItem["curveName"] as? String)?.isEmpty == false)
+        let legacySamples = try await h.callTool(token: fullToken, name: "get_extraction_samples", arguments: ["shotId": legacyShotId])
+        #expect(!legacySamples.isError && (legacySamples.toolResult?["status"] as? String) == "available")
 
         // 4. get_extraction_samples (fixed 12 columns even for v5 lever shot)
         let t4 = try await h.callTool(token: fullToken, name: "get_extraction_samples", arguments: ["shotId": h.seededShotId])

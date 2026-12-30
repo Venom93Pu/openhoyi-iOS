@@ -305,6 +305,123 @@ struct M5aDomainBridgeTests {
         #expect((histItems[0]["preInterruptionMachineElapsedSeconds"] as? NSNumber)?.intValue == 14)
     }
 
+    @Test("m5gShotHistoryReconciliationAndAuthoritativeExtractionMetadata")
+    func m5gShotHistoryReconciliationAndAuthoritativeExtractionMetadata() async throws {
+        let dir = try makeTempDir(prefix: "m5g-reconcile")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sandbox = try makeSandbox(base: dir)
+        let journal = try BrewJournalStore(sandbox: sandbox)
+
+        // Existing noted shot in BrewJournalStore (started as non-terminal running)
+        let notedObs = BrewJournalObservation(
+            id: "shot-noted",
+            curveId: "factory-v3-012",
+            startedAtMs: 1_740_000_200_000,
+            status: .running,
+            slot: 2
+        )
+        try await journal.observe(notedObs)
+        var userNotes = BrewJournalNotes()
+        userNotes.taste = "甜感明显"
+        userNotes.rating = 5
+        try await journal.editUserNotes(id: "shot-noted", notes: userNotes)
+
+        // ShotHistoryStore holds:
+        // 1) completed version of shot-noted (should upgrade observation while preserving user notes)
+        // 2) legacy shot-unreconciled missing from BrewJournalStore (with out-of-range legacy coverage to verify safe clamping)
+        // 3) .notStarted rejected shot (must be excluded)
+        let historyEntries: [ShotHistoryEntry] = [
+            ShotHistoryEntry(
+                id: "shot-noted",
+                curveId: "factory-v3-012",
+                startedAtMs: 1_740_000_200_000,
+                endedAtMs: 1_740_000_232_200,
+                elapsedMs: 32_200,
+                status: .ended,
+                reason: "TARGET_WEIGHT",
+                weightHundredthsGram: 3_620,
+                slot: 2,
+                observedRunning: true,
+                observedMachineElapsedSeconds: 32,
+                timingEvidenceVersion: 1,
+                observedSampleCoverageMs: 32_000,
+                machineTimingInterrupted: false
+            ),
+            ShotHistoryEntry(
+                id: "shot-unreconciled",
+                curveId: "factory-v3-012",
+                startedAtMs: 1_740_000_100_000,
+                endedAtMs: 1_740_000_132_200,
+                elapsedMs: 32_200,
+                status: .ended,
+                reason: "MANUAL",
+                weightHundredthsGram: 3_760,
+                slot: 7,
+                observedRunning: true,
+                observedMachineElapsedSeconds: 32,
+                timingEvidenceVersion: 1,
+                observedSampleCoverageMs: 0,
+                machineTimingInterrupted: false
+            ),
+            ShotHistoryEntry(
+                id: "shot-not-started",
+                curveId: "factory-v3-001",
+                startedAtMs: 1_740_000_300_000,
+                status: .notStarted,
+                reason: "Extraction start rejected by safety gate"
+            ),
+        ]
+
+        // 1. Read-only merge includes both shots, preserves notes, excludes .notStarted
+        let merged = BrewJournalStore.mergedWithShotHistory(
+            journalEntries: await journal.entries(),
+            historyEntries: historyEntries
+        )
+        #expect(merged.count == 2)
+        #expect(merged.map(\.observation.id) == ["shot-noted", "shot-unreconciled"])
+        #expect(merged[0].observation.status == .ended)
+        #expect(merged[0].observation.reason == "TARGET_WEIGHT")
+        #expect(merged[0].notes.taste == "甜感明显")
+        #expect(merged[0].notes.rating == 5)
+        #expect(merged[1].observation.observedSampleCoverageMs == nil)
+
+        // 2. reconcileRecent persists unreconciled shot without losing notes
+        let nonNotStarted = historyEntries
+            .filter { $0.status != .notStarted }
+            .map(BrewJournalObservation.init(shotHistoryEntry:))
+        let changed = try await journal.reconcileRecent(nonNotStarted)
+        #expect(changed == true)
+        let persisted = await journal.entries()
+        #expect(persisted.count == 2)
+        let persistedNoted = try #require(persisted.first(where: { $0.observation.id == "shot-noted" }))
+        #expect(persistedNoted.notes.taste == "甜感明显")
+        #expect(persistedNoted.observation.status == .ended)
+
+        // 3. DomainReadOnlyQuery.extractionHistory exposes curveName, slot, slotLabel, stopReason, endedAtEpochMs, elapsedMs
+        let json = DomainReadOnlyQuery.extractionHistory(
+            entries: merged,
+            limit: 10,
+            curveDisplayNames: ["factory-v3-012": "中烘 Slayer 式定量"]
+        )
+        let items = try #require((try parseJSONObject(json))["items"] as? [[String: Any]])
+        #expect(items.count == 2)
+
+        #expect(items[0]["shotId"] as? String == "shot-noted")
+        #expect(items[0]["status"] as? String == "ENDED")
+        #expect(items[0]["stopReason"] as? String == "TARGET_WEIGHT")
+        #expect(items[0]["curveId"] as? String == "factory-v3-012")
+        #expect(items[0]["curveName"] as? String == "中烘 Slayer 式定量")
+        #expect((items[0]["slot"] as? NSNumber)?.intValue == 2)
+        #expect(items[0]["slotLabel"] as? String == "B")
+        #expect((items[0]["endedAtEpochMs"] as? NSNumber)?.int64Value == 1_740_000_232_200)
+        #expect((items[0]["elapsedMs"] as? NSNumber)?.int64Value == 32_200)
+
+        #expect(items[1]["shotId"] as? String == "shot-unreconciled")
+        #expect(items[1]["stopReason"] as? String == "MANUAL")
+        #expect((items[1]["slot"] as? NSNumber)?.intValue == 7)
+        #expect(items[1]["slotLabel"] as? String == "app_custom")
+    }
+
     // MARK: - 3. DomainCurveProposalValidator (Anti-ABA Revision, Dual-Scale StartPolicy, Screenshot Transcription & Duplicate Keys)
 
     @Test("curveProposalValidatorEnforcesRevisionAntiABAScreenshotDuplicateKeysAndStartPolicy")

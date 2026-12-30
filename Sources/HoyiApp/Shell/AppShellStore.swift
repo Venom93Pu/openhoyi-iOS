@@ -2073,6 +2073,21 @@ final class AppShellStore {
         guard shotHistoryStore === history else { return }
         historyEntries = loadedEntries
         emptySampleHistoryIds = loadedEmptyIds
+        if let journal = brewJournalStore {
+            let observations = loadedEntries
+                .filter { $0.status != .notStarted }
+                .map(BrewJournalObservation.init(shotHistoryEntry:))
+            if !observations.isEmpty,
+               (try? await journal.reconcileRecent(observations)) == true {
+                guard shotHistoryStore === history, brewJournalStore === journal else { return }
+                var map: [String: BrewJournalEntry] = [:]
+                for entry in await journal.entries() {
+                    map[entry.observation.id] = entry
+                }
+                guard shotHistoryStore === history, brewJournalStore === journal else { return }
+                brewJournalEntries = map
+            }
+        }
         syncSelectedHistoryIdToVisibleEntries()
         beanShotOriginLookup = BeanLedgerReasonFormatter.buildLookupMap(
             historyEntries: historyEntries,

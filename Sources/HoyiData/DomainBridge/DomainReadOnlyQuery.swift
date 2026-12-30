@@ -751,6 +751,7 @@ public enum DomainReadOnlyQuery {
         limit: Int = 10,
         maxLimit: Int = 50,
         beanDisplayNames: [String: String] = [:],
+        curveDisplayNames: [String: String] = [:],
         sinceMs: Int64? = nil,
         updatedSinceMs: Int64? = nil,
         selectedHistoryId: String? = nil,
@@ -769,6 +770,35 @@ public enum DomainReadOnlyQuery {
                 return display
             }
             return notes.beanName
+        }
+        func resolvedCurveName(_ rawCurveId: String) -> String? {
+            if let display = curveDisplayNames[rawCurveId]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !display.isEmpty {
+                return display
+            }
+            switch rawCurveId {
+            case ShotHistoryStore.manualCurveId:
+                return "手动拉杆"
+            case ShotHistoryStore.leverAutoCurveId:
+                return "右拨杆自动"
+            default:
+                return nil
+            }
+        }
+        func resolvedSlotLabel(_ slot: Int?) -> String? {
+            guard let slot else { return nil }
+            switch slot {
+            case 1: return "A"
+            case 2: return "B"
+            case 3: return "C"
+            case 4: return "D"
+            case 5: return "E"
+            case 6: return "left_lever_manual"
+            case 7: return "app_custom"
+            case 8: return "preset_8"
+            case 9: return "right_lever_auto"
+            default: return nil
+            }
         }
 
         let scoped = selectedHistoryId.map { target in entries.filter { $0.observation.id == target } } ?? entries
@@ -828,8 +858,14 @@ public enum DomainReadOnlyQuery {
             return [
                 "shotId": obs.id,
                 "startedAtEpochMs": obs.startedAtMs,
+                "endedAtEpochMs": obs.endedAtMs ?? NSNull(),
+                "elapsedMs": obs.elapsedMs ?? NSNull(),
                 "status": obs.status.rawValue,
+                "stopReason": optTrimmed(obs.reason ?? "", maxChars: 120),
                 "curveId": prefixUTF16(obs.curveId, 80),
+                "curveName": resolvedCurveName(obs.curveId).map { prefixUTF16($0, 100) } ?? NSNull(),
+                "slot": obs.slot ?? NSNull(),
+                "slotLabel": resolvedSlotLabel(obs.slot) ?? NSNull(),
                 "observedDurationSeconds": observedDuration,
                 "preInterruptionMachineElapsedSeconds": preInterruption,
                 "machineTimingInterrupted": obs.machineTimingInterrupted ?? NSNull(),

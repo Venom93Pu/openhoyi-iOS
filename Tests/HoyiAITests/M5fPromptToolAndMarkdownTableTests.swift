@@ -8,7 +8,7 @@ struct M5fPromptToolAndMarkdownTableTests {
     // MARK: - 1. System Prompt Cross-Tool Guidance & Beverage Weight Semantics
 
     @Test("systemPromptGuidesProactiveCrossToolSingleShotReviewInZhAndEn")
-    func systemPromptGuidesProactiveCrossToolSingleShotReviewInZhAndEn() {
+    func systemPromptGuidesProactiveCrossToolSingleShotReviewInZhAndEn() throws {
         let deepSeekCaps = AiProviderPresetCatalog.defaultDeepSeekProfile().capabilities
         let openAICaps = AiProviderCapabilities(
             supportsVision: true,
@@ -67,6 +67,31 @@ struct M5fPromptToolAndMarkdownTableTests {
         #expect(zhGeneral.contains("custom_curve_document"))
         #expect(zhGeneral.contains("factory-v3-*"))
         #expect(zhGeneral.contains("beverageWeightGrams"))
+
+        // M5g: exact extraction_history JSON keys + authoritative slot/end-of-shot semantics.
+        for prompt in [zhScoped, enScoped] {
+            #expect(prompt.contains("curveId"))
+            #expect(prompt.contains("curveName"))
+            #expect(prompt.contains("slotLabel"))
+            #expect(prompt.contains("stopReason"))
+            #expect(prompt.contains("observedDurationSeconds"))
+            #expect(prompt.contains("0x80"))
+        }
+
+        let histDecl = try #require(
+            AiToolRegistry.toolDeclarations(for: openAICaps)
+                .first(where: { $0.name == AiToolName.extractionHistory.rawValue })
+        )
+        #expect(histDecl.description.contains("stopReason"))
+        #expect(histDecl.description.contains("curveName"))
+        #expect(histDecl.description.contains("slotLabel"))
+
+        let samplesDecl = try #require(
+            AiToolRegistry.toolDeclarations(for: openAICaps)
+                .first(where: { $0.name == AiToolName.extractionSamples.rawValue })
+        )
+        #expect(samplesDecl.description.contains("0x80"))
+        #expect(samplesDecl.description.contains("extraction_history"))
     }
 
     // MARK: - 2. custom_curve_document Tool Description Clarity & Schema Compatibility

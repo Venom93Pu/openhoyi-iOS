@@ -91,6 +91,7 @@ public protocol AiReadOnlyDataSource: Sendable {
     func curveSequenceDocument(id: String) async -> CurveSequenceDocument?
     func extractionHistoryEntries() async -> [BrewJournalEntry]
     func beanDisplayNames() async -> [String: String]
+    func curveDisplayNames() async -> [String: String]
     func loadExtractionSamples(shotId: String) async throws -> [ShotPoint]
 
     // Read-only proposal validation & optional one-shot draft token staging (zero direct writes).
@@ -137,6 +138,17 @@ public extension AiReadOnlyDataSource {
             let beanId = item.batch.bean.id
             let display = snapshot.beanMetadata[beanId]?.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             names[beanId] = (display?.isEmpty == false) ? display! : item.batch.bean.name
+        }
+        return names
+    }
+
+    func curveDisplayNames() async -> [String: String] {
+        var names: [String: String] = [:]
+        for row in await curveSummaries() {
+            names[row.id] = row.name
+        }
+        for seq in await curveSequencesSnapshot().sequences where names[seq.id] == nil {
+            names[seq.id] = seq.name
         }
         return names
     }

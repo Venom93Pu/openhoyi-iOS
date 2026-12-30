@@ -63,6 +63,39 @@ public struct BrewJournalObservation: Equatable, Sendable {
     public var timingIdentity: BrewJournalTimingIdentity {
         BrewJournalTimingIdentity(id: id, curveId: curveId, startedAtMs: startedAtMs)
     }
+
+    /// Builds a validated `BrewJournalObservation` from a persisted `ShotHistoryEntry`, safely
+    /// clamping legacy out-of-range fields so reconciliation never drops historical records.
+    public init(shotHistoryEntry entry: ShotHistoryEntry) {
+        let safeStartedAt = max(0, entry.startedAtMs)
+        let safeEndedAt = entry.endedAtMs.map { max(safeStartedAt, $0) }
+        let safeElapsed = entry.elapsedMs.map { max(0, $0) }
+        let safeSeconds = entry.observedMachineElapsedSeconds.flatMap { (0...65_535).contains($0) ? $0 : nil }
+        let safeCoverage = entry.observedSampleCoverageMs.flatMap { $0 > 0 ? $0 : nil }
+        let safeSlot = entry.slot.flatMap { (1...9).contains($0) ? $0 : nil }
+        let safeWeight = entry.weightHundredthsGram.flatMap {
+            ($0 >= Int(Int32.min) && $0 <= Int(Int32.max)) ? $0 : nil
+        }
+        let safeReason = entry.reason.map { raw -> String in
+            raw.utf16.count <= 16_000 ? raw : String(raw.prefix(4_000))
+        }
+        let safeTimingVersion = (0...1).contains(entry.timingEvidenceVersion) ? entry.timingEvidenceVersion : 0
+        self.init(
+            id: entry.id,
+            curveId: entry.curveId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "unknown" : entry.curveId,
+            startedAtMs: safeStartedAt,
+            endedAtMs: safeEndedAt,
+            elapsedMs: safeElapsed,
+            status: entry.status,
+            reason: safeReason,
+            weightHundredthsGram: safeWeight,
+            observedMachineElapsedSeconds: safeSeconds,
+            timingEvidenceVersion: safeTimingVersion,
+            observedSampleCoverageMs: safeCoverage,
+            machineTimingInterrupted: entry.machineTimingInterrupted,
+            slot: safeSlot
+        )
+    }
 }
 
 public struct BrewJournalNotes: Equatable, Sendable {
@@ -451,6 +484,57 @@ public actor BrewJournalStore {
             try commit(order: nextOrder, records: nextRecords)
         }
         return added
+    }
+
+    /// Pure read-only merge combining `BrewJournalStore` entries with non-`.notStarted`
+    /// `ShotHistoryStore` entries so read-only AI and Open MCP queries never miss unreconciled
+    /// or legacy shots while preserving existing user tasting notes.
+    public static func mergedWithShotHistory(
+        journalEntries: [BrewJournalEntry],
+        historyEntries: [ShotHistoryEntry]
+    ) -> [BrewJournalEntry] {
+        var byId: [String: BrewJournalEntry] = [:]
+        var orderedIds: [String] = []
+        byId.reserveCapacity(journalEntries.count + historyEntries.count)
+        orderedIds.reserveCapacity(journalEntries.count + historyEntries.count)
+
+        for entry in journalEntries where entry.observation.status != .notStarted {
+            byId[entry.observation.id] = entry
+            orderedIds.append(entry.observation.id)
+        }
+
+        for raw in historyEntries where raw.status != .notStarted {
+            let trimmedId = raw.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedId.isEmpty, raw.id.utf16.count <= 256 else { continue }
+            let incoming = BrewJournalObservation(shotHistoryEntry: raw)
+            if let existing = byId[raw.id] {
+                let prior = existing.observation
+                guard prior.curveId == incoming.curveId && prior.startedAtMs == incoming.startedAtMs else {
+                    continue
+                }
+                var merged = (!prior.status.isTerminal && incoming.status.isTerminal) ? incoming : prior
+                merged.endedAtMs = merged.endedAtMs ?? incoming.endedAtMs ?? prior.endedAtMs
+                merged.elapsedMs = merged.elapsedMs ?? incoming.elapsedMs ?? prior.elapsedMs
+                merged.reason = merged.reason ?? incoming.reason ?? prior.reason
+                merged.weightHundredthsGram = merged.weightHundredthsGram ?? incoming.weightHundredthsGram ?? prior.weightHundredthsGram
+                merged.observedMachineElapsedSeconds = merged.observedMachineElapsedSeconds ?? incoming.observedMachineElapsedSeconds ?? prior.observedMachineElapsedSeconds
+                merged.timingEvidenceVersion = max(prior.timingEvidenceVersion, incoming.timingEvidenceVersion)
+                merged.observedSampleCoverageMs = merged.observedSampleCoverageMs ?? incoming.observedSampleCoverageMs ?? prior.observedSampleCoverageMs
+                merged.slot = prior.slot ?? incoming.slot
+                merged = Self.mergeInterruption(base: merged, prior: prior, incoming: incoming)
+                byId[raw.id] = BrewJournalEntry(observation: merged, notes: existing.notes)
+            } else {
+                byId[raw.id] = BrewJournalEntry(observation: incoming, notes: BrewJournalNotes())
+                orderedIds.append(raw.id)
+            }
+        }
+
+        return orderedIds.compactMap { byId[$0] }.sorted { lhs, rhs in
+            if lhs.observation.startedAtMs != rhs.observation.startedAtMs {
+                return lhs.observation.startedAtMs > rhs.observation.startedAtMs
+            }
+            return lhs.observation.id > rhs.observation.id
+        }
     }
 
     @discardableResult
