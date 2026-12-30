@@ -31,7 +31,8 @@
   - 宽屏横屏（`!portrait && width >= 600pt`）使用左侧固定导航 Rail（`80..104pt`），双栏阈值 `width >= 840pt && height >= 360pt`。
   - iPhone 竖屏（如 iPhone 18 Pro Max `440×956pt`、标准窄屏 `390×844pt`）及 iPad 窄分屏使用底栏 + 单栏布局；横屏（如 `956×440pt`）遵循同一窗口尺寸策略；必须尊重顶部系统灵动岛/安全区与底部 Home Indicator 安全区，底部固定急停按钮与操作栏绝不被遮挡。
 - **Mock 沙盒物理隔离与本机设备边界**：内置 Mock 沙盒强制落盘 `Application Support/mock-sandbox/`，开启时强制断开真实 BLE、严禁写入正式目录 `live/`，且严禁在 Mock 下触发自动重连；本机已记忆 BLE 设备身份（UUID/名称/协议）仅存于非备份本地分组 `"devices"`，严禁并入 22 组跨设备备份枚举 `PreferenceGroup`。
-- **Xcode 工程与布局避坑**：凡在 `Sources/HoyiApp/` 新增或移动 `.swift` 文件，必须运行 `xcodegen generate` 同步 `OpenHOYI.xcodeproj`；持久 `ZStack` Tab 内的 `LazyVStack` 必须绑定显式主题/模式 `.id(...)`（或小列表改用 `VStack`），避免 iOS 26 切换主题时单元格缓存冻结；iPad 11" 横屏左侧 Rail 必须保留充足纵向/横向呼吸留白。
+- **Xcode 工程与 SwiftUI/UIKit 布局避坑**：凡在 `Sources/HoyiApp/` 或 `UITests/HoyiAppUITests/` 新增或移动 `.swift` 文件，必须运行 `xcodegen generate` 同步 `OpenHOYI.xcodeproj`（不提交 `.xcodeproj`）；持久 `ZStack` Tab 内的 `LazyVStack` 必须绑定显式主题/模式 `.id(...)`（或小列表改用 `VStack`），避免 iOS 26 切换主题时单元格缓存冻结；440pt 横屏灵动岛下的固定小按钮组禁止用 `LazyVGrid`（改非懒加载 `VStack`/`HStack`）；`UIViewRepresentable` 包装 `isScrollEnabled = false` 的 `UITextView` 必须覆盖 `intrinsicContentSize.width = UIView.noIntrinsicMetric` 与 `sizeThatFits` 防止撑爆 iPad Sheet 宽度；端口/编号/ID 一律用 `Text(verbatim:)` 禁止千分位逗号格式化；AI 表格表头/单元格与键值卡必须复用 `AiMarkdownInlineTextView` 并透传外链弹窗确认。
+- **明确产品范围边界**：排除实体打印机集成（不引入 Supvan/AirPrint）；GitHub Pages 当前暂缓，未经用户再次明确指示禁止切换仓库为 Public 或重新触发 Pages 部署。
 
 ## 4. 硬件安全与 UI 不变量
 
@@ -40,8 +41,14 @@
 - **Mock 与单测不等于真机硬件验收**：任何真实硬件控制路径必须在文档与提交记录中如实区分「单测 / Mock / 真机已验 / 待真机验收」。
 - **视觉与字号底线**：4 阶段曲线色、4 实时指标色、告警红与急停红严禁随品牌色板变化；应用三档字号（`small 0.9x` / `medium 1.0x` / `large 1.1x`）独立于系统 Dynamic Type，字重仅允许 `300 / 400 / 500 / 550 / 700`；所有可点击区域实测 `>= 48×48pt`；跨页预热导航卡保持 `0pt` 几何不变式；首页锅炉调温原位回读无额外确认行/Toast；安全与阻塞提醒禁用瞬态 Toast。
 - **曲线统一渲染与编辑器直输底线**：工厂曲线与自定义曲线必须共用统一平滑渲染链路（`CurveStageSplinePlanner` + `CurveStageSparklineView`，同逻辑 Fritsch–Carlson 单调三次样条 + 混合压力/流速段 C¹ 渐变过渡桥与双单位轴标），禁止维护第二套折线画布；曲线与序列编辑器所有数值参数统一使用 `HoyiNumericStepperRow`（同时支持 `>=48×48pt` 步进与键盘直接键入、范围钳位与非法回滚）。
+- **出液净重与多协议 AI 不变量**：`BeverageWeightEstimator` 严格纯展示/记录，严禁触发去皮、停泵或授控机许可，禁止跨 `beverageSegmentId` 插值，老记录无 sidecar 时不伪造净液重；OpenAI `gpt-6*`/`gpt-7*`/`*-codex*`/`o3-pro*`/`o4-pro*` 走无状态（`store: false`）`/v1/responses` 且不发 `reasoning.effort = "none"`，`api.openai.com` 使用 `max_completion_tokens`，非 DeepSeek 不发 `reasoning_content`，连接测试预留 `>= 256` tokens；Gemini 3/4 使用 `thinkingLevel`（Gemini 2.5 保留 `thinkingBudget`）；AI 单杯分析须引导交叉查阅 `custom_curve_document`（同时支持 `factory-v3-*` 工厂曲线与 `draft-*` 自定义曲线）。
 
 ## 5. 真机栈深度防闪退与举一反三排查红线
 
 - **SwiftUI 浅类型树与 Release 二进制门禁**：iOS 真机主线程栈仅 `1 MB`（Simulator 为 `8 MB` 无法暴露）。共享容器（如 `HoyiGroupedSection` / `HoyiGroupedRow`）严禁暴露深层嵌套泛型 `View` 参数，复杂视图静态分区边界必须加 `.hoyiTypeBoundary()`；每次产出 Release `arm64` 安装包前，必须对二进制执行全符号类型深度审计（`nm -U` + `swift demangle`），要求 `DEMANGLE_BAILOUTS = 0` 且 `MAX_DEMANGLED < 12,000`。
 - **遇到 Bug 必须举一反三全仓盘点**：修复任意 BLE、状态机、渲染或交互缺陷前，必须先全仓检索同类调用点与兄弟路径（如同步盘点所有帧写入点、所有数值编辑器、所有曲线画布、所有回读阻塞点），一并根治并补齐回归单测，禁止只修单点表象。
+
+## 6. 双模拟器分片 UI 测试纪律
+
+- **局部优先、禁止盲跑全量排障**：日常功能迭代、Hotfix 或调试测试 helper 失败时，必须优先使用 `bash scripts/run_dual_sim_uitests.sh --suite <Class[,Class...]>` 或 `--only <TestName>`（1–3 分钟完成双端验证），禁止用连续多轮 7–12 分钟全量基准来排障；仅在里程碑大收口或公共底座大改时执行 `--full`。
+- **宿主机并发上限与动态端口**：本机 Apple Silicon 上默认并发上限为 `--workers 2`（4 预热持久化模拟器，含 iPad + iPhone 各 2），禁止默认设为 `--workers 3`（6 模拟器会触发 CPU/WindowServer 争抢反向减速）；涉及局域网服务的 UI 测试必须从 UI 配置读取动态绑定端口，严禁硬编码端口。

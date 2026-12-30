@@ -1,0 +1,80 @@
+---
+name: openhoyi-ios-verify-release
+description: >-
+  Use when verifying changes, running fast sharded dual-simulator XCUITests,
+  archiving OpenSpec changes, auditing Release arm64 SwiftUI stack depth,
+  packaging an unsigned Universal IPA, or publishing a GitHub Release in the
+  openhoyi-iOS repository.
+---
+
+# OpenHOYI iOS Verification, Packaging & Release Runbook
+
+Use this runbook whenever running end-to-end verification, Release `arm64` builds,
+IPA packaging, or GitHub Releases in `openhoyi-iOS`.
+
+## 1. Scheme & Target Reference (Do Not Guess)
+
+- **Unit tests (SwiftPM, 8 targets)**: `swift test`
+- **Mock Simulator & XCUITests**: `-scheme OpenHOYI-Mock`
+- **Release `arm64` App & IPA**: `-scheme HoyiApp` (`-configuration Release`, `-destination 'generic/platform=iOS'`), product path `build/DerivedDataShared/Build/Products/Release-iphoneos/OpenHOYI.app`
+- **Project regeneration**: Run `xcodegen generate` whenever adding/moving `.swift` files under `Sources/HoyiApp/` or `UITests/HoyiAppUITests/`. Never commit `OpenHOYI.xcodeproj`.
+
+## 2. Fast Verification Gate (Targeted First)
+
+1. Regenerate project & validate OpenSpec + SwiftPM unit tests:
+   ```bash
+   xcodegen generate && openspec validate --all --strict --no-interactive && swift test
+   ```
+2. Run **targeted** dual-simulator XCUITests first (iPad Pro 11" M5 + iPhone 18 Pro Max, 1–3 min):
+   ```bash
+   bash scripts/run_dual_sim_uitests.sh --suite <Class1,Class2>
+   ```
+   Available 8 classes: `CoreBrewFlowUITests`, `VisualResilienceUITests`, `M2CurvesAndSequencesUITests`, `M2BeansAndHistoryUITests`, `M2SettingsAndBackupUITests`, `M5aUpstreamSyncUITests`, `M5bAiWorkbenchUITests`, `M5cDeviceHubLanUITests`.
+   - Default concurrency is `--workers 2` (4 warm simulators). Do **not** raise to `--workers 3` unless benchmarking on higher-core hardware.
+   - Use `--full` only for major milestones or shared test-base refactors.
+
+## 3. Archive OpenSpec & Commit with Personal Git Identity
+
+```bash
+openspec archive <change-name> --yes
+openspec validate --all --strict --no-interactive
+openspec validate --archived --strict --no-interactive
+git config user.name "PuGuanyu"
+git config user.email "PuGuanyu@users.noreply.github.com"
+```
+
+## 4. Release `arm64` Build, Stack-Depth Audit & Unsigned Universal IPA
+
+```bash
+set -euo pipefail
+xcodebuild -project OpenHOYI.xcodeproj -scheme HoyiApp -configuration Release \
+  -destination 'generic/platform=iOS' -derivedDataPath build/DerivedDataShared \
+  CODE_SIGNING_ALLOWED=NO build
+
+APP_PATH="build/DerivedDataShared/Build/Products/Release-iphoneos/OpenHOYI.app"
+python3 scripts/audit_release_stack_depth.py "$APP_PATH/OpenHOYI"
+# Gate: DEMANGLE_BAILOUTS == 0 and MAX_DEMANGLED < 12000
+
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+mkdir -p "$STAGE_DIR/Payload"
+cp -R "$APP_PATH" "$STAGE_DIR/Payload/OpenHOYI.app"
+(cd "$STAGE_DIR" && zip -qry "$OLDPWD/build/OpenHOYI-<Tag>-unsigned.ipa" Payload)
+(cd build && shasum -a 256 "OpenHOYI-<Tag>-unsigned.ipa") | tee build/SHA256SUMS.txt
+```
+
+## 5. Mandatory Full Public Safety Audit & GitHub Release
+
+Before any `git push` to `origin` (`PuGuanyu/openhoyi-iOS`), run the **full** (non-`--fast`) audit:
+
+```bash
+python3 scripts/audit_public_safety.py   # Must exit 0 with 0 findings
+git remote -v                            # Confirm push target is PuGuanyu/openhoyi-iOS only
+git push origin main
+gh release create <tag> build/OpenHOYI-<Tag>-unsigned.ipa build/SHA256SUMS.txt \
+  --repo PuGuanyu/openhoyi-iOS --title "<Title>" --notes "<Notes>"
+gh release view <tag> --repo PuGuanyu/openhoyi-iOS --json url,tagName,assets \
+  --jq '{url, tagName, assets: [.assets[] | {name, size, digest}]}'
+```
+
+Always separate `单测 / Mock / 模拟器已验` from `待真机验收` in release notes and user summaries.
