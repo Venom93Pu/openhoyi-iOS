@@ -17,6 +17,7 @@ struct HomeView: View {
     @Bindable var store: AppShellStore
     let decision: TaskLayoutDecision
     let onOpenExtraction: () -> Void
+    var onOpenStandbyDashboard: () -> Void = {}
 
     @State private var showConnectionSheet: Bool = false
     @State private var softHapticTrigger: Int = 0
@@ -160,17 +161,21 @@ struct HomeView: View {
     }
 
     private var landscapeBrandHeader: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Text("OpenHOYI")
                 .hoyiTypography(decision.compactHome ? .section : .title, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
 
-            Text(theme.isStudio ? "Studio" : "Classic")
-                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                .foregroundStyle(theme.muted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+            if !decision.compactHome {
+                Text(theme.isStudio ? "Studio" : "Classic")
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+            }
 
             Spacer(minLength: 4)
 
@@ -178,14 +183,39 @@ struct HomeView: View {
                 Circle()
                     .fill(store.coffeeState == .ready ? theme.success : theme.muted)
                     .frame(width: 7, height: 7)
-                Text(store.coffeeState == .ready ? strings("home_connected") : strings("task_shell_machine_unavailable"))
-                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
-                    .foregroundStyle(theme.muted)
-                    .lineLimit(1)
+                if !decision.compactHome {
+                    Text(store.coffeeState == .ready ? strings("home_connected") : strings("task_shell_machine_unavailable"))
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                }
             }
 
+            homeOpenStandbyButton(compactIconOnly: decision.compactHome)
             homeOpenAiButton
         }
+    }
+
+    private func homeOpenStandbyButton(compactIconOnly: Bool) -> some View {
+        Button {
+            softHapticTrigger &+= 1
+            onOpenStandbyDashboard()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "display")
+                    .font(.system(size: 13, weight: .semibold))
+                if !compactIconOnly {
+                    Text(strings.bi("吧台看板", "Bar Board"))
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, compactIconOnly ? 10 : 11)
+            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(.hoyiSubtle(shape: .capsule))
+        .accessibilityLabel(strings.bi("吧台看板", "Bar Board"))
+        .accessibilityIdentifier("home_open_standby_button")
     }
 
     private var homeOpenAiButton: some View {
@@ -224,6 +254,7 @@ struct HomeView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
+                homeOpenStandbyButton(compactIconOnly: false)
                 homeOpenAiButton
             }
 

@@ -74,12 +74,52 @@ struct AdaptiveRootShell: View {
 
     @State private var showingExtraction: Bool = false
     @State private var showingScaleConnectionSheet: Bool = false
+    @State private var showingBarStandby: Bool = false
+    @State private var pendingIntentOpenAiLatestShot: Bool = false
     @State private var loadedWallpaperImage: UIImage?
     @State private var loadedWallpaperCacheKey: String?
     @State private var wallpaperPhotoUnavailable: Bool = false
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var mustDismissBarStandby: Bool {
+        BarStandbyPolicy.mustDismiss(
+            hasBlockingAlarm: store.hasBlockingAlarm,
+            controlUnresponsive: store.controlUnresponsive,
+            isShotActiveOrUnsettled: store.isShotActiveOrUnsettled
+                || store.manualShotActive
+                || store.rightLeverAutoActive
+                || store.scalePreflight,
+            hasSafetyRecoveryBanner: store.machineRecoveryGuide != nil
+                || store.isTareUnknownActive
+                || store.shotState == .outcomeUnknown
+                || store.liveShotRecoveryPending
+        )
+    }
+
+    private struct StandbyIdleSyncKey: Equatable {
+        let visible: Bool
+        let isForeground: Bool
+        let coffeeState: DeviceState
+        let sleepRaw: Int?
+        let keepAwake: Bool
+    }
+
+    private var standbyIdleSyncKey: StandbyIdleSyncKey {
+        StandbyIdleSyncKey(
+            visible: barStandbyVisible,
+            isForeground: scenePhase == .active,
+            coffeeState: store.coffeeState,
+            sleepRaw: store.sleepRaw,
+            keepAwake: store.keepScreenAwakeEnabled
+        )
+    }
+
+    private var barStandbyVisible: Bool {
+        showingBarStandby && !mustDismissBarStandby
+    }
 
     private var wallpaperLoadKey: String {
         guard let photoId = store.pageBackgroundConfig.photoId else {
@@ -142,11 +182,45 @@ struct AdaptiveRootShell: View {
                 .ignoresSafeArea()
             }
             .hoyiTypeBoundary()
+            .overlay {
+                if barStandbyVisible {
+                    BarStandbyDashboardView(
+                        store: store,
+                        decision: decision,
+                        onExit: { showingBarStandby = false }
+                    )
+                    .transition(.opacity)
+                    .zIndex(50)
+                }
+            }
+            .hoyiTypeBoundary()
+            .onAppear {
+                bindAppIntentBridge()
+                syncBarStandbyIdleTimer()
+            }
             .task(id: wallpaperLoadKey) {
                 await reloadWallpaperImageIfNeeded()
             }
+            .onChange(of: mustDismissBarStandby) { _, blocked in
+                if blocked {
+                    showingBarStandby = false
+                }
+            }
+            .onChange(of: standbyIdleSyncKey) { oldKey, newKey in
+                if oldKey.visible != newKey.visible {
+                    dismissKeyboard()
+                }
+                syncBarStandbyIdleTimer()
+            }
+            .onChange(of: store.isBootstrapped) { _, bootstrapped in
+                if bootstrapped && pendingIntentOpenAiLatestShot {
+                    pendingIntentOpenAiLatestShot = false
+                    openAiForLatestShotFromIntent()
+                }
+            }
             .onChange(of: store.shotState) { _, newState in
                 if newState == .starting || newState == .running || newState == .stopRequested || newState == .outcomeUnknown {
+                    showingBarStandby = false
                     showingScaleConnectionSheet = false
                     store.closeAiWorkbench()
                     store.closeMcpEditorHandoff()
@@ -155,6 +229,7 @@ struct AdaptiveRootShell: View {
             }
             .onChange(of: store.isShotActiveOrUnsettled) { _, active in
                 if active {
+                    showingBarStandby = false
                     showingScaleConnectionSheet = false
                     store.closeAiWorkbench()
                     store.closeMcpEditorHandoff()
@@ -256,6 +331,49 @@ struct AdaptiveRootShell: View {
     private func dismissKeyboard() {
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+
+    private func bindAppIntentBridge() {
+        #if canImport(AppIntents)
+        AppIntentLiveBridge.shared.bind(
+            store: store,
+            openAiForLatestShot: {
+                if store.isBootstrapped {
+                    openAiForLatestShotFromIntent()
+                } else {
+                    pendingIntentOpenAiLatestShot = true
+                }
+            }
+        )
+        #endif
+    }
+
+    private func openAiForLatestShotFromIntent() {
+        showingBarStandby = false
+        showingScaleConnectionSheet = false
+        if let latestEnded = store.historyEntries.first(where: { $0.status == .ended }) {
+            store.openAiDeepAnalysis(forShotId: latestEnded.id)
+        } else {
+            store.openAiWorkbench()
+        }
+    }
+
+    private func syncBarStandbyIdleTimer() {
+        #if canImport(UIKit)
+        if barStandbyVisible {
+            let shouldKeepAwake = BarStandbyPolicy.shouldKeepScreenAwake(
+                isStandbyVisible: true,
+                keepScreenAwakeEnabled: store.keepScreenAwakeEnabled,
+                isForeground: scenePhase == .active,
+                baseShouldDisableIdleTimer: store.shouldDisableIdleTimer
+            )
+            if UIApplication.shared.isIdleTimerDisabled != shouldKeepAwake {
+                UIApplication.shared.isIdleTimerDisabled = shouldKeepAwake
+            }
+        } else {
+            store.syncIdleTimer()
+        }
         #endif
     }
 
@@ -553,7 +671,12 @@ struct AdaptiveRootShell: View {
                 HomeView(
                     store: store,
                     decision: decision,
-                    onOpenExtraction: { showingExtraction = true }
+                    onOpenExtraction: { showingExtraction = true },
+                    onOpenStandbyDashboard: {
+                        if !mustDismissBarStandby {
+                            showingBarStandby = true
+                        }
+                    }
                 )
             }
         case .curves:
