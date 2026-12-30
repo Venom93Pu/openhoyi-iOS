@@ -15,9 +15,9 @@
 |---|---|---|
 | **1** | **交付节奏** | **方案 A（顺序分里程碑交付）**：**M5a**（上游 10 PR 增量同步 + 可切换 `#378` 平滑 + 共享 `HoyiData/DomainBridge/`）→ **M5b**（纯 Swift 6 `HoyiAI` + 对话与自动点评 UI）→ **M5c**（纯 `Network.framework` `HoyiNetwork` + `DeviceHub` 双组与审批箱），每阶段独立通过 OpenSpec、单测、模拟器与 Release 栈审计门禁。 |
 | **2** | **上游 PR `#378`（`1€ Filter` 曲线自适应平滑）** | **做成设置页可切换开关（默认开启 `true`）**：严格纯展示层（不改动原始遥测、TSV/CSV、12 列 AI/MCP 采样、到重停液或防洗头扣豆）；开关复用既有 `PreferenceGroup.chartDisplay` 可选键 `"adaptive_smoothing"`（零破坏 Android 23 组兼容），落位于 `AppSettingsM1View` 左栏底部（`fontSizeCard` 后）保证双栏 UITest 0 回归。 |
-| **3** | **Mock 模式下 HOYI.AI 联网边界** | **默认全离线演示引擎（`AiMockDemoEngine`）**：物理不读取 Live Keychain、0 API 费用，完整走通模拟 SSE 流式思考、工具进度、4 类草稿进入 Mock 原生编辑器保存、OCR 确认条全状态与合成 3 行自动单杯点评。 |
-| **4** | **导航入口形态（保持 6 项顶层不变式）** | 顶层保持既有 6 项主导航（`BREW / CURVES / HISTORY / BEANS / SCALE / SETTINGS`）：现有 `.scale`（设备）Tab 升级为双组 `DeviceHubWorkbenchView`（含待审外部提案暖金角标，保留设置页顶部快捷入口）；HOYI.AI 由首页、曲线、豆仓、历史详情（带精确 `shotId`）与设置页唤起大画幅双栏 Sheet 工作台。 |
-| **5** | **HOYI.AI 文档解析端点与局域网前台防熄屏** | ① 文档（PDF/DOCX/PPTX）默认统一走付费确认后的 `/v1/tools/ocr`（返回实际页文本以精准估算 200k 预算），`/files` 保持受控隔离客户端默认不开放聊天上传；② 当「保持屏幕常亮」总开关开启且 BeanShelf 或 Open MCP 运行中时，自动计入前台防熄屏条件。 |
+| **3** | **Mock 模式下 HOYI.AI 联网边界** | **默认全离线 4 协议演示引擎（`AiMockDemoEngine`）**：物理不读取 Live Keychain、0 API 费用，支持离线切换演示 DeepSeek / OpenAI 兼容 / Claude 原生 / Gemini 原生 4 类 Provider 形态，完整走通模拟 SSE 流式思考、15/16 工具进度、4 类草稿进入 Mock 原生编辑器保存、DeepSeek 云端 OCR 确认条与本地离线提取对比以及合成 3 行自动单杯点评。 |
+| **4** | **导航入口形态（保持 6 项顶层不变式）** | 顶层保持既有 6 项主导航（`BREW / CURVES / HISTORY / BEANS / SCALE / SETTINGS`）：现有 `.scale`（设备）Tab 升级为双组 `DeviceHubWorkbenchView`（含待审外部提案暖金角标，保留设置页顶部快捷入口）；HOYI.AI 由首页、曲线、豆仓、历史详情（带精确 `shotId`）与设置页唤起大画幅双栏 Sheet 工作台（顶栏支持 Provider + Model 快速切换与多 Profile 管理）。 |
+| **5** | **HOYI.AI 多 Provider 架构、文档提取与局域网前台防熄屏** | ① **拍板方案 3（四协议原生多 Provider，零第三方网络 SDK）**：内置 `deepseekOfficial`（默认，100% 对齐上游）、`openAICompatible`（OpenAI / OpenRouter / 硅基流动 / 阿里百炼 / Kimi / 智谱 / 局域网 Ollama-LM Studio + 自定义）、`anthropicNative`（Claude Messages SSE）与 `geminiNative`（GenerateContent SSE，Key 严禁入 URL query 仅走 `x-goog-api-key` 头）；② 文档（PDF/DOCX/PPTX）：`deepseekOfficial` 保留付费确认 `/v1/tools/ocr`（`/files` 受控隔离默认不开放聊天上传），其余 3 类 Provider（及免费本地模式）使用原生离线 `LocalDocumentTextExtractor`（`PDFKit` + `Vision` + 纯 Swift ZIP/XML）；③ 当「保持屏幕常亮」总开关开启且 BeanShelf 或 Open MCP 运行中时，自动计入前台防熄屏条件。 |
 | **6** | **局域网设备展示名与 `open_mcp_service` 备份** | ① 针对 iOS 16+ 泛化设备名，在工作台提供本机非备份「局域网展示名」别名（默认 `OpenHOYI iPad` / `OpenHOYI iPhone`）；② `open_mcp_service` 开关不纳入跨设备备份（防恢复到新机时在零授权客户端下误开监听），`beanshelf_sync_prefs` 按上游保留纳入备份。 |
 
 ### 0.2 明确排除项（0 妥协红线）
@@ -38,7 +38,7 @@ flowchart TD
     App["HoyiApp (单 Target Universal SwiftUI)\nTARGETED_DEVICE_FAMILY = 1,2"]
     App --> BLE["HoyiBluetooth\n(CoreBluetooth + LiveRuntimeBridge)"]
     App --> Pres["HoyiPresentation\n(主题 / 6+1曲线 / 1€平滑 / 恢复展示策略)"]
-    App --> AI["HoyiAI (M5b 纯 Swift 6)\nDeepSeek SSE / OCR / 200k压缩 / 16工具 / 自动点评"]
+    App --> AI["HoyiAI (M5b 纯 Swift 6)\n四协议原生多 Provider SSE / 双轨 OCR / 200k压缩 / 15·16工具 / 自动点评"]
     App --> Net["HoyiNetwork (M5c 纯 Swift 6)\nNetwork.framework Bonjour + BeanShelf + Open MCP"]
     App --> Data["HoyiData"]
     App --> Session["HoyiSession"]
@@ -72,10 +72,10 @@ flowchart TD
 
 - **物理目录隔离（`StorageSandbox`）**：
   - Live 运行态位于 `Application Support/OpenHoyi/live/`，Mock 沙盒位于 `Application Support/OpenHoyi/mock-sandbox/`；新增两个 `0700` + `URLResourceValues.isExcludedFromBackup = true` 非备份隔离目录并纳入 `StorageSandbox.allSubdirectories`：
-    - `aiDirectory`（`<root>/ai/`）：存放加密会话 `session/ai_current_session_v1`、附件加密仓 `attachments/v1/`、私有图片仓 `attachments/images_v2/` 与非敏感用量计数 `ai-usage-v1.json`。
+    - `aiDirectory`（`<root>/ai/`）：存放多 Provider 非敏感 Profile 配置 `provider_profiles_v1.json`（绝不含 Key，**不增第 24 组备份偏好**）、加密会话 `session/ai_current_session_v1`、附件加密仓 `attachments/v1/`、私有图片仓 `attachments/images_v2/` 与非敏感用量计数 `ai-usage-v1.json`。
     - `networkDirectory`（`<root>/network/`）：存放 Open MCP 本地运行态 `open_mcp_events_v1.json`、`open_mcp_proposals_v1.json`、`open_mcp_audit_v1.json`。
 - **纯 Keychain 凭证隔离（零磁盘明文副本、零 iCloud 同步、零备份）**：
-  - `.live` 模式统一使用 `KeychainCredentialVault(service: "io.openhoyi.ipad.live")`（强制 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` + `kSecAttrSynchronizable = false`），独占承载：咖啡机 6 位密码、DeepSeek API Key、AI 会话与附件主密钥、自动单杯点评 Keychain Grant、BeanShelf `serverId`/HMAC `authToken`、以及 Open MCP `serverId`/客户端与 Bearer SHA-256 哈希。
+  - `.live` 模式统一使用 `KeychainCredentialVault(service: "io.openhoyi.ipad.live")`（强制 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` + `kSecAttrSynchronizable = false`），独占承载：咖啡机 6 位密码、按 Profile 隔离的 AI Provider API Key 槽位（`deepseek.api_key.v1` 及 `ai.provider.<profileId>.api_key.v1`）、AI 会话与附件主密钥、自动单杯点评 Keychain Grant、BeanShelf `serverId`/HMAC `authToken`、以及 Open MCP `serverId`/客户端与 Bearer SHA-256 哈希。
   - `.mock` 模式统一使用内存隔离 `InMemoryCredentialVault()`，绝不读取或写入 Live Keychain。
 - **23 组跨端 ZIP 备份双向兼容（`AppBackupSpec`）**：
   - **`coreFiles`（11 项，全部 100% 与 Android 字节级对齐）**：含经核实权威文件名的 **`files/ai_automatic_shot_review_attempts_v1.json`** 与 **`files/bean_sync_links_v1.json`**（Schema 1 + `CanonicalJSONChecksum` SHA-256），均由 `PassthroughDocumentValidator` 与对应存储 actor 双向对齐。
@@ -148,45 +148,49 @@ flowchart TD
 
 ---
 
-## 3. 方向 2：HOYI.AI 顾问与自动单杯点评（`HoyiAI`，M5b）
+## 3. 方向 2：HOYI.AI 四协议原生多 Provider 顾问与自动单杯点评（`HoyiAI`，M5b）
 
-### 3.1 硬编码 4 个 DeepSeek 官方端点与传输安全
+> **终审升级裁定（方案 3）**：零第三方 HTTP/LLM SDK，纯 Swift 6 建立统一内部规范层（`AiCanonicalTurnRequest` / `AiStreamEvent` / `AiToolCall` / `AiToolResult`）与 4 个原生线协议适配器，共享全部本地工具、4 类防 ABA 提案、200k 无损压缩与自动单杯点评。
 
-零第三方 HTTP/LLM SDK，纯 Swift 6 `URLSession`（`URLSessionConfiguration.ephemeral`，禁缓存/Cookie，`TLS 1.2+`）+ 自定义 `URLSessionTaskDelegate` 无条件执行 `willPerformHTTPRedirection -> nil` **禁止任意重定向**，发送边界精确比对以下 4 个硬编码端点：
+### 3.1 四大原生线协议适配器、SSRF 防线与传输安全
 
-| # | 硬编码 HTTPS 端点 | 用途与请求契约 | 超时与响应上限 | 生产激活策略 |
+全部 4 类协议强制共用 `URLSessionConfiguration.ephemeral`（禁缓存/Cookie/凭证库，`TLS 1.2+`）+ 自定义 `URLSessionTaskDelegate` 无条件执行 `willPerformHTTPRedirection -> nil` **禁止任意重定向**（防凭据随 `3xx` 泄漏）：
+
+| # | 原生线协议适配器 | 端点与鉴权头 | SSE 帧与能力契约 | 超时与安全红线 |
 |---|---|---|---|---|
-| 1 | `https://api.deepseek.com/chat/completions` | 主对话（`stream: true`, `thinking: enabled`, `reasoning_effort`, `safety_check: high`, `max_tokens: 8192`）；200k 压缩（无工具 `thinking: disabled`, `max_tokens: 2048`）；自动单杯点评（无工具 `deepseek-flash`, `thinking: disabled`, `max_tokens: 350`） | 连接 `15s` / 读 `30s`；主对话总 `120s` / 压缩 `60s` / 点评 `45s`；请求 `<=16 MiB` / SSE 线流 `<=16 MiB` / 响应 `<=1 MiB`（点评 `<=32 KiB`） | **主链路激活** |
-| 2 | `https://api.deepseek.com/v1/tools/search` | `web_search`（`query 1..128`, `count: 3`, `need_content: false`） | 共享 `120s`；响应 `<=1 MiB` | **主链路激活（`<=4` 次/轮）** |
-| 3 | `https://api.deepseek.com/v1/tools/ocr` | 文档 OCR（`multipart/form-data`, `purpose=text_recognition`, 通用文件名 `document.<ext>`） | 读 `185s` / Watchdog `195s`；响应 `<=2 MiB` / 正文 `<=1 MiB` | **文档默认激活** |
-| 4 | `https://api.deepseek.com/files` | 富版面上传（`purpose=rich_layout_recognition`, `expires_after=86400s`） | 读 `150s` / Watchdog `255s`；响应 `<=16 KiB` | **受控隔离客户端（默认不开放聊天）** |
+| 1 | **`deepseekOfficial`**（默认，100% 对齐上游） | 硬编码 4 官方 HTTPS URL（不可自定义 Base URL）：`/chat/completions`、`/v1/tools/search`、`/v1/tools/ocr`、隔离 `/files`（默认不开放聊天）；`Authorization: Bearer` | `deepseek-flash`（视觉）/ `deepseek-v4-pro`（纯文本，禁 `GET /models` 探测与静默降级）；`thinking: enabled` + `reasoning_effort` + `safety_check: high`；严格单 `choice[0]` + `finish_reason` + `data: [DONE]`；独享 `web_search` 与付费确认 `/v1/tools/ocr` | 连接 `15s` / 读 `30s`；主聊 `120s` / 压缩 `60s` / 点评 `45s` / OCR `185s·195s`；请求/线流 `<=16 MiB`；响应 `<=1 MiB`（点评 `<=32 KiB`，OCR `<=2 MiB`） |
+| 2 | **`openAICompatible`**（通用 OpenAI 兼容） | 预设：OpenAI 官方 / OpenRouter / 硅基流动 / 阿里百炼 / Kimi / 智谱 / 局域网 Ollama-LM Studio + 自定义；默认强制 `https://`；`Authorization: Bearer`（仅显式局域网 HTTP Ollama/LM Studio 可空） | 用户配置 `baseURL`、`modelId`、`supportsVision`、`supportsReasoningEffort`；标准 Chat Completions SSE（`tools`、`tool_calls` 连续分片拼装、兼容 `reasoning_content`/`reasoning`、`image_url` data URI、`finish_reason` + `[DONE]` 校验） | **SSRF 硬拦截**：仅显式勾选「允许局域网 HTTP」时放行 `localhost`/`127.0.0.1`/`::1`/RFC1918/`.local`，严禁公网明文 HTTP 与 `169.254.169.254`/`fe80::/10` 等 link-local 元数据地址 |
+| 3 | **`anthropicNative`**（Anthropic Claude Messages API） | 默认 `https://api.anthropic.com/v1/messages`（可选自定义 HTTPS Base URL）；请求头 `x-api-key` + `anthropic-version: 2023-06-01` | 完整状态机解析 `message_start` / `content_block_start`（`text`/`thinking`/`tool_use`）/ `content_block_delta`（`text_delta`/`thinking_delta`/`signature_delta`/`input_json_delta`）/ `content_block_stop` / `message_delta` / 强制 `message_stop`；`thinking` 预算映射自 `AiReasoningEffort`；`base64` 视觉块与 `tool_use`↔`tool_result` | 强制 `https://`（禁 LAN HTTP 豁免）；缺 `message_stop` 或遇 `error` 失败闭锁；`max_tokens` 截断返 `AiPartialCompletion` 零工具执行 |
+| 4 | **`geminiNative`**（Google Gemini GenerateContent SSE） | 默认 `https://generativelanguage.googleapis.com/v1beta/models/<model>:streamGenerateContent?alt=sse`（可选自定义 HTTPS Base URL）；**API Key 严禁拼入 URL query，必须仅走 `x-goog-api-key` 头** | 解析 `candidates[0].content.parts`（`text`、`thought: true`、`functionCall`↔`functionResponse`、`inlineData` 图片、`usageMetadata`）与 `thinkingConfig` 映射自 `AiReasoningEffort` | 强制 `https://`；`model` 严校 `[A-Za-z0-9._-]{1,128}`；`promptFeedback.blockReason` / `SAFETY` / `RECITATION` 优先拒答；`MAX_TOKENS` 返 `AiPartialCompletion` 零工具执行；缺终结 `finishReason` 失败闭锁 |
 
-- **零 Key 与零原文泄漏**：`AiKeyCodec` 校验 `8..512` 可见 ASCII；`Authorization: Bearer` 仅在通过 `keyStillCurrent()` + `sendPermit()` 后注入最终请求；HTTP `!=400` 读取 0 字节；仅 HTTP `400` 在 `<=2s` / `<=4096B` / JSON 嵌套 `<=16` 内做闭集枚举分类（`AiProviderReason` / `AiProviderParameter`）；敏感类型全脱敏 `CustomStringConvertible`，缓冲区 `memset_s` 擦除；`AiDiagnosticRecorder` 仅向 `TraceStore` 写闭集事件。
-- **有界控制与严格 SSE**：单轮 `<=16` 工具调用、`<=4` 搜索（可恢复 `search_budget_exhausted`）、`<=50` 模型请求（`104` 迭代步）、`120s` 总超时、`64,000` 可见答案字符、`512 KiB` 输入、`20,000` 行/`4,000,000` 字符总记录、`3 MiB`/`32,768` 协议消息、`32 MiB` 加密会话（写前检查 `hasTurnHeadroom`）。SSE 必收单 `choice[0]` 合法 `finish_reason` 与精确 `data: [DONE]` 才算成功（EOF 缺 `[DONE]` 失败关闭；`content_filter`/`refusal` 优先拒答；`finish_reason == "length"` 返回带 `[回答未完成...]` 标记的 `AiPartialCompletion` 且永不执行残缺工具调用）。仅写前连接失败最多 5 次指数退避（1/2/4/8/16s），写开始或任意 HTTP 状态码永不重试。
+- **零 Key 与零原文泄漏（全协议一致）**：`AiKeyCodec` 校验 `8..512` 可见 ASCII；凭证明文仅在通过 `keyStillCurrent()` + `sendPermit()` 后注入请求头，临时缓冲 `memset_s` 擦除；HTTP `!=400` 读取 0 字节；仅 HTTP `400` 在 `<=2s` / `<=4096B` / JSON 嵌套 `<=16` 内做闭集枚举分类（`AiProviderReason` / `AiProviderParameter`）；敏感类型全脱敏 `CustomStringConvertible`；`AiDiagnosticRecorder` 仅向 `TraceStore` 写闭集事件。
+- **有界控制与写前重试**：单轮 `<=16` 工具调用、`<=4` 搜索（仅 DeepSeek，可恢复 `search_budget_exhausted`）、`<=50` 模型请求（`104` 迭代步）、`120s` 总超时、`64,000` 可见答案字符、`512 KiB` 输入、`20,000` 行/`4,000,000` 字符总记录、`3 MiB`/`32,768` 协议消息、`32 MiB` 加密会话（写前检查 `hasTurnHeadroom`）。仅写前连接失败最多 5 次指数退避（1/2/4/8/16s），写开始或任意 HTTP 状态码永不重试（OCR/上传/自动点评零重试）。
 
-### 3.2 模型目录、思考档位、200k 自动压缩与 Key Epoch 隔离
-- **本地可信模型目录（`AiModelPolicy`）**：`deepseek-flash`（支持图，默认）与 `deepseek-v4-pro`（纯文本，严禁图片附件），上下文均为 `1M`，绝不探测 `GET /models` 或静默降级；`AiSession` 维护双独立完整模型槽（`active` + `<=1 inactive`，同 `epoch`，切换先取消待确认提案并原子落盘后再切 UI）。思考档位 `AiReasoningEffort`（`low`/`high`/`max`）存 `PreferenceGroup.aiReasoning`。
-- **200k 自动单次无工具摘要压缩（`AiContextCompactor`）**：保守无词表估算 `32 + (ascii+1)/2 + nonAscii`（每图 `1024`，每文本 `size+512`，取 `max(local, reportedInput+reportedOutput)`）；达 `>=200,000` 或协议 `>=75%` 或内联图 `>=6 MiB` 时触发，优先保留最近 1 轮原文、超大历史工具 JSON（`>2048` 字符）占位省略回退，发起**单次无工具同模型请求**（`thinking: disabled`, `max_tokens: 2048`, `60s` 超时），核验 `<=12,000` 字符并原子 checkpoint 落盘后继续主回复；**压缩失败（`.compactFailed`）绝不静默截断/删除历史、绝不自动重试**。
-- **Keychain + `epoch` UUID 隔离**：Key 保存/删除立即递增进程级单调 `revision`、轮换非敏感 `epoch` UUID（存非备份分组 `ai_credentials_v1`），触发所有观察者秒断在途 Chat/Compact/Search/OCR/Upload/AutoShotReview 请求并使所有提案失效；加密会话与附件仓 AES-256-GCM AAD 绑定 `epoch`，旧密文缺密钥时故障闭锁（须先 `preserveUnreadable()` 隔离归档校验才允许新开对话）；Key 设置页只写不回显、切后台清空输入、剪贴板仅显式点击粘贴。
+### 3.2 多 Provider Profile 管理、思考档位、200k 无损压缩与 Epoch 瞬断
+- **按 Profile 隔离的 Keychain 与零破坏 23 组备份**：多 Provider 非敏感 Profile 元数据（名称/协议/Base URL/Model ID/能力开关/激活 Profile/点评 Profile，**零 API Key**）落盘非备份目录 `<root>/ai/provider_profiles_v1.json`（`0700` + `isExcludedFromBackup = true`），**不增第 24 组 `PreferenceGroup`**，100% 保持 Android 23 组 ZIP 备份兼容；各 Profile API Key 独立存于 Keychain（`deepseek.api_key.v1` / `ai.provider.<profileId>.api_key.v1`），Mock 走内存 `InMemoryCredentialVault`。思考档位 `AiReasoningEffort`（`low`/`high`/`max`）存 `PreferenceGroup.aiReasoning`。
+- **200k 自动单次无工具摘要压缩（`AiContextCompactor`）**：保守无词表估算 `32 + (ascii+1)/2 + nonAscii`（每图 `1024`，每文本/OCR `size+512`，取 `max(local, reportedInput+reportedOutput)`）；达 `>=min(200_000, profileWorkingBudget)` 或协议 `>=75%` 或内联图 `>=6 MiB` 时触发，优先保留最近 1 轮原文、超大历史工具 JSON（`>2048` 字符）占位省略回退，经**当前同 Provider/Model** 发起单次无工具请求（关闭思考、`max_tokens: 2048`、`60s` 超时），核验 `<=12,000` 字符并原子 checkpoint 落盘后继续；**压缩失败（`.compactFailed`）绝不静默截断/删除历史、绝不自动重试**。
+- **`epoch` UUID 与 `revision` 瞬断**：切换 Provider、修改 Model/Base URL 或保存/删除任意 Profile Key 均递增进程级 `revision`、轮换非备份 `ai_credentials_v1` `epoch`，即时取消一切在途 Chat/Compact/Search/OCR/Upload/AutoShotReview 请求并使全部提案与票据失效；加密会话与附件仓 AES-256-GCM AAD 绑定 `epoch`，旧密文缺主密钥时故障闭锁（须先 `preserveUnreadable()` 隔离归档并字节回读校验才允许新开对话）；Key 输入页只写不回显、切后台清空、剪贴板仅显式点击粘贴。
 
-### 3.3 全量 16 工具（零直写零控机）与 4 类防 ABA 草稿提案
+### 3.3 能力矩阵优雅降级、零直写 15/16 工具与 4 类防 ABA 草稿提案
 全部只读查询与提案校验复用 **`Sources/HoyiData/DomainBridge/`**，**绝不向 `HoyiAI` 传入任何 BLE 或可写控制器**：
-- **12 个非写入工具**：`current_status`、`machine_context`、`curves`（仅注册候选池 `<=100`）、`custom_curve_document`、`present_curve_cards`（仅选本轮推荐卡 `<=10`，`writes: false`，点「进入萃取页」不启停）、`bean_inventory`、`bean_detail`、`curve_sequences`、`curve_sequence_document`、`extraction_history`、`extraction_samples`（固定 12 列，守 `selectedHistoryId`/`authorizedShotId` 隔离）、`web_search`（URL 仅允许公网 `http/https` 域名 `<=600` 字符，拒 IP/内网/userinfo）。
-- **4 类草稿提案工具**（单轮上限 `<=1` 曲线提案 + `<=2` 动作提案每域至多 1 张，总待确认 `<=2`，返回 `{"status":"awaiting_editor","saved":false}`，点击卡片经 `DomainEditorDraftTokens` 一次性内存令牌打开原生编辑器手动保存）：
-  1. `propose_custom_curve`（`<=12 KiB`）：`create` / `replace` / `copy_from_factory` / **`transcribe_screenshot`**（HOYI 截图识图：原始 JSON 重复键扫描 + `sourceAttachmentId ∈ availableImageIds` 信任验证 + 确定性映射 schema=3 零停用段 + 双秤态 `CustomCurveStartPolicy`/`CustomPressureStartPolicy` 校验）；绑定 `CustomCurveStore.aiWriteSnapshot(id)` 全库 `revision` 与 `before`，用户点保存调用 `saveAiConfirmed`。
-  2. `propose_bean_entry`（`<=16 KiB`）：`create_bean_batch` / `add_batch_to_bean` / `edit_bean_batch`（绑定 25 字段 `BeanEditSnapshot` 基线）/ `update_bean_flavor`，含全部 v3 精品档案与 `defaultCurveId` 真实存在核验。
-  3. `propose_curve_sequence`（`<=24 KiB`）：`create` / `replace` / `copy_from_preset`（`auto-pour`/`custom-group`），绑定 `CurveSequenceStore.revision` + `before`，`>2.0 bar` 标告警红通道风险警示。
-  4. `propose_brew_review`（`<=16 KiB`）：精确 `shotId` + `selectedHistoryId` 隔离，7 复盘字段 + `rating (1|3|5|null)`，绑定 `BrewJournalEntry.notes == before`。
+- **11 本地只读 + 1 UI 选卡 + 条件 `web_search`**：`current_status`、`machine_context`、`curves`（候选池 `<=100`）、`custom_curve_document`、`present_curve_cards`（`<=10`，`writes: false`，点「进入萃取页」不启停）、`bean_inventory`、`bean_detail`、`curve_sequences`、`curve_sequence_document`、`extraction_history`、`extraction_samples`（固定 12 列，守 `selectedHistoryId`/`authorizedShotId` 隔离）；**`web_search` 仅对 `deepseekOfficial` 声明并调用 `/v1/tools/search`（`<=4`/轮，公网 `http/https` 过滤），其余 3 类 Provider 自动不声明该工具，仍完整拥有 15 个本地工具**。
+- **4 类草稿提案工具**（全 4 协议共享，单轮上限 `<=1` 曲线提案 + `<=2` 动作提案每域至多 1 张，总待确认 `<=2`，返回 `{"status":"awaiting_editor","saved":false}`，点击卡片经 `DomainEditorDraftTokens` 一次性内存令牌打开原生编辑器手动保存）：
+  1. `propose_custom_curve`（`<=12 KiB`）：`create` / `replace` / `copy_from_factory` / **`transcribe_screenshot`**（重复键扫描 + `sourceAttachmentId ∈ availableImageIds` + 确定性 schema 3 映射 + 双秤态 `StartPolicy` 校验 + `CustomCurveStore.aiWriteSnapshot`/`saveAiConfirmed` 防 ABA）；
+  2. `propose_bean_entry`（`<=16 KiB`）：`create_bean_batch` / `add_batch_to_bean` / `edit_bean_batch`（25 字段 `BeanEditSnapshot` 基线）/ `update_bean_flavor`，含 v3 档案与 `defaultCurveId` 真实存在核验；
+  3. `propose_curve_sequence`（`<=24 KiB`）：`create` / `replace` / `copy_from_preset`，绑定 `CurveSequenceStore.revision` + `before`，`>2.0 bar` 标告警红通道风险警示；
+  4. `propose_brew_review`（`<=16 KiB`）：精确 `shotId` + `selectedHistoryId` 隔离，7 字段 + `rating (1|3|5|null)`，绑定 `BrewJournalEntry.notes == before`。
 
-### 3.4 多模态附件、OCR 付费确认与自动单杯点评
+### 3.4 多模态去 EXIF、双轨文档文字提取与多 Provider 自动单杯点评
 - **多模态附件（`<=3` 个 / `<=20 MiB`，本地仓 `<=128` 项 / `<=64 MiB`）**：
-  - 图片（JPEG/PNG/WebP + iOS 相机/相册 HEIC 转码）：源 `<=20 MiB / 100 MP`，拒动图（APNG/动态 WebP/GIF），安全解析 EXIF 方向，经 `ImageIO`/`CoreGraphics` 降采样 `<=3200px / 6 MP` 并**彻底剥离全部 EXIF/GPS/IPTC/XMP**，二分 JPEG 质量输出 `<=1 MiB`；
+  - 图片（JPEG/PNG/WebP + iOS HEIC/HEIF 转码）：仅在当前 Profile `supportsVision == true` 时启用，源 `<=20 MiB / 100 MP`，拒动图（APNG/动态 WebP/GIF），降采样 `<=3200px / 6 MP`，`ImageIO`/`CoreGraphics` **零保留 EXIF/GPS/IPTC/XMP**，二分 JPEG `<=1 MiB`；
   - 纯文本（`.txt/.md/.csv/.json`）：`<=128 KiB`，严格 UTF-8 拒控制/双向重写字符；
-  - 文档（PDF/DOCX/PPTX `<=10 MiB`，拒旧 `.doc/.ppt`）：先做容器与 ZIP 炸弹校验落加密仓（零网络），底部呈现自然中文 **OCR 付费确认条**；用户确认后**先持久化进行中记录再发 `/v1/tools/ocr`**，识别正文 `<=1 MiB` 存为 `OCR_TEXT` 副本；中断/崩溃/超时收敛为未知态严禁自动重发，识别不完整阻止自动带入聊天。
-- **自动单杯点评（`AutomaticShotReview`）**：
-  - **权威存储**：由 `HoyiData/DomainBridge/ShotReviewAttemptsStore` 原子读写 `files/ai_automatic_shot_review_attempts_v1.json`（`<=500` 条 / `<=2 MiB`，损坏故障闭锁，与 `PassthroughDocumentValidator` 及 Android 100% 双向备份兼容）。
-  - **双门控授权**：默认关闭；同时持久化非备份偏好 `authorized_deepseek_epoch` 与 Keychain Grant `ai.auto_shot_review.grant.v1`，撤权双失败置 `revocationUnconfirmed` 常驻红警；Mock 模式下强制禁用真实联网。
-  - **触发与 3 行严格解析**：仅确认无中断 `ENDED` 且采样落盘后触发；无插值抽稀 `<=96` 个观测点（仅压力/流速/水量/水温/称重，绝不发笔记/豆名/粉重/曲线名/ID）；**发送前同步落盘 `PENDING` 永不重放**；单次无工具 `deepseek-flash`（`max_tokens: 350`, `45s` 超时）严格解析 3 槽纯单行 JSON（`good`/`deviation`/`nextCup`，每行 `1..115`、合 `<=360` 字符，不截断）；历史详情页内嵌 3 行点评卡片 + 「AI 深入分析本杯」（`CompletionShotReview` 绑定精确 `shotId`），萃取页工具钮右上角显示 6pt 状态点（`0pt` 尺寸不变式）。
+  - 文档（PDF/DOCX/PPTX `<=10 MiB`，拒 `.doc/.ppt`）：先做容器与 ZIP 炸弹校验落加密仓（零网络），随后按能力双轨提取正文（`<=1 MiB` 存 `OCR_TEXT`）：
+    - **`deepseekOfficial` 云端 OCR**：底部呈现自然中文 **OCR 付费确认条**，确认后**先持久化 `.inFlight` 再发 `/v1/tools/ocr`**（通用名 `document.<ext>`），中断/超时/重启收敛 `.unknown` 严禁自动重发，`.incomplete` 阻止自动发送；
+    - **其余 3 类 Provider（及免费本地模式）**：使用 Apple 原生离线 **`LocalDocumentTextExtractor`**（`PDFKit` 文本层 + 扫描页 `Vision` `VNRecognizeTextRequest` 中英文识别 + 纯 Swift ZIP/XML 提取 DOCX/PPTX，0 费用全离线完成）。
+- **多 Provider 自动单杯点评（`AutomaticShotReview`）**：
+  - **权威存储**：由 `HoyiData/DomainBridge/ShotReviewAttemptsStore` 原子读写 `files/ai_automatic_shot_review_attempts_v1.json`（`<=500` 条 / `<=2 MiB`，损坏故障闭锁，与 Android 100% 双向备份兼容）。
+  - **双门控授权**：默认关闭；同时持久化非备份偏好 `prefs/ai_automatic_shot_review_setting_v1.json` 与 Keychain Grant `ai.auto_shot_review.grant.v1`，撤权双失败置 `revocationUnconfirmed` 常驻红警；Mock 模式强制禁用真实联网。
+  - **触发与 3 行严格解析**：仅确认无中断 `ENDED` 且采样落盘后触发；无插值抽稀 `<=96` 实测点（绝不发笔记/豆名/粉重/曲线名/ID）；**发送前同步 `reserve(shotId)` 落盘 `PENDING` 永不重放**；使用当前激活 Provider/Model（DeepSeek 默认 `deepseek-flash`，可配置独立点评 Profile）发起单次无工具请求（关闭思考、`max_tokens: 350`、`45s`、`<=32 KiB`），严格解析 3 槽单行 JSON（`good`/`deviation`/`nextCup`，每行 `1..115`、合 `<=360` 字符不截断）；历史详情页内嵌 3 行点评卡片 + 「AI 深入分析本杯」（绑定精确 `shotId`），萃取页工具钮右上角 6pt 状态点（`0pt` 尺寸不变式）。
 
 ---
 
@@ -231,7 +235,7 @@ flowchart TD
 ### 5.2 四大核心视图与双端布局要点（已过 4 组 2× 视觉效果图实看签核）
 1. **萃取驾驶舱**：Studio v2.1 去绿黑白默认豆顶栏胶囊（5 态）+ 清爽无非安全橙色干扰的灵动岛 + 4 格点阵与纯左拨杆去噪模式块 + 6 曲线共享流速轴与黑白实线左拨杆（`拨杆 XX%`）+ 底部急停安全门禁（纯左拨杆 `observeOnly` 隐藏红色 BLE 急停钮改用诚实黑白观测条；App/右拨杆自动保留底部全宽 `#D9413C` 急停钮且严格避让 Home Indicator）。
 2. **豆仓 3 层 Bento**：列表总览算术精确含活跃总杯数与实心反色 `默认` 微标；详情页眉仅 1 枚铅笔「编辑」图标（0 打印机）；Card 1 双 5×7 点阵 `0pt` 基线齐平（`<1` 杯暖金 4×7 `<` 高亮）、Card 2 新鲜度+3 列日期、Card 3 Studio 去绿黑白默认豆开关与保尾 `· 拨杆` 来源归因流水。
-3. **HOYI.AI 顾问与历史自动点评**：iPad 横屏大画幅双栏 Sheet（左对话流 `<=760pt` + 右 `288pt` 上下文/200k 预算/草稿侧栏）+ iPhone 18 Pro Max 全屏 Sheet（`.safeAreaInset(edge: .bottom)` 键盘安全区，弹键盘收起快捷模板条）；单顶栏模型/思考切换胶囊、思考与只读工具折叠条、4 类结构化草稿提案卡（曲线卡复用压蓝/流青 `CurveStageSparklineView`）、自然中文 OCR 付费确认条；历史详情页流内嵌 3 行自动单杯点评卡（亮点/偏差/下一杯建议）+ 「AI 深入分析本杯」。
+3. **HOYI.AI 多 Provider 顾问与历史自动点评**：iPad 横屏大画幅双栏 Sheet（左对话流 `<=760pt` + 右 `288pt` 上下文/200k 预算/草稿侧栏）+ iPhone 18 Pro Max 全屏 Sheet（`.safeAreaInset(edge: .bottom)` 键盘安全区，弹键盘收起快捷模板条）；单顶栏紧凑 Provider + Model 切换胶囊与思考强度胶囊、多 Profile 管理与测试连接页（DeepSeek / OpenAI 兼容 / Claude 原生 / Gemini 原生）、思考与只读工具折叠条、4 类结构化草稿提案卡（曲线卡复用压蓝/流青 `CurveStageSparklineView`）、DeepSeek 自然中文 OCR 付费确认条与本地离线提取状态条；历史详情页流内嵌 3 行自动单杯点评卡（亮点/偏差/下一杯建议）+ 「AI 深入分析本杯」。
 4. **设备与局域网联动工作台（`DeviceHubWorkbenchView`）**：iPad 双组目录栏（设备：咖啡机/电子秤；局域网联动：豆仓同步/开放 MCP，0 打印机）+ 右侧详情；醒目「仅前台常亮活跃」胶囊、纯白托底二维码 + 6 位等宽 PIN、单行 7 级 Scope 图例与 `control:*` 琥珀警示、置顶待审外部提案审批箱统一 Apple HIG 顺序（**左 `拒绝` / 右 `审阅并确认`**）。
 5. **设置页 `#378` 开关**：`AppSettingsM1View` 左栏最底部独立分组 `chartDisplayCard`（`settings_chart_display_section` / `settings_chart_smoothing_toggle`，不影响左栏上段与右栏 UITest 定位）。
 
@@ -247,5 +251,5 @@ flowchart TD
 | 里程碑 | 交付范围与规划产物 | 核心验证与签核门禁 | 真机硬件验收边界（须如实标注） |
 |---|---|---|---|
 | **M5a：上游增量同步 + 可切换 `1€` 平滑 + 共享 `DomainBridge`** | • OpenSpec：`openspec/changes/m5a-upstream-sync-and-domain-bridge/`<br>• 实施计划：`docs/superpowers/plans/2026-12-30-m5a-upstream-sync-and-domain-bridge.md`<br>• 覆盖方向 1 全部 10 PR + `#378` 可切换平滑开关 + `LiveRuntimeBridge` 被动拨杆与 `#375` 接线 + 共享 `Sources/HoyiData/DomainBridge/` | 1. `openspec validate --all --strict --no-interactive`（0 错 0 警）<br>2. `swift test`（Protocol / Session / Data / Presentation / Bluetooth 全绿）<br>3. iPad 11" + iPhone 18 Pro Max 模拟器 Mock XCUITest（含 6+1 曲线、Mock 左拨杆 `observeOnly`、`#378` 开关、3 层 Bento、默认豆、23 组备份互导）<br>4. Release `arm64` 栈深度审计（`0` bailouts, `<12,000`）与 `audit_public_safety.py`（`0` 命中） | 真实 HOYI 机器断连重连 `0x01` 自动清除、物理左/右拨杆开萃/预热交接/防洗头扣豆与 `0x80` `byte[12]` 开度实机采样均标 **「待真机验收」** |
-| **M5b：HOYI.AI 顾问与自动单杯点评（`HoyiAI`）** | • 新建 M5b OpenSpec 变更与实施计划<br>• 新增纯 Swift 6 SwiftPM 目标 `HoyiAI` + `HoyiAITests`、`StorageSandbox.aiDirectory`（`"ai/"` 排除备份）与 `Sources/HoyiApp/AI/` 全量界面<br>• 接入 M5a 已就绪的 `HoyiData/DomainBridge/` 与 `prepareForBackupRestore()` | 1. `swift test --filter HoyiAITests`（4 端点/禁重定向/HTTP 400 闭集/SSE `[DONE]`/5 次写前退避/200k 压缩不丢历史/16 工具/4 提案防 ABA/HOYI 截图转 schema 3/去 EXIF/ZIP 炸弹/OCR 先落盘/自动 3 行点评与备份恢复并发安全）<br>2. 模拟器 Mock 离线演示全链路 + 4 类提案进 Mock 原生编辑器<br>3. Release `arm64` 栈深度审计与公开安全审计 | 真实 DeepSeek API Key 端到端流式、Flash/Pro 切换、实拍豆袋/HOYI 截图识图、真实 PDF/DOCX OCR、实机确认出杯自动 3 行点评标 **「待真机验收」** |
+| **M5b：HOYI.AI 四协议原生多 Provider 顾问与自动单杯点评（`HoyiAI`）** | • 新建 M5b OpenSpec 变更 `openspec/changes/m5b-hoyi-ai-advisor/` 与实施计划 `docs/superpowers/plans/2026-12-30-m5b-hoyi-ai-advisor.md`<br>• 新增纯 Swift 6 SwiftPM 目标 `HoyiAI` + `HoyiAITests`（DeepSeek 官方 / OpenAI 兼容 / Claude 原生 / Gemini 原生 4 协议适配器 + `LocalDocumentTextExtractor` + 4 协议离线 `AiMockDemoEngine`）、`StorageSandbox.aiDirectory`（`"ai/"` 排除备份 + `provider_profiles_v1.json` 不增第 24 组）与 `Sources/HoyiApp/AI/` 全量界面（含多 Profile 管理与测试连接）<br>• 接入 M5a 已就绪的 `HoyiData/DomainBridge/` 与 `prepareForBackupRestore()` | 1. `swift test --filter HoyiAITests`（4 原生协议 SSE/工具/思考/拒答/截断、Gemini Key 禁入 URL query、SSRF 阻断 `169.254.169.254` 与公网 HTTP、禁重定向/HTTP `!=400` 读 0 字节/HTTP 400 闭集/5 次写前退避、按 Profile 隔离 Keychain 与 `epoch`/`revision` 秒断、200k 无损压缩、15/16 工具与 4 提案防 ABA、HOYI 截图转 schema 3、去 EXIF、ZIP 炸弹、DeepSeek 云端 OCR 先落盘与原生离线 `PDFKit`/`Vision`/XML 提取、自动 3 行点评与备份恢复并发安全）<br>2. 模拟器 Mock 4 协议离线演示切换 + 4 类提案进 Mock 原生编辑器 + 设置左栏 0 回归<br>3. Release `arm64` 栈深度审计与公开安全审计 | 真实 DeepSeek / OpenAI 兼容 / Claude / Gemini API Key 端到端流式、视觉开关与实拍豆袋/HOYI 截图识图、真实 PDF/DOCX 云端 OCR、真实局域网 Ollama/LM Studio 联通、实机确认出杯自动 3 行点评标 **「待真机/真实 Key 验收」** |
 | **M5c：BeanShelf 同步与 Open MCP 服务端（`HoyiNetwork`）** | • 新建 M5c OpenSpec 变更与实施计划<br>• 新增纯 Swift 6 SwiftPM 目标 `HoyiNetwork` + `HoyiNetworkTests`、`BeanSyncLinkStore`、`StorageSandbox.networkDirectory`（`"network/"` 排除备份）与 `DeviceHubWorkbenchView`<br>• 复用 `HoyiData/DomainBridge/` 与 `LiveRuntimeBridge` 原始安全门禁 | 1. `swift test --filter HoyiNetworkTests`（HMAC/Nonce/PIN 锁、同步 LWW/P0 防重扣/0g 收敛、`bean_sync_links_v1.json` 备份往返、真实 `NWListener` 环回 BeanShelf 9 端点 + Open MCP 26 工具/7 级 Scope/SSE `Last-Event-ID`/12 项休眠与断连门禁/状态去噪/备份停服重载）<br>2. 模拟器 Mock 端口 `19732/19734` + `DeviceHub` 双端与审批箱 XCUITest<br>3. Release `arm64` 栈深度审计与公开安全审计 | 实机 iOS 本地网络权限弹窗、局域网真实豆仓 App 扫码配对与双向同步、局域网 Mac MCP 客户端 SSE 与提案审批、实机前后台切回重建、实机 `sleep_coffee_machine` 与 `disconnect_device` 标 **「待真机验收」** |
