@@ -1,5 +1,8 @@
 import HoyiData
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @main
 struct HoyiAppMain: App {
@@ -8,6 +11,14 @@ struct HoyiAppMain: App {
     @State private var backupCoordinatorLive = BackupFolderCoordinator(mode: .live)
     @State private var backupCoordinatorMock = BackupFolderCoordinator(mode: .mock)
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        #if canImport(UIKit)
+        if ProcessInfo.processInfo.arguments.contains("-UITEST_DISABLE_ANIMATIONS") {
+            UIView.setAnimationsEnabled(false)
+        }
+        #endif
+    }
 
     private var activeBackupCoordinator: BackupFolderCoordinator {
         store.runtimeMode == .mock ? backupCoordinatorMock : backupCoordinatorLive
