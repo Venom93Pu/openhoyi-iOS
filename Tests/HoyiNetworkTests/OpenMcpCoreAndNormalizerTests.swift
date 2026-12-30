@@ -533,12 +533,13 @@ struct OpenMcpCoreAndNormalizerTests {
         #expect(!slowTelemetry.isClosed)
         #expect(await hub.activeCount == 8)
 
-        // Now pump 6 business events while still blocked (capacity = 4) -> slow connection MUST be closed on overflow!
+        // Now pump 6 business events with brief pacing so fast clients drain while the blocked slow client overflows (capacity = 4)!
         for i in 1...6 {
             let ev = OpenMcpEvent(seq: Int64(i), type: OpenMcpProtocol.eventShotCompleted, occurredAtMs: 1_000, shotId: "s\(i)")
             await hub.broadcastBusinessEvent(ev)
+            try await Task.sleep(for: .milliseconds(5))
         }
-        try await Task.sleep(for: .milliseconds(40))
+        try await Task.sleep(for: .milliseconds(30))
         #expect(slowTelemetry.isClosed)
         #expect(await hub.activeCount == 7)
 

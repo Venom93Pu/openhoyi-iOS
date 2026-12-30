@@ -437,6 +437,7 @@ public actor OpenMcpSseHub {
         await withTaskGroup(of: Void.self) { group in
             for slot in activeSlots {
                 group.addTask {
+                    await slot.writerTask?.value
                     _ = await slot.transport.send(commentData)
                     slot.transport.close()
                 }
