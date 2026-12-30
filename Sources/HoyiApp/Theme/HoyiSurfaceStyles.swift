@@ -33,28 +33,57 @@ enum HoyiHapticKind: Equatable, Sendable {
     case mediumImpact
     case heavyImpact
     case success
+    case warning
     case error
+
+    var sensoryFeedback: SensoryFeedback {
+        switch self {
+        case .selection:
+            return .selection
+        case .softImpact:
+            return .impact(flexibility: .soft, intensity: 0.7)
+        case .mediumImpact:
+            return .impact(weight: .medium, intensity: 0.85)
+        case .heavyImpact:
+            return .impact(weight: .heavy, intensity: 1.0)
+        case .success:
+            return .success
+        case .warning:
+            return .warning
+        case .error:
+            return .error
+        }
+    }
+}
+
+/// Device-local global haptics preference (strictly non-backup; excluded from 23-group `AppBackupSpec`).
+enum HoyiHapticsPreference {
+    static let storageKey = "openhoyi_haptics_enabled"
+
+    static var isEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: storageKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: storageKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: storageKey)
+        }
+    }
 }
 
 private struct HoyiHapticModifier<Trigger: Equatable>: ViewModifier {
     let kind: HoyiHapticKind
     let trigger: Trigger
 
-    @ViewBuilder
+    @AppStorage(HoyiHapticsPreference.storageKey)
+    private var hapticsEnabled: Bool = true
+
     func body(content: Content) -> some View {
-        switch kind {
-        case .selection:
-            content.sensoryFeedback(.selection, trigger: trigger)
-        case .softImpact:
-            content.sensoryFeedback(.impact(flexibility: .soft, intensity: 0.7), trigger: trigger)
-        case .mediumImpact:
-            content.sensoryFeedback(.impact(weight: .medium, intensity: 0.85), trigger: trigger)
-        case .heavyImpact:
-            content.sensoryFeedback(.impact(weight: .heavy, intensity: 1.0), trigger: trigger)
-        case .success:
-            content.sensoryFeedback(.success, trigger: trigger)
-        case .error:
-            content.sensoryFeedback(.error, trigger: trigger)
+        let enabled = hapticsEnabled
+        content.sensoryFeedback(kind.sensoryFeedback, trigger: trigger) { _, _ in
+            enabled
         }
     }
 }

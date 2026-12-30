@@ -20,6 +20,7 @@ struct LiveExtractionCanvasChart: View {
     var liveLeverOpeningPercent: Int? = nil
     var targetWaterFlowMlPerSecond: Double? = nil
     var isLiveMode: Bool = true
+    var scrubEnabled: Bool = true
     var height: CGFloat = 260
     var photoWallpaper: Bool = false
     var focusedFlowMetric: LiveChartMetric? = nil
@@ -30,6 +31,8 @@ struct LiveExtractionCanvasChart: View {
     @State private var showSeriesSelector: Bool = false
     @State private var internalDualFlowFocus: LiveChartMetric? = nil
     @State private var hapticTrigger: Int = 0
+    @State private var scrubbedPointIndex: Int? = nil
+    @State private var scrubHapticTrigger: Int = 0
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -51,6 +54,22 @@ struct LiveExtractionCanvasChart: View {
             return focusedMetric
         }
         return visibleStandardMetrics.first ?? .pressure
+    }
+
+    private struct PointsIdentity: Equatable {
+        let count: Int
+        let firstElapsedMs: Int64?
+        let lastElapsedMs: Int64?
+        let lastPressureTenthsBar: Int?
+    }
+
+    private var pointsIdentity: PointsIdentity {
+        PointsIdentity(
+            count: points.count,
+            firstElapsedMs: points.first?.elapsedMs,
+            lastElapsedMs: points.last?.elapsedMs,
+            lastPressureTenthsBar: points.last?.pressureTenthsBar
+        )
     }
 
     var body: some View {
@@ -76,6 +95,20 @@ struct LiveExtractionCanvasChart: View {
             mode: flowMode,
             focusedMetric: activeDualFlowFocus
         )
+        let isScrubInteractive = !isLiveMode && scrubEnabled && !prepared.rawPoints.isEmpty
+        let plotInsets = Self.plotInsets(axisMode: axisMode, axisColumns: axisColumns)
+        let activeScrubSnapshot: SingleShotScrubSnapshot? = isScrubInteractive
+            ? scrubbedPointIndex.flatMap { idx in
+                SingleShotScrubProjection.snapshot(
+                    at: idx,
+                    in: prepared.rawPoints,
+                    visibleMetrics: effectiveVisible,
+                    leverAvailable: leverAvailable,
+                    timeStartMs: prepared.timeStartMs,
+                    timeEndMs: prepared.timeEndMs
+                )
+            }
+            : nil
 
         VStack(alignment: .leading, spacing: 8) {
             ChartHeaderControlsView(
@@ -124,14 +157,38 @@ struct LiveExtractionCanvasChart: View {
                 // 180ms eased monochrome left-lever opening follow pill (`拨杆 XX%`)
                 if leverAvailable,
                    effectiveVisible.contains(.leverOpening),
+                   activeScrubSnapshot == nil,
                    let leverPct = prepared.latestLeverPercent
                 {
                     LeverOpeningFollowPillOverlay(
                         percent: leverPct,
-                        plotInsets: Self.plotInsets(axisMode: axisMode, axisColumns: axisColumns),
+                        plotInsets: plotInsets,
                         isDark: theme.isDark
                     )
                     .allowsHitTesting(false)
+                }
+
+                // Historical single-shot raw probe overlay (strictly inactive during live extraction)
+                if isScrubInteractive {
+                    SingleShotScrubPlotOverlay(
+                        rawPoints: prepared.rawPoints,
+                        timeStartMs: prepared.timeStartMs,
+                        timeEndMs: prepared.timeEndMs,
+                        plotInsets: plotInsets,
+                        axisMode: axisMode,
+                        focusedScaleMetric: resolvedFocusedMetric,
+                        effectiveVisible: effectiveVisible,
+                        leverAvailable: leverAvailable,
+                        activeSnapshot: activeScrubSnapshot,
+                        chartTokens: chartTokens,
+                        onSelectPointIndex: { newIndex in
+                            if scrubbedPointIndex != newIndex {
+                                scrubbedPointIndex = newIndex
+                                scrubHapticTrigger &+= 1
+                            }
+                        }
+                    )
+                    .hoyiTypeBoundary()
                 }
             }
             .frame(maxWidth: .infinity)
@@ -151,6 +208,29 @@ struct LiveExtractionCanvasChart: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: theme.groupedCardRadius, style: .continuous))
+
+            if isScrubInteractive {
+                SingleShotScrubControlBar(
+                    activeSnapshot: activeScrubSnapshot,
+                    photoWallpaper: photoWallpaper,
+                    onClear: {
+                        scrubbedPointIndex = nil
+                        hapticTrigger &+= 1
+                    }
+                )
+                .onChange(of: pointsIdentity) { _, _ in
+                    if scrubbedPointIndex != nil {
+                        scrubbedPointIndex = nil
+                    }
+                }
+                .onDisappear {
+                    if scrubbedPointIndex != nil {
+                        scrubbedPointIndex = nil
+                    }
+                }
+                .hoyiHaptic(.selection, trigger: scrubHapticTrigger)
+                .hoyiTypeBoundary()
+            }
         }
         .hoyiHaptic(.selection, trigger: hapticTrigger)
         .sheet(isPresented: $showSeriesSelector) {
@@ -199,6 +279,7 @@ struct LiveExtractionCanvasChart: View {
     struct RenderModel: Equatable, Sendable {
         let visibleData: LiveChartData
         let renderedSeries: [RenderSeries]
+        let rawPoints: [ShotPoint]
         let timeStartMs: Int64
         let timeEndMs: Int64
         let latestLeverPercent: Int?
@@ -346,6 +427,7 @@ struct LiveExtractionCanvasChart: View {
             return RenderModel(
                 visibleData: visibleData,
                 renderedSeries: rendered,
+                rawPoints: [],
                 timeStartMs: visibleData.timeStartMs,
                 timeEndMs: max(visibleData.timeEndMs, 10_000),
                 latestLeverPercent: latestLever
@@ -437,6 +519,7 @@ struct LiveExtractionCanvasChart: View {
             return RenderModel(
                 visibleData: visibleData,
                 renderedSeries: rendered,
+                rawPoints: sortedPoints,
                 timeStartMs: 0,
                 timeEndMs: timeEndMs,
                 latestLeverPercent: latestLever
@@ -1301,5 +1384,450 @@ struct ChartSeriesSelectorSheet: View {
         case .yield, .weight: return strings("chart_series_yield")
         case .leverOpening: return strings("chart_series_lever_opening")
         }
+    }
+}
+
+// MARK: - Single-Shot Historical Scrub Overlay, Floating Raw Readout & Control Bar
+
+private struct SingleShotScrubPlotOverlay: View {
+    let rawPoints: [ShotPoint]
+    let timeStartMs: Int64
+    let timeEndMs: Int64
+    let plotInsets: LiveExtractionCanvasChart.PlotInsets
+    let axisMode: TaskChartAxisMode
+    let focusedScaleMetric: LiveChartMetric
+    let effectiveVisible: Set<LiveChartMetric>
+    let leverAvailable: Bool
+    let activeSnapshot: SingleShotScrubSnapshot?
+    let chartTokens: ChartThemeTokens
+    let onSelectPointIndex: (Int) -> Void
+
+    @State private var isScrubDragActive: Bool = false
+
+    @Environment(\.hoyiTheme) private var theme
+
+    var body: some View {
+        GeometryReader { geo in
+            let plot = CGRect(
+                x: plotInsets.left,
+                y: plotInsets.top,
+                width: max(geo.size.width - plotInsets.left - plotInsets.right, 1),
+                height: max(geo.size.height - plotInsets.top - plotInsets.bottom, 1)
+            )
+
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 10)
+                            .onChanged { value in
+                                if !isScrubDragActive {
+                                    let dx = abs(value.translation.width)
+                                    let dy = abs(value.translation.height)
+                                    guard dx > dy else { return }
+                                    isScrubDragActive = true
+                                }
+                                let rawMs = ChartScrubMath.timeForX(
+                                    Double(value.location.x),
+                                    plotLeft: Double(plot.minX),
+                                    plotRight: Double(plot.maxX),
+                                    timeStartMs: timeStartMs,
+                                    timeEndMs: timeEndMs
+                                )
+                                if let snapped = SingleShotScrubProjection.snap(
+                                    rawTimeMs: rawMs,
+                                    in: rawPoints,
+                                    visibleMetrics: effectiveVisible,
+                                    leverAvailable: leverAvailable,
+                                    timeStartMs: timeStartMs,
+                                    timeEndMs: timeEndMs
+                                ) {
+                                    onSelectPointIndex(snapped.pointIndex)
+                                }
+                            }
+                            .onEnded { _ in
+                                isScrubDragActive = false
+                            }
+                    )
+
+                if let snapshot = activeSnapshot {
+                    let rawX = ChartScrubMath.xForTime(
+                        snapshot.timeMs,
+                        plotLeft: Double(plot.minX),
+                        plotRight: Double(plot.maxX),
+                        timeStartMs: timeStartMs,
+                        timeEndMs: timeEndMs
+                    )
+                    let crosshairX = min(max(CGFloat(rawX), plot.minX), plot.maxX)
+                    let crosshairColor = theme.ink.opacity(0.55)
+                    let canvasBg = chartTokens.livePlotCanvas.color
+                    let appearance = theme.appearance
+
+                    Canvas { context, _ in
+                        var line = Path()
+                        line.move(to: CGPoint(x: crosshairX, y: plot.minY))
+                        line.addLine(to: CGPoint(x: crosshairX, y: plot.maxY))
+                        context.stroke(
+                            line,
+                            with: .color(crosshairColor),
+                            style: StrokeStyle(lineWidth: 1.25, dash: [4, 3])
+                        )
+
+                        for marker in Self.markerEntries(
+                            snapshot: snapshot,
+                            axisMode: axisMode,
+                            focusedScaleMetric: focusedScaleMetric,
+                            effectiveVisible: effectiveVisible,
+                            leverAvailable: leverAvailable
+                        ) {
+                            let clampedVal = min(max(marker.value, marker.range.low), marker.range.high)
+                            let y = CGFloat(
+                                ChartScrubMath.yForValue(
+                                    clampedVal,
+                                    range: marker.range,
+                                    plotTop: Double(plot.minY),
+                                    plotBottom: Double(plot.maxY)
+                                )
+                            )
+                            let color = ChartThemeTokens.liveMetricColor(for: marker.metric, appearance: appearance).color
+                            let outerR: CGFloat = 5.0
+                            let innerR: CGFloat = 3.2
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: crosshairX - outerR, y: y - outerR, width: outerR * 2, height: outerR * 2)),
+                                with: .color(canvasBg)
+                            )
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: crosshairX - innerR, y: y - innerR, width: innerR * 2, height: innerR * 2)),
+                                with: .color(color)
+                            )
+                        }
+                    }
+                    .allowsHitTesting(false)
+
+                    let visibleCount = Self.visibleMetricCount(
+                        effectiveVisible: effectiveVisible,
+                        leverAvailable: leverAvailable
+                    )
+                    let preferredWidth: CGFloat = visibleCount > 3 ? 196 : 156
+                    let cardWidth = min(preferredWidth, max(plot.width - 8, 124))
+                    let originX = CGFloat(
+                        SingleShotScrubProjection.tooltipFrameOriginX(
+                            crosshairX: Double(crosshairX),
+                            plotLeft: Double(plot.minX + 4),
+                            plotRight: Double(plot.maxX - 4),
+                            cardWidth: Double(cardWidth),
+                            gap: 10.0
+                        )
+                    )
+
+                    SingleShotScrubReadoutCard(
+                        snapshot: snapshot,
+                        effectiveVisible: effectiveVisible,
+                        leverAvailable: leverAvailable
+                    )
+                    .frame(width: cardWidth, alignment: .leading)
+                    .offset(x: originX, y: plot.minY + 4)
+                    .allowsHitTesting(false)
+                    .hoyiTypeBoundary()
+                }
+            }
+        }
+    }
+
+    private struct MarkerEntry {
+        let metric: LiveChartMetric
+        let value: Double
+        let range: ChartRange
+    }
+
+    private nonisolated static func visibleMetricCount(
+        effectiveVisible: Set<LiveChartMetric>,
+        leverAvailable: Bool
+    ) -> Int {
+        var count = LiveChartMetric.selectableLiveMetrics.filter { effectiveVisible.contains($0) }.count
+        if leverAvailable && effectiveVisible.contains(.leverOpening) {
+            count += 1
+        }
+        return count
+    }
+
+    private nonisolated static func markerEntries(
+        snapshot: SingleShotScrubSnapshot,
+        axisMode: TaskChartAxisMode,
+        focusedScaleMetric: LiveChartMetric,
+        effectiveVisible: Set<LiveChartMetric>,
+        leverAvailable: Bool
+    ) -> [MarkerEntry] {
+        var metrics = LiveChartMetric.selectableLiveMetrics.filter { effectiveVisible.contains($0) }
+        if leverAvailable && effectiveVisible.contains(.leverOpening) {
+            metrics.append(.leverOpening)
+        }
+        if axisMode == .focusedScale {
+            metrics = metrics.filter { $0 == focusedScaleMetric || $0 == .leverOpening }
+        }
+        var result: [MarkerEntry] = []
+        result.reserveCapacity(metrics.count)
+        for metric in metrics {
+            switch metric {
+            case .pressure:
+                if let val = snapshot.pressureBar {
+                    result.append(MarkerEntry(metric: .pressure, value: val, range: FixedChartAxes.axis(for: .pressure).range))
+                }
+            case .temperature:
+                if let val = snapshot.temperatureC {
+                    result.append(MarkerEntry(metric: .temperature, value: val, range: FixedChartAxes.axis(for: .temperature).range))
+                }
+            case .waterFlow:
+                if let val = snapshot.waterFlowMlPerSec {
+                    result.append(MarkerEntry(metric: .waterFlow, value: val, range: SharedFlowAxis.fixedAxis.range))
+                }
+            case .flow:
+                if let val = snapshot.cupFlowGramsPerSec {
+                    result.append(MarkerEntry(metric: .flow, value: val, range: SharedFlowAxis.fixedAxis.range))
+                }
+            case .water:
+                if let val = snapshot.waterMl {
+                    result.append(MarkerEntry(metric: .water, value: val, range: FixedChartAxes.axis(for: .water).range))
+                }
+            case .yield, .weight:
+                if let val = snapshot.yieldGrams {
+                    result.append(MarkerEntry(metric: .yield, value: val, range: FixedChartAxes.axis(for: .yield).range))
+                }
+            case .leverOpening:
+                if let pct = snapshot.leverOpeningPercent {
+                    result.append(MarkerEntry(metric: .leverOpening, value: Double(pct), range: ChartRange(low: 0, high: 100)))
+                }
+            }
+        }
+        return result
+    }
+}
+
+private struct SingleShotScrubReadoutCard: View {
+    private static let posix = Locale(identifier: "en_US_POSIX")
+
+    let snapshot: SingleShotScrubSnapshot
+    let effectiveVisible: Set<LiveChartMetric>
+    let leverAvailable: Bool
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private struct MetricReadoutItem: Identifiable {
+        let metric: LiveChartMetric
+        let valueText: String
+
+        var id: LiveChartMetric { metric }
+    }
+
+    private var items: [MetricReadoutItem] {
+        var result: [MetricReadoutItem] = []
+        let ordered = LiveChartMetric.selectableLiveMetrics.filter { effectiveVisible.contains($0) }
+        for metric in ordered {
+            result.append(MetricReadoutItem(metric: metric, valueText: formattedValue(for: metric)))
+        }
+        if leverAvailable && effectiveVisible.contains(.leverOpening) {
+            result.append(MetricReadoutItem(metric: .leverOpening, valueText: formattedValue(for: .leverOpening)))
+        }
+        return result
+    }
+
+    var body: some View {
+        let rows = items
+        let useTwoColumns = rows.count > 3
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(verbatim: ChartScrubMath.formatSeconds(snapshot.timeMs))
+                    .hoyiNumericReadout(.caption, weightOverride: 700, rounded: false)
+                    .foregroundStyle(theme.ink)
+                Spacer(minLength: 2)
+                if let provenanceLabel = provenancePillText {
+                    Text(provenanceLabel)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(provenanceForeground)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(provenanceBackground)
+                        )
+                }
+            }
+
+            if useTwoColumns {
+                let rowCount = (rows.count + 1) / 2
+                VStack(alignment: .leading, spacing: 2.5) {
+                    ForEach(0..<rowCount, id: \.self) { rowIdx in
+                        let leftIdx = rowIdx * 2
+                        let rightIdx = leftIdx + 1
+                        HStack(spacing: 6) {
+                            metricCell(rows[leftIdx])
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if rightIdx < rows.count {
+                                metricCell(rows[rightIdx])
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            } else {
+                                Spacer(minLength: 0)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    ForEach(rows) { item in
+                        metricCell(item)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(theme.surface.opacity(theme.isDark ? 0.94 : 0.96))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(theme.cardBorderStroke, lineWidth: 0.75)
+        )
+        .shadow(color: Color.black.opacity(theme.isDark ? 0.35 : 0.12), radius: 6, x: 0, y: 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("history_chart_scrub_readout")
+    }
+
+    private func metricCell(_ item: MetricReadoutItem) -> some View {
+        let color = ChartThemeTokens.liveMetricColor(for: item.metric, appearance: theme.appearance).color
+        return HStack(spacing: 4) {
+            if item.metric == .leverOpening {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(color.opacity(ChartThemeTokens.leverOpeningStrokeOpacity))
+                    .frame(width: 8, height: 2.5)
+            } else {
+                Circle()
+                    .fill(color)
+                    .frame(width: 6, height: 6)
+            }
+            Text(verbatim: item.valueText)
+                .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
+                .foregroundStyle(theme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+        }
+    }
+
+    private var provenancePillText: String? {
+        switch snapshot.beverageProvenance {
+        case .confirmed:
+            return strings.bi("净液重(确认)", "Net (Confirmed)")
+        case .estimated:
+            return strings.bi("净液重(估算)", "Net (Estimated)")
+        case .rawScaleFallback:
+            return strings.bi("原始秤重", "Raw Scale")
+        case .none:
+            return nil
+        }
+    }
+
+    private var provenanceForeground: Color {
+        switch snapshot.beverageProvenance {
+        case .confirmed:
+            return theme.primary
+        case .estimated:
+            return theme.preheatAmber
+        case .rawScaleFallback, .none:
+            return theme.muted
+        }
+    }
+
+    private var provenanceBackground: Color {
+        switch snapshot.beverageProvenance {
+        case .confirmed:
+            return theme.primary.opacity(theme.isDark ? 0.22 : 0.12)
+        case .estimated:
+            return theme.preheatAmber.opacity(theme.isDark ? 0.22 : 0.14)
+        case .rawScaleFallback, .none:
+            return theme.innerCellFill
+        }
+    }
+
+    private func formattedValue(for metric: LiveChartMetric) -> String {
+        switch metric {
+        case .pressure:
+            return snapshot.pressureBar.map { String(format: "%.1f bar", locale: Self.posix, $0) } ?? "—"
+        case .temperature:
+            return snapshot.temperatureC.map { String(format: "%.1f °C", locale: Self.posix, $0) } ?? "—"
+        case .waterFlow:
+            return snapshot.waterFlowMlPerSec.map { String(format: "%.1f mL/s", locale: Self.posix, $0) } ?? "—"
+        case .flow:
+            return snapshot.cupFlowGramsPerSec.map { String(format: "%.2f g/s", locale: Self.posix, $0) } ?? "—"
+        case .water:
+            return snapshot.waterMl.map { String(format: "%.1f ml", locale: Self.posix, $0) } ?? "—"
+        case .yield, .weight:
+            guard let yield = snapshot.yieldGrams else { return "—" }
+            let prefix = snapshot.beverageProvenance == .estimated ? "≈ " : ""
+            return "\(prefix)\(String(format: "%.1f g", locale: Self.posix, yield))"
+        case .leverOpening:
+            return snapshot.leverOpeningPercent.map { "\($0)%" } ?? "—"
+        }
+    }
+}
+
+private struct SingleShotScrubControlBar: View {
+    let activeSnapshot: SingleShotScrubSnapshot?
+    let photoWallpaper: Bool
+    let onClear: () -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "scope")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(activeSnapshot != nil ? theme.primary : theme.muted)
+
+            if let snapshot = activeSnapshot {
+                Text(strings.bi(
+                    "实测时刻：\(ChartScrubMath.formatSeconds(snapshot.timeMs))（无插值）",
+                    "Observed: \(ChartScrubMath.formatSeconds(snapshot.timeMs)) (no interpolation)"
+                ))
+                .hoyiNumericReadout(.caption, weightOverride: 700, rounded: false)
+                .foregroundStyle(theme.ink)
+            } else {
+                Text(strings.bi(
+                    "左右拖动曲线查看实测点（无插值）",
+                    "Drag horizontally on chart to inspect raw samples (no interpolation)"
+                ))
+                .hoyiTypography(.caption, weightOverride: 500)
+                .foregroundStyle(theme.muted)
+                .lineLimit(2)
+            }
+
+            Spacer(minLength: 4)
+
+            if activeSnapshot != nil {
+                Button(action: onClear) {
+                    Text(strings.bi("清除", "Clear"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .padding(.horizontal, 10)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .capsule))
+                .accessibilityIdentifier("history_chart_scrub_clear")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 48)
+        .hoyiSurface(
+            activeSnapshot != nil ? .selectedCard : .innerCell,
+            cornerRadius: theme.innerCellRadius,
+            photoWallpaper: photoWallpaper
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("history_chart_scrub_bar")
     }
 }

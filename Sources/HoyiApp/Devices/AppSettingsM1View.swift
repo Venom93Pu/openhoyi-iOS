@@ -109,6 +109,9 @@ struct AppSettingsM1View: View {
     @State private var folderPickerError: String?
     @State private var modeGeneration: UInt64 = 0
 
+    // Device-local global haptics preference (excluded from 23-group backup).
+    @AppStorage(HoyiHapticsPreference.storageKey) private var hapticsEnabled: Bool = true
+
     // Explicit user-action haptic triggers (never bound to telemetry or scroll)
     @State private var selectionHapticTick: Int = 0
     @State private var softImpactHapticTick: Int = 0
@@ -173,6 +176,7 @@ struct AppSettingsM1View: View {
                         VStack(spacing: 20) {
                             languageCard
                             brewFeedbackCard
+                            hapticsCard
                             backupCard
                             navigationVisibilityCard
                             idleTimerCard
@@ -191,6 +195,7 @@ struct AppSettingsM1View: View {
                         LanEcosystemSettingsShortcutCard(store: store, photoWallpaper: isPhotoWallpaper)
                         languageCard
                         brewFeedbackCard
+                        hapticsCard
                         backupCard
                         navigationVisibilityCard
                         idleTimerCard
@@ -877,6 +882,38 @@ struct AppSettingsM1View: View {
             }
             .padding(.top, 12)
         }
+    }
+
+    private var hapticsCard: some View {
+        HoyiGroupedSection(
+            title: strings.bi("触觉反馈", "Haptic Feedback"),
+            photoWallpaper: isPhotoWallpaper,
+            spacing: 0
+        ) {
+            HoyiGroupedRow(
+                title: strings.bi("触觉反馈", "Haptic Feedback"),
+                subtitle: strings.bi(
+                    "操作确认、步进调节与曲线探测时提供轻震动反馈（仅本机生效）",
+                    "Tactile feedback for controls, steppers, and chart scrubbing (device-local)"
+                ),
+                systemImage: "hand.tap.fill"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { hapticsEnabled },
+                    set: { enabled in
+                        hapticsEnabled = enabled
+                        if enabled {
+                            softImpactHapticTick &+= 1
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .tint(theme.switchOn)
+                .accessibilityLabel(strings.bi("触觉反馈", "Haptic Feedback"))
+                .accessibilityIdentifier("settings_haptics_toggle")
+            }
+        }
+        .hoyiTypeBoundary()
     }
 
     // MARK: - M2 Manual & External 5-Copy Auto-Backup Section

@@ -38,6 +38,7 @@ struct DualShotComparisonView: View {
     @State private var isLoading: Bool = false
     @State private var scrubbedTimeMs: Int64?
     @State private var swapHapticTrigger: Int = 0
+    @State private var scrubSnapHapticTrigger: Int = 0
     @State private var visibleMetrics: Set<ComparisonMetric> = Set(baseComparisonMetrics)
     @State private var showSeriesSelector: Bool = false
 
@@ -204,6 +205,7 @@ struct DualShotComparisonView: View {
             .hoyiTypeBoundary()
             .background(isPhotoWallpaper ? theme.page.opacity(0.92) : theme.page)
             .hoyiHaptic(.selection, trigger: swapHapticTrigger)
+            .hoyiHaptic(.selection, trigger: scrubSnapHapticTrigger)
             .navigationTitle(strings("journal_compare_title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -572,7 +574,7 @@ struct DualShotComparisonView: View {
                                 second: alignedB,
                                 targetMs: rawMs
                             )
-                            scrubbedTimeMs = snapped ?? rawMs
+                            applyScrubbedTime(snapped ?? rawMs)
                         }
                     ),
                     in: timeStartMs...max(timeEndMs, timeStartMs + 1_000)
@@ -802,7 +804,7 @@ struct DualShotComparisonView: View {
                                 second: alignedB,
                                 targetMs: rawMs
                             )
-                            scrubbedTimeMs = snapped ?? rawMs
+                            applyScrubbedTime(snapped ?? rawMs)
                         }
                 )
             }
@@ -1007,6 +1009,12 @@ struct DualShotComparisonView: View {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         let timeText = formatter.string(from: Date(timeIntervalSince1970: Double(entry.startedAtMs) / 1_000.0))
         return "\(curveName) · \(timeText)"
+    }
+
+    private func applyScrubbedTime(_ resolved: Int64) {
+        guard scrubbedTimeMs != resolved else { return }
+        scrubbedTimeMs = resolved
+        scrubSnapHapticTrigger &+= 1
     }
 
     private func swapCups() {
