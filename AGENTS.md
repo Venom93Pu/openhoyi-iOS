@@ -30,10 +30,18 @@
 - **iPad + iPhone（含 iPhone 18 Pro Max）自适应布局**：
   - 宽屏横屏（`!portrait && width >= 600pt`）使用左侧固定导航 Rail（`80..104pt`），双栏阈值 `width >= 840pt && height >= 360pt`。
   - iPhone 竖屏（如 iPhone 18 Pro Max `440×956pt`、标准窄屏 `390×844pt`）及 iPad 窄分屏使用底栏 + 单栏布局；横屏（如 `956×440pt`）遵循同一窗口尺寸策略；必须尊重顶部系统灵动岛/安全区与底部 Home Indicator 安全区，底部固定急停按钮与操作栏绝不被遮挡。
-- **Mock 沙盒物理隔离**：内置 Mock 沙盒强制落盘 `Application Support/mock-sandbox/`，开启时强制断开真实 BLE、严禁写入正式目录 `live/`。
+- **Mock 沙盒物理隔离与本机设备边界**：内置 Mock 沙盒强制落盘 `Application Support/mock-sandbox/`，开启时强制断开真实 BLE、严禁写入正式目录 `live/`，且严禁在 Mock 下触发自动重连；本机已记忆 BLE 设备身份（UUID/名称/协议）仅存于非备份本地分组 `"devices"`，严禁并入 22 组跨设备备份枚举 `PreferenceGroup`。
+- **Xcode 工程与布局避坑**：凡在 `Sources/HoyiApp/` 新增或移动 `.swift` 文件，必须运行 `xcodegen generate` 同步 `OpenHOYI.xcodeproj`；持久 `ZStack` Tab 内的 `LazyVStack` 必须绑定显式主题/模式 `.id(...)`（或小列表改用 `VStack`），避免 iOS 26 切换主题时单元格缓存冻结；iPad 11" 横屏左侧 Rail 必须保留充足纵向/横向呼吸留白。
 
 ## 4. 硬件安全与 UI 不变量
 
 - **协议与安全门禁不可降级**：仅固件 `1.1.3`–`1.1.6` 开放控制，其余只读 `UNSUPPORTED`；告警阻断掩码 `0xBFFF`（仅 `C16` 非阻断）；GATT 写回调成功不等同设备执行成功；未知写结果严禁自动重发（`ExtractionController` 停机补发规则除外）；出队前必须重算 `beforeDispatch` 并过 `OutboundWritePolicy`；持久化恢复屏障必须先落 `marker`（`F_FULLFSYNC`）再写 `record`。
+- **BLE 遥测隔离与流畅回读**：仅 `0x40`（`IdleTelemetry`）与 `0x80`（`ExtractionTelemetry`）允许更新实时遥测帧 `lastCoffeeFrame`/`lastCoffeeAtMs`，`0x83` 设置帧与睡眠计划帧绝不覆写遥测帧；`0x80` 物理不含蒸汽字节，UI 不得伪造过期温度但须区分「萃取中暂停上报」与真实 `>1500ms` 超时断连；`LiveRuntimeBridge` 须保持内部高频驱动、事件推送及全量 `0x80` 采样缓冲（禁止退回 250ms 慢轮询丢帧）；快速 `±1°C` 调温走单通道未发意图合并队列（绝不重发已下发写操作）；自动重连须过 `AutomaticConnectionGate`，显式手动断开自动暂停该角色 5 分钟。
 - **Mock 与单测不等于真机硬件验收**：任何真实硬件控制路径必须在文档与提交记录中如实区分「单测 / Mock / 真机已验 / 待真机验收」。
 - **视觉与字号底线**：4 阶段曲线色、4 实时指标色、告警红与急停红严禁随品牌色板变化；应用三档字号（`small 0.9x` / `medium 1.0x` / `large 1.1x`）独立于系统 Dynamic Type，字重仅允许 `300 / 400 / 500 / 550 / 700`；所有可点击区域实测 `>= 48×48pt`；跨页预热导航卡保持 `0pt` 几何不变式；首页锅炉调温原位回读无额外确认行/Toast；安全与阻塞提醒禁用瞬态 Toast。
+- **曲线统一渲染与编辑器直输底线**：工厂曲线与自定义曲线必须共用统一平滑渲染链路（`CurveStageSplinePlanner` + `CurveStageSparklineView`，同逻辑 Fritsch–Carlson 单调三次样条 + 混合压力/流速段 C¹ 渐变过渡桥与双单位轴标），禁止维护第二套折线画布；曲线与序列编辑器所有数值参数统一使用 `HoyiNumericStepperRow`（同时支持 `>=48×48pt` 步进与键盘直接键入、范围钳位与非法回滚）。
+
+## 5. 真机栈深度防闪退与举一反三排查红线
+
+- **SwiftUI 浅类型树与 Release 二进制门禁**：iOS 真机主线程栈仅 `1 MB`（Simulator 为 `8 MB` 无法暴露）。共享容器（如 `HoyiGroupedSection` / `HoyiGroupedRow`）严禁暴露深层嵌套泛型 `View` 参数，复杂视图静态分区边界必须加 `.hoyiTypeBoundary()`；每次产出 Release `arm64` 安装包前，必须对二进制执行全符号类型深度审计（`nm -U` + `swift demangle`），要求 `DEMANGLE_BAILOUTS = 0` 且 `MAX_DEMANGLED < 12,000`。
+- **遇到 Bug 必须举一反三全仓盘点**：修复任意 BLE、状态机、渲染或交互缺陷前，必须先全仓检索同类调用点与兄弟路径（如同步盘点所有帧写入点、所有数值编辑器、所有曲线画布、所有回读阻塞点），一并根治并补齐回归单测，禁止只修单点表象。
