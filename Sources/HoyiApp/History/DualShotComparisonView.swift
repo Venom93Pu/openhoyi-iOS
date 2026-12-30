@@ -4,13 +4,24 @@ import HoyiSession
 import SwiftUI
 
 /// Dual-shot comparison sheet rendering:
-/// - Strictly 5 stacked/adaptive-2-column comparison `Canvas` charts (`ComparisonMetric.allCases`:
-///   pressure, water, temperature, weight, yield; strictly excluding `FLOW`).
+/// - 6 standard comparison `Canvas` charts (`pressure`, `water`, `waterFlow`, `temperature`, `weight`, `yield`)
+///   plus on-demand monochrome `leverOpening` (`#372` / `#379`) when at least one cup recorded physical left-lever
+///   opening samples; `FLOW` (scale derivative) stays live-only.
+/// - `曲线 N/6` (`N/7` when lever data is present) curve selector sheet.
+/// - Display-only `#378` static zero-phase smoothing (`store.chartDisplaySmoother`, `.leverOpening` exempt)
+///   while interactive scrub readouts and Δ summaries always use 100% raw unsmoothed observations.
 /// - Sticky compact `Shot A / Shot B` legend + compact Δ summary strip at top.
 /// - Shot A solid stroke vs Shot B dashed stroke with fixed semantic metric colors.
-/// - Interactive zero-interpolation scrub bar (`"—"` when unavailable or outside 300ms edge tolerance).
-/// - 4-metric delta summary card surfacing `Unavailable.netSegments` and other honest reasons.
 struct DualShotComparisonView: View {
+    private static let baseComparisonMetrics: [ComparisonMetric] = [
+        .pressure,
+        .water,
+        .waterFlow,
+        .temperature,
+        .weight,
+        .yield,
+    ]
+
     let store: AppShellStore
     let initialShotA: ShotHistoryEntry
     let initialShotB: ShotHistoryEntry?
@@ -27,6 +38,8 @@ struct DualShotComparisonView: View {
     @State private var isLoading: Bool = false
     @State private var scrubbedTimeMs: Int64?
     @State private var swapHapticTrigger: Int = 0
+    @State private var visibleMetrics: Set<ComparisonMetric> = Set(baseComparisonMetrics)
+    @State private var showSeriesSelector: Bool = false
 
     init(
         store: AppShellStore,
@@ -79,9 +92,50 @@ struct DualShotComparisonView: View {
         "\(shotAId)|\(shotBId ?? "none")"
     }
 
+    private func selectorFraction(hasLeverOpening: Bool) -> (visible: Int, total: Int) {
+        let baseVisible = visibleMetrics.intersection(Self.baseComparisonMetrics).count
+        let normalizedBase = max(baseVisible, 1)
+        if hasLeverOpening {
+            let leverOn = store.chartSeriesSelection.leverOpeningVisible
+            return (normalizedBase + (leverOn ? 1 : 0), Self.baseComparisonMetrics.count + 1)
+        }
+        return (normalizedBase, Self.baseComparisonMetrics.count)
+    }
+
+    private func displayedMetrics(hasLeverOpening: Bool) -> [ComparisonMetric] {
+        var result = Self.baseComparisonMetrics.filter { visibleMetrics.contains($0) }
+        if result.isEmpty {
+            result = [.pressure]
+        }
+        if hasLeverOpening && store.chartSeriesSelection.leverOpeningVisible {
+            result.append(.leverOpening)
+        }
+        return result
+    }
+
+    private func toggleComparisonMetric(_ metric: ComparisonMetric) {
+        if metric == .leverOpening {
+            let nextVisible = !store.chartSeriesSelection.leverOpeningVisible
+            Task { await store.setLeverOpeningCurveVisible(nextVisible) }
+            return
+        }
+        if visibleMetrics.contains(metric) {
+            let next = visibleMetrics.subtracting([metric])
+            if !next.isEmpty {
+                visibleMetrics = next
+            }
+        } else {
+            visibleMetrics.insert(metric)
+        }
+    }
+
     var body: some View {
         let pair = alignedPair
         let projection = chartProjection
+        let hasLeverOpening = projection?.series(for: .leverOpening) != nil
+        let metricsToRender = displayedMetrics(hasLeverOpening: hasLeverOpening)
+        let fraction = selectorFraction(hasLeverOpening: hasLeverOpening)
+        let smoother = store.chartDisplaySmoother
         let summaryA = entryA.map { ComparisonDifferences.summarize(status: $0.status, points: samplesA) } ?? [:]
         let summaryB = entryB.map { ComparisonDifferences.summarize(status: $0.status, points: samplesB) } ?? [:]
 
@@ -90,12 +144,13 @@ struct DualShotComparisonView: View {
                 let useTwoColumnMetrics = outerGeo.size.width >= 640
 
                 VStack(spacing: 0) {
-                    // Sticky compact Shot A / Shot B legend + Δ summary bar
+                    // Sticky compact Shot A / Shot B legend + Δ summary bar + `曲线 N/6` (`N/7`) selector
                     stickyLegendAndDeltaBar(
                         entryA: entryA,
                         entryB: entryB,
                         summaryA: summaryA,
-                        summaryB: summaryB
+                        summaryB: summaryB,
+                        selectorFraction: fraction
                     )
                     .hoyiTypeBoundary()
 
@@ -117,21 +172,23 @@ struct DualShotComparisonView: View {
                             )
                             .hoyiTypeBoundary()
 
-                            // Strictly 5 comparison Canvas charts (NEVER FLOW / 流速 / ml/s).
-                            // Adaptive 2-column grid on wide iPad landscape, single column on narrow screens.
+                            // 6 standard comparison cards (`waterFlow` included) + on-demand monochrome `leverOpening`.
+                            // Display curves apply `#378` static zero-phase smoothing; scrub & Δ stay 100% raw.
                             let metricColumns = useTwoColumnMetrics
                                 ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
                                 : [GridItem(.flexible())]
                             LazyVGrid(columns: metricColumns, spacing: 12) {
-                                ForEach(ComparisonMetric.allCases, id: \.self) { metric in
+                                ForEach(metricsToRender, id: \.self) { metric in
                                     let series = projection?.series(for: metric)
                                     comparisonMetricCard(
                                         metric: metric,
                                         series: series,
                                         projection: projection,
                                         alignedA: pair.a.points,
-                                        alignedB: pair.b.points
+                                        alignedB: pair.b.points,
+                                        smoother: smoother
                                     )
+                                    .hoyiTypeBoundary()
                                 }
                             }
                             .accessibilityElement(children: .contain)
@@ -176,6 +233,18 @@ struct DualShotComparisonView: View {
                     .frame(minWidth: 48, minHeight: 48)
                 }
             }
+            .sheet(isPresented: $showSeriesSelector) {
+                ComparisonSeriesSelectorSheet(
+                    baseMetrics: Self.baseComparisonMetrics,
+                    visibleBaseMetrics: visibleMetrics,
+                    leverAvailable: hasLeverOpening,
+                    leverVisible: store.chartSeriesSelection.leverOpeningVisible,
+                    colorFor: metricColor,
+                    titleFor: comparisonMetricTitle,
+                    onToggle: toggleComparisonMetric
+                )
+                .hoyiTypeBoundary()
+            }
             .task(id: reloadKey) {
                 await loadSelectedShots()
             }
@@ -188,10 +257,11 @@ struct DualShotComparisonView: View {
         entryA: ShotHistoryEntry?,
         entryB: ShotHistoryEntry?,
         summaryA: [ComparisonDifferences.Metric: ComparisonDifferences.Reading],
-        summaryB: [ComparisonDifferences.Metric: ComparisonDifferences.Reading]
+        summaryB: [ComparisonDifferences.Metric: ComparisonDifferences.Reading],
+        selectorFraction: (visible: Int, total: Int)
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     strokeSample(dashed: false, color: theme.pressure)
                     Text("A")
@@ -220,6 +290,26 @@ struct DualShotComparisonView: View {
                     ProgressView()
                         .controlSize(.small)
                 }
+
+                Button {
+                    showSeriesSelector = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(strings.format("chart_series_count_dynamic", selectorFraction.visible, selectorFraction.total))
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(theme.ink)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+                    .overlay(Capsule(style: .continuous).strokeBorder(theme.cardBorderStroke, lineWidth: 0.5))
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiChrome)
+                .accessibilityIdentifier("comparison_series_selector_button")
             }
 
             if entryA != nil, entryB != nil {
@@ -496,19 +586,28 @@ struct DualShotComparisonView: View {
         .hoyiSurface(scrubbedTimeMs != nil ? .selectedCard : .card, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
     }
 
-    // MARK: - Single Metric Comparison Canvas Card (Strictly 5 Cards Total)
+    // MARK: - Single Metric Comparison Canvas Card
 
     private func comparisonMetricCard(
         metric: ComparisonMetric,
         series: MetricChartSeries?,
         projection: ComparisonChartData?,
         alignedA: [ShotPoint],
-        alignedB: [ShotPoint]
+        alignedB: [ShotPoint],
+        smoother: any ChartDisplaySmoothingPolicy
     ) -> some View {
         let color = metricColor(metric)
+        // Scrub snapshot uses strictly raw, unsmoothed observations.
         let snapshot = scrubbedTimeMs.map {
             ChartScrubMath.buildComparisonSnapshot(series: series, targetMs: $0)
         }
+        // Display-only static zero-phase smoothing for curves (`.leverOpening` passes through unmodified).
+        let smoothedCurrent: [[ChartValue]] = series?.current.map { seg in
+            smoother.smoothStaticSegment(seg, metric: metric.liveMetric, decimate: true)
+        } ?? []
+        let smoothedReference: [[ChartValue]] = series?.reference.map { seg in
+            smoother.smoothStaticSegment(seg, metric: metric.liveMetric, decimate: true)
+        } ?? []
         let timeStartMs = projection?.timeStartMs ?? 0
         let timeEndMs = max(projection?.timeEndMs ?? 30_000, 1_000)
         let range = series?.range ?? ChartRange(low: metric.emptyLow, high: metric.emptyHigh)
@@ -581,8 +680,9 @@ struct DualShotComparisonView: View {
 
                         // Y-axis ticks
                         let fmt = metric.scrubDecimals == 2 ? "%.1f" : "%.0f"
-                        let topText = String(format: fmt, range.high)
-                        let bottomText = String(format: fmt, range.low)
+                        let suffix = metric == .leverOpening ? "%" : ""
+                        let topText = "\(String(format: fmt, range.high))\(suffix)"
+                        let bottomText = "\(String(format: fmt, range.low))\(suffix)"
                         context.draw(
                             Text(topText).font(.system(size: 10, weight: .medium)).foregroundStyle(mutedColor),
                             at: CGPoint(x: plot.minX - 5, y: plot.minY + 6),
@@ -613,11 +713,11 @@ struct DualShotComparisonView: View {
                         )
 
                         if let series {
-                            // Shot B dashed reference line
+                            // Shot B dashed reference line (display-only static smoothing)
                             Self.drawSegments(
-                                series.reference,
+                                smoothedReference,
                                 range: series.range,
-                                color: color.opacity(0.85),
+                                color: color.opacity(metric == .leverOpening ? 0.60 : 0.85),
                                 in: &context,
                                 plotLeft: plotLeft,
                                 plotRight: plotRight,
@@ -627,9 +727,9 @@ struct DualShotComparisonView: View {
                                 timeEndMs: timeEndMs,
                                 style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round, dash: [6, 4])
                             )
-                            // Shot A solid primary line
+                            // Shot A solid primary line (display-only static smoothing)
                             Self.drawSegments(
-                                series.current,
+                                smoothedCurrent,
                                 range: series.range,
                                 color: color,
                                 in: &context,
@@ -784,25 +884,33 @@ struct DualShotComparisonView: View {
 
     private func metricColor(_ metric: ComparisonMetric) -> Color {
         switch metric {
-        case .pressure: return theme.pressure
-        case .water: return theme.water
-        case .waterFlow: return theme.tokens.waterFlow.color
-        case .temperature: return theme.temperature
-        case .weight: return theme.weight
-        case .yield: return ShareCardPalette.of(theme.isDark ? .obsidian : .porcelain).yieldMetric.color
-        case .leverOpening: return theme.tokens.leverOpening.color
+        case .pressure:
+            return ChartThemeTokens.liveMetricColor(for: .pressure, appearance: theme.appearance).color
+        case .water:
+            return ChartThemeTokens.liveMetricColor(for: .water, appearance: theme.appearance).color
+        case .waterFlow:
+            return ChartThemeTokens.liveMetricColor(for: .waterFlow, appearance: theme.appearance).color
+        case .temperature:
+            return ChartThemeTokens.liveMetricColor(for: .temperature, appearance: theme.appearance).color
+        case .weight:
+            return theme.weight
+        case .yield:
+            return ChartThemeTokens.liveMetricColor(for: .yield, appearance: theme.appearance).color
+        case .leverOpening:
+            return ChartThemeTokens.liveMetricColor(for: .leverOpening, appearance: theme.appearance).color
+                .opacity(ChartThemeTokens.leverOpeningStrokeOpacity)
         }
     }
 
     private func comparisonMetricTitle(_ metric: ComparisonMetric) -> String {
         switch metric {
-        case .pressure: return strings.bi("压力 (bar)", "Pressure (bar)")
-        case .water: return strings.bi("累计注水 (ml)", "Cumulative Water (ml)")
-        case .waterFlow: return strings.bi("注水流速 (mL/s)", "Water Flow (mL/s)")
-        case .temperature: return strings.bi("温度 (°C)", "Temperature (°C)")
-        case .weight: return strings.bi("秤读数 (g)", "Scale Reading (g)")
-        case .yield: return strings.bi("液重 (g)", "Liquid Yield (g)")
-        case .leverOpening: return strings.bi("拨杆开度 (%)", "Lever Opening (%)")
+        case .pressure: return strings("task_comparison_pressure")
+        case .water: return strings("task_comparison_water")
+        case .waterFlow: return strings("task_comparison_water_flow")
+        case .temperature: return strings("task_comparison_temperature")
+        case .weight: return strings("task_comparison_weight")
+        case .yield: return strings("task_comparison_yield")
+        case .leverOpening: return strings.format("task_comparison_lever_opening", "%")
         }
     }
 
@@ -810,7 +918,8 @@ struct DualShotComparisonView: View {
         switch metric {
         case .weight: return strings("task_comparison_no_weight_both")
         case .yield: return strings("task_comparison_no_yield_both")
-        case .pressure, .water, .waterFlow, .temperature, .leverOpening:
+        case .leverOpening: return strings("task_comparison_no_lever_opening_both")
+        case .pressure, .water, .waterFlow, .temperature:
             return strings("task_comparison_no_aligned_samples")
         }
     }
@@ -934,5 +1043,97 @@ struct DualShotComparisonView: View {
         guard !Task.isCancelled, shotAId == requestedA, shotBId == requestedB else { return }
         samplesA = loadedA
         samplesB = loadedB
+    }
+}
+
+// MARK: - Comparison Curve Selector Sheet (`曲线 N/6` / `N/7`)
+
+private struct ComparisonSeriesSelectorSheet: View {
+    let baseMetrics: [ComparisonMetric]
+    let visibleBaseMetrics: Set<ComparisonMetric>
+    let leverAvailable: Bool
+    let leverVisible: Bool
+    let colorFor: (ComparisonMetric) -> Color
+    let titleFor: (ComparisonMetric) -> String
+    let onToggle: (ComparisonMetric) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    var body: some View {
+        let canUncheckBase = visibleBaseMetrics.count > 1
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HoyiGroupedSection(
+                        title: strings("chart_series_title"),
+                        footer: canUncheckBase ? strings("chart_series_hint_compact") : strings("chart_series_keep_one"),
+                        photoWallpaper: false,
+                        contentPadding: 12,
+                        spacing: 8
+                    ) {
+                        VStack(spacing: 6) {
+                            ForEach(baseMetrics, id: \.self) { metric in
+                                let isOn = visibleBaseMetrics.contains(metric)
+                                let lockedLast = isOn && !canUncheckBase
+                                row(metric: metric, isOn: isOn, disabled: lockedLast)
+                            }
+                            if leverAvailable {
+                                HoyiHairlineDivider()
+                                    .padding(.vertical, 4)
+                                row(metric: .leverOpening, isOn: leverVisible, disabled: false)
+                            }
+                        }
+                    }
+                }
+                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .hoyiReadableContentWidth(enabled: true)
+            }
+            .hoyiTypeBoundary()
+            .background(theme.page)
+            .navigationTitle(strings("chart_series_title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(strings("chart_series_close")) {
+                        dismiss()
+                    }
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+            }
+        }
+    }
+
+    private func row(metric: ComparisonMetric, isOn: Bool, disabled: Bool) -> some View {
+        Button {
+            onToggle(metric)
+        } label: {
+            HStack(spacing: 10) {
+                if metric == .leverOpening {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(colorFor(metric))
+                        .frame(width: 14, height: 3.5)
+                } else {
+                    Circle()
+                        .fill(colorFor(metric))
+                        .frame(width: 10, height: 10)
+                }
+                Text(titleFor(metric))
+                    .hoyiTypography(.action, weightOverride: isOn ? 700 : 500)
+                    .foregroundStyle(theme.ink)
+                Spacer(minLength: 4)
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(isOn ? theme.primary : theme.muted)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+            .hoyiSurface(isOn ? .selectedCard : .innerCell, cornerRadius: theme.innerCellRadius)
+        }
+        .buttonStyle(.hoyiRow(cornerRadius: theme.innerCellRadius))
+        .disabled(disabled)
+        .opacity(disabled ? 0.72 : 1.0)
     }
 }

@@ -5,7 +5,8 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// UTF-8 (no BOM) LF-terminated 6-column CSV `FileDocument` for shot sample exports.
+/// UTF-8 (no BOM) LF-terminated raw shot CSV `FileDocument` (6 columns standard,
+/// conditional 7th column `lever_opening_pct` for left-lever shots; strictly unsmoothed).
 struct ShotCsvFileDocument: FileDocument {
     static let readableContentTypes: [UTType] = [.commaSeparatedText]
 
@@ -28,8 +29,10 @@ struct ShotCsvFileDocument: FileDocument {
     }
 }
 
-/// Porcelain/Obsidian 1080px live poster preview, tasting note copy, PNG share,
-/// and 6-column raw sample CSV exporter (`openhoyi-shot-YYYY-MM-DD.csv`).
+/// Porcelain/Obsidian 1080px live poster preview (with Settings-toggleable `#378` static zero-phase
+/// curve smoothing), tasting note copy, PNG share, and 100% raw unsmoothed CSV exporter
+/// (`openhoyi-shot-YYYY-MM-DD.csv`, conditional 7th column `lever_opening_pct`). Zero thermal receipt
+/// or Direction 4 printer placeholders.
 struct ShotShareWorkbenchView: View {
     let store: AppShellStore
     let entry: ShotHistoryEntry
@@ -112,7 +115,7 @@ struct ShotShareWorkbenchView: View {
     }
 
     private var renderKey: String {
-        "\(entry.id)|\(samples.count)|\(options.theme.rawValue)|\(options.showBeanFlavor)|\(options.showNotes)|\(options.showSignature)|\(options.includeRecipeQr)|\(options.showPressure)|\(options.showWaterFlow)|\(options.showScaleFlow)|\(options.showTemperature)|\(shopSignature)|\(store.language.rawValue)"
+        "\(entry.id)|\(samples.count)|\(store.chartAdaptiveSmoothingEnabled)|\(options.theme.rawValue)|\(options.showBeanFlavor)|\(options.showNotes)|\(options.showSignature)|\(options.includeRecipeQr)|\(options.showPressure)|\(options.showWaterFlow)|\(options.showScaleFlow)|\(options.showTemperature)|\(shopSignature)|\(store.language.rawValue)"
     }
 
     var body: some View {
@@ -123,16 +126,17 @@ struct ShotShareWorkbenchView: View {
                         feedbackBanner(message: feedbackMessage, isError: feedbackIsError)
                     }
 
-                    previewCard
-                    actionsCard
-                    styleAndContentCard
-                    curvesToggleCard
+                    previewCard.hoyiTypeBoundary()
+                    actionsCard.hoyiTypeBoundary()
+                    styleAndContentCard.hoyiTypeBoundary()
+                    curvesToggleCard.hoyiTypeBoundary()
                 }
                 .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .padding(.top, CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .padding(.bottom, 28)
                 .hoyiReadableContentWidth(enabled: true)
             }
+            .hoyiTypeBoundary()
             .background(isPhotoWallpaper ? theme.page.opacity(0.92) : theme.page)
             .hoyiHaptic(.success, trigger: copyHapticTrigger)
             .navigationTitle(strings("shot_share_title"))
@@ -491,9 +495,140 @@ struct ShotShareWorkbenchView: View {
             feedbackIsError = true
             return
         }
-        let csv = ShotCsvExporter.formatCSV(samples)
+        // CSV export is strictly 100% raw unsmoothed samples (with conditional 7th column `lever_opening_pct`).
+        let csv = Self.formatRawShotCSV(samples)
         csvDocument = ShotCsvFileDocument(content: csv)
         showingCsvExporter = true
+    }
+
+    private nonisolated static func formatRawShotCSV(_ points: [ShotPoint]) -> String {
+        let hasLeverOpening = points.contains { $0.leverOpeningPercent != nil }
+        guard hasLeverOpening else {
+            return ShotCsvExporter.formatCSV(points)
+        }
+        let posix = Locale(identifier: "en_US_POSIX")
+        let validTempRangeC: ClosedRange<Double> = 40.0...120.0
+        var lines: [String] = ["\(ShotCsvExporter.header),lever_opening_pct"]
+        lines.reserveCapacity(points.count + 1)
+
+        for point in points where point.elapsedMs >= 0 {
+            let sec = String(format: "%.2f", locale: posix, Double(point.elapsedMs) / 1000.0)
+            let pressure: String
+            if let bar = point.chartPressureBar, bar >= 0 {
+                pressure = String(format: "%.2f", locale: posix, bar)
+            } else {
+                pressure = ""
+            }
+            let waterFlow = point.brewing == false
+                ? ""
+                : String(format: "%.2f", locale: posix, Double(point.machineFlowTenthsMlPerSecond) / 10.0)
+            let weight = point.weightHundredthsGram
+                .map { String(format: "%.2f", locale: posix, Double($0) / 100.0) } ?? ""
+            let scaleFlow = point.scaleFlowHundredths
+                .map { String(format: "%.2f", locale: posix, Double($0) / 100.0) } ?? ""
+            let tempC = point.displayTemperatureC
+            let temp = validTempRangeC.contains(tempC)
+                ? String(format: "%.1f", locale: posix, tempC)
+                : ""
+            let lever: String
+            if point.brewing != false, let pct = point.leverOpeningPercent, (0...100).contains(pct) {
+                lever = "\(pct)"
+            } else {
+                lever = ""
+            }
+            lines.append("\(sec),\(pressure),\(waterFlow),\(weight),\(scaleFlow),\(temp),\(lever)")
+        }
+
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private nonisolated static func smoothedPosterSamples(
+        _ rawSamples: [ShotPoint],
+        using smoother: any ChartDisplaySmoothingPolicy
+    ) -> [ShotPoint] {
+        guard smoother.isEnabled, rawSamples.count >= 3 else { return rawSamples }
+        let sorted = rawSamples.filter { $0.elapsedMs >= 0 }.sorted { $0.elapsedMs < $1.elapsedMs }
+        guard sorted.count >= 3 else { return rawSamples }
+
+        let validTempRangeC: ClosedRange<Double> = 40.0...120.0
+        let maxGapMs: Int64 = LiveChartProjection.maxGapMs
+
+        func smoothChannel(
+            metric: LiveChartMetric,
+            extract: (ShotPoint) -> Double?
+        ) -> [Int: Double] {
+            var smoothedByIndex: [Int: Double] = [:]
+            var segIndices: [Int] = []
+            var segValues: [ChartValue] = []
+            var prevMs: Int64?
+
+            func flush() {
+                defer {
+                    segIndices.removeAll(keepingCapacity: true)
+                    segValues.removeAll(keepingCapacity: true)
+                }
+                guard !segValues.isEmpty else { return }
+                let smoothed = smoother.smoothStaticSegment(segValues, metric: metric, decimate: false)
+                guard smoothed.count == segIndices.count else { return }
+                for (offset, idx) in segIndices.enumerated() {
+                    smoothedByIndex[idx] = smoothed[offset].value
+                }
+            }
+
+            for (idx, pt) in sorted.enumerated() {
+                guard let val = extract(pt), val.isFinite else {
+                    flush()
+                    prevMs = nil
+                    continue
+                }
+                if let prior = prevMs, pt.elapsedMs - prior > maxGapMs {
+                    flush()
+                }
+                segIndices.append(idx)
+                segValues.append(ChartValue(elapsedMs: pt.elapsedMs, value: val))
+                prevMs = pt.elapsedMs
+            }
+            flush()
+            return smoothedByIndex
+        }
+
+        let pressureMap = smoothChannel(metric: .pressure) { $0.chartPressureBar.flatMap { $0 >= 0 ? $0 : nil } }
+        let waterFlowMap = smoothChannel(metric: .waterFlow) { $0.chartWaterFlowMlPerSecond }
+        let scaleFlowMap = smoothChannel(metric: .flow) { $0.scaleFlowHundredths.map { Double($0) / 100.0 } }
+        let weightMap = smoothChannel(metric: .weight) { $0.weightHundredthsGram.map { Double($0) / 100.0 } }
+        let tempMap = smoothChannel(metric: .temperature) {
+            let t = $0.displayTemperatureC
+            return validTempRangeC.contains(t) ? t : nil
+        }
+
+        return sorted.enumerated().map { idx, pt in
+            let pTenths = pressureMap[idx].map { max(0, Int(($0 * 10.0).rounded())) } ?? pt.pressureTenthsBar
+            let wfTenths = waterFlowMap[idx].map { max(0, Int(($0 * 10.0).rounded())) } ?? pt.machineFlowTenthsMlPerSecond
+            let sfHundredths = scaleFlowMap[idx].map { Int(($0 * 100.0).rounded()) } ?? pt.scaleFlowHundredths
+            let wHundredths = weightMap[idx].map { Int(($0 * 100.0).rounded()) } ?? pt.weightHundredthsGram
+            let smoothedTemp = tempMap[idx]
+            let tempHundredths = smoothedTemp.map { Int(($0 * 100.0).rounded()) } ?? pt.temperatureHundredthsC
+            // When temperature was smoothed from `displayTemperatureC`, pass `nil` compensation so
+            // `PosterCardRenderer` does not double-apply temperature compensation.
+            let compensation = smoothedTemp != nil ? nil : pt.brewCompensationTenthsC
+
+            return ShotPoint(
+                elapsedMs: pt.elapsedMs,
+                pressureTenthsBar: pTenths,
+                machineFlowTenthsMlPerSecond: wfTenths,
+                waterTenthsMl: pt.waterTenthsMl,
+                temperatureHundredthsC: tempHundredths,
+                weightHundredthsGram: wHundredths,
+                scaleFlowHundredths: sfHundredths,
+                brewing: pt.brewing,
+                statusBits: pt.statusBits,
+                beverageHundredthsGram: pt.beverageHundredthsGram,
+                beverageSource: pt.beverageSource,
+                beverageSegmentId: pt.beverageSegmentId,
+                brewCompensationTenthsC: compensation,
+                leverOpeningPercent: pt.leverOpeningPercent
+            )
+        }
     }
 
     private func renderPosterOffscreen() {
@@ -559,6 +694,8 @@ struct ShotShareWorkbenchView: View {
             return nil
         }()
 
+        let posterSamples = Self.smoothedPosterSamples(samples, using: store.chartDisplaySmoother)
+
         return ShotShareRenderInput(
             curveName: curveName,
             dateText: dateDisplayText,
@@ -570,7 +707,7 @@ struct ShotShareWorkbenchView: View {
             peakPressureText: peakPressureText,
             waterText: waterText,
             temperatureText: temperatureText,
-            samples: samples,
+            samples: posterSamples,
             beanName: notes?.beanName,
             roaster: beanMeta?.roaster.isEmpty == false ? beanMeta?.roaster : nil,
             flavorNotes: beanMeta?.flavorNotes.isEmpty == false ? beanMeta?.flavorNotes : nil,

@@ -5,7 +5,9 @@ import SwiftUI
 /// History list/detail view with:
 /// - Proportional two-pane list/detail (`360pt` / `304pt` compact) on `>=840pt` (`decision.twoPaneAllowed`).
 /// - Clean localized status pill + subtle raw status code & sample count metadata (de-duplicated).
-/// - Auto-scaled saved TSV sample curve replay via `HistoryReplayCanvasChart` + persistent uncalibrated scale notice.
+/// - Unified 6+1 `LiveExtractionCanvasChart` static replay (`曲线 N/6` / `N/7`, shared right flow axis,
+///   monochrome left-lever opening curve, and Settings-toggleable `#378` zero-phase smoothing) + persistent
+///   uncalibrated scale notice.
 /// - Inline `BrewJournal` tasting review (7 quick flavor chips, 3-tier 1/3/5 rating preserving synced 2/4),
 ///   one-tap bean deduction revert, dual-shot comparison, and ShotShare/CSV workbench triggers.
 struct HistoryListAndDetailView: View {
@@ -326,16 +328,28 @@ struct HistoryListAndDetailView: View {
             let curveName = resolvedCurveName(for: entry)
             let notes = store.brewJournalEntries[entry.id]?.notes
             let rawCode = entry.status == .ended ? "ENDED_OBSERVED" : entry.status.rawValue
+            let currentSamples = loadedShotId == entry.id ? loadedSamples : []
+            let hasLeverOpening = currentSamples.contains { $0.leverOpeningPercent != nil }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: decision.compactLandscapeExtraction ? 12 : 16) {
                     // Header with single localized status pill (de-duplicated)
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(curveName)
-                                .hoyiTypography(decision.compactLandscapeExtraction ? .section : .title, weightOverride: 700)
-                                .foregroundStyle(theme.ink)
-                                .lineLimit(2)
+                            HStack(spacing: 6) {
+                                Text(curveName)
+                                    .hoyiTypography(decision.compactLandscapeExtraction ? .section : .title, weightOverride: 700)
+                                    .foregroundStyle(theme.ink)
+                                    .lineLimit(2)
+                                if hasLeverOpening || entry.slot == 6 || entry.slot == 7 {
+                                    Text(strings("chart_series_lever_short"))
+                                        .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                                        .foregroundStyle(theme.surface)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule(style: .continuous).fill(theme.ink))
+                                }
+                            }
                             Text(formattedFullTimestamp(entry.startedAtMs))
                                 .hoyiTypography(.caption, singleLine: true)
                                 .foregroundStyle(theme.muted)
@@ -382,12 +396,20 @@ struct HistoryListAndDetailView: View {
                         }
                     }
 
-                    // Auto-scaled saved TSV sample curve replay (locked 4-metric colors)
-                    HistoryReplayCanvasChart(
-                        points: loadedShotId == entry.id ? loadedSamples : [],
+                    // Unified 6+1 saved TSV sample curve replay (`曲线 N/6` / `N/7` + `#378` static zero-phase smoother)
+                    LiveExtractionCanvasChart(
+                        points: currentSamples,
                         axisMode: decision.compactHome ? decision.fullWidthChartAxisMode : decision.chartAxisMode,
-                        height: decision.compactLandscapeExtraction ? 176 : 228,
-                        photoWallpaper: isPhotoWallpaper
+                        seriesSelection: store.chartSeriesSelection,
+                        smoothingPolicy: store.chartDisplaySmoother,
+                        leverAvailable: hasLeverOpening,
+                        liveLeverOpeningPercent: nil,
+                        isLiveMode: false,
+                        height: decision.compactLandscapeExtraction ? 182 : 240,
+                        photoWallpaper: isPhotoWallpaper,
+                        onToggleMetric: { metric in
+                            Task { await store.toggleChartSeriesMetric(metric) }
+                        }
                     )
 
                     // Subtle raw status code & sample count metadata strip (preserves `history_sample_count_value` UITest ID)
@@ -881,369 +903,5 @@ struct HistoryListAndDetailView: View {
         guard !Task.isCancelled, selectedEntry?.id == targetId else { return }
         loadedSamples = samples
         loadedShotId = targetId
-    }
-}
-
-// MARK: - Auto-Scaled History Replay Canvas Chart (Locked 4-Metric Colors)
-
-/// Saved-shot 4-metric replay chart that auto-scales its X-axis cleanly to the recorded shot
-/// duration (`max(10s, ceil(maxElapsed/5)*5)`) with subtle dashed gridlines and unit labels,
-/// never interpolating missing scale gaps, while preserving the 4 immutable metric colors.
-private struct HistoryReplayCanvasChart: View {
-    private enum Metric: String, CaseIterable, Identifiable {
-        case pressure
-        case flow
-        case temperature
-        case weight
-
-        var id: String { rawValue }
-    }
-
-    let points: [ShotPoint]
-    let axisMode: TaskChartAxisMode
-    var height: CGFloat = 228
-    var photoWallpaper: Bool = false
-
-    @State private var focusedMetric: Metric = .pressure
-
-    @Environment(\.hoyiTheme) private var theme
-    @Environment(\.hoyiStrings) private var strings
-
-    private var autoScaledMaxTimeMs: Double {
-        let rawMaxMs = Double(points.map(\.elapsedMs).max() ?? 0)
-        guard rawMaxMs > 0 else { return 30_000.0 }
-        let stepped = ceil(rawMaxMs / 5_000.0) * 5_000.0
-        return max(10_000.0, stepped)
-    }
-
-    var body: some View {
-        let pointsSnapshot = points
-        let mode = axisMode
-        let activeMetric = focusedMetric
-        let gridColor = theme.hairlineColor
-        let isDark = theme.isDark
-        let pressureColor = theme.pressure
-        let flowColor = theme.flow
-        let tempColor = theme.temperature
-        let weightColor = theme.weight
-        let mutedColor = theme.muted
-        let maxTimeMs = autoScaledMaxTimeMs
-
-        VStack(alignment: .leading, spacing: 8) {
-            if mode == .focusedScale {
-                focusedMetricSelector
-            } else {
-                legendRow
-            }
-
-            Canvas(rendersAsynchronously: true) { context, size in
-                let leftGutter: CGFloat = mode == .allScales ? 44 : 42
-                let rightGutter: CGFloat = mode == .allScales ? 44 : 12
-                let topGutter: CGFloat = 12
-                let bottomGutter: CGFloat = 22
-                let plot = CGRect(
-                    x: leftGutter,
-                    y: topGutter,
-                    width: max(size.width - leftGutter - rightGutter, 1),
-                    height: max(size.height - topGutter - bottomGutter, 1)
-                )
-
-                // Subtle dashed horizontal gridlines + crisp baseline (no hard wireframe box)
-                for step in 0...4 {
-                    let y = plot.minY + plot.height * CGFloat(step) / 4.0
-                    var grid = Path()
-                    grid.move(to: CGPoint(x: plot.minX, y: y))
-                    grid.addLine(to: CGPoint(x: plot.maxX, y: y))
-                    let style = step == 4
-                        ? StrokeStyle(lineWidth: 0.85)
-                        : StrokeStyle(lineWidth: 0.65, dash: [3, 3])
-                    context.stroke(grid, with: .color(gridColor), style: style)
-                }
-
-                // Y-axis tick labels with units
-                if mode == .allScales {
-                    Self.drawAxisLabel(context: &context, text: "12 bar", color: pressureColor, point: CGPoint(x: leftGutter - 5, y: plot.minY + 4), anchor: .trailing)
-                    Self.drawAxisLabel(context: &context, text: "6 bar", color: mutedColor, point: CGPoint(x: leftGutter - 5, y: plot.midY), anchor: .trailing)
-                    Self.drawAxisLabel(context: &context, text: "0 bar", color: pressureColor, point: CGPoint(x: leftGutter - 5, y: plot.maxY - 3), anchor: .trailing)
-                    Self.drawAxisLabel(context: &context, text: "60 g", color: weightColor, point: CGPoint(x: plot.maxX + 5, y: plot.minY + 4), anchor: .leading)
-                    Self.drawAxisLabel(context: &context, text: "30 g", color: mutedColor, point: CGPoint(x: plot.maxX + 5, y: plot.midY), anchor: .leading)
-                    Self.drawAxisLabel(context: &context, text: "0 g", color: weightColor, point: CGPoint(x: plot.maxX + 5, y: plot.maxY - 3), anchor: .leading)
-                } else {
-                    let range = Self.axisRange(for: activeMetric)
-                    let metricColor = Self.metricColor(
-                        for: activeMetric,
-                        pressure: pressureColor,
-                        flow: flowColor,
-                        temperature: tempColor,
-                        weight: weightColor
-                    )
-                    Self.drawAxisLabel(context: &context, text: range.topLabel, color: metricColor, point: CGPoint(x: leftGutter - 5, y: plot.minY + 4), anchor: .trailing)
-                    Self.drawAxisLabel(context: &context, text: range.midLabel, color: mutedColor, point: CGPoint(x: leftGutter - 5, y: plot.midY), anchor: .trailing)
-                    Self.drawAxisLabel(context: &context, text: range.bottomLabel, color: metricColor, point: CGPoint(x: leftGutter - 5, y: plot.maxY - 3), anchor: .trailing)
-                }
-
-                // Auto-scaled time axis labels
-                let totalSec = Int(maxTimeMs / 1_000.0)
-                Self.drawAxisLabel(context: &context, text: "0s", color: mutedColor, point: CGPoint(x: plot.minX, y: plot.maxY + 12), anchor: .leading)
-                Self.drawAxisLabel(context: &context, text: "\(totalSec / 2)s", color: mutedColor, point: CGPoint(x: plot.midX, y: plot.maxY + 12), anchor: .center)
-                Self.drawAxisLabel(context: &context, text: "\(totalSec)s", color: mutedColor, point: CGPoint(x: plot.maxX, y: plot.maxY + 12), anchor: .trailing)
-
-                guard !pointsSnapshot.isEmpty else { return }
-
-                let visibleMetrics: [Metric] = mode == .allScales ? Metric.allCases : [activeMetric]
-                if visibleMetrics.contains(.pressure) {
-                    Self.drawPressureAreaGradient(
-                        points: pointsSnapshot,
-                        color: pressureColor,
-                        isDark: isDark,
-                        in: &context,
-                        plot: plot,
-                        maxTimeMs: maxTimeMs
-                    )
-                }
-                for metric in visibleMetrics {
-                    let seriesColor = Self.metricColor(
-                        for: metric,
-                        pressure: pressureColor,
-                        flow: flowColor,
-                        temperature: tempColor,
-                        weight: weightColor
-                    )
-                    Self.drawSeries(
-                        metric: metric,
-                        points: pointsSnapshot,
-                        color: seriesColor,
-                        in: &context,
-                        plot: plot,
-                        maxTimeMs: maxTimeMs,
-                        lineWidth: mode == .focusedScale ? 2.6 : 2.2
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: height)
-            .padding(.vertical, 6)
-            .padding(.horizontal, 4)
-            .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: photoWallpaper)
-        }
-    }
-
-    private var legendRow: some View {
-        HStack(spacing: 14) {
-            ForEach(Metric.allCases) { metric in
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(color(for: metric))
-                        .frame(width: 8, height: 8)
-                    Text(label(for: metric))
-                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
-                        .foregroundStyle(theme.ink)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var focusedMetricSelector: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(Metric.allCases) { metric in
-                    let selected = focusedMetric == metric
-                    Button {
-                        focusedMetric = metric
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(color(for: metric))
-                                .frame(width: 8, height: 8)
-                            Text(label(for: metric))
-                                .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
-                        }
-                        .padding(.horizontal, 12)
-                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-                    }
-                    .buttonStyle(selected ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
-                }
-            }
-        }
-    }
-
-    private func color(for metric: Metric) -> Color {
-        switch metric {
-        case .pressure: return theme.pressure
-        case .flow: return theme.flow
-        case .temperature: return theme.temperature
-        case .weight: return theme.weight
-        }
-    }
-
-    private func label(for metric: Metric) -> String {
-        switch metric {
-        case .pressure: return strings("task_chart_pressure")
-        case .flow: return strings("task_chart_flow")
-        case .temperature: return strings("task_chart_temperature")
-        case .weight: return strings("task_chart_weight")
-        }
-    }
-
-    nonisolated private static func drawPressureAreaGradient(
-        points: [ShotPoint],
-        color: Color,
-        isDark: Bool,
-        in context: inout GraphicsContext,
-        plot: CGRect,
-        maxTimeMs: Double
-    ) {
-        var segmentPoints: [MonotoneCubicPoint] = []
-        let gradient = Gradient(colors: [
-            color.opacity(isDark ? 0.20 : 0.13),
-            color.opacity(0.01)
-        ])
-        let shading = GraphicsContext.Shading.linearGradient(
-            gradient,
-            startPoint: CGPoint(x: plot.midX, y: plot.minY),
-            endPoint: CGPoint(x: plot.midX, y: plot.maxY)
-        )
-
-        func flushSegment() {
-            defer { segmentPoints.removeAll(keepingCapacity: true) }
-            guard segmentPoints.count >= 2 else { return }
-            let cubics = MonotoneCubicSpline.cubics(points: segmentPoints)
-            guard let first = cubics.first, let last = cubics.last else { return }
-            var fillPath = Path()
-            fillPath.move(to: CGPoint(x: first.start.x, y: Double(plot.maxY)))
-            fillPath.addLine(to: CGPoint(x: first.start.x, y: first.start.y))
-            for cubic in cubics {
-                fillPath.addCurve(
-                    to: CGPoint(x: cubic.end.x, y: cubic.end.y),
-                    control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
-                    control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
-                )
-            }
-            fillPath.addLine(to: CGPoint(x: last.end.x, y: Double(plot.maxY)))
-            fillPath.closeSubpath()
-            context.fill(fillPath, with: shading)
-        }
-
-        for sample in points {
-            guard let normalizedY = normalizedValue(for: .pressure, in: sample) else {
-                flushSegment()
-                continue
-            }
-            let xRatio = min(max(Double(sample.elapsedMs) / maxTimeMs, 0), 1)
-            let clampedY = min(max(normalizedY, 0), 1)
-            segmentPoints.append(
-                MonotoneCubicPoint(
-                    x: Double(plot.minX) + xRatio * Double(plot.width),
-                    y: Double(plot.maxY) - clampedY * Double(plot.height)
-                )
-            )
-        }
-        flushSegment()
-    }
-
-    nonisolated private static func drawSeries(
-        metric: Metric,
-        points: [ShotPoint],
-        color: Color,
-        in context: inout GraphicsContext,
-        plot: CGRect,
-        maxTimeMs: Double,
-        lineWidth: CGFloat
-    ) {
-        var path = Path()
-        var segmentPoints: [MonotoneCubicPoint] = []
-
-        func flushSegment() {
-            defer { segmentPoints.removeAll(keepingCapacity: true) }
-            guard segmentPoints.count >= 2 else { return }
-            let cubics = MonotoneCubicSpline.cubics(points: segmentPoints)
-            guard let first = cubics.first else { return }
-            path.move(to: CGPoint(x: first.start.x, y: first.start.y))
-            for cubic in cubics {
-                path.addCurve(
-                    to: CGPoint(x: cubic.end.x, y: cubic.end.y),
-                    control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
-                    control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
-                )
-            }
-        }
-
-        for sample in points {
-            guard let normalizedY = normalizedValue(for: metric, in: sample) else {
-                // Break curve across missing scale samples (zero interpolation across gaps).
-                flushSegment()
-                continue
-            }
-            let xRatio = min(max(Double(sample.elapsedMs) / maxTimeMs, 0), 1)
-            let clampedY = min(max(normalizedY, 0), 1)
-            segmentPoints.append(
-                MonotoneCubicPoint(
-                    x: Double(plot.minX) + xRatio * Double(plot.width),
-                    y: Double(plot.maxY) - clampedY * Double(plot.height)
-                )
-            )
-        }
-        flushSegment()
-
-        context.stroke(
-            path,
-            with: .color(color),
-            style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
-        )
-    }
-
-    nonisolated private static func normalizedValue(for metric: Metric, in sample: ShotPoint) -> Double? {
-        switch metric {
-        case .pressure:
-            return Double(sample.pressureTenthsBar) / 120.0
-        case .flow:
-            return Double(sample.machineFlowTenthsMlPerSecond) / 100.0
-        case .temperature:
-            return (Double(sample.temperatureHundredthsC) / 100.0 - 70.0) / 35.0
-        case .weight:
-            guard let weightHundredths = sample.weightHundredthsGram else { return nil }
-            return Double(weightHundredths) / 6_000.0
-        }
-    }
-
-    nonisolated private static func axisRange(for metric: Metric) -> (topLabel: String, midLabel: String, bottomLabel: String) {
-        switch metric {
-        case .pressure: return ("12 bar", "6 bar", "0 bar")
-        case .flow: return ("10 ml/s", "5 ml/s", "0 ml/s")
-        case .temperature: return ("105 °C", "88 °C", "70 °C")
-        case .weight: return ("60 g", "30 g", "0 g")
-        }
-    }
-
-    nonisolated private static func metricColor(
-        for metric: Metric,
-        pressure: Color,
-        flow: Color,
-        temperature: Color,
-        weight: Color
-    ) -> Color {
-        switch metric {
-        case .pressure: return pressure
-        case .flow: return flow
-        case .temperature: return temperature
-        case .weight: return weight
-        }
-    }
-
-    nonisolated private static func drawAxisLabel(
-        context: inout GraphicsContext,
-        text: String,
-        color: Color,
-        point: CGPoint,
-        anchor: UnitPoint
-    ) {
-        context.draw(
-            Text(text)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(color),
-            at: point,
-            anchor: anchor
-        )
     }
 }

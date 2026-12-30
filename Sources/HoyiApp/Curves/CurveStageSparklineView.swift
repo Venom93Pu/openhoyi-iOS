@@ -23,7 +23,7 @@ struct CurveStageSparklineView: View {
         let isDark = theme.isDark
         let gridColor = theme.hairlineColor
         let mutedColor = theme.muted
-        let flowColor = theme.flow
+        let flowColor = theme.tokens.waterFlow.color
         let pressureColor = theme.pressure
         let surfaceColor = theme.surface
 
@@ -88,9 +88,9 @@ struct CurveStageSparklineView: View {
                         anchor: .trailing
                     )
 
-                    // Right Y-axis: Flow (ml/s)
+                    // Right Y-axis: Flow (mL/s)
                     context.draw(
-                        Text("10 ml/s").font(.system(size: 9, weight: .medium)).foregroundStyle(rightColor),
+                        Text("10 mL/s").font(.system(size: 9, weight: .medium)).foregroundStyle(rightColor),
                         at: CGPoint(x: plotRect.maxX + 5, y: plotRect.minY + 4),
                         anchor: .leading
                     )
@@ -105,11 +105,11 @@ struct CurveStageSparklineView: View {
                         anchor: .leading
                     )
 
-                    // Subtle centered top inline legend dots (bar · ml/s)
+                    // Subtle centered top inline legend dots (bar · mL/s)
                     let legendY = topGutter * 0.45
                     let dotRadius: CGFloat = 2.5
                     let midX = plotRect.midX
-                    let barDotCenter = CGPoint(x: midX - 36, y: legendY)
+                    let barDotCenter = CGPoint(x: midX - 38, y: legendY)
                     let flowDotCenter = CGPoint(x: midX + 5, y: legendY)
 
                     context.fill(
@@ -141,26 +141,27 @@ struct CurveStageSparklineView: View {
                         with: .color(flowColor)
                     )
                     context.draw(
-                        Text("ml/s").font(.system(size: 9, weight: .medium)).foregroundStyle(rightColor),
+                        Text("mL/s").font(.system(size: 9, weight: .medium)).foregroundStyle(rightColor),
                         at: CGPoint(x: flowDotCenter.x + 5, y: legendY),
                         anchor: .leading
                     )
                 } else {
                     let isFlowAxis = plan.hasFlow || (!plan.hasPressure && flowFallback)
-                    let topLabel = isFlowAxis ? "10 ml/s" : "12 bar"
+                    let topLabel = isFlowAxis ? "10 mL/s" : "12 bar"
                     let midLabel = isFlowAxis ? "5" : "6"
+                    let axisLabelColor = isFlowAxis ? flowColor.opacity(0.85) : mutedColor
                     context.draw(
-                        Text(topLabel).font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                        Text(topLabel).font(.system(size: 9, weight: .medium)).foregroundStyle(axisLabelColor),
                         at: CGPoint(x: plotRect.minX - 5, y: plotRect.minY + 4),
                         anchor: .trailing
                     )
                     context.draw(
-                        Text(midLabel).font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                        Text(midLabel).font(.system(size: 9, weight: .medium)).foregroundStyle(axisLabelColor),
                         at: CGPoint(x: plotRect.minX - 5, y: plotRect.midY),
                         anchor: .trailing
                     )
                     context.draw(
-                        Text("0").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
+                        Text("0").font(.system(size: 9, weight: .medium)).foregroundStyle(axisLabelColor),
                         at: CGPoint(x: plotRect.minX - 5, y: plotRect.maxY - 2),
                         anchor: .trailing
                     )

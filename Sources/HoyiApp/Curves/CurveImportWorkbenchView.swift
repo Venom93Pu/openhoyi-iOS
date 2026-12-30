@@ -208,9 +208,10 @@ struct CurveImportWorkbenchView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    if let clipboard = UIPasteboard.general.string {
+                    if let clipboard = Self.firstNonBlankClipboardText() {
                         rawInput = clipboard
                         errorMessage = nil
+                        statusMessage = nil
                     } else {
                         statusMessage = strings.bi("剪贴板为空或无文本内容", "Clipboard is empty or has no text")
                     }
@@ -543,6 +544,33 @@ struct CurveImportWorkbenchView: View {
                 }
             }
         }
+    }
+
+    private static func firstNonBlankClipboardText() -> String? {
+        if let candidates = UIPasteboard.general.strings {
+            for item in candidates {
+                let cleaned = CurveShareCodec.stripInvisibleFormatChars(item)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty {
+                    return item
+                }
+            }
+        }
+        if let single = UIPasteboard.general.string {
+            let cleaned = CurveShareCodec.stripInvisibleFormatChars(single)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                return single
+            }
+        }
+        if let urlString = UIPasteboard.general.url?.absoluteString {
+            let cleaned = CurveShareCodec.stripInvisibleFormatChars(urlString)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                return urlString
+            }
+        }
+        return nil
     }
 
     private func setRawInputProgrammatically(_ value: String) {
