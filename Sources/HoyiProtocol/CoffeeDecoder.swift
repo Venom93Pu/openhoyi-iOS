@@ -1,3 +1,15 @@
+/// Result of live notification decoding with an indicator of whether a truncated prefix
+/// was skipped to resynchronize onto an embedded valid frame boundary.
+public struct LiveDecodeOutcome<Value: Equatable & Sendable>: Equatable, Sendable {
+    public let result: DecodeResult<Value>
+    public let resynchronized: Bool
+
+    public init(result: DecodeResult<Value>, resynchronized: Bool = false) {
+        self.result = result
+        self.resynchronized = resynchronized
+    }
+}
+
 /// HOYI coffee machine notification decoder (0x83 settings/sleep, 0x40 idle, 0x80 extraction).
 public enum HoyiCodec {
     /// Decodes a notification without verifying XOR checksum (offline/legacy helper).
@@ -9,6 +21,30 @@ public enum HoyiCodec {
     /// and Idle frames, but NOT Extraction frames (0x80).
     public static func decodeLive(_ bytes: [UInt8]) -> DecodeResult<HoyiMessage> {
         decode(bytes, verifyChecksum: true)
+    }
+
+    /// Decodes a live notification, resynchronizing onto an embedded `0x83`, `0x40`, or `0x80`
+    /// frame boundary when a truncated previous notification tail precedes it in the same packet.
+    public static func decodeLiveResynchronized(_ bytes: [UInt8]) -> LiveDecodeOutcome<HoyiMessage> {
+        let first = decodeLive(bytes)
+        guard case .unknown = first, bytes.count > 13 else {
+            return LiveDecodeOutcome(result: first)
+        }
+        for offset in 1...(bytes.count - 13) {
+            let lead = bytes[offset]
+            guard lead == 0x83 || lead == 0x40 || lead == 0x80 else {
+                continue
+            }
+            let slice = Array(bytes[offset...])
+            if lead == 0x80 && !(slice.count == 13 && slice[1] == 0x08) {
+                continue
+            }
+            let candidate = decodeLive(slice)
+            if case .valid = candidate {
+                return LiveDecodeOutcome(result: candidate, resynchronized: true)
+            }
+        }
+        return LiveDecodeOutcome(result: first)
     }
 
     private static func decode(_ bytes: [UInt8], verifyChecksum: Bool) -> DecodeResult<HoyiMessage> {

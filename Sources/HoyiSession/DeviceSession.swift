@@ -224,6 +224,8 @@ public final class DeviceSession {
     public static let authTimeoutMs: Int64 = 10_000
     public static let authWriteTimeoutMs: Int64 = 5_000
     public static let syncTimeoutMs: Int64 = 10_000
+    public static let extractionSyncUplinkGraceMs: Int64 = 1_500
+    public static let extractionSyncMinFrames: Int = 2
     public static let requestMtuTimeoutMs: Int64 = 2_500
 
     private static let capturedStartFrames: Set<String> = [
@@ -259,6 +261,8 @@ public final class DeviceSession {
         var settings: (CoffeeSettings, Int64)?
         var observedUplinkTelemetry: Bool = false
         var lastTelemetry: (HoyiMessage, Int64)?
+        var extractionObservedAt: Int64? = nil
+        var extractionFrames: Int = 0
 
         init(
             generation: UInt64,
@@ -952,8 +956,13 @@ public final class DeviceSession {
             return
         }
 
-        let decoded = trackCoffeeDelivery ? HoyiCodec.decodeLive(bytes) : HoyiCodec.decode(bytes)
-        switch decoded {
+        let outcome = trackCoffeeDelivery
+            ? HoyiCodec.decodeLiveResynchronized(bytes)
+            : LiveDecodeOutcome(result: HoyiCodec.decode(bytes))
+        if outcome.resynchronized {
+            diagnostic("coffee frame boundary resynchronized")
+        }
+        switch outcome.result {
         case .valid(let frame):
             guard let handoff = coffeeAuthenticationHandoffAt, packetAt >= handoff else {
                 return
@@ -1044,32 +1053,21 @@ public final class DeviceSession {
             )
         }
 
+        if role == .coffee, state == .synchronizing,
+           let sync = initialSynchronization,
+           let firstAt = sync.extractionObservedAt,
+           sync.extractionFrames >= Self.extractionSyncMinFrames,
+           clock() >= firstAt + Self.extractionSyncUplinkGraceMs {
+            preserveUplinkReady(sync)
+            return
+        }
+
         if (state == .initializing || state == .synchronizing) && clock() >= stageDeadline {
             if role == .coffee, state == .synchronizing,
                let sync = initialSynchronization,
                sync.preserveUplinkOnTimeout,
                sync.observedUplinkTelemetry {
-                initialSynchronization = nil
-                pendingPreserveUplinkOnSyncTimeout = false
-                downlinkUnresponsive = true
-                diagnostic("coffee.downlink_unresponsive.uplink_preserved")
-                setState(.ready)
-                if ownsInitialization(sync.generation), state == .ready,
-                   let (telemetry, at) = sync.lastTelemetry,
-                   TelemetryFreshness.isFresh(atMs: at, nowMs: clock()) {
-                    switch telemetry {
-                    case .idle(let idle):
-                        lastIdle = idle
-                        lastIdleAtMs = at
-                        idleSerial &+= 1
-                    case .extraction:
-                        lastIdle = nil
-                        lastIdleAtMs = nil
-                    case .settings, .sleepPart:
-                        break
-                    }
-                    coffeeFrame(telemetry, at)
-                }
+                preserveUplinkReady(sync)
                 return
             }
             fail(Self.protocolTimeoutReason)
@@ -2425,6 +2423,10 @@ public final class DeviceSession {
                 sync.lastTelemetry = (frame, nowMs)
                 sync.cancelled = true
                 sync.idleAt = nil
+                if sync.extractionObservedAt == nil {
+                    sync.extractionObservedAt = nowMs
+                }
+                sync.extractionFrames += 1
             case .settings:
                 initialSynchronization = nil
                 diagnostic("coffee.initial_sync.settings=received")
@@ -2515,6 +2517,30 @@ public final class DeviceSession {
         }
         downlinkUnresponsive = false
         setState(permitted ? .ready : .unsupported)
+    }
+
+    private func preserveUplinkReady(_ sync: InitialSynchronization) {
+        initialSynchronization = nil
+        pendingPreserveUplinkOnSyncTimeout = false
+        downlinkUnresponsive = true
+        diagnostic("coffee.downlink_unresponsive.uplink_preserved")
+        setState(.ready)
+        if ownsInitialization(sync.generation), state == .ready,
+           let (telemetry, at) = sync.lastTelemetry,
+           TelemetryFreshness.isFresh(atMs: at, nowMs: clock()) {
+            switch telemetry {
+            case .idle(let idle):
+                lastIdle = idle
+                lastIdleAtMs = at
+                idleSerial &+= 1
+            case .extraction:
+                lastIdle = nil
+                lastIdleAtMs = nil
+            case .settings, .sleepPart:
+                break
+            }
+            coffeeFrame(telemetry, at)
+        }
     }
 
     private func tickInitialSynchronization() {
