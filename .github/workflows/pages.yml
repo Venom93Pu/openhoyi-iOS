@@ -1,0 +1,83 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify static website bundle and zero-dependency safety
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path("website")
+          required = [
+              "index.html",
+              "styles.css",
+              "app.js",
+              ".nojekyll",
+              "assets/brand/favicon-32.png",
+              "assets/brand/apple-touch-icon-180.png",
+              "assets/brand/icon-256.png",
+              "curve/index.html",
+              "curve/curve.css",
+              "curve/curve.js",
+          ]
+          for rel in required:
+              p = root / rel
+              if not p.is_file():
+                  sys.exit(f"Missing required site asset: {p}")
+
+          forbidden = [
+              ("local_abs_path", re.compile(r"/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|C:\\\\Users\\\\")),
+              ("corp_email_or_domain", re.compile(r"-inc\.com\b|\.(corp|internal)\.", re.I)),
+              ("external_script_or_stylesheet", re.compile(r"<(?:script|link)\b[^>]*(?:src|href)=[\"']https?://", re.I)),
+              ("third_party_telemetry", re.compile(r"googletagmanager|google-analytics|aegis\.qq\.com|rum\.qcloud|sentry\.io", re.I)),
+          ]
+          for path in root.rglob("*"):
+              if not path.is_file() or path.suffix.lower() in {".png", ".jpg", ".webp", ".ico"}:
+                  continue
+              text = path.read_text(encoding="utf-8")
+              for label, pat in forbidden:
+                  m = pat.search(text)
+                  if m:
+                      sys.exit(f"Forbidden pattern ({label}) in {path}: {m.group(0)!r}")
+          print("WEBSITE_STATIC_BUNDLE_OK")
+          PY
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload static site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: website
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

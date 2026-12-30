@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#F2F2EF" id="meta-theme-color">
+  <title>OpenHOYI iOS/iPadOS · 萃取配方分享解析</title>
+  <meta name="description" content="离线本地解析 OpenHOYI V1/V2 萃取曲线与多段手冲分享链接，兼容上游 boolean93.github.io/openhoyi/curve 格式并一键拉起 iOS/iPadOS 客户端。">
+  <link rel="icon" type="image/png" sizes="32x32" href="../assets/brand/favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="../assets/brand/apple-touch-icon-180.png">
+  <link rel="stylesheet" href="./curve.css">
+  <script src="./curve.js" defer></script>
+</head>
+<body>
+  <header class="top-nav">
+    <a class="brand" href="../">
+      <img src="../assets/brand/icon-256.png" alt="" width="28" height="28">
+      <span>OpenHOYI</span>
+    </a>
+    <div class="top-actions">
+      <button type="button" class="pill-btn" id="lang-toggle">EN</button>
+      <button type="button" class="pill-btn" id="theme-toggle" aria-label="Toggle Theme">◐</button>
+      <a class="pill-btn" href="../" data-i18n="back_home">官网首页 ↗</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- One-Tap Launch iOS App Hero -->
+    <section id="import-hero" class="import-hero" hidden aria-label="Launch OpenHOYI iOS App">
+      <p id="hero-eyebrow" class="hero-eyebrow">OPENHOYI · iOS / iPadOS</p>
+      <h2 id="hero-title" class="hero-title">一键拉起 OpenHOYI 导入预览</h2>
+
+      <ol id="wx-steps" class="wx-steps" hidden>
+        <li class="wx-step"><span class="wx-num">1</span><span data-i18n="wx_1">点右上角 ···</span></li>
+        <li class="wx-step"><span class="wx-num">2</span><span data-i18n="wx_2">选择「在 Safari 中打开」</span></li>
+        <li class="wx-step"><span class="wx-num">3</span><span data-i18n="wx_3">一键拉起 OpenHOYI</span></li>
+      </ol>
+
+      <a id="open-app-btn" class="cta-primary" href="#" hidden data-i18n="open_app">一键打开 OpenHOYI 导入 ↗</a>
+
+      <div class="cta-secondary-row">
+        <button id="copy-link-btn" class="ghost-btn" type="button" data-i18n="copy_share">复制网页分享链接</button>
+        <button id="copy-deep-btn" class="ghost-btn" type="button" data-i18n="copy_deep">复制 openhoyi:// 直达协议</button>
+      </div>
+    </section>
+
+    <!-- Decoded Recipe Card -->
+    <section id="recipe-card" class="card" hidden aria-labelledby="curve-name">
+      <div class="recipe-head">
+        <div>
+          <h1 id="curve-name" class="curve-name"></h1>
+          <p id="curve-meta" class="curve-meta"></p>
+        </div>
+        <span id="curve-mode" class="mode-pill"></span>
+      </div>
+
+      <dl id="curve-kpis" class="kpi-grid"></dl>
+
+      <div id="chart-wrap" class="chart-wrap" hidden>
+        <div class="chart-head">
+          <span id="chart-title" class="chart-title">EXTRACTION PROFILE</span>
+          <span id="chart-legend" class="chart-legend"></span>
+        </div>
+        <div id="chart-host"></div>
+      </div>
+
+      <div id="stages-grid" class="stages-grid"></div>
+      <p id="config-note" class="config-note" hidden></p>
+    </section>
+
+    <!-- Error Card -->
+    <section id="error-card" class="card error-card" hidden aria-live="polite">
+      <h1 id="error-title">无法读取配方链接</h1>
+      <p id="error-body">链接缺少曲线数据或 CRC-16 校验未通过。</p>
+      <div class="converter-actions">
+        <button id="load-sample-err-btn" class="btn-solid" type="button" data-i18n="load_sample">加载示例曲线预览</button>
+        <a class="btn-outline" href="../" data-i18n="back_home">前往官网首页</a>
+      </div>
+    </section>
+
+    <!-- Offline Link Converter & Decoder Box -->
+    <section id="converter-card" class="card converter-card">
+      <h2 data-i18n="conv_title">离线配方链接解析与 iOS 拉起工具</h2>
+      <p data-i18n="conv_desc">
+        直接粘贴上游 Android 版分享链接（boolean93.github.io/openhoyi/curve/#...）、openhoyi://curve#... 或裸 Base64URL 配方码，浏览器纯本地解码并生成 iPad / iPhone 一键导入按钮。
+      </p>
+      <textarea id="paste-input" class="paste-input" placeholder="https://boolean93.github.io/openhoyi/curve/#AXdd..."></textarea>
+      <div class="converter-actions">
+        <button id="decode-btn" class="btn-solid" type="button" data-i18n="decode_btn">本地解码并预览</button>
+        <button id="load-sample-btn" class="btn-outline" type="button" data-i18n="load_sample">加载示例曲线预览</button>
+      </div>
+    </section>
+
+    <!-- Bottom App Card -->
+    <section class="card">
+      <div class="download-main">
+        <div class="download-left">
+          <img class="download-icon" src="../assets/brand/icon-256.png" alt="OpenHOYI" width="42" height="42">
+          <div>
+            <h2 class="download-title" data-i18n="dl_title">OpenHOYI for iOS &amp; iPadOS</h2>
+            <p class="download-sub" data-i18n="dl_sub">纯 SwiftUI 客户端 · 零埋点 · 支持 Universal 自签</p>
+          </div>
+        </div>
+        <a class="btn-solid" href="../#install" data-i18n="dl_btn">获取 IPA ↗</a>
+      </div>
+    </section>
+
+    <footer class="foot-note" data-i18n="foot_privacy">
+      配方数据仅存在本地链接片段（#）中并在浏览器离线解码，永不上传任何服务器。兼容上游 boolean93/openhoyi V1/V2 协议。
+    </footer>
+  </main>
+</body>
+</html>

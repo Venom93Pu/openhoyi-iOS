@@ -1,0 +1,822 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#F2F2EF" id="meta-theme-color">
+  <title>OpenHOYI for iOS &amp; iPadOS — 原生 SwiftUI 咖啡机中控工作台</title>
+  <meta name="description" content="独立个人开源的纯 Swift 6 / SwiftUI HOYI 咖啡机 iOS 与 iPadOS 客户端。iPad 横屏桌面中控主力 + iPhone 18 Pro Max Universal 单 Target 自签适配，支持硬件安全门禁、12 类蓝牙秤、6+1 平滑曲线、豆仓 3 层 Bento、23 组 Android 双向备份与四协议原生 HOYI.AI 顾问。">
+  <link rel="icon" type="image/png" sizes="32x32" href="./assets/brand/favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/brand/apple-touch-icon-180.png">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip_main">跳到主要内容</a>
+
+  <header class="nav">
+    <div class="nav-shell">
+      <a class="brand" href="#top" aria-label="OpenHOYI for iOS &amp; iPadOS">
+        <img src="./assets/brand/icon-256.png" width="28" height="28" alt="">
+        <span class="brand-name">OpenHOYI</span>
+        <span class="brand-pill">iOS / iPadOS</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#preview" data-i18n="nav_preview">界面预览</a>
+        <a href="#features" data-i18n="nav_features">核心特性</a>
+        <a href="#install" data-i18n="nav_install">自签安装</a>
+        <a href="#compatibility" data-i18n="nav_compat">兼容与边界</a>
+        <a href="./curve/" data-i18n="nav_curve">配方解析 ↗</a>
+      </nav>
+
+      <div class="nav-controls">
+        <button type="button" class="ctrl-btn" id="lang-toggle" aria-label="Switch Language">EN</button>
+        <button type="button" class="ctrl-btn" id="theme-toggle" aria-label="Toggle Studio Light / OLED Dark" aria-pressed="false">
+          <span id="theme-icon" aria-hidden="true">◐</span>
+        </button>
+        <a class="ctrl-btn nav-github-btn" href="https://github.com/PuGuanyu/openhoyi-iOS" rel="noopener" aria-label="GitHub Repository">
+          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.14-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+        </a>
+        <a class="button button-primary button-sm" href="#install" data-release-download-nav>
+          <span data-i18n="nav_download">下载 IPA</span>
+          <span aria-hidden="true">↓</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- HERO -->
+    <section class="hero" id="top">
+      <div class="wrap">
+        <div class="hero-top">
+          <p class="hero-badge">
+            <span class="badge-dot" aria-hidden="true"></span>
+            <span data-i18n="hero_badge">纯 Swift 6 / SwiftUI · iPad 横屏中控主力 + iPhone 18 Pro Max Universal 单 Target</span>
+          </p>
+          <h1>
+            <span data-i18n="hero_h1_line1">把 HOYI 的工业精度，</span><br>
+            <span class="hero-accent-line" data-i18n="hero_h1_line2">原生地带到 iPad 与 iPhone</span>
+          </h1>
+          <p class="hero-lede" data-i18n="hero_lede">
+            独立个人纯 Swift / SwiftUI 客户端。沿袭 OpenHOYI Studio 瓷白与 OLED 深黑工业仪器美学，逐字节对齐 HOYI 协议与 12 类蓝牙秤、守住硬件安全门禁，集成 6+1 平滑曲线、23 组 Android 双向备份与四协议原生 HOYI.AI 顾问。零第三方埋点，单 Target 自签友好。
+          </p>
+
+          <!-- Live GitHub Releases Hydration Bar -->
+          <div class="release-bar" aria-label="Latest Release Download">
+            <div class="release-meta">
+              <div class="release-row">
+                <span class="release-tag" id="rel-tag">v0.5.0-m5b</span>
+                <span class="release-spec" id="rel-spec" data-i18n="rel_spec">Universal arm64 未签名 IPA · iOS/iPadOS 17.0+ · 20.2 MB</span>
+              </div>
+              <div class="release-hash-row">
+                <span data-i18n="rel_sha_label">SHA-256</span>
+                <span class="hash-chip">
+                  <code id="rel-sha-short">f4b58399…e6c267</code>
+                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="f4b5839972adf40803bbf4023996f6cf4262773b776dad8c566c7b4779e6c267" data-i18n="copy_btn">复制</button>
+                </span>
+                <span id="rel-status" data-i18n="rel_status_fallback">里程碑构建 M1–M5b · 71,193 符号栈审 0 越界</span>
+              </div>
+            </div>
+            <div class="release-actions">
+              <a class="button button-primary" id="rel-download-btn" href="https://github.com/PuGuanyu/openhoyi-iOS/releases/latest" rel="noopener">
+                <span data-i18n="hero_cta_download">下载未签名 IPA</span>
+                <span aria-hidden="true">↓</span>
+              </a>
+              <a class="button button-secondary" href="#install" data-i18n="hero_cta_install">自签安装指南</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- INTERACTIVE DUAL-DEVICE STUDIO PREVIEW -->
+        <div class="preview-section" id="preview">
+          <div class="preview-toolbar">
+            <div class="seg-switch" role="group" aria-label="Switch Studio Preview Screen">
+              <button type="button" class="seg-btn" data-screen="home" aria-pressed="true" data-i18n="tab_home">Studio 首页中控</button>
+              <button type="button" class="seg-btn" data-screen="extraction" aria-pressed="false" data-i18n="tab_extract">6+1 实时萃取</button>
+              <button type="button" class="seg-btn" data-screen="ai" aria-pressed="false" data-i18n="tab_ai">HOYI.AI 四协议</button>
+            </div>
+            <span class="preview-hint" data-i18n="preview_hint">点击右上角 ◐ 可实时预览 Studio 暖白 / OLED 纯黑双主题</span>
+          </div>
+
+          <div class="device-stage">
+            <!-- iPad 11" Landscape Console -->
+            <div class="ipad-bezel" aria-label="iPad Landscape Studio Preview">
+              <div class="ipad-screen">
+                <aside class="ipad-rail" aria-hidden="true">
+                  <div class="rail-logo">
+                    <img src="./assets/brand/icon-256.png" width="34" height="34" alt="">
+                  </div>
+                  <div class="rail-items">
+                    <div class="rail-item is-active" data-rail="home"><span data-i18n="rail_home">首页</span></div>
+                    <div class="rail-item" data-rail="curves"><span data-i18n="rail_curves">曲线</span></div>
+                    <div class="rail-item" data-rail="extraction"><span data-i18n="rail_extract">萃取</span></div>
+                    <div class="rail-item" data-rail="beans"><span data-i18n="rail_beans">豆仓</span></div>
+                    <div class="rail-item" data-rail="ai"><span>AI</span></div>
+                  </div>
+                  <span class="rail-status-dot" title="Mock / BLE Ready"></span>
+                </aside>
+
+                <div class="ipad-canvas">
+                  <!-- Screen 1: Home Studio -->
+                  <div class="mock-panel is-visible" data-panel="home">
+                    <div class="studio-topbar">
+                      <div class="studio-title-group">
+                        <strong data-i18n="mock_home_title">Studio 桌面控制台</strong>
+                        <span class="studio-pill">FW 1.1.6 · BLE</span>
+                      </div>
+                      <span class="studio-pill studio-pill-amber">
+                        <span class="studio-pill-dot"></span>
+                        <span data-i18n="mock_preheat">预热稳态 0pt 卡 · 93.0°C</span>
+                      </span>
+                    </div>
+
+                    <div class="dials-grid">
+                      <div class="dial-card">
+                        <div class="dial-head">
+                          <span data-i18n="mock_brew_boiler">冲煮锅炉 · BREW</span>
+                          <span class="dial-badge">TARGET 93°C</span>
+                        </div>
+                        <div class="dot-readout">
+                          <div class="dot-host" data-dot-text="93.0" data-dot-color="var(--ink)" aria-label="93.0"></div>
+                          <span class="dot-unit">°C</span>
+                        </div>
+                        <div class="dial-track"><div class="dial-fill" style="width: 82%;"></div></div>
+                        <div class="dial-footer">
+                          <span data-i18n="mock_inline_readback">原位回读 · 意图合并队列</span>
+                          <span class="dial-steppers"><span class="dial-step-btn">−</span><span class="dial-step-btn">+</span></span>
+                        </div>
+                      </div>
+
+                      <div class="dial-card">
+                        <div class="dial-head">
+                          <span data-i18n="mock_steam_boiler">蒸汽锅炉 · STEAM</span>
+                          <span class="dial-badge">1.4 bar</span>
+                        </div>
+                        <div class="dot-readout">
+                          <div class="dot-host" data-dot-text="142" data-dot-color="var(--ink)" aria-label="142"></div>
+                          <span class="dot-unit">°C</span>
+                        </div>
+                        <div class="dial-track"><div class="dial-fill" style="width: 74%;"></div></div>
+                        <div class="dial-footer">
+                          <span data-i18n="mock_steam_note">0x80 隔离 · 永不伪造过期值</span>
+                          <span class="dial-steppers"><span class="dial-step-btn">−</span><span class="dial-step-btn">+</span></span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="slot-strip">
+                      <div class="slot-card is-selected">
+                        <span class="slot-kicker">SLOT A</span>
+                        <span class="slot-name" data-i18n="slot_a">浅烘变流四段</span>
+                        <span class="slot-meta">93°C · 40g</span>
+                      </div>
+                      <div class="slot-card">
+                        <span class="slot-kicker">SLOT B</span>
+                        <span class="slot-name" data-i18n="slot_b">粕谷哲十段萃</span>
+                        <span class="slot-meta">92→88°C · 230mL</span>
+                      </div>
+                      <div class="slot-card">
+                        <span class="slot-kicker">SLOT C</span>
+                        <span class="slot-name" data-i18n="slot_c">经典 9 bar 意式</span>
+                        <span class="slot-meta">93°C · 36g</span>
+                      </div>
+                      <div class="slot-card">
+                        <span class="slot-kicker">SLOT D</span>
+                        <span class="slot-name" data-i18n="slot_d">6 bar 花果平压</span>
+                        <span class="slot-meta">94°C · 45g</span>
+                      </div>
+                    </div>
+
+                    <div class="home-bottom-bar">
+                      <span class="home-bean-chip">
+                        <span class="badge-dot" aria-hidden="true"></span>
+                        <span data-i18n="mock_default_bean">常驻默认豆：埃塞俄比亚 班莎 G1 · 232g</span>
+                      </span>
+                      <span class="mono" style="color: var(--muted);">BOOKOO 88% · 0.0g</span>
+                    </div>
+                  </div>
+
+                  <!-- Screen 2: Live 6+1 Extraction -->
+                  <div class="mock-panel" data-panel="extraction">
+                    <div class="studio-topbar">
+                      <div class="studio-title-group">
+                        <strong data-i18n="mock_ext_title">6+1 实时萃取 · 左拨杆观测</strong>
+                        <span class="studio-pill">00:26.4</span>
+                      </div>
+                      <span class="studio-pill" style="color: var(--c-water-flow);">1€ Filter · ON</span>
+                    </div>
+
+                    <div class="kpi-strip-4">
+                      <div class="mini-kpi"><span data-i18n="kpi_p">压力 bar</span><strong style="color: var(--c-pressure);">8.6</strong></div>
+                      <div class="mini-kpi"><span data-i18n="kpi_f">出液 / 注水</span><strong style="color: var(--c-flow);">1.9 / <span style="color: var(--c-water-flow);">2.3</span></strong></div>
+                      <div class="mini-kpi"><span data-i18n="kpi_t">冲煮温 °C</span><strong style="color: var(--c-temp);">93.1</strong></div>
+                      <div class="mini-kpi"><span data-i18n="kpi_w">液重 / 开度</span><strong style="color: var(--c-weight);">34.2g <span style="color: var(--c-lever); font-size: 12px;">64%</span></strong></div>
+                    </div>
+
+                    <div class="extract-chart-card">
+                      <div class="chart-legend-row">
+                        <div class="legend-pills">
+                          <span class="legend-dot"><i style="background: var(--c-pressure);"></i>bar</span>
+                          <span class="legend-dot"><i style="background: var(--c-flow);"></i>FLOW g/s</span>
+                          <span class="legend-dot"><i style="background: var(--c-water-flow);"></i>WATER mL/s</span>
+                          <span class="legend-dot"><i style="background: var(--c-lever);"></i>Lever %</span>
+                          <span class="legend-dot"><i style="background: var(--c-temp);"></i>°C</span>
+                        </div>
+                        <span class="mono" data-i18n="mock_shared_axis">共享右侧流速轴 0–5</span>
+                      </div>
+
+                      <svg viewBox="0 0 540 164" width="100%" height="164" role="img" aria-label="6+1 Real-Time Extraction Curve">
+                        <g stroke="var(--border)" stroke-width="1">
+                          <line x1="28" y1="24" x2="508" y2="24" stroke-dasharray="3 4"/>
+                          <line x1="28" y1="62" x2="508" y2="62" stroke-dasharray="3 4"/>
+                          <line x1="28" y1="100" x2="508" y2="100" stroke-dasharray="3 4"/>
+                          <line x1="28" y1="138" x2="508" y2="138"/>
+                        </g>
+                        <!-- Pressure (Blue #176BD1 / #8CB8FF) -->
+                        <path d="M28,136 C68,134 86,104 114,98 C142,92 162,42 206,34 C264,24 338,32 404,48 C452,60 484,68 504,74" fill="none" stroke="var(--c-pressure)" stroke-width="2.6" stroke-linecap="round"/>
+                        <!-- Water Flow mL/s (Cyan #00758F / #4AC3D4) -->
+                        <path d="M28,136 C64,122 92,76 132,74 C180,72 224,84 282,82 C348,80 426,76 504,78" fill="none" stroke="var(--c-water-flow)" stroke-width="2.2" stroke-linecap="round"/>
+                        <!-- Cup Flow g/s (Teal #087A78 / #83D6D0) -->
+                        <path d="M28,138 C98,138 142,135 174,124 C224,106 286,96 356,92 C420,88 468,90 504,88" fill="none" stroke="var(--c-flow)" stroke-width="2.2" stroke-linecap="round"/>
+                        <!-- Temperature (Crimson #B4414C / #FF8792) -->
+                        <path d="M28,44 C120,42 240,45 360,43 C430,42 478,44 504,44" fill="none" stroke="var(--c-temp)" stroke-width="1.6" stroke-dasharray="5 3" opacity="0.82"/>
+                        <!-- Weight (Amber #CC7027 / #FFBA78) -->
+                        <path d="M28,138 C130,138 202,126 282,102 C366,76 440,52 504,34" fill="none" stroke="var(--c-weight)" stroke-width="1.9" opacity="0.9"/>
+                        <!-- Left-Lever Opening (Monochrome #1C1C21 / #EEEEF4) -->
+                        <path d="M28,136 L76,94 L168,94 L214,54 L388,54 L448,74 L504,74" fill="none" stroke="var(--c-lever)" stroke-width="2.1" stroke-linejoin="round"/>
+                        <circle cx="504" cy="74" r="3.6" fill="var(--c-pressure)"/>
+                        <circle cx="504" cy="88" r="3.4" fill="var(--c-flow)"/>
+                        <circle cx="504" cy="78" r="3.2" fill="var(--c-water-flow)"/>
+                        <g fill="var(--muted)" font-size="9.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+                          <text x="6" y="28">12</text>
+                          <text x="10" y="140">0</text>
+                          <text x="514" y="28" fill="var(--c-water-flow)">5.0</text>
+                          <text x="514" y="140" fill="var(--c-flow)">0.0</text>
+                          <text x="28" y="154">0s</text>
+                          <text x="268" y="154" text-anchor="middle">15s</text>
+                          <text x="504" y="154" text-anchor="end">26.4s</text>
+                        </g>
+                      </svg>
+                    </div>
+
+                    <div class="observe-bar">
+                      <span data-i18n="mock_observe_left">纯左拨杆手动萃取（observeOnly）· 诚实隐藏 BLE 急停钮</span>
+                      <span class="mono">SLOT 6 · 64%</span>
+                    </div>
+                  </div>
+
+                  <!-- Screen 3: HOYI.AI 4-Protocol Workbench -->
+                  <div class="mock-panel" data-panel="ai">
+                    <div class="studio-topbar">
+                      <div class="studio-title-group">
+                        <strong>HOYI.AI</strong>
+                        <span class="studio-pill" data-i18n="mock_ai_guard">零控机 · 零直写 · Keychain 隔离</span>
+                      </div>
+                      <span class="studio-pill" style="color: var(--c-success);">PDFKit + Vision 离线</span>
+                    </div>
+
+                    <div class="ai-proto-bar">
+                      <span class="proto-chip is-on">DeepSeek Official</span>
+                      <span class="proto-chip">OpenAI / Ollama LAN</span>
+                      <span class="proto-chip">Claude Native</span>
+                      <span class="proto-chip">Gemini Native</span>
+                    </div>
+
+                    <div class="ai-mock-body">
+                      <div class="ai-chat-pane">
+                        <div class="ai-msg-user" data-i18n="mock_ai_q">刚这杯后段流速冲高，尾韵偏涩，帮我出一份降压草稿？</div>
+                        <div class="ai-tool-row">
+                          <span>read_shot_samples(12-col)</span>
+                          <span>propose_custom_curve</span>
+                        </div>
+                        <div class="ai-msg-bot" data-i18n="mock_ai_a">检测到 18s 后粉饼失阻，建议预浸延长 1s、后两段改 1.8 → 1.3 mL/s 渐降。已生成草稿提案，不会直接改写你的曲库。</div>
+                      </div>
+
+                      <div class="ai-proposal-pane">
+                        <span class="card-tag" style="font-size: 10px;">awaiting_editor · Anti-ABA</span>
+                        <strong style="font-size: 12.5px;" data-i18n="mock_prop_name">浅烘花果 · 温和渐降 v2</strong>
+                        <span class="mono" style="font-size: 11px; color: var(--muted);">93°C · 40.0g · rev #14</span>
+                        <svg viewBox="0 0 180 56" width="100%" height="56" aria-hidden="true">
+                          <path d="M6,50 L28,28 L66,28 L104,34 L142,40 L174,44" fill="none" stroke="var(--c-water-flow)" stroke-width="2.2" stroke-linecap="round"/>
+                          <path d="M6,50 L28,28 L66,28" fill="none" stroke="var(--c-pressure)" stroke-width="2.4" stroke-linecap="round"/>
+                        </svg>
+                        <div class="proposal-cta" data-i18n="mock_prop_btn">在原生编辑器确认保存 →</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- iPhone 18 Pro Max Portrait Companion -->
+            <div class="iphone-bezel" aria-label="iPhone 18 Pro Max Portrait Preview">
+              <div class="iphone-screen">
+                <div class="dynamic-island" aria-hidden="true"></div>
+                <div class="iphone-content">
+                  <div class="studio-topbar" style="padding: 0 2px;">
+                    <strong style="font-size: 13px;" data-i18n="phone_title">豆仓 · 3 层 Bento</strong>
+                    <span class="mono" style="font-size: 10px; color: var(--muted);">440×956pt</span>
+                  </div>
+
+                  <div class="bean-bento-hero">
+                    <div class="bean-bento-top">
+                      <strong data-i18n="phone_bean_name">翡翠红标瑰夏</strong>
+                      <span class="gold-pill" data-i18n="phone_last_cup">余 &lt;1 杯</span>
+                    </div>
+                    <div class="bean-dual-dots">
+                      <div class="dot-cell">
+                        <small data-i18n="phone_rem">剩余克重 (g)</small>
+                        <div class="dot-host" data-dot-text="16" data-dot-color="var(--ink)" data-dot-size="22" aria-label="16g"></div>
+                      </div>
+                      <div class="dot-cell" style="border-color: var(--c-warn-border); background: var(--c-warn-bg);">
+                        <small style="color: var(--c-gold);" data-i18n="phone_cups">估算杯数</small>
+                        <div class="dot-host" data-dot-text="<1" data-dot-color="var(--c-gold)" data-dot-size="22" aria-label="<1"></div>
+                      </div>
+                    </div>
+                    <div class="dial-track"><div class="dial-fill" style="width: 14%; background: var(--c-gold);"></div></div>
+                    <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--muted);">
+                      <span data-i18n="phone_peak">D+12 · 赏味高峰</span>
+                      <span class="mono">18g/cup</span>
+                    </div>
+                  </div>
+
+                  <div class="bean-bento-grid">
+                    <div class="bean-mini-tile">
+                      <span data-i18n="phone_roast">烘焙与定位</span>
+                      <strong data-i18n="phone_roast_v">浅烘 · Agtron 76</strong>
+                    </div>
+                    <div class="bean-mini-tile">
+                      <span data-i18n="phone_origin">产地风土</span>
+                      <strong data-i18n="phone_origin_v">巴拿马 · 水洗</strong>
+                    </div>
+                    <div class="bean-mini-tile">
+                      <span data-i18n="phone_backup">双向备份</span>
+                      <strong data-i18n="phone_backup_v">23 组 ZIP 互通</strong>
+                    </div>
+                    <div class="bean-mini-tile">
+                      <span data-i18n="phone_rinse">防洗头保护</span>
+                      <strong data-i18n="phone_rinse_v">低压冲洗免扣豆</strong>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="iphone-tabbar" aria-hidden="true">
+                  <div class="iphone-tabs">
+                    <span data-i18n="rail_home">首页</span>
+                    <span data-i18n="rail_curves">曲线</span>
+                    <span data-i18n="rail_extract">萃取</span>
+                    <span class="is-on" data-i18n="rail_beans">豆仓</span>
+                    <span>AI</span>
+                  </div>
+                  <div class="home-indicator"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <p class="stage-caption" data-i18n="stage_caption">
+            交互式 Studio 设计令牌实景示意（100% 同步自 HoyiThemeTokens 锁定语义色与 5×7 点阵语言，非真机硬件萃取截屏）。
+          </p>
+        </div>
+
+        <!-- 4 Highlights Strip -->
+        <ul class="hero-highlights">
+          <li>
+            <span class="hl-kicker">FW 1.1.3–1.1.6</span>
+            <strong data-i18n="hl1_t">硬件安全门禁零降级</strong>
+            <span data-i18n="hl1_d">0xBFFF 阻断掩码、F_FULLFSYNC 恢复屏障、未知写结果严禁重发。</span>
+          </li>
+          <li>
+            <span class="hl-kicker">6+1 CURVES</span>
+            <strong data-i18n="hl2_t">共享流速轴 + 1€ 平滑</strong>
+            <span data-i18n="hl2_d">WATER_FLOW 与 FLOW 共右轴、左拨杆黑白实线，原始采样零篡改。</span>
+          </li>
+          <li>
+            <span class="hl-kicker">23-GROUP ZIP</span>
+            <strong data-i18n="hl3_t">Android 双向兼容备份</strong>
+            <span data-i18n="hl3_d">含常驻默认豆与 3 层 Bento 豆仓，本机蓝牙与 AI 密钥严格不入包。</span>
+          </li>
+          <li>
+            <span class="hl-kicker">4 PROTOCOLS</span>
+            <strong data-i18n="hl4_t">原生 HOYI.AI 顾问</strong>
+            <span data-i18n="hl4_d">DeepSeek / OpenAI / Claude / Gemini + 离线 PDFKit/Vision，零控机。</span>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- CORE FEATURE MATRIX -->
+    <section class="section section-alt" id="features">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="section-eyebrow">ARCHITECTURE &amp; CAPABILITIES</p>
+          <h2 data-i18n="feat_title">为真机可靠性与每天顺手冲煮而建</h2>
+          <p class="section-lede" data-i18n="feat_lede">严格对齐核心蓝牙协议、硬件安全不变量与双端人机工程，明确区分已落地能力、演进中模块与刻意不做边界。</p>
+        </header>
+
+        <div class="bento">
+          <!-- Feature 1: BLE Protocol + 12 Scales + Safety Gates -->
+          <article class="card span-7">
+            <span class="card-tag card-tag-blue" data-i18n="f1_tag">蓝牙与硬件安全 · M1–M5a</span>
+            <h3 data-i18n="f1_title">逐字节 HOYI 协议 + 12 类蓝牙秤 + 不可降级安全门禁</h3>
+            <p data-i18n="f1_desc">
+              严格隔离 0x40/0x80 实时遥测与 0x83 设置帧，保留高频事件驱动与单通道 ±1°C 意图合并队列。纯左拨杆（slot 6/7）进入诚实 observeOnly 观测态并自动隐藏 BLE 急停钮。
+            </p>
+            <div class="gate-grid">
+              <div class="gate-item">
+                <code>FW 1.1.3 – 1.1.6</code>
+                <span data-i18n="f1_g1">仅受验固件开放控制，其余固件锁定只读 UNSUPPORTED</span>
+              </div>
+              <div class="gate-item">
+                <code>MASK 0xBFFF</code>
+                <span data-i18n="f1_g2">除 C16 外全部告警硬阻断启动，杜绝盲发指令</span>
+              </div>
+              <div class="gate-item">
+                <code>F_FULLFSYNC</code>
+                <span data-i18n="f1_g3">先刷盘 marker 再写 record；GATT 回调成功 ≠ 设备生效</span>
+              </div>
+              <div class="gate-item">
+                <code>12 SCALE ADAPTERS</code>
+                <span data-i18n="f1_g4">覆盖 BOOKOO、Felicita、TIMEMORE、Acaia、DiFluid 五品牌</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Feature 2: 6+1 Smooth Curves + 1€ Filter -->
+          <article class="card span-5">
+            <span class="card-tag" data-i18n="f2_tag">曲线与滤波 · M5a</span>
+            <h3 data-i18n="f2_title">6+1 平滑曲线与可切换 1€ Filter</h3>
+            <p data-i18n="f2_desc">
+              工厂与自定义曲线共用统一 Fritsch–Carlson 单调三次样条链路。实时/历史/对比新增注水流速 WATER_FLOW（mL/s）与 FLOW（g/s）共享右侧 0–5 轴，搭配左拨杆黑白实线。
+            </p>
+            <div class="filter-demo">
+              <div class="filter-head">
+                <span class="mono" style="font-size: 12px; font-weight: 700;" id="filter-label">1€ Filter · Pure Display</span>
+                <button type="button" class="filter-toggle" id="filter-toggle-btn" aria-pressed="true" data-i18n="f2_toggle_on">平滑已开启 · 点击对比原始</button>
+              </div>
+              <svg viewBox="0 0 360 92" width="100%" height="92" role="img" aria-label="1 Euro Filter Smoothing Comparison">
+                <line x1="10" y1="78" x2="350" y2="78" stroke="var(--border)" stroke-width="1"/>
+                <line x1="10" y1="28" x2="350" y2="28" stroke="var(--border)" stroke-dasharray="3 4" stroke-width="1"/>
+                <!-- Raw jittery polyline -->
+                <path id="curve-raw-path" d="M12,74 L30,66 L44,72 L60,52 L74,60 L90,34 L106,44 L122,24 L138,35 L156,22 L174,31 L192,26 L210,36 L228,28 L246,39 L264,31 L282,42 L300,35 L318,45 L336,39 L348,44" fill="none" stroke="var(--muted)" stroke-width="1.5" opacity="0.48"/>
+                <!-- Smoothed 1€ curve -->
+                <path id="curve-smooth-path" d="M12,74 C44,68 74,48 106,36 C138,24 176,25 218,30 C262,35 304,39 348,43" fill="none" stroke="var(--c-water-flow)" stroke-width="2.8" stroke-linecap="round"/>
+              </svg>
+              <p class="filter-note" data-i18n="f2_note">纯显示层处理：绝不改动原始采样、TSV/CSV、12 列 AI 投影、到重停液或扣豆逻辑。</p>
+            </div>
+          </article>
+
+          <!-- Feature 3: Bean Archive 3-Layer Bento + 23-Group Backup -->
+          <article class="card span-6">
+            <span class="card-tag card-tag-gold" data-i18n="f3_tag">豆仓与备份 · M5a</span>
+            <h3 data-i18n="f3_title">豆仓 3 层 Bento、双点阵杯数与 23 组双向兼容备份</h3>
+            <p data-i18n="f3_desc">
+              批次详情采用 3 层 Bento 架构与双 5×7 点阵余量/杯数估算（不足 1 杯暖金高亮），支持常驻默认豆与低压冲煮头防洗头保护（LOW_PRESSURE_RINSE 不误扣豆）。
+            </p>
+            <div class="backup-diagram">
+              <div class="backup-box">
+                <strong data-i18n="f3_inc_title">✓ 23 组 ZIP 跨端互通（含 Android）</strong>
+                <div class="backup-chips">
+                  <span>custom_curves</span>
+                  <span>sequences</span>
+                  <span>beans</span>
+                  <span>default_bean</span>
+                  <span>shot_history</span>
+                  <span>chart_display</span>
+                </div>
+              </div>
+              <div class="backup-box">
+                <strong data-i18n="f3_exc_title">✕ 严格隔离永不入备份</strong>
+                <div class="backup-chips">
+                  <span class="chip-excluded">devices (本机 BLE)</span>
+                  <span class="chip-excluded">ai/ (会话密文)</span>
+                  <span class="chip-excluded">Keychain API Keys</span>
+                  <span class="chip-excluded">mock-sandbox/</span>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Feature 4: HOYI.AI 4-Protocol Advisor -->
+          <article class="card span-6">
+            <span class="card-tag card-tag-ok" data-i18n="f4_tag">HOYI.AI 顾问 · M5b</span>
+            <h3 data-i18n="f4_title">四协议原生 HOYI.AI 顾问（零控机 · 零直写）</h3>
+            <p data-i18n="f4_desc">
+              纯 Swift 6 实现四套原生协议适配器与严格 SSRF/禁重定向传输层。内置 15/16 个只读与防 ABA 草稿提案工具、200k 无损压缩、EXIF 剥离图片及双轨文档提取（零费用原生离线 PDFKit/Vision + DeepSeek 付费 OCR 屏障）。
+            </p>
+            <div class="proto-grid">
+              <div class="proto-box">
+                <strong>DeepSeek Official</strong>
+                <span data-i18n="f4_p1">4 硬编码 HTTPS · web_search · 付费 OCR 写前 .inFlight 屏障</span>
+              </div>
+              <div class="proto-box">
+                <strong>OpenAI-Compatible</strong>
+                <span data-i18n="f4_p2">支持显式开启局域网 HTTP / 本地 Ollama（空 Key 省略鉴权头）</span>
+              </div>
+              <div class="proto-box">
+                <strong>Anthropic Claude Native</strong>
+                <span data-i18n="f4_p3">原生 Messages SSE + message_stop 严格终结校验</span>
+              </div>
+              <div class="proto-box">
+                <strong>Google Gemini Native</strong>
+                <span data-i18n="f4_p4">Key 仅走 x-goog-api-key 头不入 URL · thoughtSignature 往返</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Feature 5: BeanShelf LAN Sync & Open MCP (M5c Evolving) -->
+          <article class="card span-7">
+            <span class="card-tag card-tag-gold" data-i18n="f5_tag">生态互联 · M5c 演进中</span>
+            <h3 data-i18n="f5_title">局域网 BeanShelf 双向同步 &amp; Open MCP 生态</h3>
+            <p data-i18n="f5_desc">
+              正在 M5c 里程碑稳步推进：吧台 iPad 作为离线优先的局域网 Server，通过 mDNS 自动发现与 6 位配对码握手，与随身 BeanShelf 豆仓及 Open MCP 客户端实现零账号本地互通；远程休眠门禁遵循底层保守安全校验。
+            </p>
+            <div class="lan-bridge" aria-hidden="true">
+              <div class="lan-node">
+                <small>iPad · LAN Server</small>
+                <strong>OpenHOYI</strong>
+              </div>
+              <div class="lan-mid">
+                <span>_openhoyi-sync._tcp</span>
+                <span>⇄ mDNS + 6-PIN ⇄</span>
+                <span>_openhoyi-mcp._tcp</span>
+              </div>
+              <div class="lan-node">
+                <small>Local Clients</small>
+                <strong>BeanShelf / MCP</strong>
+              </div>
+            </div>
+          </article>
+
+          <!-- Feature 6: Pure Boundaries & Engineering Commitments -->
+          <article class="card span-5">
+            <span class="card-tag" data-i18n="f6_tag">工程红线与克制边界</span>
+            <h3 data-i18n="f6_title">零埋点 · 无打印机 · 真机栈深度守护</h3>
+            <ul class="commit-list">
+              <li>
+                <span class="commit-badge">0 SDK</span>
+                <span data-i18n="f6_c1"><strong>严禁第三方埋点</strong>：剔除 RUM / TDEM / 统计与崩溃上报，数据仅留本机。</span>
+              </li>
+              <li>
+                <span class="commit-badge">SCOPE</span>
+                <span data-i18n="f6_c2"><strong>不含方向 4 热敏打印机</strong>：保持客户端轻盈聚焦冲煮、曲线、豆仓与 AI 复盘。</span>
+              </li>
+              <li>
+                <span class="commit-badge">1 APP ID</span>
+                <span data-i18n="f6_c3"><strong>单 Target Universal 自签</strong>：iPad + iPhone 共占 1 个免费 Apple ID 配额。</span>
+              </li>
+              <li>
+                <span class="commit-badge">STACK</span>
+                <span data-i18n="f6_c4"><strong>71,193 符号栈深门禁</strong>：0 bailouts / max 7,324 (&lt;12,000)，守护真机 1 MB 主线程栈。</span>
+              </li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- SELF-SIGNING INSTALLATION GUIDE -->
+    <section class="section" id="install">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="section-eyebrow">PERSONAL SELF-SIGNING</p>
+          <h2 data-i18n="inst_title">个人 Apple ID 自签安装与 7 天续签指南</h2>
+          <p class="section-lede" data-i18n="inst_lede">OpenHOYI 提供 Universal arm64 未签名 IPA，单 Target 仅占用 1 个免费 Apple ID App ID（无需付费开发者账号、无 App Extensions 额外配额消耗）。</p>
+        </header>
+
+        <div class="install-shell">
+          <div class="seg-switch" role="group" aria-label="Choose Self-Signing Tool">
+            <button type="button" class="seg-btn" data-tool="sidestore" aria-pressed="true" data-i18n="tool_sidestore">SideStore (推荐)</button>
+            <button type="button" class="seg-btn" data-tool="altstore" aria-pressed="false">AltStore</button>
+            <button type="button" class="seg-btn" data-tool="sideloadly" aria-pressed="false">Sideloadly</button>
+            <button type="button" class="seg-btn" data-tool="xcode" aria-pressed="false" data-i18n="tool_xcode">Xcode 源码编译</button>
+          </div>
+
+          <div class="install-grid">
+            <div>
+              <!-- Tool 1: SideStore -->
+              <ol class="step-list" data-tool-panel="sidestore">
+                <li class="step-item">
+                  <span class="step-num">1</span>
+                  <div>
+                    <h4 data-i18n="ss_1_t">下载未签名 IPA 并核对 SHA-256</h4>
+                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-M5b-unsigned.ipa 至 iPad / iPhone「文件」App，核对同页 SHA256SUMS.txt 完整性。</p>
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">2</span>
+                  <div>
+                    <h4 data-i18n="ss_2_t">在 SideStore 中点击「+」自签安装</h4>
+                    <p data-i18n="ss_2_d">打开 SideStore（开启本机 WireGuard / StosVPN 环回），选择刚下载的 IPA；因为是单 Target 应用，仅消耗 1 个 App ID，几秒即可完成签名。</p>
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">3</span>
+                  <div>
+                    <h4 data-i18n="ss_3_t">信任开发者证书并开启开发者模式</h4>
+                    <p data-i18n="ss_3_d">首次安装后在「设置 → 通用 → VPN 与设备管理」信任个人 Apple ID 证书，并确认 iOS 17+ 开发者模式已开启。</p>
+                  </div>
+                </li>
+              </ol>
+
+              <!-- Tool 2: AltStore -->
+              <ol class="step-list" data-tool-panel="altstore" hidden>
+                <li class="step-item">
+                  <span class="step-num">1</span>
+                  <div>
+                    <h4 data-i18n="as_1_t">电脑运行 AltServer 并保持同一 Wi-Fi</h4>
+                    <p data-i18n="as_1_d">在 macOS 或 Windows 启动 AltServer，确保 iPad / iPhone 与电脑处在同一局域网（或 USB 直连）。</p>
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">2</span>
+                  <div>
+                    <h4 data-i18n="as_2_t">将 IPA 导入 AltStore 安装</h4>
+                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 页面点击左上角「+」导入 OpenHOYI-M5b-unsigned.ipa。</p>
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">3</span>
+                  <div>
+                    <h4 data-i18n="as_3_t">7 天内同一 Wi-Fi 一键刷新</h4>
+                    <p data-i18n="as_3_d">每周在到期前点击 Refresh 即可无损续期，无需卸载重装。</p>
+                  </div>
+                </li>
+              </ol>
+
+              <!-- Tool 3: Sideloadly -->
+              <ol class="step-list" data-tool-panel="sideloadly" hidden>
+                <li class="step-item">
+                  <span class="step-num">1</span>
+                  <div>
+                    <h4 data-i18n="sl_1_t">USB 连接设备并拖入 IPA</h4>
+                    <p data-i18n="sl_1_d">在 macOS / Windows 打开 Sideloadly，连接 iPad / iPhone，将 OpenHOYI-M5b-unsigned.ipa 拖入窗口。</p>
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">2</span>
+                  <div>
+                    <h4 data-i18n="sl_2_t">使用个人 Apple ID 签名写入</h4>
+                    <p data-i18n="sl_2_d">保持默认 Normal Install 模式（切勿勾选无关注入项），点击 Start 完成签名与安装。</p>
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">3</span>
+                  <div>
+                    <h4 data-i18n="sl_3_t">开启自动 Wi-Fi 续签或定期覆盖签名</h4>
+                    <p data-i18n="sl_3_d">续签时务必使用相同的 Apple ID 与 Bundle ID 直接覆盖安装，绝不先卸载旧版。</p>
+                  </div>
+                </li>
+              </ol>
+
+              <!-- Tool 4: Xcode -->
+              <ol class="step-list" data-tool-panel="xcode" hidden>
+                <li class="step-item">
+                  <span class="step-num">1</span>
+                  <div>
+                    <h4 data-i18n="xc_1_t">配置本地个人签名文件（不入库）</h4>
+                    <p data-i18n="xc_1_d">克隆仓库后复制 Config/LocalSigning.xcconfig.example 为 Config/LocalSigning.xcconfig，填入个人 DEVELOPMENT_TEAM 与 PRODUCT_BUNDLE_IDENTIFIER。</p>
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">2</span>
+                  <div>
+                    <h4 data-i18n="xc_2_t">生成 Xcode 工程并运行到真机</h4>
+                    <p data-i18n="xc_2_d">在仓库根目录执行 xcodegen generate，打开 OpenHOYI.xcodeproj，选择 HoyiApp Scheme（或 OpenHOYI-Mock 离线沙盒 Scheme）编译部署。</p>
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">3</span>
+                  <div>
+                    <h4 data-i18n="xc_3_t">出包前执行栈深度与安全审计</h4>
+                    <p data-i18n="xc_3_d">Release arm64 打包前可通过仓库内置脚本完成符号栈深度门禁（&lt;12,000）与公共安全扫描。</p>
+                  </div>
+                </li>
+              </ol>
+
+              <div class="cmd-box" style="margin-top: 14px;">
+                <code id="verify-cmd">shasum -a 256 -c SHA256SUMS.txt</code>
+                <button type="button" class="cmd-copy" id="copy-cmd-btn" data-i18n="copy_btn">复制</button>
+              </div>
+            </div>
+
+            <aside class="renewal-card">
+              <h4 data-i18n="renew_title">7 天续签防丢数据守则</h4>
+              <ul>
+                <li data-i18n="renew_1"><strong>过期切勿先卸载</strong>：卸载会清空 App 沙盒；使用同一 Apple ID + Bundle ID 覆盖重签即可原地恢复启动且数据完整保留。</li>
+                <li data-i18n="renew_2"><strong>沙盒外 5 份轮转备份</strong>：建议在 App「设置 → 备份与恢复」将 23 组 ZIP 导出至「文件」App（iCloud Drive / 我的 iPad 独立目录）并保留最近 5 份轮转，彻底脱离 App 沙盒生命周期。</li>
+                <li data-i18n="renew_3"><strong>Mock 沙盒零污染</strong>：想先体验全部 UI 与 AI 顾问而不连真机？开启内置 Mock 模式即物理隔离至 mock-sandbox/，绝不改动正式 live/ 数据。</li>
+              </ul>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- COMPATIBILITY & HONEST VERIFICATION BOUNDARIES -->
+    <section class="section section-alt" id="compatibility">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="section-eyebrow">TRANSPARENCY &amp; COMPATIBILITY</p>
+          <h2 data-i18n="compat_title">诚实验证边界与硬件兼容列表</h2>
+          <p class="section-lede" data-i18n="compat_lede">Mock 与单元测试绝不等同于真实硬件验收。以下如实区分当前已完成验证的范围与待真机验收边界。</p>
+        </header>
+
+        <div class="boundary-grid">
+          <article class="boundary-card is-verified">
+            <h3 data-i18n="bnd_ok_t">✓ 单测 / Mock / 模拟器已验（M1–M5b）</h3>
+            <ul>
+              <li data-i18n="bnd_ok_1">全量 Swift 单元测试（协议编解码、安全状态机、12 类秤协议、23 组备份往返、1€ 滤波前缀不变性、HOYI.AI 四协议 SSE / SSRF / 防 ABA 校验）。</li>
+              <li data-i18n="bnd_ok_2">隔离 Mock 沙盒与 iPad 11" 横屏 + iPhone 18 Pro Max 竖/横屏双端 XCUITests 回归。</li>
+              <li data-i18n="bnd_ok_3">Release arm64 二进制全符号栈深度审计：71,193 符号，0 bailouts，最大长度 7,324（远低于 12,000 红线）。</li>
+              <li data-i18n="bnd_ok_4">OpenSpec 严格校验 0 报错 0 警告，公开仓库全历史隐私安全审计 0 命中。</li>
+            </ul>
+          </article>
+
+          <article class="boundary-card is-pending">
+            <h3 data-i18n="bnd_wait_t">! 待真机硬件与真实 API Key 验收</h3>
+            <ul>
+              <li data-i18n="bnd_wait_1">真实 HOYI 咖啡机（固件 1.1.3–1.1.6）与实体蓝牙电子秤的真机控机、到重停液、被动左拨杆开度（0x80）与低压防洗头实测。</li>
+              <li data-i18n="bnd_wait_2">真实付费多 Provider API Key 联网对话、DeepSeek 云端 OCR 与后台自动 3 行单杯点评实网验收。</li>
+              <li data-i18n="bnd_wait_3"><strong>安全提醒：请勿无人看守萃取</strong>；初次连接真机请留在机旁，确认读数正常刷新并保持机身物理停水可随时操作。</li>
+            </ul>
+          </article>
+        </div>
+
+        <details class="disclosure">
+          <summary data-i18n="scale_summary">展开查看 12 类蓝牙电子秤协议兼容表（5 大品牌）</summary>
+          <div class="disclosure-body">
+            <table class="scale-table">
+              <thead>
+                <tr>
+                  <th data-i18n="th_brand">品牌 / 协议适配器</th>
+                  <th data-i18n="th_cap">支持能力与说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th>BOOKOO（标准 &amp; Ultra 旧别名 ×2）</th>
+                  <td data-i18n="sc_bookoo">重量、设备流速、电量、硬件/自动去皮、按重停机</td>
+                </tr>
+                <tr>
+                  <th>Felicita（ASCII &amp; 旧只读模式 ×2）</th>
+                  <td data-i18n="sc_felicita">克单位重量、电量估算、去皮与按重停机（只读模式支持 App 软件去皮）</td>
+                </tr>
+                <tr>
+                  <th>TIMEMORE（DOT / Basic3 Link / ESP / 旧只读 ×4）</th>
+                  <td data-i18n="sc_timemore">TES015/016/017 重量、流速、电量与去皮停机；旧款 timemore scale 支持软件去皮</td>
+                </tr>
+                <tr>
+                  <th>Acaia（A 系列 PROCHBT &amp; AP 系列 Lunar/Pearl/Pyxis ×2）</th>
+                  <td data-i18n="sc_acaia">克单位重量、电量、手动/自动去皮、按重停机</td>
+                </tr>
+                <tr>
+                  <th>DiFluid（Microbalance EE &amp; Microbalance Ti DD ×2）</th>
+                  <td data-i18n="sc_difluid">克单位重量、电量、去皮与按重停机（最低固件 V300 / V010）</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+
+        <!-- Curve Share Deep-Link Relay Banner -->
+        <div class="curve-banner">
+          <div>
+            <h3 data-i18n="cb_title">曲线配方分享落地页（兼容上游链接一键拉起 iOS App）</h3>
+            <p data-i18n="cb_desc">
+              完整兼容上游 boolean93.github.io/openhoyi/curve/#... 及 V1/V2 离线配方码。可在浏览器本地解码预览曲线与多段手冲节奏，一键拉起 openhoyi://curve#... 导入 iPad / iPhone 编辑器。
+            </p>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:10px;">
+            <a class="button button-light" href="./curve/#AXddD6AAbgIEBgAAHgD6GgFeFAEsDgDIABzmtYXng5joirHpppkgwrcg5Y-Y5rWB5riQ6ZmNln0" data-i18n="cb_demo">预览示例曲线 ↗</a>
+            <a class="button button-ghost" href="./curve/" data-i18n="cb_tool">打开链接解析器</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand">
+        <img src="./assets/brand/icon-256.png" width="34" height="34" alt="">
+        <div>
+          <strong>OpenHOYI for iOS &amp; iPadOS</strong>
+          <p data-i18n="footer_ack">
+            独立开发的个人纯 Swift / SwiftUI 客户端，非 HOYI 官方应用且未获厂商认证；软件按「现状」提供，零第三方埋点。衷心致谢上游 Android 开源项目 <a href="https://github.com/boolean93/openhoyi" rel="noopener">boolean93/openhoyi</a>（GPL v2）与社区在协议解析与产品设计上的开创性贡献。
+          </p>
+        </div>
+      </div>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://github.com/PuGuanyu/openhoyi-iOS" rel="noopener">GitHub Repo</a>
+        <a href="https://github.com/PuGuanyu/openhoyi-iOS/releases" rel="noopener">Releases</a>
+        <a href="./curve/" data-i18n="footer_curve">曲线解析页</a>
+        <a href="https://github.com/boolean93/openhoyi" rel="noopener" data-i18n="footer_upstream">上游 Android 项目 ↗</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
