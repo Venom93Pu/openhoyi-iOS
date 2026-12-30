@@ -99,10 +99,10 @@ struct RememberedDevicesPersistenceTests {
         #expect(afterBothCleared.scaleAutoConnect == true)
     }
 
-    @Test("localDevicesGroupIsExcludedFromBackupSpecAndPreferenceGroupRemains22")
-    func localDevicesGroupIsExcludedFromBackupSpecAndPreferenceGroupRemains22() {
-        #expect(PreferenceGroup.allCases.count == 22)
-        #expect(AppBackupSpec.allPreferences.count == 22)
+    @Test("localDevicesGroupIsExcludedFromBackupSpecAndPreferenceGroupRemains23")
+    func localDevicesGroupIsExcludedFromBackupSpecAndPreferenceGroupRemains23() {
+        #expect(PreferenceGroup.allCases.count == 23)
+        #expect(AppBackupSpec.allPreferences.count == 23)
         #expect(!AppBackupSpec.allPreferences.contains(PreferencesStore.localDevicesGroup))
         #expect(!AppBackupSpec.allPreferences.contains("devices"))
         #expect(AppBackupSpec.excludedArtifacts.contains("devices"))

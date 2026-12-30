@@ -12,7 +12,7 @@ struct CurveCatalogAndStoreTests {
         "curves",
         "shot_history",
         "machine_lever_recipes",
-        // 18 app
+        // 19 app
         "appearance",
         "app_language",
         "app_typography",
@@ -31,6 +31,7 @@ struct CurveCatalogAndStoreTests {
         "ai_reasoning",
         "beanshelf_sync_prefs",
         "today_bean_menu",
+        "default_bean",
     ]
 
     private func makeTempDir(prefix: String = "hoyi-m2-t1") throws -> URL {
@@ -389,9 +390,9 @@ struct CurveCatalogAndStoreTests {
         }
     }
 
-    @Test("preferenceGroupsMatchAll22UpstreamBackupGroupsAndMigrateLegacyCurveOneWay")
-    func preferenceGroupsMatchAll22UpstreamBackupGroupsAndMigrateLegacyCurveOneWay() async throws {
-        #expect(PreferenceGroup.allCases.count == 22)
+    @Test("preferenceGroupsMatchAll23UpstreamBackupGroupsAndMigrateLegacyCurveOneWay")
+    func preferenceGroupsMatchAll23UpstreamBackupGroupsAndMigrateLegacyCurveOneWay() async throws {
+        #expect(PreferenceGroup.allCases.count == 23)
         #expect(Set(PreferenceGroup.allCases.map(\.rawValue)) == Set(Self.expectedBackupPreferences))
 
         let base = try makeTempDir(prefix: "hoyi-prefs-m2")

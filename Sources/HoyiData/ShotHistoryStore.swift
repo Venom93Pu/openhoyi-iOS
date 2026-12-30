@@ -110,6 +110,7 @@ public struct ShotPoint: Equatable, Sendable {
     public let beverageSource: BeverageWeightSource?
     public let beverageSegmentId: Int?
     public let brewCompensationTenthsC: Int?
+    public let leverOpeningPercent: Int?
 
     public init(
         elapsedMs: Int64,
@@ -124,7 +125,8 @@ public struct ShotPoint: Equatable, Sendable {
         beverageHundredthsGram: Int? = nil,
         beverageSource: BeverageWeightSource? = nil,
         beverageSegmentId: Int? = nil,
-        brewCompensationTenthsC: Int? = nil
+        brewCompensationTenthsC: Int? = nil,
+        leverOpeningPercent: Int? = nil
     ) {
         self.elapsedMs = elapsedMs
         self.pressureTenthsBar = pressureTenthsBar
@@ -139,6 +141,15 @@ public struct ShotPoint: Equatable, Sendable {
         self.beverageSource = beverageSource
         self.beverageSegmentId = beverageSegmentId
         self.brewCompensationTenthsC = brewCompensationTenthsC
+        self.leverOpeningPercent = leverOpeningPercent
+    }
+
+    /// Measured brew temperature adjusted by recorded 0x83 compensation; legacy/unknown keeps raw.
+    public var displayTemperatureHundredthsC: Int {
+        BrewTemperaturePolicy.correctedTemperatureOrRaw(
+            rawHundredthsC: temperatureHundredthsC,
+            compensationTenthsC: brewCompensationTenthsC
+        )
     }
 }
 
@@ -185,6 +196,7 @@ public actor ShotHistoryStore {
     private static let headerV2 = "# openhoyi-shot-points-v2"
     private static let headerV3 = "# openhoyi-shot-points-v3"
     private static let headerV4 = "# openhoyi-shot-points-v4"
+    private static let headerV5 = "# openhoyi-shot-points-v5"
     private static let beverageHeader = "# openhoyi-shot-beverage-v1"
     private static let beverageSource = "# source=app-shot-baseline-v1"
     private static let compensationHeader = "# openhoyi-shot-temp-compensation-v1"
@@ -640,6 +652,9 @@ public actor ShotHistoryStore {
             if let statusBits = point.statusBits, !(0...255).contains(statusBits) {
                 throw ShotHistoryError.invalidSampleData("statusBits out of range")
             }
+            if let leverOpeningPercent = point.leverOpeningPercent, !(0...100).contains(leverOpeningPercent) {
+                throw ShotHistoryError.invalidSampleData("leverOpeningPercent out of range")
+            }
             let hasBev = point.beverageHundredthsGram != nil
             guard hasBev == (point.beverageSource != nil),
                   hasBev == (point.beverageSegmentId != nil) else {
@@ -664,8 +679,17 @@ public actor ShotHistoryStore {
             throw ShotHistoryError.invalidSampleData("brewCompensationTenthsC out of range")
         }
 
-        let withStatus = points.contains { $0.statusBits != nil }
-        var lines: [String] = [withStatus ? Self.headerV4 : Self.headerV3]
+        let withLever = points.contains { $0.leverOpeningPercent != nil }
+        let withStatus = withLever || points.contains { $0.statusBits != nil }
+        let header: String
+        if withLever {
+            header = Self.headerV5
+        } else if withStatus {
+            header = Self.headerV4
+        } else {
+            header = Self.headerV3
+        }
+        var lines: [String] = [header]
         lines.reserveCapacity(points.count + 1)
         for p in points {
             var cols: [String] = [
@@ -680,6 +704,9 @@ public actor ShotHistoryStore {
             ]
             if withStatus {
                 cols.append(p.statusBits.map(String.init) ?? "")
+            }
+            if withLever {
+                cols.append(p.leverOpeningPercent.map(String.init) ?? "")
             }
             lines.append(cols.joined(separator: "\t"))
         }
@@ -753,6 +780,7 @@ public actor ShotHistoryStore {
         case Self.headerV2: fieldCount = 7
         case Self.headerV3: fieldCount = 8
         case Self.headerV4: fieldCount = 9
+        case Self.headerV5: fieldCount = 10
         default: throw ShotHistoryError.invalidSampleData("invalid sample header")
         }
         guard lines.count <= Self.maxPoints + 1 else {
@@ -795,6 +823,15 @@ public actor ShotHistoryStore {
             } else {
                 statusBits = nil
             }
+            let leverOpeningPercent: Int?
+            if fieldCount >= 10 && !fields[9].isEmpty {
+                guard let parsed = Int(fields[9]), (0...100).contains(parsed) else {
+                    throw ShotHistoryError.invalidSampleData("invalid leverOpeningPercent")
+                }
+                leverOpeningPercent = parsed
+            } else {
+                leverOpeningPercent = nil
+            }
             points.append(ShotPoint(
                 elapsedMs: elapsed,
                 pressureTenthsBar: pressure,
@@ -804,7 +841,8 @@ public actor ShotHistoryStore {
                 weightHundredthsGram: weight,
                 scaleFlowHundredths: scaleFlow,
                 brewing: brewing,
-                statusBits: statusBits
+                statusBits: statusBits,
+                leverOpeningPercent: leverOpeningPercent
             ))
         }
         for point in points where point.elapsedMs < 0 {
@@ -913,7 +951,8 @@ public actor ShotHistoryStore {
                 beverageHundredthsGram: value,
                 beverageSource: source,
                 beverageSegmentId: segment,
-                brewCompensationTenthsC: p.brewCompensationTenthsC
+                brewCompensationTenthsC: p.brewCompensationTenthsC,
+                leverOpeningPercent: p.leverOpeningPercent
             ))
         }
         return updated
@@ -950,7 +989,8 @@ public actor ShotHistoryStore {
                 beverageHundredthsGram: p.beverageHundredthsGram,
                 beverageSource: p.beverageSource,
                 beverageSegmentId: p.beverageSegmentId,
-                brewCompensationTenthsC: value
+                brewCompensationTenthsC: value,
+                leverOpeningPercent: p.leverOpeningPercent
             )
         }
     }

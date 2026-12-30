@@ -328,7 +328,7 @@ public enum PreferenceGroup: String, CaseIterable, Equatable, Sendable {
     case curves = "curves"
     case shotHistory = "shot_history"
     case machineLeverRecipes = "machine_lever_recipes"
-    // App (18) — matching upstream AppBackupSpec.APP_PREFERENCES
+    // App (19) — matching upstream AppBackupSpec.APP_PREFERENCES
     case appearance = "appearance"
     case appLanguage = "app_language"
     case appTypography = "app_typography"
@@ -347,6 +347,7 @@ public enum PreferenceGroup: String, CaseIterable, Equatable, Sendable {
     case aiReasoning = "ai_reasoning"
     case beanshelfSyncPrefs = "beanshelf_sync_prefs"
     case todayBeanMenu = "today_bean_menu"
+    case defaultBean = "default_bean"
 }
 
 /// Atomic typed-JSON preference store aligned with Android `AppBackupPreferencesCodec`.
@@ -438,6 +439,24 @@ public actor PreferencesStore {
 
     public func writeLanguage(_ value: AppLanguage) throws {
         try writeEntries(["tag": .string(value.rawValue)], group: .appLanguage)
+    }
+
+    // MARK: - Chart Display Adaptive Smoothing (PR #378 Pure-Display Toggle)
+
+    public static let chartAdaptiveSmoothingKey = "adaptive_smoothing"
+
+    public func readChartAdaptiveSmoothing() throws -> Bool {
+        let entries = try readEntries(group: .chartDisplay)
+        if case .bool(let flag) = entries[Self.chartAdaptiveSmoothingKey] {
+            return flag
+        }
+        return true
+    }
+
+    public func writeChartAdaptiveSmoothing(_ enabled: Bool) throws {
+        var entries = try readEntries(group: .chartDisplay)
+        entries[Self.chartAdaptiveSmoothingKey] = .bool(enabled)
+        try writeEntries(entries, group: .chartDisplay)
     }
 
     // MARK: - Navigation Visibility

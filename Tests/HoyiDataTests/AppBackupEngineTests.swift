@@ -316,14 +316,14 @@ final class AppBackupEngineTests: XCTestCase {
         XCTAssertEqual(manifestJSON["appBuildType"] as? String, "mock")
         XCTAssertEqual(manifestJSON["backupKind"] as? String, "manual")
 
-        // Verify summary counts match upstream semantics (18 app pref groups, 1 sample set, etc.)
+        // Verify summary counts match upstream semantics (19 app pref groups, 1 sample set, etc.)
         XCTAssertEqual(manifest.summary.customCurves, 1)
         XCTAssertEqual(manifest.summary.curveSequences, 1)
         XCTAssertEqual(manifest.summary.beans, 1)
         XCTAssertEqual(manifest.summary.shots, 2) // shot-roundtrip-1 (journal) + shotId (shot_history)
         XCTAssertEqual(manifest.summary.shotSamples, 1)
         XCTAssertTrue(manifest.summary.hasCustomWallpaper)
-        XCTAssertEqual(manifest.summary.preferenceGroups, 18)
+        XCTAssertEqual(manifest.summary.preferenceGroups, 19)
 
         // Verify all 11 core files, all 22 pref groups, 3 sample files, and 1 active wallpaper exist
         let entrySet = Set(manifest.entries.map(\.path))
@@ -503,12 +503,12 @@ final class AppBackupEngineTests: XCTestCase {
 
     // MARK: - Review Focus #5: Validation & Rejection Matrix
 
-    func testSpecWhitelistMatchesExact11CoreFilesAnd22Preferences() {
+    func testSpecWhitelistMatchesExact11CoreFilesAnd23Preferences() {
         XCTAssertEqual(AppBackupSpec.coreFiles.count, 11)
         XCTAssertEqual(Set(AppBackupSpec.coreFiles).count, 11)
         XCTAssertEqual(AppBackupSpec.corePreferences.count, 4)
-        XCTAssertEqual(AppBackupSpec.appPreferences.count, 18)
-        XCTAssertEqual(AppBackupSpec.allPreferences.count, 22)
+        XCTAssertEqual(AppBackupSpec.appPreferences.count, 19)
+        XCTAssertEqual(AppBackupSpec.allPreferences.count, 23)
         XCTAssertEqual(Set(AppBackupSpec.allPreferences), Set(PreferenceGroup.allCases.map(\.rawValue)))
 
         XCTAssertFalse(AppBackupSpec.isAllowedArchivePath("../escape.json"))

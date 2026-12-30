@@ -299,6 +299,7 @@ public enum AppBackupSpec {
         "ai_reasoning",
         "beanshelf_sync_prefs",
         "today_bean_menu",
+        "default_bean",
     ]
 
     public static let allPreferences: [String] = corePreferences + appPreferences
