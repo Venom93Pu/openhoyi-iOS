@@ -68,16 +68,16 @@
           <div class="release-bar" aria-label="Latest Release Download">
             <div class="release-meta">
               <div class="release-row">
-                <span class="release-tag" id="rel-tag">v0.5.2-m5f</span>
+                <span class="release-tag" id="rel-tag">v0.6.0-m6</span>
                 <span class="release-spec" id="rel-spec" data-i18n="rel_spec">Universal arm64 未签名 IPA · iOS/iPadOS 17.0+</span>
               </div>
               <div class="release-hash-row">
                 <span data-i18n="rel_sha_label">SHA-256</span>
                 <span class="hash-chip">
-                  <code id="rel-sha-short">SHA256SUMS.txt</code>
-                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="shasum -a 256 -c SHA256SUMS.txt" data-i18n="copy_btn">复制</button>
+                  <code id="rel-sha-short">3da2fbd2…6f48b5</code>
+                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="3da2fbd2bfea2e5290c10e82e9a2217d5af4f7cf09b436be2948f8817e6f48b5" data-i18n="copy_btn">复制</button>
                 </span>
-                <span id="rel-status" data-i18n="rel_status_fallback">里程碑构建 M1–M5f · 89,644 符号栈审 0 越界</span>
+                <span id="rel-status" data-i18n="rel_status_fallback">里程碑构建 M1–M6 · 92,285 符号栈审 0 越界</span>
               </div>
             </div>
             <div class="release-actions">
@@ -420,10 +420,10 @@
         <div class="bento">
           <!-- Feature 1: BLE Protocol + 12 Scales + Safety Gates -->
           <article class="card span-7">
-            <span class="card-tag card-tag-blue" data-i18n="f1_tag">蓝牙与硬件安全 · M1–M5a</span>
-            <h3 data-i18n="f1_title">逐字节 HOYI 协议 + 12 类蓝牙秤 + 不可降级安全门禁</h3>
+            <span class="card-tag card-tag-blue" data-i18n="f1_tag">蓝牙与硬件安全 · M1–M5a / M6a</span>
+            <h3 data-i18n="f1_title">逐字节 HOYI 协议 + BLE 帧重同步 + MetricKit 本地诊断</h3>
             <p data-i18n="f1_desc">
-              严格隔离 0x40/0x80 实时遥测与 0x83 设置帧，保留高频事件驱动与单通道 ±1°C 意图合并队列。纯左拨杆（slot 6/7）进入诚实 observeOnly 观测态并自动隐藏 BLE 急停钮。
+              严格隔离 0x40/0x80 实时遥测与 0x83 设置帧，保留高频事件驱动与单通道 ±1°C 意图合并队列；M6a 移植上游 PR #381 帧边界重同步与萃取中重连上行保活，并接入仅限 Live 沙盒的苹果原生 MetricKit 本地脱敏诊断。
             </p>
             <div class="gate-grid">
               <div class="gate-item">
@@ -447,10 +447,10 @@
 
           <!-- Feature 2: 6+1 Smooth Curves + 1€ Filter -->
           <article class="card span-5">
-            <span class="card-tag" data-i18n="f2_tag">曲线与净液重 · M5a / M5f</span>
-            <h3 data-i18n="f2_title">6+1 平滑曲线、1€ Filter 与分段净液重</h3>
+            <span class="card-tag" data-i18n="f2_tag">曲线、探针与净液重 · M5a / M5f / M6b</span>
+            <h3 data-i18n="f2_title">6+1 平滑曲线、单杯原始探针、1€ Filter 与分段净液重</h3>
             <p data-i18n="f2_desc">
-              工厂与自定义曲线共用统一 Fritsch–Carlson 单调三次样条链路。实时/历史/对比新增注水流速 WATER_FLOW（mL/s）与 FLOW（g/s）共享右侧 0–5 轴、左拨杆黑白实线，以及纯展示/记录分段净液重估算（BeverageWeightEstimator，不跨断段插值）。
+              工厂与自定义曲线共用统一 Fritsch–Carlson 单调三次样条链路。支持注水/出液共享右轴、左拨杆实线、纯展示分段净液重（BeverageWeightEstimator），以及 M6b 历史单杯无插值原始实测点拖动探针与离散触觉。
             </p>
             <div class="filter-demo">
               <div class="filter-head">
@@ -471,10 +471,10 @@
 
           <!-- Feature 3: Bean Archive 3-Layer Bento + 23-Group Backup -->
           <article class="card span-6">
-            <span class="card-tag card-tag-gold" data-i18n="f3_tag">豆仓与备份 · M5a</span>
-            <h3 data-i18n="f3_title">豆仓 3 层 Bento、双点阵杯数与 23 组双向兼容备份</h3>
+            <span class="card-tag card-tag-gold" data-i18n="f3_tag">豆仓、历史筛选与备份 · M5a / M5g / M6b</span>
+            <h3 data-i18n="f3_title">豆仓 3 层 Bento、历史多维筛选与 23 组双向兼容备份</h3>
             <p data-i18n="f3_desc">
-              批次详情采用 3 层 Bento 架构与双 5×7 点阵余量/杯数估算（不足 1 杯暖金高亮），支持常驻默认豆与低压冲煮头防洗头保护（LOW_PRESSURE_RINSE 不误扣豆）。
+              批次详情采用 3 层 Bento 与双 5×7 点阵杯数估算（不足 1 杯暖金高亮）及低压防洗头保护；M5g 完成历史权威对账，M6b 新增历史关键词搜索、评分/豆种/曲线/笔记筛选与 Studio 单行汇总栏。
             </p>
             <div class="backup-diagram">
               <div class="backup-box">
@@ -502,7 +502,7 @@
 
           <!-- Feature 4: HOYI.AI 4-Protocol Advisor -->
           <article class="card span-6">
-            <span class="card-tag card-tag-ok" data-i18n="f4_tag">HOYI.AI 顾问 · M5b / M5e / M5f</span>
+            <span class="card-tag card-tag-ok" data-i18n="f4_tag">HOYI.AI 顾问 · M5b / M5e–M5g</span>
             <h3 data-i18n="f4_title">四协议原生 HOYI.AI 顾问（零控机 · 零直写）</h3>
             <p data-i18n="f4_desc">
               纯 Swift 6 实现四套原生协议适配器（含 OpenAI 无状态 /v1/responses 自动路由）与严格 SSRF/禁重定向防火墙。内置 15/16 个只读与防 ABA 草稿提案工具、单杯跨工具交叉查阅、Markdown 表格行内富文本、200k 无损压缩、EXIF 剥离图片及双轨文档提取。
@@ -529,10 +529,10 @@
 
           <!-- Feature 5: BeanShelf LAN Sync & Open MCP (M5c Shipped) -->
           <article class="card span-7">
-            <span class="card-tag card-tag-ok" data-i18n="f5_tag">生态互联 · M5c 已交付</span>
-            <h3 data-i18n="f5_title">局域网 BeanShelf 双向同步 &amp; Open MCP 26 工具生态</h3>
+            <span class="card-tag card-tag-ok" data-i18n="f5_tag">生态互联与吧台体验 · M5c / M6b 已交付</span>
+            <h3 data-i18n="f5_title">BeanShelf 同步、Open MCP 26 工具、进程内 AppIntents &amp; 吧台看板</h3>
             <p data-i18n="f5_desc">
-              已交付纯 Network.framework 局域网服务端（仅前台常亮活跃，零后台保活）：包含 BeanShelf 9 端点 HMAC-SHA256 双向豆仓同步与 Open MCP 26 工具 / 12 项保守休眠门禁 / 8 路 SSE Hub；通过 Bonjour 自动发现、6 位 PIN + 白底 QR 配对，并在无打印机双组 DeviceHub 审批箱经原生编辑器确认保存。
+              纯 Network.framework 前台局域网服务（BeanShelf 9 端点双向同步 + Open MCP 26 工具 / 12 门禁休眠 / 8 路 SSE Hub）；M6b 新增单 Target 纯进程内 AppIntents（Siri / 快捷指令 / Action Button）、Studio 工业风全屏吧台待机看板（安全事件即时自动退场）与全局触觉总开关。
             </p>
             <div class="lan-bridge" aria-hidden="true">
               <div class="lan-node">
@@ -570,7 +570,7 @@
               </li>
               <li>
                 <span class="commit-badge">STACK</span>
-                <span data-i18n="f6_c4"><strong>89,644 符号栈深门禁</strong>：0 bailouts / max 7,616 (&lt;12,000)，守护真机 1 MB 主线程栈。</span>
+                <span data-i18n="f6_c4"><strong>92,285 符号栈深门禁</strong>：0 bailouts / max 7,881 (&lt;12,000)，守护真机 1 MB 主线程栈。</span>
               </li>
             </ul>
           </article>
@@ -603,7 +603,7 @@
                   <span class="step-num">1</span>
                   <div>
                     <h4 data-i18n="ss_1_t">下载未签名 IPA 并核对 SHA-256</h4>
-                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-M5f-unsigned.ipa 至 iPad / iPhone「文件」App，核对同页 SHA256SUMS.txt 完整性。</p>
+                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-M6-unsigned.ipa 至 iPad / iPhone「文件」App，核对同页 SHA256SUMS.txt 完整性。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -635,7 +635,7 @@
                   <span class="step-num">2</span>
                   <div>
                     <h4 data-i18n="as_2_t">将 IPA 导入 AltStore 安装</h4>
-                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 页面点击左上角「+」导入 OpenHOYI-M5f-unsigned.ipa。</p>
+                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 页面点击左上角「+」导入 OpenHOYI-M6-unsigned.ipa。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -653,7 +653,7 @@
                   <span class="step-num">1</span>
                   <div>
                     <h4 data-i18n="sl_1_t">USB 连接设备并拖入 IPA</h4>
-                    <p data-i18n="sl_1_d">在 macOS / Windows 打开 Sideloadly，连接 iPad / iPhone，将 OpenHOYI-M5f-unsigned.ipa 拖入窗口。</p>
+                    <p data-i18n="sl_1_d">在 macOS / Windows 打开 Sideloadly，连接 iPad / iPhone，将 OpenHOYI-M6-unsigned.ipa 拖入窗口。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -727,20 +727,20 @@
 
         <div class="boundary-grid">
           <article class="boundary-card is-verified">
-            <h3 data-i18n="bnd_ok_t">✓ 单测 / Mock / 模拟器已验（M1–M5f）</h3>
+            <h3 data-i18n="bnd_ok_t">✓ 单测 / Mock / 模拟器已验（M1–M6）</h3>
             <ul>
-              <li data-i18n="bnd_ok_1">全量 445 项 Swift 单元测试（协议编解码、安全状态机、12 类秤协议、23 组备份往返、M5d 历史净化、M5e OpenAI Responses API、M5f 分段净液重 + AI 跨工具交叉查阅 + 表格行内渲染、BeanShelf 9 端点与 Open MCP 26 工具真实环回 E2E）。</li>
-              <li data-i18n="bnd_ok_2">隔离 Mock 沙盒与 iPad 11" 横屏 + iPhone 18 Pro Max 竖/横屏 8 类分片双端并行 XCUITests 回归（含无打印机双组 DeviceHub、真实环回提案审批与 AI 工作台）。</li>
-              <li data-i18n="bnd_ok_3">Release arm64 二进制全符号栈深度审计：89,644 符号，0 bailouts，最大长度 7,616（远低于 12,000 红线）。</li>
-              <li data-i18n="bnd_ok_4">OpenSpec 严格校验 11/11 通过（归档 11/11 全绿，0 报错 0 警告），公开仓库隐私安全审计 0 命中。</li>
+              <li data-i18n="bnd_ok_1">全量 495 项 Swift 单元测试（协议编解码、安全状态机、12 类秤协议、23 组备份往返、M5d–M5g 历史净化与对账、OpenAI Responses API、M5f 分段净液重 + AI 跨工具复盘、BeanShelf 9 端点与 Open MCP 26 工具环回 E2E、M6a #381 帧重同步 + MetricKit 本地脱敏诊断、M6b 单杯探针 + 历史筛选 + 吧台看板与 AppIntents）。</li>
+              <li data-i18n="bnd_ok_2">隔离 Mock 沙盒与 iPad 11" 横屏 + iPhone 18 Pro Max 竖/横屏 9 类分片双端并行 XCUITests（v0.6.0-m6 定向 4 类含 M6bExperienceUITests 双端 4/4 PASS，覆盖吧台待机看板、历史搜索筛选、全局触觉开关与核心冲煮流）。</li>
+              <li data-i18n="bnd_ok_3">Release arm64 二进制全符号栈深度审计：92,285 符号，0 bailouts，最大长度 7,881（远低于 12,000 红线，含进程内 Metadata.appintents）。</li>
+              <li data-i18n="bnd_ok_4">OpenSpec 严格校验 14/14 通过（归档 14/14 全绿，0 报错 0 警告），公开仓库隐私安全审计 0 命中且 GitHub Actions CI 全绿。</li>
             </ul>
           </article>
 
           <article class="boundary-card is-pending">
-            <h3 data-i18n="bnd_wait_t">! 待真机硬件、局域网与真实 API Key 验收</h3>
+            <h3 data-i18n="bnd_wait_t">! 待真机硬件、系统投递与真实 API Key 验收</h3>
             <ul>
-              <li data-i18n="bnd_wait_1">真实 HOYI 咖啡机（固件 1.1.3–1.1.6）与实体蓝牙电子秤的真机控机、到重停液、被动左拨杆（0x80）、休眠/断开门禁、短放水过滤及 M5f 真实分段净液重落盘验收。</li>
-              <li data-i18n="bnd_wait_2">真机 iOS/iPadOS 本地网络权限弹窗与后台排空/前台重建、跨设备 BeanShelf / Mac MCP Bonjour 实网互通，以及真实付费多 Provider API Key（含 OpenAI /v1/responses / Gemini 3/4 / DeepSeek OCR）验收。</li>
+              <li data-i18n="bnd_wait_1">真实 HOYI 咖啡机（固件 1.1.3–1.1.6）与蓝牙秤的真机控机、到重停液、被动左拨杆（0x80）、M6a 萃取中 BLE 重连重同步/迟到 0x83 恢复、短放水过滤及 M5f 真实分段净液重落盘验收。</li>
+              <li data-i18n="bnd_wait_2">真机 MetricKit 系统崩溃/退出异步投递、Siri / 快捷指令 / Action Button 触发 AppIntents 与 12 门禁休眠、真机 Taptic 触觉与硬件告警强制退场吧台看板、本地网络权限与跨设备 BeanShelf/MCP Bonjour，以及真实付费多 Provider API Key 验收。</li>
               <li data-i18n="bnd_wait_3"><strong>安全提醒：请勿无人看守萃取</strong>；初次连接真机请留在机旁，确认读数正常刷新并保持机身物理停水可随时操作。</li>
             </ul>
           </article>

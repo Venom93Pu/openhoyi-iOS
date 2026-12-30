@@ -9,7 +9,7 @@
 # - Runs 1x `xcodebuild build-for-testing` followed by parallel `-xctestrun` execution (zero SwiftPM
 #   re-resolution or DerivedData lock contention!) across iPad + iPhone worker simulators.
 # - Default `--clone-mode persistent` reuses persistent pre-warmed worker simulators (`OpenHOYI Shard k - ...`)
-#   with LPT (Longest-Processing-Time) bin-packing across the 8 XCUITest classes, avoiding Xcode's
+#   with LPT (Longest-Processing-Time) bin-packing across the 9 XCUITest classes, avoiding Xcode's
 #   multi-minute cold clone create/boot/destroy tax on every run.
 # - Also supports `--clone-mode xcode` (native `xcodebuild -parallel-testing-enabled YES`),
 #   `--workers <N>`, `--serial`, `--suite <ClassName>`, `--only <TestName>`, `--skip-build`,
@@ -48,7 +48,7 @@ usage() {
 Usage: scripts/run_dual_sim_uitests.sh [options]
 
 Options:
-  --full                        Run all 8 XCUITest classes on iPad + iPhone in parallel (default).
+  --full                        Run all 9 XCUITest classes on iPad + iPhone in parallel (default).
   --workers <N>                 Per-device parallel worker count (default: 2, or OPENHOYI_UITEST_WORKERS).
                                 Total active simulators across iPad + iPhone = 2 * N (1 or --serial disables sharding).
   --serial                      Disable multi-worker sharding (1 simulator per device, `-parallel-testing-enabled NO`).
@@ -483,6 +483,7 @@ WEIGHTS = {
     "M2SettingsAndBackupUITests": 95,
     "M2CurvesAndSequencesUITests": 80,
     "CoreBrewFlowUITests": 75,
+    "M6bExperienceUITests": 60,
     "VisualResilienceUITests": 52,
 }
 
@@ -588,6 +589,7 @@ PREFERRED_ORDER = [
     "M5aUpstreamSyncUITests",
     "M5bAiWorkbenchUITests",
     "M5cDeviceHubLanUITests",
+    "M6bExperienceUITests",
 ]
 
 RE_PARALLEL = re.compile(
