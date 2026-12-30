@@ -351,6 +351,12 @@ public actor ShotHistoryStore {
     }
 
     public func entries() -> [ShotHistoryEntry] {
+        records
+            .filter { !hideRinse($0) }
+            .sorted { $0.startedAtMs > $1.startedAtMs }
+    }
+
+    public func allEntriesIncludingHiddenRinses() -> [ShotHistoryEntry] {
         records.sorted { $0.startedAtMs > $1.startedAtMs }
     }
 
@@ -584,6 +590,9 @@ public actor ShotHistoryStore {
         if terminal {
             activeId = nil
         }
+        if hideRinse(updated) {
+            compactRinses([updated])
+        }
     }
 
     public func observeRunning() throws -> String? {
@@ -618,6 +627,13 @@ public actor ShotHistoryStore {
         activeId = nil
     }
 
+    /// Terminates an active shot as `NOT_STARTED` when rejected or aborted before any hardware start command is sent.
+    public func markNotStarted(id: String, reason: String, atMs: Int64? = nil) throws {
+        guard activeId == id else { return }
+        try transition(status: .notStarted, reason: reason, weightHundredthsGram: nil, atMs: atMs, timing: nil)
+        activeId = nil
+    }
+
     public func delete(id: String) throws -> Bool {
         if activeId == id { return false }
         guard timingReadable else { throw ShotHistoryError.unreadableTimingEvidence }
@@ -636,6 +652,132 @@ public actor ShotHistoryStore {
         records = next
         timingRows = nextTiming
         return true
+    }
+
+    /// Maps each requested shot ID to `true` when at least one sample row exists (or when the file is
+    /// unreadable/corrupted and must be preserved conservatively), and `false` ONLY when confirmed empty
+    /// (missing sample TSV or valid `v1..v5` header with 0 rows).
+    public func sampleAvailability(for ids: [String]) -> [String: Bool] {
+        var result: [String: Bool] = [:]
+        result.reserveCapacity(ids.count)
+        for id in ids {
+            if result[id] != nil { continue }
+            result[id] = !hasConfirmedZeroSamples(id: id)
+        }
+        return result
+    }
+
+    /// Returns stored shot IDs whose sample TSV is confirmed missing or valid header-only (0 sample points).
+    /// Corrupted, unreadable, oversized, or 0-byte truncated sample files are conservatively excluded.
+    public func emptySampleShotIds() -> Set<String> {
+        var emptyIds = Set<String>()
+        for entry in records where hasConfirmedZeroSamples(id: entry.id) {
+            emptyIds.insert(entry.id)
+        }
+        return emptyIds
+    }
+
+    /// Atomically removes a batch of historical shots in a single durable `F_FULLFSYNC` rewrite
+    /// and cleans up their sample files. Rejects unreadable timing evidence or unrecognized rows,
+    /// and automatically skips the currently active shot ID.
+    @discardableResult
+    public func deleteBatch(ids: Set<String>) throws -> [String] {
+        guard timingReadable else { throw ShotHistoryError.unreadableTimingEvidence }
+        guard !unrecognizedRows else { throw ShotHistoryError.unrecognizedHistoryRows }
+        let eligibleIds: Set<String>
+        if let activeId {
+            eligibleIds = ids.subtracting([activeId])
+        } else {
+            eligibleIds = ids
+        }
+        guard !eligibleIds.isEmpty else { return [] }
+        let deletedIds = records.compactMap { eligibleIds.contains($0.id) ? $0.id : nil }
+        guard !deletedIds.isEmpty else { return [] }
+        let deletedSet = Set(deletedIds)
+        let next = records.filter { !deletedSet.contains($0.id) }
+        let nextTiming = Self.mergeTiming(existing: timingRows, from: next)
+        try Self.persist(
+            entries: next,
+            timing: nextTiming,
+            previousTiming: timingRows,
+            historyURL: historyURL,
+            timingURL: timingURL
+        )
+        records = next
+        timingRows = nextTiming
+        for id in deletedIds {
+            try? deleteSamples(id: id)
+        }
+        return deletedIds
+    }
+
+    private func hideRinse(_ entry: ShotHistoryEntry) -> Bool {
+        timingReadable && RealExtractionClassifier.isShortManualRinse(
+            curveId: entry.curveId,
+            ended: entry.status == .ended,
+            seconds: entry.observedMachineElapsedSeconds,
+            interrupted: entry.machineTimingInterrupted
+        )
+    }
+
+    private func compactRinses(_ candidates: [ShotHistoryEntry]) {
+        // Optional compaction must never discard rows which this version cannot read.
+        guard timingReadable, !unrecognizedRows else { return }
+        let rinseIds = Set(
+            candidates.compactMap { entry -> String? in
+                guard hideRinse(entry),
+                      RealExtractionClassifier.hasShortRinseCoverage(coverageMs: entry.observedSampleCoverageMs) else {
+                    return nil
+                }
+                return entry.id
+            }
+        )
+        guard !rinseIds.isEmpty else { return }
+        let retained = records.filter { !rinseIds.contains($0.id) }
+        guard retained.count != records.count else { return }
+        do {
+            try Self.persist(
+                entries: retained,
+                timing: timingRows,
+                previousTiming: timingRows,
+                historyURL: historyURL,
+                timingURL: timingURL
+            )
+            records = retained
+            for id in rinseIds {
+                try? deleteSamples(id: id)
+            }
+        } catch {
+            // Best-effort compaction: retain persisted records on disk without breaking history reads.
+        }
+    }
+
+    private func hasConfirmedZeroSamples(id: String) -> Bool {
+        guard let url = try? sampleURL(for: id) else { return false }
+        do {
+            guard let rawData = try DurableFileStore.readData(at: url) else {
+                return true
+            }
+            guard rawData.count <= Self.maxSampleFileBytes,
+                  let text = String(data: rawData, encoding: .utf8) else {
+                return false
+            }
+            let lines = Self.splitLines(text)
+            guard let header = lines.first else {
+                return false
+            }
+            let validHeader = header == Self.headerV1
+                || header == Self.headerV2
+                || header == Self.headerV3
+                || header == Self.headerV4
+                || header == Self.headerV5
+            guard validHeader else {
+                return false
+            }
+            return lines.count == 1
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Shot Samples TSV + SHA-256 Bound Sidecars
@@ -667,8 +809,10 @@ public actor ShotHistoryStore {
                 }
             }
         }
-        for idx in 1..<points.count where points[idx - 1].elapsedMs >= points[idx].elapsedMs {
-            throw ShotHistoryError.invalidSampleData("elapsedMs must be strictly increasing")
+        if points.count >= 2 {
+            for idx in 1..<points.count where points[idx - 1].elapsedMs >= points[idx].elapsedMs {
+                throw ShotHistoryError.invalidSampleData("elapsedMs must be strictly increasing")
+            }
         }
         let compensations = Set(points.map(\.brewCompensationTenthsC))
         guard compensations.count <= 1 else {
@@ -848,8 +992,10 @@ public actor ShotHistoryStore {
         for point in points where point.elapsedMs < 0 {
             throw ShotHistoryError.invalidSampleData("negative elapsedMs")
         }
-        for idx in 1..<points.count where points[idx - 1].elapsedMs >= points[idx].elapsedMs {
-            throw ShotHistoryError.invalidSampleData("non-monotonic elapsedMs")
+        if points.count >= 2 {
+            for idx in 1..<points.count where points[idx - 1].elapsedMs >= points[idx].elapsedMs {
+                throw ShotHistoryError.invalidSampleData("non-monotonic elapsedMs")
+            }
         }
 
         let digest = Self.sha256Hex(rawData)
@@ -1293,5 +1439,105 @@ public actor ShotHistoryStore {
         }
         guard let data = Data(base64Encoded: base64) else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+}
+
+/// Pure visibility, lever-badge, and safe empty-history cleanup rules shared across `HoyiData` and `HoyiApp`.
+public enum ShotHistoryCleanupPolicy {
+    /// Physical lever shots correspond to left-lever manual (`slot == 6` or recorded lever-opening samples)
+    /// and right-lever auto (`slot == 9`). App curves/sequences on `slot == 7` without lever data are excluded.
+    public static func isLeverShot(slot: Int?, hasLeverOpening: Bool) -> Bool {
+        hasLeverOpening || slot == 6 || slot == ShotHistoryStore.rightLeverSlot
+    }
+
+    /// Filters local history entries for list presentation:
+    /// - Always hides `.notStarted` entries (matching upstream `HistoryBrowserFilter.visibleLocalRows`).
+    /// - When `hideEmptySamples` is true, also hides inactive, settled entries present in `emptySampleIds`.
+    public static func visibleEntries(
+        _ entries: [ShotHistoryEntry],
+        emptySampleIds: Set<String>,
+        activeShotId: String?,
+        hideEmptySamples: Bool
+    ) -> [ShotHistoryEntry] {
+        entries.filter { entry in
+            if entry.status == .notStarted {
+                return false
+            }
+            if hideEmptySamples,
+               entry.id != activeShotId,
+               !entry.status.isUnsettled,
+               emptySampleIds.contains(entry.id) {
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Returns shot IDs with an active (un-reverted) bean deduction in `BeanInventoryStore`
+    /// plus any non-reverted shot ID still attached to `BeanPreparationDose`.
+    public static func activeBeanDeductedShotIds(
+        from events: [InventoryEvent],
+        preparationDose: BeanPreparationDose? = nil
+    ) -> Set<String> {
+        let consumePrefix = BeanLedgerReasonFormatter.shotDosePrefix
+        let revertPrefix = "shot-revert:"
+        var consumed = Set<String>()
+        var reverted = Set<String>()
+        for event in events {
+            if event.kind == .consume, event.deltaMg < 0, event.eventId.hasPrefix(consumePrefix) {
+                let shotId = String(event.eventId.dropFirst(consumePrefix.count))
+                if !shotId.isEmpty {
+                    consumed.insert(shotId)
+                }
+            } else if event.eventId.hasPrefix(revertPrefix) {
+                let shotId = String(event.eventId.dropFirst(revertPrefix.count))
+                if !shotId.isEmpty {
+                    reverted.insert(shotId)
+                }
+            }
+        }
+        var active = consumed.subtracting(reverted)
+        if let dose = preparationDose,
+           let shotId = dose.shotId,
+           !shotId.isEmpty,
+           !reverted.contains(shotId) {
+            active.insert(shotId)
+        }
+        return active
+    }
+
+    /// Returns `true` when `notes` contains any tasting notes, rating, grind, or bean/dose association.
+    public static func hasProtectedJournalNotes(_ notes: BrewJournalNotes?) -> Bool {
+        guard let notes else { return false }
+        return notes != BrewJournalNotes()
+    }
+
+    /// Returns shot IDs strictly eligible for one-tap empty-record cleanup:
+    /// skips `activeShotId`, unsettled shots, shots with non-empty `BrewJournalNotes`,
+    /// and shots with an active un-reverted bean deduction.
+    public static func cleanableEmptyShotIds(
+        entries: [ShotHistoryEntry],
+        emptySampleIds: Set<String>,
+        activeShotId: String?,
+        journalNotesByShotId: [String: BrewJournalNotes],
+        inventoryEvents: [InventoryEvent],
+        preparationDose: BeanPreparationDose? = nil
+    ) -> [String] {
+        let activeDeducted = activeBeanDeductedShotIds(
+            from: inventoryEvents,
+            preparationDose: preparationDose
+        )
+        return entries.compactMap { entry in
+            guard entry.id != activeShotId,
+                  !entry.status.isUnsettled,
+                  !hasProtectedJournalNotes(journalNotesByShotId[entry.id]),
+                  !activeDeducted.contains(entry.id) else {
+                return nil
+            }
+            if entry.status == .notStarted || emptySampleIds.contains(entry.id) {
+                return entry.id
+            }
+            return nil
+        }
     }
 }

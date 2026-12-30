@@ -200,6 +200,8 @@ final class AppShellStore {
 
     // History list & selection
     private(set) var historyEntries: [ShotHistoryEntry] = []
+    private(set) var emptySampleHistoryIds: Set<String> = []
+    var hideEmptySampleHistory: Bool = false
     var selectedHistoryId: String?
 
     // Devices & BLE scanning
@@ -1550,7 +1552,7 @@ final class AppShellStore {
                 }
                 guard ownsMockRuntime(mock) else {
                     if let createdShotId {
-                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                        try? await history.markNotStarted(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
                     }
                     return
                 }
@@ -1558,7 +1560,7 @@ final class AppShellStore {
 
             if emergencyStopRequestedDuringStart {
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
+                    try? await history.markNotStarted(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
                     guard ownsMockRuntime(mock) else { return }
                     await refreshHistory()
                 }
@@ -1665,14 +1667,14 @@ final class AppShellStore {
                 }
                 guard ownsLiveBridge(bridge) else {
                     if let createdShotId {
-                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                        try? await history.markNotStarted(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
                     }
                     return
                 }
             }
             if emergencyStopRequestedDuringStart {
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
+                    try? await history.markNotStarted(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
                     guard ownsLiveBridge(bridge) else { return }
                     await refreshHistory()
                 }
@@ -1685,14 +1687,14 @@ final class AppShellStore {
             guard ownsLiveBridge(bridge) else {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                    try? await history.markNotStarted(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
                 }
                 return
             }
             if emergencyStopRequestedDuringStart {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
+                    try? await history.markNotStarted(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: Self.wallNowMs())
                     guard ownsLiveBridge(bridge) else { return }
                     await refreshHistory()
                 }
@@ -1705,14 +1707,20 @@ final class AppShellStore {
             guard ownsLiveBridge(bridge) else {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                    if let err {
+                        try? await history.markNotStarted(id: createdShotId, reason: err, atMs: Self.wallNowMs())
+                    } else {
+                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                    }
                 }
                 return
             }
             if let err {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: err, atMs: Self.wallNowMs())
+                    try? await history.markNotStarted(id: createdShotId, reason: err, atMs: Self.wallNowMs())
+                    guard ownsLiveBridge(bridge) else { return }
+                    await refreshHistory()
                 }
                 guard ownsLiveBridge(bridge) else { return }
                 statusBannerMessage = err
@@ -1932,19 +1940,77 @@ final class AppShellStore {
 
     // MARK: - History
 
+    /// Non-`NOT_STARTED` local history entries (default visibility baseline matching upstream `HistoryBrowserFilter`).
+    var baseVisibleHistoryEntries: [ShotHistoryEntry] {
+        ShotHistoryCleanupPolicy.visibleEntries(
+            historyEntries,
+            emptySampleIds: emptySampleHistoryIds,
+            activeShotId: activeShotId,
+            hideEmptySamples: false
+        )
+    }
+
+    /// History entries visible in the UI after default `.notStarted` filtering and optional `hideEmptySampleHistory`.
+    var visibleHistoryEntries: [ShotHistoryEntry] {
+        ShotHistoryCleanupPolicy.visibleEntries(
+            historyEntries,
+            emptySampleIds: emptySampleHistoryIds,
+            activeShotId: activeShotId,
+            hideEmptySamples: hideEmptySampleHistory
+        )
+    }
+
+    /// Count of non-`.notStarted` empty-sample entries currently hidden by `hideEmptySampleHistory`.
+    var hiddenEmptyHistoryCount: Int {
+        max(0, baseVisibleHistoryEntries.count - visibleHistoryEntries.count)
+    }
+
+    /// Empty-sample (or `.notStarted`) history entry IDs strictly safe for one-tap cleanup:
+    /// excludes active/unsettled shots, entries with `BrewJournalNotes`, and entries with active un-reverted bean deductions.
+    var cleanableEmptyHistoryIds: [String] {
+        ShotHistoryCleanupPolicy.cleanableEmptyShotIds(
+            entries: historyEntries,
+            emptySampleIds: emptySampleHistoryIds,
+            activeShotId: activeShotId,
+            journalNotesByShotId: brewJournalEntries.mapValues(\.notes),
+            inventoryEvents: beanInventoryEvents,
+            preparationDose: beanPreparationState
+        )
+    }
+
+    func setHideEmptySampleHistory(_ hidden: Bool) {
+        guard hideEmptySampleHistory != hidden else { return }
+        hideEmptySampleHistory = hidden
+        syncSelectedHistoryIdToVisibleEntries()
+    }
+
+    func toggleHideEmptySampleHistory() {
+        setHideEmptySampleHistory(!hideEmptySampleHistory)
+    }
+
+    private func syncSelectedHistoryIdToVisibleEntries() {
+        let visible = visibleHistoryEntries
+        if let selected = selectedHistoryId, visible.contains(where: { $0.id == selected }) {
+            return
+        }
+        selectedHistoryId = visible.first?.id
+    }
+
     func refreshHistory() async {
         guard let history = shotHistoryStore else {
             historyEntries = []
+            emptySampleHistoryIds = []
+            selectedHistoryId = nil
             beanShotOriginLookup = [:]
             shotReviewAttempts = [:]
             return
         }
-        historyEntries = await history.entries()
-        if selectedHistoryId == nil {
-            selectedHistoryId = historyEntries.first?.id
-        } else if let selected = selectedHistoryId, !historyEntries.contains(where: { $0.id == selected }) {
-            selectedHistoryId = historyEntries.first?.id
-        }
+        let loadedEntries = await history.entries()
+        let loadedEmptyIds = await history.emptySampleShotIds()
+        guard shotHistoryStore === history else { return }
+        historyEntries = loadedEntries
+        emptySampleHistoryIds = loadedEmptyIds
+        syncSelectedHistoryIdToVisibleEntries()
         beanShotOriginLookup = BeanLedgerReasonFormatter.buildLookupMap(
             historyEntries: historyEntries,
             journalEntries: Array(brewJournalEntries.values)
@@ -1958,13 +2024,57 @@ final class AppShellStore {
     }
 
     func deleteHistoryEntry(id: String) async {
-        guard let history = shotHistoryStore else { return }
+        guard !isNavigationLocked, let history = shotHistoryStore else { return }
         do {
             _ = try await history.delete(id: id)
             try? await history.deleteSamples(id: id)
             await refreshHistory()
         } catch {
             statusBannerMessage = error.localizedDescription
+        }
+    }
+
+    /// Re-verifies authoritative store state across history, journal, inventory, and preparation actors,
+    /// then atomically deletes eligible empty-sample / `.notStarted` records via `deleteBatch(ids:)`.
+    @discardableResult
+    func cleanEmptyHistoryEntries() async -> Int {
+        guard !isNavigationLocked, let history = shotHistoryStore else { return 0 }
+        let liveEntries = await history.entries()
+        let liveEmptyIds = await history.emptySampleShotIds()
+        let liveInventoryEvents = await beanInventoryStore?.events() ?? beanInventoryEvents
+        let livePrepDose = await beanPreparationStore?.current() ?? beanPreparationState
+        var liveNotesByShotId = brewJournalEntries.mapValues(\.notes)
+        if let journal = brewJournalStore {
+            let entries = await journal.entries()
+            var map: [String: BrewJournalNotes] = [:]
+            map.reserveCapacity(entries.count)
+            for entry in entries {
+                map[entry.observation.id] = entry.notes
+            }
+            liveNotesByShotId = map
+        }
+        guard !isNavigationLocked, shotHistoryStore === history else { return 0 }
+
+        let targetIds = ShotHistoryCleanupPolicy.cleanableEmptyShotIds(
+            entries: liveEntries,
+            emptySampleIds: liveEmptyIds,
+            activeShotId: activeShotId,
+            journalNotesByShotId: liveNotesByShotId,
+            inventoryEvents: liveInventoryEvents,
+            preparationDose: livePrepDose
+        )
+        guard !targetIds.isEmpty else {
+            await refreshHistory()
+            return 0
+        }
+        do {
+            let deletedIds = try await history.deleteBatch(ids: Set(targetIds))
+            guard shotHistoryStore === history else { return deletedIds.count }
+            await refreshHistory()
+            return deletedIds.count
+        } catch {
+            statusBannerMessage = error.localizedDescription
+            return 0
         }
     }
 
@@ -2656,6 +2766,8 @@ final class AppShellStore {
         keepScreenAwakeEnabled = true
         selectedHistoryId = nil
         historyEntries = []
+        emptySampleHistoryIds = []
+        hideEmptySampleHistory = false
         lastExportedZipURL = nil
         diagnosticsStorageBytes = 0
         diagnosticsStorageFiles = 0
@@ -3231,6 +3343,7 @@ final class AppShellStore {
                 break
             }
             let abandonedShotId = activeShotId
+            let observedRunningBeforeAbort = activeShotObservedRunning
             activeShotId = nil
             activeShotCurveId = nil
             activeShotIsPassive = false
@@ -3246,7 +3359,11 @@ final class AppShellStore {
                 guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
             }
             if let history = shotHistoryStore, let shotId = abandonedShotId {
-                try? await history.abandon(id: shotId, reason: reason, atMs: Self.wallNowMs())
+                if !observedRunningBeforeAbort {
+                    try? await history.markNotStarted(id: shotId, reason: reason, atMs: Self.wallNowMs())
+                } else {
+                    try? await history.abandon(id: shotId, reason: reason, atMs: Self.wallNowMs())
+                }
                 guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
                 await refreshHistory()
                 guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }

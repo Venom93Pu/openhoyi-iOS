@@ -704,14 +704,14 @@ extension AppShellStore {
                 }
                 guard ownsLiveBridgeInternal(bridge) else {
                     if let createdShotId {
-                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                        try? await history.markNotStarted(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
                     }
                     return
                 }
             }
             if isEmergencyStopRequestedDuringStartInternal {
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
+                    try? await history.markNotStarted(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
                     guard ownsLiveBridgeInternal(bridge) else { return }
                     await refreshHistory()
                 }
@@ -728,14 +728,14 @@ extension AppShellStore {
             guard ownsLiveBridgeInternal(bridge) else {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                    try? await history.markNotStarted(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
                 }
                 return
             }
             if isEmergencyStopRequestedDuringStartInternal {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
+                    try? await history.markNotStarted(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
                     guard ownsLiveBridgeInternal(bridge) else { return }
                     await refreshHistory()
                 }
@@ -753,14 +753,20 @@ extension AppShellStore {
             guard ownsLiveBridgeInternal(bridge) else {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                    if let err {
+                        try? await history.markNotStarted(id: createdShotId, reason: err, atMs: wallNowMsInternal())
+                    } else {
+                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                    }
                 }
                 return
             }
             if let err {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
-                    try? await history.abandon(id: createdShotId, reason: err, atMs: wallNowMsInternal())
+                    try? await history.markNotStarted(id: createdShotId, reason: err, atMs: wallNowMsInternal())
+                    guard ownsLiveBridgeInternal(bridge) else { return }
+                    await refreshHistory()
                 }
                 guard ownsLiveBridgeInternal(bridge) else { return }
                 statusBannerMessage = err
@@ -856,14 +862,14 @@ extension AppShellStore {
                 createdShotId = try await history.begin(curveId: document.id, atMs: startWallMs, slot: 7)
                 guard ownsMockRuntimeInternal(mock) else {
                     if let createdShotId {
-                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                        try? await history.markNotStarted(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
                     }
                     return
                 }
                 _ = try await history.observeRunning()
                 guard ownsMockRuntimeInternal(mock) else {
                     if let createdShotId {
-                        try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                        try? await history.markNotStarted(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
                     }
                     return
                 }
@@ -875,7 +881,7 @@ extension AppShellStore {
         }
         if isEmergencyStopRequestedDuringStartInternal {
             if let history = shotHistoryStore, let createdShotId {
-                try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
+                try? await history.markNotStarted(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
                 guard ownsMockRuntimeInternal(mock) else { return }
                 await refreshHistory()
             }
@@ -895,7 +901,9 @@ extension AppShellStore {
             )
         } catch {
             if let history = shotHistoryStore, let createdShotId {
-                try? await history.abandon(id: createdShotId, reason: error.localizedDescription, atMs: wallNowMsInternal())
+                try? await history.markNotStarted(id: createdShotId, reason: error.localizedDescription, atMs: wallNowMsInternal())
+                guard ownsMockRuntimeInternal(mock) else { return }
+                await refreshHistory()
             }
             statusBannerMessage = error.localizedDescription
             return
@@ -931,7 +939,7 @@ extension AppShellStore {
         guard ownsMockRuntimeInternal(mock) else {
             resetAbortedMockSequenceState()
             if let history = shotHistoryStore, let createdShotId {
-                try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
+                try? await history.markNotStarted(id: createdShotId, reason: "mode switched", atMs: wallNowMsInternal())
             }
             return
         }
@@ -941,7 +949,7 @@ extension AppShellStore {
                 guard ownsMockRuntimeInternal(mock) else { return }
             }
             if let history = shotHistoryStore, let createdShotId {
-                try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
+                try? await history.markNotStarted(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
                 guard ownsMockRuntimeInternal(mock) else { return }
                 await refreshHistory()
                 guard ownsMockRuntimeInternal(mock) else { return }

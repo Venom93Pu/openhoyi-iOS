@@ -19,6 +19,7 @@ struct HistoryListAndDetailView: View {
     @State private var showingNarrowDetail: Bool = false
     @State private var pendingDeleteEntry: ShotHistoryEntry?
     @State private var pendingRevertEntry: ShotHistoryEntry?
+    @State private var showingCleanupEmptyDialog: Bool = false
     @State private var showingComparison: Bool = false
     @State private var showingShareWorkbench: Bool = false
 
@@ -59,13 +60,14 @@ struct HistoryListAndDetailView: View {
     }
 
     private var selectedEntry: ShotHistoryEntry? {
-        guard let id = store.selectedHistoryId else { return store.historyEntries.first }
-        return store.historyEntries.first(where: { $0.id == id }) ?? store.historyEntries.first
+        let visible = store.visibleHistoryEntries
+        guard let id = store.selectedHistoryId else { return visible.first }
+        return visible.first(where: { $0.id == id }) ?? visible.first
     }
 
     var body: some View {
         Group {
-            if store.historyEntries.isEmpty {
+            if store.baseVisibleHistoryEntries.isEmpty {
                 emptyState
             } else if decision.twoPaneAllowed {
                 let masterWidth: CGFloat = decision.compactHome
@@ -176,6 +178,29 @@ struct HistoryListAndDetailView: View {
         } message: {
             Text(strings("history_delete_confirm_message"))
         }
+        .confirmationDialog(
+            strings.bi("清理空记录", "Clean Empty Records"),
+            isPresented: $showingCleanupEmptyDialog,
+            titleVisibility: .visible
+        ) {
+            let count = store.cleanableEmptyHistoryIds.count
+            Button(
+                strings.bi("确认清理 \(count) 条空记录", "Delete \(count) Empty Records"),
+                role: .destructive
+            ) {
+                showingCleanupEmptyDialog = false
+                Task { _ = await store.cleanEmptyHistoryEntries() }
+            }
+            Button(strings("curve_back"), role: .cancel) {
+                showingCleanupEmptyDialog = false
+            }
+        } message: {
+            let count = store.cleanableEmptyHistoryIds.count
+            Text(strings.bi(
+                "将永久删除 \(count) 条无采样点历史记录。进行中、已写品鉴笔记或仍关联未撤销扣豆的记录将自动保留。",
+                "Permanently delete \(count) history records with 0 samples. Active shots, records with tasting notes, or shots with active bean deductions are automatically kept."
+            ))
+        }
     }
 
     @ViewBuilder
@@ -224,14 +249,31 @@ struct HistoryListAndDetailView: View {
                         .hoyiTypography(.title, weightOverride: 700)
                         .foregroundStyle(theme.ink)
                     Spacer()
-                    Text("\(store.historyEntries.count)")
+                    Text("\(store.visibleHistoryEntries.count)")
                         .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .monospacedDigit()
                 }
             }
 
-            if decision.twoPaneAllowed {
+            HistoryToolbarStrip(
+                hideEmptySamples: store.hideEmptySampleHistory,
+                hiddenEmptyCount: store.hiddenEmptyHistoryCount,
+                cleanableEmptyCount: store.cleanableEmptyHistoryIds.count,
+                isNavigationLocked: store.isNavigationLocked,
+                onToggleHideEmpty: {
+                    store.toggleHideEmptySampleHistory()
+                    selectionHapticTrigger &+= 1
+                },
+                onTapCleanupEmpty: {
+                    showingCleanupEmptyDialog = true
+                }
+            )
+            .hoyiTypeBoundary()
+
+            if store.visibleHistoryEntries.isEmpty {
+                filteredEmptyCard.hoyiTypeBoundary()
+            } else if decision.twoPaneAllowed {
                 ScrollView {
                     historyRows
                 }
@@ -242,12 +284,48 @@ struct HistoryListAndDetailView: View {
         }
     }
 
+    private var filteredEmptyCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 28, weight: .regular))
+                .foregroundStyle(theme.muted)
+            Text(strings.bi("当前空记录已全部隐藏", "All empty records are hidden"))
+                .hoyiTypography(.action, weightOverride: 700)
+                .foregroundStyle(theme.ink)
+                .multilineTextAlignment(.center)
+            Text(strings.bi(
+                "已隐藏 \(store.hiddenEmptyHistoryCount) 条无采样点记录，可一键显示全部或清理空记录。",
+                "\(store.hiddenEmptyHistoryCount) empty records are hidden. Show all or clean them up above."
+            ))
+                .hoyiTypography(.caption)
+                .foregroundStyle(theme.muted)
+                .multilineTextAlignment(.center)
+            Button {
+                store.setHideEmptySampleHistory(false)
+                selectionHapticTrigger &+= 1
+            } label: {
+                Text(strings.bi("显示全部记录", "Show all records"))
+                    .hoyiTypography(.action, weightOverride: 550, singleLine: true)
+                    .padding(.horizontal, 16)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiTinted(shape: .capsule))
+            .accessibilityIdentifier("history_show_all_empty_button")
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity)
+        .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
+    }
+
     private var historyRows: some View {
         LazyVStack(spacing: 8) {
-            ForEach(store.historyEntries, id: \.id) { entry in
+            ForEach(store.visibleHistoryEntries, id: \.id) { entry in
                 let isSelected = decision.twoPaneAllowed && selectedEntry?.id == entry.id
                 let curveName = resolvedCurveName(for: entry)
                 let notes = store.brewJournalEntries[entry.id]?.notes
+                let canDeleteRow = !store.isNavigationLocked
+                    && entry.id != store.activeShotId
+                    && !entry.status.isUnsettled
 
                 Button {
                     store.selectedHistoryId = entry.id
@@ -314,6 +392,15 @@ struct HistoryListAndDetailView: View {
                     .hoyiSurface(isSelected ? .selectedCard : .card, photoWallpaper: isPhotoWallpaper)
                 }
                 .buttonStyle(.hoyiRow(cornerRadius: theme.cardRadius))
+                .contextMenu {
+                    Button(role: .destructive) {
+                        guard !store.isNavigationLocked else { return }
+                        pendingDeleteEntry = entry
+                    } label: {
+                        Label(strings("history_action_delete_shot"), systemImage: "trash")
+                    }
+                    .disabled(!canDeleteRow)
+                }
                 .accessibilityIdentifier("history_row_\(entry.id)")
             }
         }
@@ -341,7 +428,7 @@ struct HistoryListAndDetailView: View {
                                     .hoyiTypography(decision.compactLandscapeExtraction ? .section : .title, weightOverride: 700)
                                     .foregroundStyle(theme.ink)
                                     .lineLimit(2)
-                                if hasLeverOpening || entry.slot == 6 || entry.slot == 7 {
+                                if ShotHistoryCleanupPolicy.isLeverShot(slot: entry.slot, hasLeverOpening: hasLeverOpening) {
                                     Text(strings("chart_series_lever_short"))
                                         .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                                         .foregroundStyle(theme.surface)
@@ -510,6 +597,7 @@ struct HistoryListAndDetailView: View {
                     inlineBrewJournalCard(for: entry).hoyiTypeBoundary()
 
                     Button(role: .destructive) {
+                        guard !store.isNavigationLocked else { return }
                         pendingDeleteEntry = entry
                     } label: {
                         Text(strings("history_action_delete_shot"))
@@ -518,10 +606,30 @@ struct HistoryListAndDetailView: View {
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                     }
                     .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
+                    .disabled(store.isNavigationLocked || entry.id == store.activeShotId || entry.status.isUnsettled)
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
             }
+        } else {
+            VStack(spacing: 10) {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                    .font(.system(size: 32, weight: .regular))
+                    .foregroundStyle(theme.muted)
+                Text(strings.bi("暂无可展示记录", "No records selected"))
+                    .hoyiTypography(.section, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
+                Text(strings.bi(
+                    "可点击左侧「显示全部记录」查看隐藏的空记录，或点击「清理空记录」批量清理。",
+                    "Tap “Show all records” on the left to inspect hidden empty shots, or clean them up."
+                ))
+                    .hoyiTypography(.body)
+                    .foregroundStyle(theme.muted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 380)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -736,10 +844,11 @@ struct HistoryListAndDetailView: View {
     }
 
     private func suggestedComparisonPartner(for entry: ShotHistoryEntry) -> ShotHistoryEntry? {
-        if let sameCurve = store.historyEntries.first(where: { $0.id != entry.id && $0.curveId == entry.curveId }) {
+        let candidates = store.visibleHistoryEntries
+        if let sameCurve = candidates.first(where: { $0.id != entry.id && $0.curveId == entry.curveId }) {
             return sameCurve
         }
-        return store.historyEntries.first(where: { $0.id != entry.id })
+        return candidates.first(where: { $0.id != entry.id })
     }
 
     private func syncReviewDraftIfNeeded(force: Bool) {
@@ -831,6 +940,8 @@ struct HistoryListAndDetailView: View {
                 return (strings.bi("结果未知", "Unknown"), theme.preheatAmber)
             case .ended:
                 return (strings("history_status_ended"), theme.success)
+            case .notStarted:
+                return (strings("history_status_not_started"), theme.muted)
             default:
                 return (status.rawValue, theme.muted)
             }
@@ -857,6 +968,8 @@ struct HistoryListAndDetailView: View {
                 return (strings.bi("未知", "Unknown"), theme.preheatAmber)
             case .ended:
                 return (strings.bi("已结束", "Ended"), theme.success)
+            case .notStarted:
+                return (strings("history_status_not_started"), theme.muted)
             default:
                 return (status.rawValue, theme.muted)
             }
@@ -915,5 +1028,71 @@ struct HistoryListAndDetailView: View {
         guard !Task.isCancelled, selectedEntry?.id == targetId else { return }
         loadedSamples = samples
         loadedShotId = targetId
+    }
+}
+
+/// Flat non-generic top filter & cleanup toolbar for `HistoryListAndDetailView` (1 MB stack-safe).
+private struct HistoryToolbarStrip: View {
+    let hideEmptySamples: Bool
+    let hiddenEmptyCount: Int
+    let cleanableEmptyCount: Int
+    let isNavigationLocked: Bool
+    let onToggleHideEmpty: () -> Void
+    let onTapCleanupEmpty: () -> Void
+
+    @Environment(\.hoyiStrings) private var strings
+
+    private var toggleLabel: String {
+        if hideEmptySamples {
+            if hiddenEmptyCount > 0 {
+                return strings.bi("显示全部（已藏 \(hiddenEmptyCount)）", "Show all (\(hiddenEmptyCount) hidden)")
+            }
+            return strings.bi("显示全部", "Show all")
+        }
+        return strings.bi("隐藏空记录", "Hide empty")
+    }
+
+    private var showCleanupButton: Bool {
+        cleanableEmptyCount > 0 && !isNavigationLocked
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onToggleHideEmpty) {
+                HStack(spacing: 5) {
+                    Image(systemName: hideEmptySamples ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 13, weight: .medium))
+                    Text(toggleLabel)
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: showCleanupButton ? .infinity : nil)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(hideEmptySamples ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
+            .accessibilityIdentifier("history_filter_empty_toggle")
+
+            if showCleanupButton {
+                Button(action: onTapCleanupEmpty) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(strings.bi("清理空记录 (\(cleanableEmptyCount))", "Clean empty (\(cleanableEmptyCount))"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiDestructive(prominent: false, shape: .capsule))
+                .accessibilityIdentifier("history_cleanup_empty_button")
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
     }
 }
