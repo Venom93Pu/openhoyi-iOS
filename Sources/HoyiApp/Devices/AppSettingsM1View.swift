@@ -155,7 +155,7 @@ struct AppSettingsM1View: View {
                     .padding(.horizontal, 4)
 
                 // Preserve exact left/right column control ownership for landscape two-pane UITest compatibility:
-                // Left column: sandbox, appearance, wallpaper, fontSize, chartDisplay, aiAdvisor
+                // Left column: sandbox, appearance, wallpaper, fontSize, chartDisplay, aiAdvisor, lanShortcut
                 // Right column: language, brewFeedback, backup, navigationVisibility, idleTimer, diagnostics
                 if decision.twoPaneAllowed {
                     HStack(alignment: .top, spacing: CGFloat(HoyiDesignMetrics.cardPaddingPt)) {
@@ -166,6 +166,7 @@ struct AppSettingsM1View: View {
                             fontSizeCard
                             chartDisplayCard
                             AiSettingsSectionCard(store: store, photoWallpaper: isPhotoWallpaper)
+                            LanEcosystemSettingsShortcutCard(store: store, photoWallpaper: isPhotoWallpaper)
                         }
                         .frame(maxWidth: .infinity)
 
@@ -187,6 +188,7 @@ struct AppSettingsM1View: View {
                         fontSizeCard
                         chartDisplayCard
                         AiSettingsSectionCard(store: store, photoWallpaper: isPhotoWallpaper)
+                        LanEcosystemSettingsShortcutCard(store: store, photoWallpaper: isPhotoWallpaper)
                         languageCard
                         brewFeedbackCard
                         backupCard
@@ -1720,5 +1722,90 @@ private extension PageBackgroundChoice {
     var isPhotoChoice: Bool {
         if case .photo = self { return true }
         return false
+    }
+}
+
+/// Compact shortcut card appended strictly at the bottom of `AppSettingsM1View`'s left column
+/// (immediately after `AiSettingsSectionCard`), preserving `0pt` vertical displacement on all
+/// existing Settings controls and opening the `.scale` (`DeviceHubWorkbenchView`) tab cleanly.
+struct LanEcosystemSettingsShortcutCard: View {
+    @Bindable var store: AppShellStore
+    var photoWallpaper: Bool = false
+
+    @State private var hapticTick: Int = 0
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private var summarySubtitle: String {
+        guard let lan = store.lanCoordinator else {
+            return strings.bi("管理 BeanShelf 豆仓同步与 Open MCP 服务端", "Manage BeanShelf LAN Sync & Open MCP Server")
+        }
+        let beanText = lan.beanShelfState.isRunning
+            ? strings.bi("BeanShelf 运行中", "BeanShelf Running")
+            : strings.bi("BeanShelf 已关闭", "BeanShelf Off")
+        let mcpText = lan.openMcpState.isRunning
+            ? strings.bi("MCP 运行中", "MCP Running")
+            : strings.bi("MCP 已关闭", "MCP Off")
+        return "\(beanText) · \(mcpText)"
+    }
+
+    var body: some View {
+        HoyiGroupedSection(
+            title: strings.bi("局域网联动与开放 MCP", "LAN Sync & Open MCP"),
+            footer: strings.bi(
+                "局域网豆仓同步与开放 MCP 服务仅在前台常亮时活跃，可在设备工作台随时启停与审批外部提案。",
+                "LAN sync and Open MCP run while foregrounded & awake. Manage toggles, QR pairing, and proposal approvals in Device Hub."
+            ),
+            photoWallpaper: photoWallpaper,
+            spacing: 0
+        ) {
+            Button {
+                hapticTick &+= 1
+                store.selectDestination(.scale)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "network")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(theme.pressure)
+                        .frame(width: 24, alignment: .center)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(strings.bi("前往设备与局域网工作台", "Open Devices & LAN Hub"))
+                            .hoyiTypography(.auxiliary, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                        Text(summarySubtitle)
+                            .hoyiTypography(.caption)
+                            .foregroundStyle(theme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if store.lanPendingAttentionCount > 0 {
+                        let count = store.lanPendingAttentionCount
+                        Text(count > 9 ? "9+" : "\(count)")
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(Color(red: 0.10, green: 0.10, blue: 0.10))
+                            .monospacedDigit()
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule(style: .continuous).fill(theme.preheatAmber))
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.muted)
+                }
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiRow(cornerRadius: theme.innerCellRadius))
+            .disabled(store.isNavigationLocked)
+            .accessibilityIdentifier("settings_lan_shortcut_section")
+        }
+        .hoyiHaptic(.selection, trigger: hapticTick)
+        .hoyiTypeBoundary()
     }
 }

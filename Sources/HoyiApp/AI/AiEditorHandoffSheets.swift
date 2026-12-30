@@ -4,17 +4,54 @@ import HoyiPresentation
 import HoyiProtocol
 import SwiftUI
 
-/// Localized human-readable error surfaced inside native editors when a one-shot AI draft
-/// token expires or fails anti-ABA revision/baseline checks on Save.
+/// Identifies whether a native editor draft handoff originated from the in-app HOYI.AI advisor
+/// or from an external Open MCP client via `OpenMcpProposalInbox`.
+enum ProposalHandoffSource: Equatable, Sendable {
+    case aiAdvisor
+    case openMcp(clientName: String)
+
+    var isOpenMcp: Bool {
+        if case .openMcp = self { return true }
+        return false
+    }
+
+    var displayOriginZh: String {
+        switch self {
+        case .aiAdvisor:
+            return "HOYI.AI"
+        case .openMcp(let clientName):
+            let trimmed = clientName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Open MCP 外部客户端" : "Open MCP · \(trimmed)"
+        }
+    }
+
+    var displayOriginEn: String {
+        switch self {
+        case .aiAdvisor:
+            return "HOYI.AI"
+        case .openMcp(let clientName):
+            let trimmed = clientName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Open MCP Client" : "Open MCP · \(trimmed)"
+        }
+    }
+}
+
+/// Localized human-readable error surfaced inside native editors when a one-shot AI or Open MCP
+/// draft token expires or fails anti-ABA revision/baseline checks on Save.
 enum AiEditorHandoffError: LocalizedError, Sendable {
-    case draftExpired(zh: Bool)
+    case draftExpired(zh: Bool, isOpenMcp: Bool = false)
     case targetInUse(zh: Bool)
     case validationFailed(zh: Bool)
     case unavailable(zh: Bool)
 
     var errorDescription: String? {
         switch self {
-        case .draftExpired(let zh):
+        case .draftExpired(let zh, let isOpenMcp):
+            if isOpenMcp {
+                return zh
+                    ? "此 Open MCP 提案草稿已过期或原数据已被修改，为防覆盖已阻止保存。请关闭后由外部客户端基于最新数据重新提交提案。"
+                    : "This Open MCP proposal draft has expired or the underlying record changed. Save was blocked to prevent overwriting; ask the MCP client to submit a fresh proposal."
+            }
             return zh
                 ? "此 AI 草稿已过期或原数据已被修改，为防覆盖已阻止保存。请关闭后让 HOYI.AI 基于最新数据重新生成。"
                 : "This AI draft has expired or the underlying record changed. Save was blocked to prevent overwriting; close and ask HOYI.AI for a fresh draft."
@@ -33,14 +70,14 @@ enum AiEditorHandoffError: LocalizedError, Sendable {
         }
     }
 
-    static func map(_ error: Error, zh: Bool) -> AiEditorHandoffError {
+    static func map(_ error: Error, zh: Bool, isOpenMcp: Bool = false) -> AiEditorHandoffError {
         if let handoff = error as? AiEditorHandoffError {
             return handoff
         }
         if let domainErr = error as? DomainProposalValidationError {
             switch domainErr {
             case .draftExpired, .staleRevision, .baselineMismatch:
-                return .draftExpired(zh: zh)
+                return .draftExpired(zh: zh, isOpenMcp: isOpenMcp)
             case .targetInUse:
                 return .targetInUse(zh: zh)
             case .payloadTooLarge, .duplicateKey, .invalidArguments:
@@ -53,14 +90,18 @@ enum AiEditorHandoffError: LocalizedError, Sendable {
     }
 }
 
-/// Root handoff sheet host resolving an `AiEditorHandoffRequest` into the matching prefilled
-/// native editor (`CustomCurveEditorView`, `AddBeanBatchSheet`, `EditBeanMetadataSheet`,
-/// `CurveSequenceEditorView`, or `BrewReviewDraftSheet`).
+/// Root handoff sheet host resolving an `AiEditorHandoffRequest` (from HOYI.AI or Open MCP)
+/// into the matching prefilled native editor (`CustomCurveEditorView`, `AddBeanBatchSheet`,
+/// `EditBeanMetadataSheet`, `CurveSequenceEditorView`, or `BrewReviewDraftSheet`).
 ///
 /// Consumes one-shot `DomainEditorDraftTokens.shared` tokens ONLY when the user manually taps Save.
 struct AiEditorHandoffSheetHost: View {
     @Bindable var store: AppShellStore
     let request: AiEditorHandoffRequest
+    var source: ProposalHandoffSource = .aiAdvisor
+    var sourceBadge: String? = nil
+    var onProposalCommitted: ((String) -> Void)? = nil
+    var onProposalStale: ((String) -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -77,10 +118,19 @@ struct AiEditorHandoffSheetHost: View {
         store.pageBackgroundConfig.isPhoto
     }
 
+    private var resolvedOriginLabel: String {
+        if let sourceBadge, !sourceBadge.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return sourceBadge
+        }
+        return strings.bi(source.displayOriginZh, source.displayOriginEn)
+    }
+
     var body: some View {
         Group {
             if tokenExpiredOnOpen {
                 AiDraftStaleSheetView(
+                    source: source,
+                    originLabel: resolvedOriginLabel,
                     photoWallpaper: isPhotoWallpaper,
                     onClose: closeHandoff
                 )
@@ -93,21 +143,29 @@ struct AiEditorHandoffSheetHost: View {
                         prefill: proposal.after,
                         preservePrefillId: true,
                         aiDraftBanner: strings.bi(
-                            "HOYI.AI 草稿预填（rev #\(proposal.expectedRevision)）· 核对后点击下方「保存曲线」生效，绝不自动写入。",
-                            "Prefilled from HOYI.AI draft (rev #\(proposal.expectedRevision)). Review and tap Save Curve to apply."
+                            "\(resolvedOriginLabel) 草稿预填（rev #\(proposal.expectedRevision)）· 核对后点击下方「保存曲线」生效，绝不自动写入。",
+                            "Prefilled from \(resolvedOriginLabel) draft (rev #\(proposal.expectedRevision)). Review and tap Save Curve to apply."
                         ),
                         customSaveAction: { edited in
                             do {
+                                if source.isOpenMcp {
+                                    return try await store.commitMcpCurveDraft(
+                                        proposalId: proposalId,
+                                        token: draftToken,
+                                        edited: edited
+                                    )
+                                }
                                 return try await store.commitAiCurveDraft(
                                     proposalId: proposalId,
                                     token: draftToken,
                                     edited: edited
                                 )
                             } catch {
-                                throw AiEditorHandoffError.map(error, zh: isZh)
+                                throw AiEditorHandoffError.map(error, zh: isZh, isOpenMcp: source.isOpenMcp)
                             }
                         },
                         onSaved: { _ in
+                            onProposalCommitted?(proposalId)
                             closeHandoff()
                         }
                     )
@@ -119,21 +177,29 @@ struct AiEditorHandoffSheetHost: View {
                         prefill: proposal.after,
                         preservePrefillId: true,
                         aiDraftBanner: strings.bi(
-                            "HOYI.AI 序列草稿预填（rev #\(proposal.expectedRevision)）· 核对后点击下方「保存序列」生效。",
-                            "Prefilled from HOYI.AI sequence draft (rev #\(proposal.expectedRevision)). Review and tap Save Sequence to apply."
+                            "\(resolvedOriginLabel) 序列草稿预填（rev #\(proposal.expectedRevision)）· 核对后点击下方「保存序列」生效。",
+                            "Prefilled from \(resolvedOriginLabel) sequence draft (rev #\(proposal.expectedRevision)). Review and tap Save Sequence to apply."
                         ),
                         customSaveAction: { edited in
                             do {
+                                if source.isOpenMcp {
+                                    return try await store.commitMcpSequenceDraft(
+                                        proposalId: proposalId,
+                                        token: draftToken,
+                                        edited: edited
+                                    )
+                                }
                                 return try await store.commitAiSequenceDraft(
                                     proposalId: proposalId,
                                     token: draftToken,
                                     edited: edited
                                 )
                             } catch {
-                                throw AiEditorHandoffError.map(error, zh: isZh)
+                                throw AiEditorHandoffError.map(error, zh: isZh, isOpenMcp: source.isOpenMcp)
                             }
                         },
                         onSaved: { _ in
+                            onProposalCommitted?(proposalId)
                             closeHandoff()
                         }
                     )
@@ -147,8 +213,11 @@ struct AiEditorHandoffSheetHost: View {
                         proposalId: proposalId,
                         proposal: proposal,
                         draftToken: draftToken,
+                        source: source,
+                        sourceBadge: resolvedOriginLabel,
                         photoWallpaper: isPhotoWallpaper,
                         onCommitted: {
+                            onProposalCommitted?(proposalId)
                             closeHandoff()
                         }
                     )
@@ -168,29 +237,41 @@ struct AiEditorHandoffSheetHost: View {
         draftToken: String
     ) -> some View {
         let zh = isZh
+        let isOpenMcp = source.isOpenMcp
         if proposal.operation == "create_bean_batch" || proposal.operation == "add_batch_to_bean" {
             AddBeanBatchSheet(
                 store: store,
                 prefillProposal: proposal,
                 customCommitAction: { batch in
-                    let committed = try await store.commitAiBeanDraft(
-                        proposalId: proposalId,
-                        token: draftToken,
-                        write: {
-                            _ = try await store.addBeanBatch(batch: batch)
-                            try await Self.applyProposedV3MetadataIfPresent(
-                                proposal: proposal,
-                                beanId: batch.bean.id,
-                                batchId: batch.id,
-                                store: store
-                            )
-                        }
-                    )
+                    let writeAction: @Sendable () async throws -> Void = {
+                        _ = try await store.addBeanBatch(batch: batch)
+                        try await Self.applyProposedV3MetadataIfPresent(
+                            proposal: proposal,
+                            beanId: batch.bean.id,
+                            batchId: batch.id,
+                            store: store
+                        )
+                    }
+                    let committed: Bool
+                    if isOpenMcp {
+                        committed = try await store.commitMcpBeanDraft(
+                            proposalId: proposalId,
+                            token: draftToken,
+                            write: writeAction
+                        )
+                    } else {
+                        committed = try await store.commitAiBeanDraft(
+                            proposalId: proposalId,
+                            token: draftToken,
+                            write: writeAction
+                        )
+                    }
                     guard committed else {
-                        throw AiEditorHandoffError.draftExpired(zh: zh)
+                        throw AiEditorHandoffError.draftExpired(zh: zh, isOpenMcp: isOpenMcp)
                     }
                 },
                 onSaved: { _ in
+                    onProposalCommitted?(proposalId)
                     closeHandoff()
                 }
             )
@@ -200,27 +281,40 @@ struct AiEditorHandoffSheetHost: View {
                 balance: targetBalance,
                 prefillProposal: proposal,
                 customCommitAction: { beanEdit, batchEdit in
-                    let committed = try await store.commitAiBeanDraft(
-                        proposalId: proposalId,
-                        token: draftToken,
-                        write: {
-                            try await store.updateBeanMetadata(beanId: targetBalance.batch.bean.id, beanEdit)
-                            try await store.updateBatchMetadata(batchId: targetBalance.batch.id, batchEdit)
-                        }
-                    )
+                    let writeAction: @Sendable () async throws -> Void = {
+                        try await store.updateBeanMetadata(beanId: targetBalance.batch.bean.id, beanEdit)
+                        try await store.updateBatchMetadata(batchId: targetBalance.batch.id, batchEdit)
+                    }
+                    let committed: Bool
+                    if isOpenMcp {
+                        committed = try await store.commitMcpBeanDraft(
+                            proposalId: proposalId,
+                            token: draftToken,
+                            write: writeAction
+                        )
+                    } else {
+                        committed = try await store.commitAiBeanDraft(
+                            proposalId: proposalId,
+                            token: draftToken,
+                            write: writeAction
+                        )
+                    }
                     guard committed else {
-                        throw AiEditorHandoffError.draftExpired(zh: zh)
+                        throw AiEditorHandoffError.draftExpired(zh: zh, isOpenMcp: isOpenMcp)
                     }
                 },
                 onSaved: {
+                    onProposalCommitted?(proposalId)
                     closeHandoff()
                 }
             )
         } else {
             AiDraftStaleSheetView(
+                source: source,
+                originLabel: resolvedOriginLabel,
                 photoWallpaper: isPhotoWallpaper,
                 onClose: {
-                    store.aiCoordinator?.markProposalStale(id: proposalId)
+                    markStale(proposalId: proposalId)
                     closeHandoff()
                 }
             )
@@ -253,12 +347,25 @@ struct AiEditorHandoffSheetHost: View {
         }
         if !available {
             tokenExpiredOnOpen = true
-            store.aiCoordinator?.markProposalStale(id: request.proposalId)
+            markStale(proposalId: request.proposalId)
         }
     }
 
+    private func markStale(proposalId: String) {
+        if source.isOpenMcp {
+            Task { await store.markMcpProposalStale(proposalId: proposalId) }
+        } else {
+            store.aiCoordinator?.markProposalStale(id: proposalId)
+        }
+        onProposalStale?(proposalId)
+    }
+
     private func closeHandoff() {
-        store.aiCoordinator?.dismissEditorHandoff()
+        if source.isOpenMcp {
+            store.closeMcpEditorHandoff()
+        } else {
+            store.aiCoordinator?.dismissEditorHandoff()
+        }
         if let onDismiss {
             onDismiss()
         } else {
@@ -329,6 +436,8 @@ struct AiEditorHandoffSheetHost: View {
 // MARK: - Explicit Stale / ABA Conflict Sheet View
 
 private struct AiDraftStaleSheetView: View {
+    let source: ProposalHandoffSource
+    let originLabel: String
     let photoWallpaper: Bool
     let onClose: () -> Void
 
@@ -347,10 +456,17 @@ private struct AiDraftStaleSheetView: View {
                         Text(strings.bi("草稿已过期或数据已变更", "Draft Expired or Record Changed"))
                             .hoyiTypography(.action, weightOverride: 700)
                             .foregroundStyle(theme.ink)
-                        Text(strings.bi(
-                            "为防止覆盖最新数据，此 AI 草稿令牌已失效（可能因你已手动修改记录、切换服务配置或恢复备份）。请返回对话让 HOYI.AI 基于最新状态重新生成。",
-                            "To prevent overwriting newer changes, this one-shot AI draft token is no longer valid. Return to chat and ask HOYI.AI to generate an updated draft."
-                        ))
+                        Text(
+                            source.isOpenMcp
+                                ? strings.bi(
+                                    "为防止覆盖最新数据，来自「\(originLabel)」的提案草稿令牌已失效（可能因你已手动修改记录或恢复备份）。请让外部客户端基于最新数据重新提交提案。",
+                                    "To prevent overwriting newer changes, this one-shot proposal token from \(originLabel) is no longer valid. Ask the external client to submit a fresh proposal."
+                                )
+                                : strings.bi(
+                                    "为防止覆盖最新数据，此 AI 草稿令牌已失效（可能因你已手动修改记录、切换服务配置或恢复备份）。请返回对话让 HOYI.AI 基于最新状态重新生成。",
+                                    "To prevent overwriting newer changes, this one-shot AI draft token is no longer valid. Return to chat and ask HOYI.AI to generate an updated draft."
+                                )
+                        )
                         .hoyiTypography(.auxiliary)
                         .foregroundStyle(theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -394,6 +510,8 @@ struct BrewReviewDraftSheet: View {
     let proposalId: String
     let proposal: DomainBrewReviewProposal
     let draftToken: String
+    let source: ProposalHandoffSource
+    let sourceBadge: String?
     var photoWallpaper: Bool = false
     let onCommitted: () -> Void
 
@@ -426,6 +544,8 @@ struct BrewReviewDraftSheet: View {
         proposalId: String,
         proposal: DomainBrewReviewProposal,
         draftToken: String,
+        source: ProposalHandoffSource = .aiAdvisor,
+        sourceBadge: String? = nil,
         photoWallpaper: Bool = false,
         onCommitted: @escaping () -> Void
     ) {
@@ -433,6 +553,8 @@ struct BrewReviewDraftSheet: View {
         self.proposalId = proposalId
         self.proposal = proposal
         self.draftToken = draftToken
+        self.source = source
+        self.sourceBadge = sourceBadge
         self.photoWallpaper = photoWallpaper
         self.onCommitted = onCommitted
 
@@ -441,6 +563,13 @@ struct BrewReviewDraftSheet: View {
         _taste = State(initialValue: proposal.after.taste)
         _nextAdjustment = State(initialValue: proposal.after.nextAdjustment)
         _rating = State(initialValue: proposal.after.rating)
+    }
+
+    private var resolvedOriginLabel: String {
+        if let sourceBadge, !sourceBadge.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return sourceBadge
+        }
+        return strings.bi(source.displayOriginZh, source.displayOriginEn)
     }
 
     var body: some View {
@@ -493,12 +622,12 @@ struct BrewReviewDraftSheet: View {
 
     private var draftNoticeBanner: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "sparkles")
+            Image(systemName: source.isOpenMcp ? "network" : "sparkles")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(theme.pressure)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
-                Text(strings.bi("HOYI.AI 复盘草稿预填", "Prefilled from HOYI.AI Review Draft"))
+                Text(strings.bi("\(resolvedOriginLabel) 复盘草稿预填", "Prefilled from \(resolvedOriginLabel) Review Draft"))
                     .hoyiTypography(.caption, weightOverride: 700)
                     .foregroundStyle(theme.ink)
                 Text(strings.bi(
@@ -657,20 +786,37 @@ struct BrewReviewDraftSheet: View {
         )
 
         do {
-            let saved = try await store.commitAiBrewReviewDraft(
-                proposalId: proposalId,
-                token: draftToken,
-                edited: edited
-            )
+            let saved: Bool
+            if source.isOpenMcp {
+                saved = try await store.commitMcpBrewReviewDraft(
+                    proposalId: proposalId,
+                    shotId: proposal.shotId,
+                    token: draftToken,
+                    edited: edited
+                )
+            } else {
+                saved = try await store.commitAiBrewReviewDraft(
+                    proposalId: proposalId,
+                    token: draftToken,
+                    edited: edited
+                )
+            }
             if saved {
                 onCommitted()
                 dismiss()
             } else {
                 isExpiredError = true
-                errorMessage = AiEditorHandoffError.draftExpired(zh: store.language == .chinese).localizedDescription
+                errorMessage = AiEditorHandoffError.draftExpired(
+                    zh: store.language == .chinese,
+                    isOpenMcp: source.isOpenMcp
+                ).localizedDescription
             }
         } catch {
-            let mapped = AiEditorHandoffError.map(error, zh: store.language == .chinese)
+            let mapped = AiEditorHandoffError.map(
+                error,
+                zh: store.language == .chinese,
+                isOpenMcp: source.isOpenMcp
+            )
             if case .draftExpired = mapped {
                 isExpiredError = true
             }

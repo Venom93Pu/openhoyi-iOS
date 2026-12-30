@@ -149,6 +149,7 @@ struct AdaptiveRootShell: View {
                 if newState == .starting || newState == .running || newState == .stopRequested || newState == .outcomeUnknown {
                     showingScaleConnectionSheet = false
                     store.closeAiWorkbench()
+                    store.closeMcpEditorHandoff()
                     showingExtraction = true
                 }
             }
@@ -156,6 +157,7 @@ struct AdaptiveRootShell: View {
                 if active {
                     showingScaleConnectionSheet = false
                     store.closeAiWorkbench()
+                    store.closeMcpEditorHandoff()
                 }
             }
             .onChange(of: store.selectedDestination) { _, _ in
@@ -165,6 +167,9 @@ struct AdaptiveRootShell: View {
                 dismissKeyboard()
             }
             .onChange(of: store.activeAiWorkbenchRequest?.id) { _, _ in
+                dismissKeyboard()
+            }
+            .onChange(of: store.activeMcpEditorHandoffRequest?.id) { _, _ in
                 dismissKeyboard()
             }
             .sheet(isPresented: $showingScaleConnectionSheet) {
@@ -199,6 +204,22 @@ struct AdaptiveRootShell: View {
                     }
                     .aiPagePresentationSizing()
                 }
+            }
+            .sheet(
+                item: $store.activeMcpEditorHandoffRequest,
+                onDismiss: {
+                    store.closeMcpEditorHandoff()
+                }
+            ) { mcpRequest in
+                AiEditorHandoffSheetHost(
+                    store: store,
+                    request: mcpRequest.handoff,
+                    source: .openMcp(clientName: mcpRequest.clientName),
+                    onDismiss: {
+                        store.closeMcpEditorHandoff()
+                    }
+                )
+                .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
             }
         }
     }
@@ -542,7 +563,7 @@ struct AdaptiveRootShell: View {
         case .beans:
             BeansWorkbenchView(store: store, layout: decision)
         case .scale:
-            DeviceConnectionView(store: store, decision: decision)
+            DeviceHubWorkbenchView(store: store, decision: decision)
         case .settings:
             AppSettingsM1View(
                 store: store,
@@ -563,6 +584,7 @@ struct AdaptiveRootShell: View {
         let label = destinationLabel(destination, forBottomBar: false)
         let activeFill: Color = theme.isStudio ? theme.primary : theme.selected
         let activeForeground: Color = theme.isStudio ? theme.onPrimary : theme.ink
+        let attentionCount = destination == .scale ? store.lanPendingAttentionCount : 0
         return Button {
             store.selectDestination(destination)
         } label: {
@@ -570,6 +592,12 @@ struct AdaptiveRootShell: View {
                 Image(systemName: destinationIcon(destination, active: active))
                     .font(.system(size: compact ? 15 : 19, weight: active ? .bold : .regular))
                     .frame(height: compact ? 18 : 22)
+                    .overlay(alignment: .topTrailing) {
+                        if attentionCount > 0 {
+                            tabAttentionBadge(count: attentionCount)
+                                .offset(x: 10, y: -5)
+                        }
+                    }
                 Text(label)
                     .hoyiTypography(compact ? .navBottomLabel : .navRailCompactLabel, weightOverride: active ? 700 : 500, singleLine: true)
                     .lineLimit(1)
@@ -598,6 +626,7 @@ struct AdaptiveRootShell: View {
         let locked = store.isNavigationLocked && !active
         let label = destinationLabel(destination, forBottomBar: true)
         let activeTint = theme.isStudio ? theme.ink : theme.primary
+        let attentionCount = destination == .scale ? store.lanPendingAttentionCount : 0
         return Button {
             store.selectDestination(destination)
         } label: {
@@ -605,6 +634,12 @@ struct AdaptiveRootShell: View {
                 Image(systemName: destinationIcon(destination, active: active))
                     .font(.system(size: 18, weight: active ? .bold : .regular))
                     .frame(height: 22)
+                    .overlay(alignment: .topTrailing) {
+                        if attentionCount > 0 {
+                            tabAttentionBadge(count: attentionCount)
+                                .offset(x: 10, y: -5)
+                        }
+                    }
                 Text(label)
                     .hoyiTypography(.navBottomLabel, weightOverride: active ? 700 : 500, singleLine: true)
                     .lineLimit(1)
@@ -626,6 +661,18 @@ struct AdaptiveRootShell: View {
         .accessibilityLabel(locked ? strings.format("extraction_nav_locked", label) : label)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("nav_bottom_\(destination.rawValue)")
+    }
+
+    private func tabAttentionBadge(count: Int) -> some View {
+        Text(count > 9 ? "9+" : "\(count)")
+            .font(.system(size: 10, weight: .bold))
+            .monospacedDigit()
+            .foregroundStyle(Color(red: 0.10, green: 0.10, blue: 0.10))
+            .padding(.horizontal, 4.5)
+            .frame(minWidth: 16, minHeight: 16)
+            .background(Capsule(style: .continuous).fill(theme.preheatAmber))
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("nav_scale_pending_badge")
     }
 
     private func destinationLabel(_ destination: TaskDestination, forBottomBar: Bool) -> String {
