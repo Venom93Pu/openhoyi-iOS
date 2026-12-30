@@ -165,10 +165,11 @@ struct DynamicIslandPriorityTests {
         #expect(controlDown.overflowCount == 3)
 
         // Step down: remove controlUnresponsive -> P1_START_UNRESPONSIVE wins
+        // (#371: safety-critical .preheat/.generic remain P2; quiet .setting/.sleep are suppressed)
         let startDown = ExtractionIslandPolicy.evaluate(
             baseFacts(
-                genericWriteUnknown: true,
-                unknownKind: .setting,
+                preheatRecoveryUnknown: true,
+                unknownKind: .preheat,
                 unconfirmedDoseBeanName: "Kenya",
                 unconfirmedDoseAmountMg: 18_000,
                 correctedTempHundredthsC: 9_450,
@@ -183,7 +184,7 @@ struct DynamicIslandPriorityTests {
         let unknownTop = ExtractionIslandPolicy.evaluate(
             baseFacts(
                 genericWriteUnknown: true,
-                unknownKind: .sleep,
+                unknownKind: .generic,
                 unconfirmedDoseBeanName: "Kenya",
                 unconfirmedDoseAmountMg: 18_000,
                 correctedTempHundredthsC: 9_450,

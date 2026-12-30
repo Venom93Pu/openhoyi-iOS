@@ -93,7 +93,14 @@ public struct HoyiThemeTokens: Equatable, Sendable {
 
     // Locked immutable semantic colors
     public let pressure: HoyiColorHex
+    /// Cup/scale flow (`g/s`) semantic ink retained across palettes; see `waterFlow` for machine water flow (`mL/s`).
     public let flow: HoyiColorHex
+    /// Machine physical water flow / flow-control cyan (`mL/s`), locked across all 4 brand palettes.
+    public let waterFlow: HoyiColorHex
+    /// Left-lever manual opening monochrome curve ink (`%`), locked across all 4 brand palettes.
+    public let leverOpening: HoyiColorHex
+    /// Warm-gold accent used for `<1` cup dot-matrix emphasis, locked across all 4 brand palettes.
+    public let warmGold: HoyiColorHex
     public let temperature: HoyiColorHex
     public let weight: HoyiColorHex
     public let alarm: HoyiColorHex
@@ -181,9 +188,12 @@ public struct HoyiThemeTokens: Equatable, Sendable {
         let onAccent = studio ? onPrimary : (white.contrastRatio(with: accent) >= 4.5 ? white : black)
         let selected = studio ? pick("#E6E6E2", "#26262A") : brandProductSelected
 
-        // Locked immutable semantic colors (never overridden by palette or interface style).
+        // Locked immutable semantic colors (never overridden by brand palette).
         let pressure = pick("#176BD1", "#8CB8FF")
         let flow = pick("#087A78", "#83D6D0")
+        let waterFlow = studio ? pick("#00758F", "#4AC3D4") : pick("#007796", "#33C9E8")
+        let leverOpening = pick("#1C1C21", "#EEEEF4")
+        let warmGold = pick("#C97A10", "#F5B23E")
         let temperature = pick("#B4414C", "#FF8792")
         let weight = pick("#CC7027", "#FFBA78")
         let alarmStop = pick("#D9413C", "#CF403D")
@@ -222,6 +232,9 @@ public struct HoyiThemeTokens: Equatable, Sendable {
             switchOff: pick("#CDD3D1", "#485354"),
             pressure: pressure,
             flow: flow,
+            waterFlow: waterFlow,
+            leverOpening: leverOpening,
+            warmGold: warmGold,
             temperature: temperature,
             weight: weight,
             alarm: alarmStop,

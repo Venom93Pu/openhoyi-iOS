@@ -218,16 +218,20 @@ public enum ExtractionIslandPolicy {
         }
 
         // P2: Unknown write / disconnect protection recovery.
+        // Quiet non-safety writes (.setting / .sleep) never surface an orange P2 capsule;
+        // safety-critical .preheat (unconsumed BREW_WAIT) and .generic (SHOT / SPLIT / corrupted UNKNOWN) remain visible.
         if !facts.observeOnly && facts.running && (facts.preheatRecoveryUnknown || facts.genericWriteUnknown) {
             let resolvedKind: ExtractionIslandUnknownWriteKind = facts.unknownKind
                 ?? (facts.preheatRecoveryUnknown ? .preheat : .generic)
-            items.append(
-                .unknownWrite(
-                    isPreheatRecovery: facts.preheatRecoveryUnknown || resolvedKind == .preheat,
-                    detail: facts.unknownDetail ?? "",
-                    kind: resolvedKind
+            if resolvedKind != .setting && resolvedKind != .sleep {
+                items.append(
+                    .unknownWrite(
+                        isPreheatRecovery: facts.preheatRecoveryUnknown || resolvedKind == .preheat,
+                        detail: facts.unknownDetail ?? "",
+                        kind: resolvedKind
+                    )
                 )
-            )
+            }
         }
 
         // P3: Unconfirmed prepared dose (auto-hidden when EXTRACTING).
