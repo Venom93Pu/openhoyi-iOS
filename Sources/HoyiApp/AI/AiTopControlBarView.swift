@@ -26,6 +26,7 @@ struct AiTopControlBarView: View {
     @Environment(\.hoyiIsNarrow) private var isNarrow
 
     @State private var selectionHapticTick: Int = 0
+    @State private var isShowingSwitcherPopover: Bool = false
 
     init(
         viewModel: AiChatViewModel,
@@ -137,56 +138,9 @@ struct AiTopControlBarView: View {
     // MARK: - Compact Provider + Model Switcher Capsule
 
     private var providerModelSwitcherMenu: some View {
-        Menu {
-            if let deepSeek = viewModel.deepSeekProfile {
-                Section(strings.bi("DeepSeek 官方模型", "DeepSeek Official Models")) {
-                    ForEach(AiDeepSeekModel.allCases, id: \.rawValue) { model in
-                        let isSelected = viewModel.activeProfileId == deepSeek.id
-                            && viewModel.activeModelId == model.rawValue
-                        Button {
-                            selectionHapticTick &+= 1
-                            Task {
-                                await viewModel.switchDeepSeekModel(model)
-                            }
-                        } label: {
-                            HStack {
-                                Text(deepSeekModelMenuTitle(model))
-                                if isSelected {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Section(strings.bi("已配置的模型服务", "Configured Providers")) {
-                ForEach(viewModel.profiles) { profile in
-                    let isSelected = viewModel.activeProfileId == profile.id
-                    Button {
-                        selectionHapticTick &+= 1
-                        Task {
-                            await viewModel.switchProfile(id: profile.id)
-                        }
-                    } label: {
-                        Label(
-                            profileMenuTitle(profile),
-                            systemImage: isSelected ? "checkmark.circle.fill" : protocolSymbol(profile.protocolKind)
-                        )
-                    }
-                }
-            }
-
-            Divider()
-
-            Button {
-                onOpenProviderManager()
-            } label: {
-                Label(
-                    strings.bi("管理模型与供应商…", "Manage Providers & Models…"),
-                    systemImage: "slider.horizontal.3"
-                )
-            }
+        Button {
+            selectionHapticTick &+= 1
+            isShowingSwitcherPopover = true
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: viewModel.supportsVision ? "eye" : "text.alignleft")
@@ -211,6 +165,7 @@ struct AiTopControlBarView: View {
             )
             .hoyiTouchTarget()
         }
+        .buttonStyle(.hoyiChrome())
         .accessibilityIdentifier("ai_provider_model_switcher")
         .accessibilityLabel(
             strings.bi(
@@ -218,6 +173,26 @@ struct AiTopControlBarView: View {
                 "Switch provider and model, active \(viewModel.activeDisplayModelTitle)"
             )
         )
+        .popover(isPresented: $isShowingSwitcherPopover, arrowEdge: .top) {
+            AiProviderSwitcherPopoverView(
+                viewModel: viewModel,
+                onSelectDeepSeekModel: { model in
+                    selectionHapticTick &+= 1
+                    isShowingSwitcherPopover = false
+                    Task { await viewModel.switchDeepSeekModel(model) }
+                },
+                onSelectProfile: { profileId in
+                    selectionHapticTick &+= 1
+                    isShowingSwitcherPopover = false
+                    Task { await viewModel.switchProfile(id: profileId) }
+                },
+                onOpenProviderManager: {
+                    isShowingSwitcherPopover = false
+                    onOpenProviderManager()
+                }
+            )
+            .presentationCompactAdaptation(.popover)
+        }
     }
 
     // MARK: - Reasoning Effort Switcher Capsule
@@ -363,26 +338,6 @@ struct AiTopControlBarView: View {
         return strings.bi("思考：\(value)", "Think: \(value)")
     }
 
-    private func deepSeekModelMenuTitle(_ model: AiDeepSeekModel) -> String {
-        switch model {
-        case .flash:
-            return strings.bi("DeepSeek Flash（支持图）", "DeepSeek Flash (Vision)")
-        case .v4Pro:
-            return strings.bi("DeepSeek V4 Pro（纯文本）", "DeepSeek V4 Pro (Text only)")
-        }
-    }
-
-    private func profileMenuTitle(_ profile: AiProviderProfile) -> String {
-        let proto = strings.language == .chinese
-            ? profile.protocolKind.displayNameZh
-            : profile.protocolKind.displayNameEn
-        if profile.protocolKind == .deepseekOfficial {
-            let modelName = AiDeepSeekModel.fromWire(profile.modelId)?.displayName ?? profile.modelId
-            return "\(profile.name) · \(modelName)"
-        }
-        return "\(profile.name)（\(proto) · \(profile.modelId)）"
-    }
-
     private func effortDescription(_ effort: AiReasoningEffort) -> String {
         switch effort {
         case .low:
@@ -392,6 +347,133 @@ struct AiTopControlBarView: View {
         case .max:
             return strings.bi("最高 · 深度分析", "Max · Deep Analysis")
         }
+    }
+}
+
+// MARK: - Compact Provider & Model Switcher Popover (Clean Layout, >=48pt Hit Targets)
+
+private struct AiProviderSwitcherPopoverView: View {
+    let viewModel: AiChatViewModel
+    let onSelectDeepSeekModel: (AiDeepSeekModel) -> Void
+    let onSelectProfile: (String) -> Void
+    let onOpenProviderManager: () -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 8) {
+                if let deepSeek = viewModel.deepSeekProfile {
+                    Text(strings.bi("DeepSeek 官方模型", "DeepSeek Official Models"))
+                        .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .padding(.horizontal, 4)
+
+                    ForEach(AiDeepSeekModel.allCases, id: \.rawValue) { model in
+                        let selected = viewModel.activeProfileId == deepSeek.id
+                            && viewModel.activeModelId == model.rawValue
+                        Button {
+                            onSelectDeepSeekModel(model)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: model == .flash ? "eye" : "text.alignleft")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(model == .flash ? theme.pressure : theme.muted)
+                                    .frame(width: 20)
+                                Text(model == .flash
+                                    ? strings.bi("DeepSeek Flash（支持图）", "DeepSeek Flash (Vision)")
+                                    : strings.bi("DeepSeek V4 Pro（纯文本）", "DeepSeek V4 Pro (Text only)"))
+                                    .hoyiTypography(.auxiliary, weightOverride: selected ? 700 : 500, singleLine: true)
+                                    .foregroundStyle(theme.ink)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(theme.pressure)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(maxWidth: .infinity, minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt), alignment: .leading)
+                            .hoyiSurface(selected ? .selectedCard : .innerCell, cornerRadius: 10)
+                        }
+                        .buttonStyle(.hoyiChrome())
+                        .accessibilityIdentifier("ai_switcher_deepseek_\(model.rawValue)")
+                    }
+
+                    HoyiHairlineDivider()
+                        .padding(.vertical, 2)
+                }
+
+                Text(strings.bi("已配置的模型服务", "Configured Providers"))
+                    .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .padding(.horizontal, 4)
+
+                ForEach(viewModel.profiles) { profile in
+                    let selected = viewModel.activeProfileId == profile.id
+                    let proto = strings.language == .chinese
+                        ? profile.protocolKind.displayNameZh
+                        : profile.protocolKind.displayNameEn
+                    Button {
+                        onSelectProfile(profile.id)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: selected ? "checkmark.circle.fill" : protocolSymbol(profile.protocolKind))
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(selected ? theme.pressure : theme.muted)
+                                .frame(width: 20)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(profile.name)
+                                    .hoyiTypography(.auxiliary, weightOverride: selected ? 700 : 500, singleLine: true)
+                                    .foregroundStyle(theme.ink)
+                                    .lineLimit(1)
+                                Text("\(proto) · \(profile.modelId)")
+                                    .hoyiTypography(.navBottomLabel)
+                                    .foregroundStyle(theme.muted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt), alignment: .leading)
+                        .hoyiSurface(selected ? .selectedCard : .innerCell, cornerRadius: 10)
+                    }
+                    .buttonStyle(.hoyiChrome())
+                    .accessibilityIdentifier("ai_switcher_profile_\(profile.id)")
+                }
+
+                HoyiHairlineDivider()
+                    .padding(.vertical, 2)
+
+                Button(action: onOpenProviderManager) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(theme.pressure)
+                            .frame(width: 20)
+                        Text(strings.bi("管理模型与供应商…", "Manage Providers & Models…"))
+                            .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                            .foregroundStyle(theme.ink)
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt), alignment: .leading)
+                    .hoyiSurface(.innerCell, cornerRadius: 10)
+                }
+                .buttonStyle(.hoyiChrome())
+                .accessibilityIdentifier("ai_switcher_manage_providers_button")
+            }
+            .padding(12)
+        }
+        .frame(width: 316)
+        .frame(maxHeight: 440)
+        .background(theme.surface)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ai_provider_switcher_popover")
+        .hoyiTypeBoundary()
     }
 
     private func protocolSymbol(_ kind: AiProviderProtocol) -> String {

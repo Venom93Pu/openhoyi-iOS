@@ -282,7 +282,7 @@ struct M5bTransportAndFourProtocolsTests {
                 #expect(failure.httpStatus == status)
             }
             // Wait slightly past trap timer to ensure delegate cancelled immediately before body arrived.
-            try await Task.sleep(for: .milliseconds(60))
+            try await Task.sleep(for: .milliseconds(190))
             #expect(bodyReadTriggered.get() == false)
             #expect(AiStubURLProtocol.recordedRequests(for: routeId).count == 1) // 0 retries on any HTTP status!
         }

@@ -228,9 +228,9 @@ struct CurveSequenceEditorView: View {
         self.onDeleted = onDeleted
         self.onShare = onShare
 
-        let seed = original ?? prefill ?? Self.defaultAutoPourSequence()
-        _sequenceId = State(initialValue: original?.id ?? (preservePrefillId ? prefill?.id : nil) ?? seed.id)
-        _isReadOnlyPreset = State(initialValue: original?.isPreset ?? false)
+        let seed = prefill ?? original ?? Self.defaultAutoPourSequence()
+        _sequenceId = State(initialValue: (preservePrefillId ? prefill?.id : nil) ?? original?.id ?? seed.id)
+        _isReadOnlyPreset = State(initialValue: (customSaveAction == nil && prefill == nil) ? (original?.isPreset ?? false) : false)
         _name = State(initialValue: seed.name)
         _mode = State(initialValue: seed.mode)
         _targetWeightTenthsG = State(initialValue: seed.targetHundredthsGram / 10)

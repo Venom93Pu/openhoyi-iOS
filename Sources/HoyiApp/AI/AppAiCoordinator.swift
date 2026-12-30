@@ -2093,6 +2093,7 @@ final class AppAiCoordinator {
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
             do {
+                await self.proposalCoordinators.beginTurn()
                 let result = try await mockEngine.runDemoTurn(
                     prompt: trimmed.isEmpty ? "请帮我分析当前附件内容" : trimmed,
                     profile: profile,

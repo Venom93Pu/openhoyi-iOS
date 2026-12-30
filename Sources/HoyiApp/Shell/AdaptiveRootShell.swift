@@ -148,18 +148,23 @@ struct AdaptiveRootShell: View {
             .onChange(of: store.shotState) { _, newState in
                 if newState == .starting || newState == .running || newState == .stopRequested || newState == .outcomeUnknown {
                     showingScaleConnectionSheet = false
+                    store.closeAiWorkbench()
                     showingExtraction = true
                 }
             }
             .onChange(of: store.isShotActiveOrUnsettled) { _, active in
                 if active {
                     showingScaleConnectionSheet = false
+                    store.closeAiWorkbench()
                 }
             }
             .onChange(of: store.selectedDestination) { _, _ in
                 dismissKeyboard()
             }
             .onChange(of: showingExtraction) { _, _ in
+                dismissKeyboard()
+            }
+            .onChange(of: store.activeAiWorkbenchRequest?.id) { _, _ in
                 dismissKeyboard()
             }
             .sheet(isPresented: $showingScaleConnectionSheet) {
@@ -172,6 +177,26 @@ struct AdaptiveRootShell: View {
                                 }
                             }
                         }
+                }
+            }
+            .sheet(
+                item: $store.activeAiWorkbenchRequest,
+                onDismiss: {
+                    store.closeAiWorkbench()
+                }
+            ) { request in
+                if let coordinator = store.aiCoordinator {
+                    AiWorkbenchView(
+                        store: store,
+                        coordinator: coordinator,
+                        request: request
+                    )
+                    .aiPagePresentationSizing()
+                } else {
+                    AiWorkbenchBootstrapFallbackView {
+                        store.closeAiWorkbench()
+                    }
+                    .aiPagePresentationSizing()
                 }
             }
         }

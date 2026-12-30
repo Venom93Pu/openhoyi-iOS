@@ -29,6 +29,7 @@ struct AiComposerDockView: View {
     @State private var isInputFocused: Bool = false
     @State private var isSoftwareKeyboardVisible: Bool = false
     @State private var inputContentHeight: CGFloat = 44
+    @State private var isShowingAttachPopover: Bool = false
     @State private var actionHapticTick: Int = 0
 
     init(
@@ -346,45 +347,9 @@ struct AiComposerDockView: View {
     }
 
     private var attachMenuButton: some View {
-        Menu {
-            if !viewModel.supportsVision {
-                Section(
-                    strings.bi(
-                        "当前模型为纯文本模式，拍照与相册已停用；可切换支持视觉的模型，或附加文档进行文字提取。",
-                        "Current model is text-only; Camera and Photo Library are disabled. Switch to a vision model or attach a document."
-                    )
-                ) {
-                    cameraMenuButton
-                    photoLibraryMenuButton
-                }
-            } else {
-                cameraMenuButton
-                photoLibraryMenuButton
-            }
-
-            Button {
-                viewModel.openPicker(.document, language: language)
-            } label: {
-                Label(
-                    strings.bi("选择文档或文本（PDF / DOCX / PPTX / TXT）", "Choose Document or Text"),
-                    systemImage: "doc.text"
-                )
-            }
-            .disabled(!viewModel.canAddMoreAttachments)
-
-            if viewModel.isMockMode {
-                Divider()
-                Button {
-                    actionHapticTick &+= 1
-                    Task { await viewModel.stageMockDemoDocument() }
-                } label: {
-                    Label(
-                        strings.bi("附加示例 PDF（演示文字提取）", "Attach Sample PDF (Demo)"),
-                        systemImage: "doc.badge.plus"
-                    )
-                }
-                .disabled(!viewModel.canAddMoreAttachments)
-            }
+        Button {
+            actionHapticTick &+= 1
+            isShowingAttachPopover = true
         } label: {
             Group {
                 if viewModel.isImportingAttachment {
@@ -401,42 +366,36 @@ struct AiComposerDockView: View {
             .background(Circle().fill(theme.innerCellFill))
             .hoyiTouchTarget()
         }
+        .buttonStyle(.hoyiChrome())
         .disabled(viewModel.isStreaming || viewModel.isImportingAttachment)
         .accessibilityIdentifier("ai_composer_attach_button")
         .accessibilityLabel(strings.bi("添加图片或文档附件", "Attach photo or document"))
-    }
-
-    private var cameraMenuButton: some View {
-        let cameraReady = viewModel.supportsVision
-            && AiCameraPickerBridge.isCameraAvailable
-            && viewModel.canAddMoreAttachments
-        let title: String
-        if !viewModel.supportsVision {
-            title = strings.bi("拍照（当前模型不支持图片）", "Take Photo (Unsupported by model)")
-        } else if !AiCameraPickerBridge.isCameraAvailable {
-            title = strings.bi("拍照（当前设备不可用）", "Take Photo (Unavailable)")
-        } else {
-            title = strings.bi("拍照", "Take Photo")
+        .popover(isPresented: $isShowingAttachPopover, arrowEdge: .bottom) {
+            AiAttachmentSourcePopoverView(
+                supportsVision: viewModel.supportsVision,
+                isCameraAvailable: AiCameraPickerBridge.isCameraAvailable,
+                canAddMoreAttachments: viewModel.canAddMoreAttachments,
+                isMockMode: viewModel.isMockMode,
+                onPickCamera: {
+                    isShowingAttachPopover = false
+                    viewModel.openPicker(.camera, language: language)
+                },
+                onPickPhotoLibrary: {
+                    isShowingAttachPopover = false
+                    viewModel.openPicker(.photoLibrary, language: language)
+                },
+                onPickDocument: {
+                    isShowingAttachPopover = false
+                    viewModel.openPicker(.document, language: language)
+                },
+                onStageMockDemoPdf: {
+                    isShowingAttachPopover = false
+                    actionHapticTick &+= 1
+                    Task { await viewModel.stageMockDemoDocument() }
+                }
+            )
+            .presentationCompactAdaptation(.popover)
         }
-        return Button {
-            viewModel.openPicker(.camera, language: language)
-        } label: {
-            Label(title, systemImage: "camera")
-        }
-        .disabled(!cameraReady)
-    }
-
-    private var photoLibraryMenuButton: some View {
-        let libraryReady = viewModel.supportsVision && viewModel.canAddMoreAttachments
-        let title = viewModel.supportsVision
-            ? strings.bi("从相册选择图片", "Choose from Photo Library")
-            : strings.bi("从相册选择（当前模型不支持图片）", "Photo Library (Unsupported by model)")
-        return Button {
-            viewModel.openPicker(.photoLibrary, language: language)
-        } label: {
-            Label(title, systemImage: "photo.on.rectangle")
-        }
-        .disabled(!libraryReady)
     }
 
     private var sendOrStopButton: some View {
@@ -457,6 +416,9 @@ struct AiComposerDockView: View {
             } else {
                 Button {
                     actionHapticTick &+= 1
+                    if isSoftwareKeyboardVisible {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
                     Task { await viewModel.sendCurrentDraft() }
                 } label: {
                     Image(systemName: "arrow.up")
@@ -551,6 +513,133 @@ struct AiComposerDockView: View {
             }
             return strings.bi("待提取文字 · \(sizeText)", "Pending extraction · \(sizeText)")
         }
+    }
+}
+
+// MARK: - Compact Attachment Source Popover (Flat, >=48pt Hit Targets, Clear Vision Gate)
+
+private struct AiAttachmentSourcePopoverView: View {
+    let supportsVision: Bool
+    let isCameraAvailable: Bool
+    let canAddMoreAttachments: Bool
+    let isMockMode: Bool
+    let onPickCamera: () -> Void
+    let onPickPhotoLibrary: () -> Void
+    let onPickDocument: () -> Void
+    let onStageMockDemoPdf: () -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private var cameraReady: Bool {
+        supportsVision && isCameraAvailable && canAddMoreAttachments
+    }
+
+    private var photoLibraryReady: Bool {
+        supportsVision && canAddMoreAttachments
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !supportsVision {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.preheatAmber)
+                        .padding(.top, 2)
+                    Text(strings.bi(
+                        "当前模型为纯文本模式，拍照与相册已停用；可切换支持视觉的模型，或附加文档进行文字提取。",
+                        "Current model is text-only; Camera and Photo Library are disabled. Switch to a vision model or attach a document."
+                    ))
+                    .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(.semanticWarning, cornerRadius: 10)
+            }
+
+            popoverActionRow(
+                icon: "camera",
+                title: !supportsVision
+                    ? strings.bi("拍照（当前模型不支持图片）", "Take Photo (Unsupported by model)")
+                    : (!isCameraAvailable
+                        ? strings.bi("拍照（当前设备不可用）", "Take Photo (Unavailable)")
+                        : strings.bi("拍照", "Take Photo")),
+                enabled: cameraReady,
+                id: "ai_attach_camera_button",
+                action: onPickCamera
+            )
+
+            popoverActionRow(
+                icon: "photo.on.rectangle",
+                title: supportsVision
+                    ? strings.bi("从相册选择图片", "Choose from Photo Library")
+                    : strings.bi("从相册选择（当前模型不支持图片）", "Photo Library (Unsupported by model)"),
+                enabled: photoLibraryReady,
+                id: "ai_attach_photo_library_button",
+                action: onPickPhotoLibrary
+            )
+
+            popoverActionRow(
+                icon: "doc.text",
+                title: strings.bi("选择文档或文本（PDF / DOCX / PPTX / TXT）", "Choose Document or Text"),
+                enabled: canAddMoreAttachments,
+                id: "ai_attach_document_button",
+                action: onPickDocument
+            )
+
+            if isMockMode {
+                HoyiHairlineDivider()
+                    .padding(.vertical, 2)
+
+                popoverActionRow(
+                    icon: "doc.badge.plus",
+                    title: strings.bi("附加示例 PDF（演示文字提取）", "Attach Sample PDF (Demo)"),
+                    enabled: canAddMoreAttachments,
+                    id: "ai_attach_mock_sample_pdf_button",
+                    action: onStageMockDemoPdf
+                )
+            }
+        }
+        .padding(12)
+        .frame(width: 316)
+        .background(theme.surface)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ai_attach_popover_root")
+        .hoyiTypeBoundary()
+    }
+
+    private func popoverActionRow(
+        icon: String,
+        title: String,
+        enabled: Bool,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(enabled ? theme.ink : theme.muted)
+                    .frame(width: 22)
+                Text(title)
+                    .hoyiTypography(.auxiliary, weightOverride: 500)
+                    .foregroundStyle(enabled ? theme.ink : theme.muted)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt), alignment: .leading)
+            .hoyiSurface(.innerCell, cornerRadius: 10)
+        }
+        .buttonStyle(.hoyiChrome())
+        .disabled(!enabled)
+        .opacity(enabled ? 1.0 : 0.55)
+        .accessibilityIdentifier(id)
     }
 }
 

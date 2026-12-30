@@ -102,8 +102,8 @@ struct CustomCurveEditorView: View {
         self.onSaved = onSaved
         self.onDeleted = onDeleted
 
-        let seed = original ?? prefill ?? Self.defaultFlowCurve()
-        _curveId = State(initialValue: original?.id ?? (preservePrefillId ? prefill?.id : nil) ?? CustomCurveDocument.newId())
+        let seed = prefill ?? original ?? Self.defaultFlowCurve()
+        _curveId = State(initialValue: (preservePrefillId ? prefill?.id : nil) ?? original?.id ?? CustomCurveDocument.newId())
         _name = State(initialValue: seed.name)
         _category = State(initialValue: seed.category ?? "")
         _isReadOnlyFlowRaw = State(initialValue: seed.controlMode == .flowRaw)

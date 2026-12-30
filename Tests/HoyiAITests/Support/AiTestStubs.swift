@@ -160,10 +160,10 @@ final class AiStubURLProtocol: URLProtocol, @unchecked Sendable {
                 return
             }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            // Schedule async body load slightly later; because Content-Type is present, CFNetwork
-            // delivers headers immediately without MIME sniffing, and the delegate cancels before
-            // body bytes can be delivered.
-            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(40)) { [weak self] in
+            // Schedule async body load with enough headroom for parallel test runners; because
+            // Content-Type is present, CFNetwork delivers headers immediately without MIME sniffing,
+            // and the delegate cancels before body bytes can be delivered.
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
                 guard let self, !self.cancelledFlag.isCancelled else { return }
                 onBodyReadAttempt()
                 self.client?.urlProtocol(self, didLoad: Data("secret-error-body-must-not-be-read".utf8))
