@@ -11,10 +11,10 @@
 - [x] 2.4 运行 `swift test --filter "HoyiProtocolTests|HoyiSessionTests|HoyiBluetoothTests"` 与 `python3 scripts/audit_public_safety.py --fast` 全绿
 
 ## 3. Part B — 苹果原生 MetricKit 本地崩溃/卡顿/退出诊断（`HoyiDiagnostics` / `HoyiApp`）
-- [ ] 3.1 在 `Sources/HoyiDiagnostics/MetricKitDiagnostics.swift` 实现纯 Swift 6 平台无关 DTO、`MetricKitDiagnosticMapper`（SHA-256 去重与 `CrashSanitizer` 脱敏）与 `ExitReasonStore` actor（`0o600` + `F_FULLFSYNC` 原子写，上限 100 条 / 64 KiB + 256 条去重哈希）
-- [ ] 3.2 在 `Sources/HoyiApp/Shell/MetricKitBridge.swift` 与 `Sources/HoyiApp/Shell/AppShellStore.swift` 接入仅限 `StorageSandbox.live` 的 `MXMetricManager` 订阅及 `DiagnosticsExporter.exportZip` / 存储统计 / 清理接线
-- [ ] 3.3 新增 `Tests/HoyiDiagnosticsTests/M6aMetricKitTests.swift` 并通过 `swift test --filter HoyiDiagnosticsTests` 与全量 `swift test`
+- [x] 3.1 在 `Sources/HoyiDiagnostics/MetricKitDiagnostics.swift` 实现纯 Swift 6 平台无关 DTO、`MetricKitDiagnosticMapper`（SHA-256 去重与 `CrashSanitizer` 脱敏）与 `ExitReasonStore` actor（`0o600` + `F_FULLFSYNC` 原子写，上限 100 条 / 64 KiB + 256 条去重哈希）
+- [x] 3.2 在 `Sources/HoyiApp/Shell/MetricKitBridge.swift` 与 `Sources/HoyiApp/Shell/AppShellStore.swift` 接入仅限 `StorageSandbox.live` 的 `MXMetricManager` 订阅及 `DiagnosticsExporter.exportZip` / 存储统计 / 清理接线
+- [x] 3.3 新增 `Tests/HoyiDiagnosticsTests/M6aMetricKitTests.swift` 并通过 `swift test --filter HoyiDiagnosticsTests` 与全量 `swift test`
 
 ## 4. 集成验证与归档（Part A + Part B 合流后）
-- [ ] 4.1 合流后运行 `xcodegen generate`、`openspec validate --all --strict --no-interactive`、全量 `swift test` 及 `xcodebuild` 模拟器构建验证
-- [ ] 4.2 归档 `openspec archive m6a-ble-resync-and-metrickit --yes` 并确认 `openspec validate --archived --strict --no-interactive` 通过
+- [x] 4.1 合流后运行 `xcodegen generate`、`openspec validate --all --strict --no-interactive`、全量 `swift test` 及 `xcodebuild` 模拟器构建验证
+- [x] 4.2 归档 `openspec archive m6a-ble-resync-and-metrickit --yes` 并确认 `openspec validate --archived --strict --no-interactive` 通过

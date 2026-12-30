@@ -460,12 +460,12 @@ struct M5aLiveBridgeSafetyAndPassiveTests {
         // Blocking alarm (0x0001) rejects remote sleep; non-blocking C16 (0x4000) allows remote sleep
         sleepClock.advance(by: 100)
         sleepBox.coffee?.notify(bytes: m5aIdleFrame(brewTempHundredths: 9400, alarmBits: 0x0001), atMs: sleepClock.now())
-        _ = await sleepBridge.tick()
+        _ = await waitUntil(sleepBridge) { $0.alarmBits == 0x0001 }
         #expect(await sleepBridge.canAcceptRemoteSleepCommand() == false)
 
         sleepClock.advance(by: 100)
         sleepBox.coffee?.notify(bytes: m5aIdleFrame(brewTempHundredths: 9400, alarmBits: 0x4000), atMs: sleepClock.now())
-        _ = await sleepBridge.tick()
+        _ = await waitUntil(sleepBridge) { $0.alarmBits == 0x4000 }
         #expect(await sleepBridge.canAcceptRemoteSleepCommand() == true)
 
         try await sleepBridge.shutdown()
