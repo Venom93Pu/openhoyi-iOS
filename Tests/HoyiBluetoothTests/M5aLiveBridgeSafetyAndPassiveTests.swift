@@ -395,7 +395,7 @@ struct M5aLiveBridgeSafetyAndPassiveTests {
         try residualJSON.write(to: orphanDir.appendingPathComponent("machine_write_recovery.json"))
 
         let orphanClock = M5aFakeClock()
-        let (orphanBridge, orphanBox) = try await makeBridge(dir: orphanDir, clock: orphanClock)
+        let (orphanBridge, _) = try await makeBridge(dir: orphanDir, clock: orphanClock)
         // Connect ready with settings & idle, but use a fresh bridge before auto-clear or mismatched device address
         // Even better: persist residual from DIFFERENT device or inspect immediately on startup + before fresh settings
         let offlineSnap = await orphanBridge.snapshot()

@@ -786,20 +786,23 @@ struct DualShotComparisonView: View {
         switch metric {
         case .pressure: return theme.pressure
         case .water: return theme.water
+        case .waterFlow: return theme.tokens.waterFlow.color
         case .temperature: return theme.temperature
         case .weight: return theme.weight
         case .yield: return ShareCardPalette.of(theme.isDark ? .obsidian : .porcelain).yieldMetric.color
+        case .leverOpening: return theme.tokens.leverOpening.color
         }
     }
 
-    /// Friendly labels strictly covering the 5 allowed metrics (never FLOW / 流速 / ml/s).
     private func comparisonMetricTitle(_ metric: ComparisonMetric) -> String {
         switch metric {
         case .pressure: return strings.bi("压力 (bar)", "Pressure (bar)")
         case .water: return strings.bi("累计注水 (ml)", "Cumulative Water (ml)")
+        case .waterFlow: return strings.bi("注水流速 (mL/s)", "Water Flow (mL/s)")
         case .temperature: return strings.bi("温度 (°C)", "Temperature (°C)")
         case .weight: return strings.bi("秤读数 (g)", "Scale Reading (g)")
         case .yield: return strings.bi("液重 (g)", "Liquid Yield (g)")
+        case .leverOpening: return strings.bi("拨杆开度 (%)", "Lever Opening (%)")
         }
     }
 
@@ -807,7 +810,8 @@ struct DualShotComparisonView: View {
         switch metric {
         case .weight: return strings("task_comparison_no_weight_both")
         case .yield: return strings("task_comparison_no_yield_both")
-        case .pressure, .water, .temperature: return strings("task_comparison_no_aligned_samples")
+        case .pressure, .water, .waterFlow, .temperature, .leverOpening:
+            return strings("task_comparison_no_aligned_samples")
         }
     }
 

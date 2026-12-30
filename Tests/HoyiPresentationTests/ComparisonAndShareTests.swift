@@ -39,18 +39,20 @@ struct ComparisonAndShareTests {
         )
     }
 
-    // MARK: - Review Focus #4: Strictly 5 comparison metrics (never FLOW)
+    // MARK: - Comparison metrics (including waterFlow and on-demand leverOpening; scale FLOW remains live-only)
 
-    @Test("comparisonMetricsAreStrictlyFiveWithoutFlow")
-    func comparisonMetricsAreStrictlyFiveWithoutFlow() {
+    @Test("comparisonMetricsIncludeWaterFlowAndOnDemandLeverOpeningWithoutScaleFlow")
+    func comparisonMetricsIncludeWaterFlowAndOnDemandLeverOpeningWithoutScaleFlow() {
         #expect(ComparisonMetric.allCases == [
             .pressure,
             .water,
+            .waterFlow,
             .temperature,
             .weight,
             .yield,
+            .leverOpening,
         ])
-        #expect(ComparisonMetric.allCases.count == 5)
+        #expect(ComparisonMetric.allCases.count == 7)
         #expect(!ComparisonMetric.allCases.map(\.rawValue).contains("flow"))
     }
 
@@ -122,7 +124,15 @@ struct ComparisonAndShareTests {
         ]
 
         let data = try ComparisonChartProjection.build(points: current, reference: reference)
-        #expect(data.series.map(\.metric) == ComparisonMetric.allCases)
+        // Without lever opening samples, on-demand `.leverOpening` is omitted while `.waterFlow` is always shown.
+        #expect(data.series.map(\.metric) == [
+            .pressure,
+            .water,
+            .waterFlow,
+            .temperature,
+            .weight,
+            .yield,
+        ])
         #expect(data.waterResetsMs == [3_500])
         #expect(data.referenceWaterResetsMs == [500])
         #expect(data.hasAlignedSamples == true)
@@ -177,7 +187,7 @@ struct ComparisonAndShareTests {
             ),
         ]
         let data = try ComparisonChartProjection.build(points: points, reference: [])
-        #expect(data.series.map(\.metric) == [.pressure, .water, .temperature])
+        #expect(data.series.map(\.metric) == [.pressure, .water, .waterFlow, .temperature])
         // Non-brewing without brew-wait bit hides pressure rather than faking zero.
         let pressure = try #require(data.series(for: .pressure))
         #expect(pressure.current.flatMap { $0 }.map(\.elapsedMs) == [500])

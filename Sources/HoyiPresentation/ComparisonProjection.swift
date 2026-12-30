@@ -2,32 +2,37 @@ import Foundation
 import HoyiData
 import HoyiSession
 
-/// Strictly 5 saved comparison metrics matching upstream `TaskComparisonLayout.kt`.
-/// `FLOW` is intentionally excluded because it is a live-only scale derivative.
+/// Saved dual-shot comparison metrics matching upstream `TwoCupComparisonData` (`#372` / `#379`).
+/// `FLOW` (scale derivative) remains live-only; `WATER_FLOW` (machine flowmeter mL/s) is always shown;
+/// `WEIGHT`, `YIELD`, and `LEVER_OPENING` appear on demand when at least one cup has valid samples.
 public enum ComparisonMetric: String, CaseIterable, Equatable, Hashable, Sendable {
     case pressure
     case water
+    case waterFlow
     case temperature
     case weight
     case yield
+    case leverOpening
 
     public var unit: String {
         switch self {
         case .pressure: return "bar"
         case .water: return "ml"
+        case .waterFlow: return "mL/s"
         case .temperature: return "°C"
         case .weight: return "g"
         case .yield: return "g"
+        case .leverOpening: return "%"
         }
     }
 
     public var minSpan: Double {
         switch self {
         case .pressure: return 4
-        case .water: return 10
+        case .water, .weight, .yield: return 10
+        case .waterFlow: return 2
         case .temperature: return 5
-        case .weight: return 10
-        case .yield: return 10
+        case .leverOpening: return 100
         }
     }
 
@@ -39,7 +44,9 @@ public enum ComparisonMetric: String, CaseIterable, Equatable, Hashable, Sendabl
         switch self {
         case .pressure: return 10
         case .water, .weight, .yield: return 40
+        case .waterFlow: return 4
         case .temperature: return 98
+        case .leverOpening: return 100
         }
     }
 
@@ -50,7 +57,75 @@ public enum ComparisonMetric: String, CaseIterable, Equatable, Hashable, Sendabl
     public var scrubDecimals: Int {
         switch self {
         case .weight, .temperature: return 2
-        case .pressure, .water, .yield: return 1
+        case .pressure, .water, .waterFlow, .yield: return 1
+        case .leverOpening: return 0
+        }
+    }
+
+    /// True for metrics omitted when neither compared cup contains valid samples.
+    public var isOnDemand: Bool {
+        self == .weight || self == .yield || self == .leverOpening
+    }
+
+    /// Corresponding unified `LiveChartMetric` (used for Layer-2 colors and static smoothing).
+    public var liveMetric: LiveChartMetric {
+        switch self {
+        case .pressure: return .pressure
+        case .water: return .water
+        case .waterFlow: return .waterFlow
+        case .temperature: return .temperature
+        case .weight: return .weight
+        case .yield: return .yield
+        case .leverOpening: return .leverOpening
+        }
+    }
+}
+
+public extension ChartSeriesSelection {
+    /// Persisted value-type selection state for `PreferenceGroup.chartSeries`
+    /// (`visible` 6-curve set + independent `lever_opening_visible` toggle).
+    struct State: Equatable, Sendable {
+        public var visible: Set<LiveChartMetric>
+        public var leverOpeningVisible: Bool
+
+        public static let `default` = State(
+            visible: ChartSeriesSelection.defaults,
+            leverOpeningVisible: ChartSeriesSelection.leverDefaultVisible
+        )
+
+        public init(
+            visible: Set<LiveChartMetric> = ChartSeriesSelection.defaults,
+            leverOpeningVisible: Bool = ChartSeriesSelection.leverDefaultVisible
+        ) {
+            let filtered = visible.intersection(ChartSeriesSelection.selectableMetrics)
+            self.visible = filtered.isEmpty ? ChartSeriesSelection.defaults : filtered
+            self.leverOpeningVisible = leverOpeningVisible
+        }
+
+        public func effectiveVisible(leverAvailable: Bool) -> Set<LiveChartMetric> {
+            ChartSeriesSelection.effectiveVisible(
+                selected: visible,
+                leverAvailable: leverAvailable,
+                leverVisible: leverOpeningVisible
+            )
+        }
+
+        public func selectorFraction(leverAvailable: Bool) -> (visible: Int, total: Int) {
+            ChartSeriesSelection.selectorFraction(
+                selected: visible,
+                leverAvailable: leverAvailable,
+                leverVisible: leverOpeningVisible
+            )
+        }
+
+        public func toggling(_ metric: LiveChartMetric) -> State {
+            if metric == .leverOpening {
+                return State(visible: visible, leverOpeningVisible: !leverOpeningVisible)
+            }
+            return State(
+                visible: ChartSeriesSelection.toggle(visible, metric: metric),
+                leverOpeningVisible: leverOpeningVisible
+            )
         }
     }
 }
@@ -62,6 +137,24 @@ public extension ShotPoint {
             return nil
         }
         return Double(pressureTenthsBar) / 10.0
+    }
+
+    /// Machine physical water flow (`mL/s`); blank during explicit `brewing == false` pauses
+    /// and clamped non-negative otherwise.
+    var chartWaterFlowMlPerSecond: Double? {
+        guard brewing != false else { return nil }
+        return max(0.0, Double(machineFlowTenthsMlPerSecond) / 10.0)
+    }
+
+    /// Left-lever manual opening (`0...100%`); blank during explicit `brewing == false`
+    /// or when absent / out of range.
+    var chartLeverOpeningPercent: Double? {
+        guard brewing != false,
+              let percent = leverOpeningPercent,
+              (0...100).contains(percent) else {
+            return nil
+        }
+        return Double(percent)
     }
 
     /// Measured brew temperature adjusted by recorded `0x83` compensation; legacy/unknown keeps raw.
@@ -131,6 +224,10 @@ public struct ComparisonChartData: Equatable, Sendable {
 
     public var hasAlignedSamples: Bool {
         series.contains { !$0.current.isEmpty || !$0.reference.isEmpty }
+    }
+
+    public var availableMetrics: [ComparisonMetric] {
+        series.map(\.metric)
     }
 
     public init(
@@ -341,14 +438,16 @@ public enum ExtractionReference {
                 beverageHundredthsGram: point.beverageHundredthsGram,
                 beverageSource: point.beverageSource,
                 beverageSegmentId: point.beverageSegmentId,
-                brewCompensationTenthsC: point.brewCompensationTenthsC
+                brewCompensationTenthsC: point.brewCompensationTenthsC,
+                leverOpeningPercent: point.leverOpeningPercent
             )
         }
         return Timeline(points: Array(shifted), observedOrigin: actual != nil)
     }
 }
 
-/// Pure dual-shot projection across the 5 comparison metrics with zero interpolation.
+/// Pure dual-shot projection across saved comparison metrics (including `waterFlow` and
+/// on-demand `leverOpening`) with zero interpolation.
 public enum ComparisonChartProjection {
     public static let maxGapMs: Int64 = 1_500
 
@@ -362,7 +461,7 @@ public enum ComparisonChartProjection {
         for metric in ComparisonMetric.allCases {
             let current = segments(for: points, metric: metric)
             let historic = segments(for: reference, metric: metric)
-            if (metric == .weight || metric == .yield) && current.isEmpty && historic.isEmpty {
+            if metric.isOnDemand && current.isEmpty && historic.isEmpty {
                 continue
             }
             let values = (current + historic).flatMap { $0 }.map(\.value)
@@ -394,6 +493,9 @@ public enum ComparisonChartProjection {
     }
 
     private static func axis(for metric: ComparisonMetric, values: [Double]) -> ChartAxisScale.YAxis {
+        if metric == .leverOpening {
+            return ChartAxisScale.YAxis(range: ChartRange(low: 0, high: 100), step: 20)
+        }
         var low: Double
         var high: Double
         if values.isEmpty {
@@ -433,12 +535,16 @@ public enum ComparisonChartProjection {
             return point.chartPressureBar
         case .water:
             return Double(point.waterTenthsMl) / 10.0
+        case .waterFlow:
+            return point.chartWaterFlowMlPerSecond
         case .temperature:
             return point.displayTemperatureC
         case .weight:
             return point.weightHundredthsGram.map { Double($0) / 100.0 }
         case .yield:
             return point.beverageHundredthsGram.map { Double($0) / 100.0 }
+        case .leverOpening:
+            return point.chartLeverOpeningPercent
         }
     }
 
@@ -661,6 +767,10 @@ public enum ChartScrubMath {
         unit: String? = nil
     ) -> String {
         guard let value else { return "—" }
+        if metric == .leverOpening {
+            let clamped = min(max(Int(value.rounded()), 0), 100)
+            return "\(clamped)%"
+        }
         let prefix = estimated ? "≈ " : ""
         let format = metric.scrubDecimals == 2 ? "%.2f" : "%.1f"
         let resolvedUnit = unit ?? metric.unit
@@ -668,6 +778,10 @@ public enum ChartScrubMath {
     }
 
     public static func formatDelta(_ metric: ComparisonMetric, delta: Double) -> String {
+        if metric == .leverOpening {
+            let rounded = Int(delta.rounded())
+            return rounded == 0 ? "0%" : String(format: "%+d%%", locale: posix, rounded)
+        }
         let twoDecimals = metric.scrubDecimals == 2
         let halfStep = twoDecimals ? 0.005 : 0.05
         if abs(delta) < halfStep {
