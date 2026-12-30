@@ -284,6 +284,44 @@ public struct NavigationVisibility: Equatable, Sendable {
     }
 }
 
+/// Device-local remembered Bluetooth identities and auto-connect preferences.
+/// Persisted under the non-backed-up `"devices"` group; passwords remain exclusively in Keychain.
+public struct RememberedDevicePreferences: Equatable, Sendable {
+    public var coffeeAddress: String?
+    public var coffeeName: String?
+    public var coffeeAutoConnect: Bool
+    public var scaleAddress: String?
+    public var scaleName: String?
+    public var scaleProtocolId: String?
+    public var scaleAutoConnect: Bool
+
+    public init(
+        coffeeAddress: String? = nil,
+        coffeeName: String? = nil,
+        coffeeAutoConnect: Bool = true,
+        scaleAddress: String? = nil,
+        scaleName: String? = nil,
+        scaleProtocolId: String? = nil,
+        scaleAutoConnect: Bool = true
+    ) {
+        self.coffeeAddress = Self.normalized(coffeeAddress)
+        self.coffeeName = Self.normalized(coffeeName)
+        self.coffeeAutoConnect = coffeeAutoConnect
+        self.scaleAddress = Self.normalized(scaleAddress)
+        self.scaleName = Self.normalized(scaleName)
+        self.scaleProtocolId = Self.normalized(scaleProtocolId)
+        self.scaleAutoConnect = scaleAutoConnect
+    }
+
+    fileprivate static func normalized(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
 public enum PreferenceGroup: String, CaseIterable, Equatable, Sendable {
     // Core (4) — matching upstream AppBackupSpec.CORE_PREFERENCES
     case presets = "presets"
@@ -404,6 +442,8 @@ public actor PreferencesStore {
 
     // MARK: - Navigation Visibility
 
+    public static let localDevicesGroup = "devices"
+
     public func readNavigationVisibility() throws -> NavigationVisibility {
         let entries = try readEntries(group: .navigationVisibility)
         let showBeans: Bool
@@ -418,6 +458,59 @@ public actor PreferencesStore {
             "show_beans": .bool(value.showBeans),
             "show_scale": .bool(value.showScale),
         ], group: .navigationVisibility)
+    }
+
+    // MARK: - Remembered Local Devices (Excluded from Cross-Device Backup)
+
+    public func readRememberedDevices() throws -> RememberedDevicePreferences {
+        let entries = try readEntries(group: Self.localDevicesGroup)
+        let coffeeAddress: String?
+        if case .string(let raw) = entries["coffee_address"] { coffeeAddress = raw } else { coffeeAddress = nil }
+        let coffeeName: String?
+        if case .string(let raw) = entries["coffee_name"] { coffeeName = raw } else { coffeeName = nil }
+        let coffeeAutoConnect: Bool
+        if case .bool(let flag) = entries["coffee_auto_connect"] { coffeeAutoConnect = flag } else { coffeeAutoConnect = true }
+        let scaleAddress: String?
+        if case .string(let raw) = entries["scale_address"] { scaleAddress = raw } else { scaleAddress = nil }
+        let scaleName: String?
+        if case .string(let raw) = entries["scale_name"] { scaleName = raw } else { scaleName = nil }
+        let scaleProtocolId: String?
+        if case .string(let raw) = entries["scale_protocol"] { scaleProtocolId = raw } else { scaleProtocolId = nil }
+        let scaleAutoConnect: Bool
+        if case .bool(let flag) = entries["scale_auto_connect"] { scaleAutoConnect = flag } else { scaleAutoConnect = true }
+
+        return RememberedDevicePreferences(
+            coffeeAddress: coffeeAddress,
+            coffeeName: coffeeName,
+            coffeeAutoConnect: coffeeAutoConnect,
+            scaleAddress: scaleAddress,
+            scaleName: scaleName,
+            scaleProtocolId: scaleProtocolId,
+            scaleAutoConnect: scaleAutoConnect
+        )
+    }
+
+    public func writeRememberedDevices(_ prefs: RememberedDevicePreferences) throws {
+        var entries: [String: PreferenceValue] = [
+            "coffee_auto_connect": .bool(prefs.coffeeAutoConnect),
+            "scale_auto_connect": .bool(prefs.scaleAutoConnect),
+        ]
+        if let coffeeAddress = RememberedDevicePreferences.normalized(prefs.coffeeAddress) {
+            entries["coffee_address"] = .string(coffeeAddress)
+        }
+        if let coffeeName = RememberedDevicePreferences.normalized(prefs.coffeeName) {
+            entries["coffee_name"] = .string(coffeeName)
+        }
+        if let scaleAddress = RememberedDevicePreferences.normalized(prefs.scaleAddress) {
+            entries["scale_address"] = .string(scaleAddress)
+        }
+        if let scaleName = RememberedDevicePreferences.normalized(prefs.scaleName) {
+            entries["scale_name"] = .string(scaleName)
+        }
+        if let scaleProtocolId = RememberedDevicePreferences.normalized(prefs.scaleProtocolId) {
+            entries["scale_protocol"] = .string(scaleProtocolId)
+        }
+        try writeEntries(entries, group: Self.localDevicesGroup)
     }
 
     // MARK: - Curve Selection Migration

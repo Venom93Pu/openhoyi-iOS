@@ -3,6 +3,30 @@ import HoyiDiagnostics
 import HoyiProtocol
 import HoyiSession
 
+/// High-frequency `0x80` extraction sample captured directly on `@HoyiSessionActor` so
+/// 10Hz real-machine telemetry is never decimated by UI polling cadence.
+public struct BufferedExtractionSample: Equatable, Sendable {
+    public let seq: UInt64
+    public let receivedAtMs: Int64
+    public let frame: ExtractionTelemetry
+    public let scaleObservation: ScaleObservation?
+    public let brewCompensationTenthsC: Int
+
+    public init(
+        seq: UInt64,
+        receivedAtMs: Int64,
+        frame: ExtractionTelemetry,
+        scaleObservation: ScaleObservation?,
+        brewCompensationTenthsC: Int
+    ) {
+        self.seq = seq
+        self.receivedAtMs = receivedAtMs
+        self.frame = frame
+        self.scaleObservation = scaleObservation
+        self.brewCompensationTenthsC = brewCompensationTenthsC
+    }
+}
+
 /// Immutable `Sendable` telemetry & recovery snapshot projected from `@HoyiSessionActor`
 /// back to `@MainActor AppShellStore`.
 ///
@@ -49,6 +73,16 @@ public struct LiveRuntimeSnapshot: Sendable {
     public let sequenceStatus: SequenceExecutionController.LiveStatus?
     /// Terminal reason from the most recent sequence run (cleared on next start or manual acknowledgement).
     public let sequenceTerminalReason: String?
+    /// Effective in-place brew boiler target (coalesced queued/in-flight step or observed `0x83`).
+    public let effectiveBrewTargetC: Int?
+    /// Effective in-place steam boiler target (coalesced queued/in-flight step or observed `0x83`).
+    public let effectiveSteamTargetC: Int?
+    /// Monotonic timestamp of the most recent `0x01` readback gap while awake idle (cleared on fresh `0x40`/`0x41`).
+    public let settingsReadbackGapAtMs: Int64?
+    /// True while a start request is waiting for the next fresh `0x40` frame after a `0x01` readback gap.
+    public let pendingIdleFreshStartActive: Bool
+    /// Monotonic sequence number of the latest buffered `0x80` extraction sample.
+    public let latestExtractionSampleSeq: UInt64
 
     public init(
         nowMs: Int64,
@@ -84,7 +118,12 @@ public struct LiveRuntimeSnapshot: Sendable {
         lastMessage: String?,
         lastMessageSeq: UInt64 = 0,
         sequenceStatus: SequenceExecutionController.LiveStatus? = nil,
-        sequenceTerminalReason: String? = nil
+        sequenceTerminalReason: String? = nil,
+        effectiveBrewTargetC: Int? = nil,
+        effectiveSteamTargetC: Int? = nil,
+        settingsReadbackGapAtMs: Int64? = nil,
+        pendingIdleFreshStartActive: Bool = false,
+        latestExtractionSampleSeq: UInt64 = 0
     ) {
         self.nowMs = nowMs
         self.coffeeState = coffeeState
@@ -120,6 +159,11 @@ public struct LiveRuntimeSnapshot: Sendable {
         self.lastMessageSeq = lastMessageSeq
         self.sequenceStatus = sequenceStatus
         self.sequenceTerminalReason = sequenceTerminalReason
+        self.effectiveBrewTargetC = effectiveBrewTargetC
+        self.effectiveSteamTargetC = effectiveSteamTargetC
+        self.settingsReadbackGapAtMs = settingsReadbackGapAtMs
+        self.pendingIdleFreshStartActive = pendingIdleFreshStartActive
+        self.latestExtractionSampleSeq = latestExtractionSampleSeq
     }
 }
 
@@ -314,6 +358,26 @@ public final class LiveRuntimeBridge {
     private var lastAlarmAtMs: Int64?
     private var lastScaleObservation: ScaleObservation?
     private var scaleSampleSerial: UInt64 = 0
+    private struct PendingIdleFreshStart {
+        let profile: CurveProfile
+        let generation: UInt64
+        let deadlineMs: Int64
+    }
+
+    private let boilerTargetSteps = BoilerTargetSteps()
+    private let autoSettingsRefresh = AutomaticSettingsRefresh()
+    private var autoRefreshInFlight: Bool = false
+    private var settingsReadbackGapAtMs: Int64?
+    private var pendingIdleFreshStart: PendingIdleFreshStart?
+    private var lastObservedSettingsSerialForBoilerProof: UInt64 = 0
+
+    // High-frequency 0x80 extraction sample ring buffer & reactive push notifications
+    private static let maxBufferedExtractionSamples = 4_096
+    private var bufferedExtractionSamples: [BufferedExtractionSample] = []
+    private var extractionSampleSeq: UInt64 = 0
+    private var stateNotificationContinuations: [UUID: AsyncStream<Void>.Continuation] = [:]
+    private var internalTickerTask: Task<Void, Never>?
+
     private var lastShotState: ExtractionState = .idle
     private var lastMessage: String?
     private var lastMessageSeq: UInt64 = 0
@@ -593,11 +657,83 @@ public final class LiveRuntimeBridge {
         }
     }
 
+    // MARK: - Reactive State Push, Fast Internal Ticker & 10Hz Sample Drain
+
+    /// Subscribes to immediate state/telemetry notifications coalesced with `.bufferingNewest(1)`.
+    public func stateNotifications() -> AsyncStream<Void> {
+        let id = UUID()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            if self.isShutDown {
+                continuation.finish()
+                return
+            }
+            self.stateNotificationContinuations[id] = continuation
+            continuation.onTermination = { [weak self] _ in
+                Task { @HoyiSessionActor [weak self] in
+                    self?.stateNotificationContinuations.removeValue(forKey: id)
+                }
+            }
+        }
+    }
+
+    private func notifyStateChanged() {
+        guard !stateNotificationContinuations.isEmpty else { return }
+        for continuation in stateNotificationContinuations.values {
+            continuation.yield(())
+        }
+    }
+
+    /// Starts an internal high-frequency session driver loop (`100ms` default) so BLE readback
+    /// deadlines and watchdogs fire promptly without waiting on slow UI polling loops.
+    public func startInternalTicker(intervalMs: UInt64 = 100) {
+        stopInternalTicker()
+        guard !isShutDown else { return }
+        let clampedMs = max(25, intervalMs)
+        internalTickerTask = Task { @HoyiSessionActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(clampedMs))
+                guard !Task.isCancelled, let self, !self.isShutDown else { break }
+                _ = await self.tick()
+            }
+        }
+    }
+
+    public func stopInternalTicker() {
+        internalTickerTask?.cancel()
+        internalTickerTask = nil
+    }
+
+    /// Drains all buffered `0x80` extraction samples strictly newer than `afterSeq`.
+    public func drainExtractionSamples(afterSeq: UInt64) -> [BufferedExtractionSample] {
+        guard !bufferedExtractionSamples.isEmpty else { return [] }
+        return bufferedExtractionSamples.filter { $0.seq > afterSeq }
+    }
+
+    public func clearExtractionSampleBuffer() {
+        bufferedExtractionSamples.removeAll(keepingCapacity: true)
+    }
+
+    private func appendBufferedExtractionSample(_ frame: ExtractionTelemetry, receivedAtMs: Int64) {
+        extractionSampleSeq &+= 1
+        let sample = BufferedExtractionSample(
+            seq: extractionSampleSeq,
+            receivedAtMs: receivedAtMs,
+            frame: frame,
+            scaleObservation: lastScaleObservation,
+            brewCompensationTenthsC: coffeeSession.lastSettings?.brewCompensationTenthsC ?? 0
+        )
+        if bufferedExtractionSamples.count >= Self.maxBufferedExtractionSamples {
+            bufferedExtractionSamples.removeFirst(bufferedExtractionSamples.count - Self.maxBufferedExtractionSamples + 1)
+        }
+        bufferedExtractionSamples.append(sample)
+    }
+
     // MARK: - Periodic Tick & Snapshot Projection
 
     public func tick() async -> LiveRuntimeSnapshot {
         let now = clock()
         drainWatchdogDeadlines(nowMs: now)
+        checkPendingIdleFreshStartTimeout(nowMs: now)
 
         coffeeSession.tick()
         scaleSession.tick()
@@ -668,6 +804,12 @@ public final class LiveRuntimeBridge {
                 )
                 await executeDownlinkActions(settledActions)
             }
+            notifyStateChanged()
+        }
+
+        maybeTriggerProactiveSettingsRefresh(nowMs: now)
+        if boilerTargetSteps.active && boilerTargetSteps.inFlight == nil {
+            await drainBoilerTargetStepsIfIdle()
         }
 
         return makeSnapshot(nowMs: now)
@@ -733,6 +875,14 @@ public final class LiveRuntimeBridge {
 
         let canResyncUnknown = (settingsTracker.state == .unknown && coffeeSession.canRefreshUnknownBoilerSettings)
             || (sleepScheduleTracker.state == .unknown && coffeeSession.canRefreshUnknownSleepSchedule)
+        let effectiveBrewTarget = boilerTargetSteps.target(
+            for: .brew,
+            observed: coffeeSession.lastSettings?.brewTemperatureC
+        )
+        let effectiveSteamTarget = boilerTargetSteps.target(
+            for: .steam,
+            observed: coffeeSession.lastSettings?.steamTemperatureC
+        )
 
         return LiveRuntimeSnapshot(
             nowMs: nowMs,
@@ -768,7 +918,12 @@ public final class LiveRuntimeBridge {
             lastMessage: lastMessage,
             lastMessageSeq: lastMessageSeq,
             sequenceStatus: sequenceStatusCache,
-            sequenceTerminalReason: sequenceTerminalReason
+            sequenceTerminalReason: sequenceTerminalReason,
+            effectiveBrewTargetC: effectiveBrewTarget,
+            effectiveSteamTargetC: effectiveSteamTarget,
+            settingsReadbackGapAtMs: settingsReadbackGapAtMs,
+            pendingIdleFreshStartActive: pendingIdleFreshStart != nil,
+            latestExtractionSampleSeq: extractionSampleSeq
         )
     }
 
@@ -792,6 +947,7 @@ public final class LiveRuntimeBridge {
         } else {
             lastMessage = nil
         }
+        notifyStateChanged()
     }
 
     public func clearLastMessage(upToSeq: UInt64? = nil) {
@@ -823,6 +979,9 @@ public final class LiveRuntimeBridge {
             case .endedObserved: return .endedObserved
             case .outcomeUnknown: return .outcomeUnknown
             }
+        }
+        if pendingIdleFreshStart != nil && extractionController.state == .idle {
+            return .starting
         }
         return extractionController.state
     }
@@ -1204,6 +1363,7 @@ public final class LiveRuntimeBridge {
     // Real BLE custom-curve execution remains pending physical HOYI verification (待真机验收).
     public func startExtraction(profile: CurveProfile) async -> String? {
         let now = clock()
+        pendingIdleFreshStart = nil
         traceStore?.record(kind: "coffee.start.attempt", fields: [
             "kind": "single",
             "curveId": profile.id,
@@ -1233,6 +1393,22 @@ public final class LiveRuntimeBridge {
             downlinkUnresponsive: coffeeSession.downlinkUnresponsive || downlinkRecovery.snapshot.isControlUnresponsive
         )
         if let block {
+            if block == .idleNotFresh,
+               canDeferStartAcrossReadbackGap(profile: profile, nowMs: now) {
+                let gapDeadline = (settingsReadbackGapAtMs ?? now) + 4_000
+                pendingIdleFreshStart = PendingIdleFreshStart(
+                    profile: profile,
+                    generation: coffeeSession.generation,
+                    deadlineMs: min(gapDeadline, now + 3_000)
+                )
+                clearExtractionSampleBuffer()
+                traceStore?.record(kind: "coffee.start.deferred_readback_gap", fields: [
+                    "kind": "single",
+                    "curveId": profile.id,
+                ])
+                notifyStateChanged()
+                return nil
+            }
             traceStore?.record(kind: "coffee.start.blocked", fields: [
                 "kind": "single",
                 "curveId": profile.id,
@@ -1259,6 +1435,7 @@ public final class LiveRuntimeBridge {
             ])
             return "Unable to persist shot recovery marker"
         }
+        clearExtractionSampleBuffer()
         let owner = shotRecovery.captureOwnership()
         activeShotRecoveryOwner = owner
         activeShotOwnedByController = true
@@ -1521,6 +1698,11 @@ public final class LiveRuntimeBridge {
     }
 
     public func stopExtraction() {
+        if pendingIdleFreshStart != nil {
+            pendingIdleFreshStart = nil
+            notifyStateChanged()
+            return
+        }
         if activeSequence != nil {
             sequenceStopRequested = true
             sequenceStopReason = StopReason.manual.rawValue
@@ -1940,7 +2122,7 @@ public final class LiveRuntimeBridge {
             coffeeSession.refreshStaleSettings(
                 beforeDispatch: { [weak self] in
                     guard let self else { return false }
-                    return !self.isShutDown
+                    let permitted = !self.isShutDown
                         && !self.shutdownInFlight
                         && self.shutdownSequence == startShutdownSeq
                         && self.coffeeSession.generation == startGen
@@ -1948,6 +2130,10 @@ public final class LiveRuntimeBridge {
                         && self.coffeeSession.state == .ready
                         && !self.shotRecovery.pending
                         && !self.machineWriteRecovery.pending
+                    if permitted {
+                        self.noteSettingsReadbackGap(atMs: self.clock())
+                    }
+                    return permitted
                 },
                 forceFreshReadback: true,
                 requireSleepSchedule: requireSleepSchedule,
@@ -1968,7 +2154,213 @@ public final class LiveRuntimeBridge {
         return refreshResult
     }
 
+    // MARK: - Rapid Boiler Temperature Coalescing & Background Settings Refresh
+
+    /// Enqueues a target brew/steam boiler temperature through `BoilerTargetSteps`, coalescing
+    /// rapid unsent taps into a single follow-up write without replaying any dispatched BLE write.
+    public func queueBoilerTemperatureTarget(boiler: BoilerTargetSteps.Boiler, targetC: Int) async -> String? {
+        guard !isShutDown && !shutdownInFlight else {
+            return "Bridge shut down"
+        }
+        guard coffeeSession.state == .ready else {
+            return "咖啡机未就绪 / Coffee machine not ready"
+        }
+        guard !shotRecovery.pending else {
+            return "存在未确认的萃取记录，请先核对恢复 / Unresolved shot blocks setting writes"
+        }
+        if let unknownKind = computeGenuineUnknownWriteKind() {
+            return "存在未确认的写入结果，请先核对设备状态并确认 / Unresolved \(unknownKind.rawValue) write requires confirmation first"
+        }
+        guard boiler.limits.contains(targetC) else {
+            return "目标温度超出合法范围 / Target temperature out of range"
+        }
+        boilerTargetSteps.sessionChanged(coffeeSession.generation)
+        guard !boilerTargetSteps.needsReadback(state: settingsTracker.state) else {
+            return "存在未确认的温度写入，请先重新同步或确认状态 / Unconfirmed temperature write requires readback"
+        }
+        guard boilerTargetSteps.setTarget(boiler: boiler, value: targetC) else {
+            return "目标温度无效 / Invalid boiler target"
+        }
+        notifyStateChanged()
+        return await drainBoilerTargetStepsIfIdle()
+    }
+
+    @discardableResult
+    private func drainBoilerTargetStepsIfIdle() async -> String? {
+        guard !isShutDown && !shutdownInFlight,
+              coffeeSession.state == .ready,
+              !shotRecovery.pending,
+              !staleSettingRefreshInFlight,
+              !autoRefreshInFlight,
+              boilerTargetSteps.inFlight == nil,
+              !isAnyControlWriteInFlight(),
+              !machineWriteRecovery.pending else {
+            return nil
+        }
+        while let nextReq = boilerTargetSteps.next() {
+            let change = nextReq.boiler.change(value: nextReq.value)
+            // Skip redundant BLE writes if the machine already reads back this exact value.
+            if let currentSettings = coffeeSession.lastSettings, change.matches(currentSettings) {
+                boilerTargetSteps.observe(change: change, state: .confirmed)
+                notifyStateChanged()
+                continue
+            }
+            let err = await writeSetting(change)
+            if let err {
+                boilerTargetSteps.stop(.failed)
+                notifyStateChanged()
+                return err
+            }
+            notifyStateChanged()
+            return nil
+        }
+        return nil
+    }
+
+    private func noteSettingsReadbackGap(atMs: Int64) {
+        if coffeeSession.state == .ready, case .idle = lastCoffeeFrame {
+            settingsReadbackGapAtMs = atMs
+        }
+    }
+
+    private func isWithinSettingsReadbackIdleGap(nowMs: Int64) -> Bool {
+        guard coffeeSession.state == .ready,
+              case .idle(let idle) = lastCoffeeFrame,
+              idle.sleepStateRaw == 0,
+              CoffeeAlarmPolicy.permitsNewControl(idle.alarmBits) else {
+            return false
+        }
+        guard let gapAt = settingsReadbackGapAtMs, let coffeeAt = lastCoffeeAtMs else {
+            return false
+        }
+        return nowMs >= gapAt && nowMs - gapAt <= 4_000
+            && nowMs >= coffeeAt && nowMs - coffeeAt <= 5_000
+    }
+
+    private func canDeferStartAcrossReadbackGap(profile: CurveProfile, nowMs: Int64) -> Bool {
+        guard isWithinSettingsReadbackIdleGap(nowMs: nowMs),
+              let settings = coffeeSession.lastSettings,
+              brewPreparation.state == .idle || brewPreparation.state == .ready,
+              case .idle(let idle) = lastCoffeeFrame else {
+            return false
+        }
+        if settings.studioMode {
+            let corrected = BrewTemperaturePolicy.correctedTemperature(
+                rawHundredthsC: idle.brewTemperatureHundredthsC,
+                compensationTenthsC: settings.brewCompensationTenthsC
+            )
+            guard BrewTemperaturePolicy.isAtTarget(
+                correctedHundredthsC: corrected,
+                targetC: profile.parameters.temperatureC
+            ) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func checkPendingIdleFreshStartTimeout(nowMs: Int64) {
+        guard let pending = pendingIdleFreshStart else { return }
+        if coffeeSession.generation != pending.generation || coffeeSession.state != .ready {
+            pendingIdleFreshStart = nil
+            notifyStateChanged()
+            return
+        }
+        if nowMs >= pending.deadlineMs {
+            pendingIdleFreshStart = nil
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "single",
+                "curveId": pending.profile.id,
+                "reason": "deferred_readback_gap_timeout",
+            ])
+            setLastMessage(Self.gateBlockMessage(.idleNotFresh))
+        }
+    }
+
+    private func resumePendingIdleFreshStart() async {
+        guard let pending = pendingIdleFreshStart else { return }
+        pendingIdleFreshStart = nil
+        guard coffeeSession.generation == pending.generation, coffeeSession.state == .ready else {
+            notifyStateChanged()
+            return
+        }
+        if let err = await startExtraction(profile: pending.profile) {
+            setLastMessage(err)
+        } else {
+            notifyStateChanged()
+        }
+    }
+
+    private func maybeTriggerProactiveSettingsRefresh(nowMs: Int64) {
+        let safe = !isShutDown
+            && !shutdownInFlight
+            && coffeeSession.state == .ready
+            && isFreshAwakeIdle(nowMs: nowMs)
+            && !hasBlockingAlarmNow(nowMs: nowMs)
+            && !isShotUnsettled(currentEffectiveShotState())
+            && activeSequence == nil
+            && pendingIdleFreshStart == nil
+            && !shotRecovery.pending
+            && !machineWriteRecovery.pending
+            && !isAnyControlWriteInFlight()
+            && !autoRefreshInFlight
+            && !boilerTargetSteps.active
+            && coffeeSession.canRefreshStaleSettings
+            && autoSettingsRefresh.shouldProactivelyRefresh(
+                settingsObservedAtMs: coffeeSession.settingsObservedAtMs,
+                nowMs: nowMs
+            )
+
+        guard autoSettingsRefresh.claim(
+            generation: coffeeSession.generation,
+            observationSerial: coffeeSession.settingsSerial,
+            nowMs: nowMs,
+            safe: safe
+        ) else {
+            return
+        }
+
+        let startGen = coffeeSession.generation
+        let startShutdownSeq = shutdownSequence
+        let targetAddr = coffeeSession.address
+        autoRefreshInFlight = true
+        traceStore?.record(kind: "coffee.setting.refresh", fields: [
+            "phase": "proactive_background_start",
+        ])
+        coffeeSession.refreshStaleSettings(
+            beforeDispatch: { [weak self] in
+                guard let self else { return false }
+                let permitted = !self.isShutDown
+                    && !self.shutdownInFlight
+                    && self.shutdownSequence == startShutdownSeq
+                    && self.coffeeSession.generation == startGen
+                    && self.coffeeSession.address == targetAddr
+                    && self.coffeeSession.state == .ready
+                    && !self.shotRecovery.pending
+                    && !self.machineWriteRecovery.pending
+                    && !self.isAnyControlWriteInFlight()
+                    && self.pendingIdleFreshStart == nil
+                if permitted {
+                    self.noteSettingsReadbackGap(atMs: self.clock())
+                }
+                return permitted
+            },
+            forceFreshReadback: true,
+            requireSleepSchedule: false,
+            done: { [weak self] result in
+                guard let self else { return }
+                self.autoRefreshInFlight = false
+                self.traceStore?.record(kind: "coffee.setting.refresh", fields: [
+                    "phase": "proactive_background_done",
+                    "result": Self.gattResultLabel(result),
+                ])
+                self.notifyStateChanged()
+            }
+        )
+    }
+
     public func writeSetting(_ change: MachineSettingChange) async -> String? {
+        pendingIdleFreshStart = nil
         do {
             try change.validate()
         } catch {
@@ -2158,6 +2550,9 @@ public final class LiveRuntimeBridge {
                     ])
                     self.writeWatchdog.awaitReadback(token: token, request: .setting(self.settingsTracker)) { [weak self] _ in
                         guard let self else { return }
+                        if self.boilerTargetSteps.active {
+                            self.boilerTargetSteps.observe(change: change, state: self.settingsTracker.state)
+                        }
                         self.traceStore?.record(kind: "coffee.setting.failed", fields: [
                             "setting": settingName,
                             "reason": "readback_timeout",
@@ -2168,10 +2563,14 @@ public final class LiveRuntimeBridge {
                         self.coffeeSession.refreshBoilerSettings(
                             beforeDispatch: { [weak self] in
                                 guard let self else { return false }
-                                return self.settingsTracker.permitsBoilerRefresh(token: token)
+                                let permitted = self.settingsTracker.permitsBoilerRefresh(token: token)
                                     && self.machineWriteRecovery.owns(owner)
                                     && self.coffeeSession.state == .ready
                                     && !self.shotRecovery.pending
+                                if permitted {
+                                    self.noteSettingsReadbackGap(atMs: self.clock())
+                                }
+                                return permitted
                             },
                             singleBoiler: false,
                             outcome: { [weak self] attempt, refreshResult in
@@ -2185,6 +2584,9 @@ public final class LiveRuntimeBridge {
                         )
                     }
                 } else if outcome == .failed {
+                    if self.boilerTargetSteps.active {
+                        self.boilerTargetSteps.observe(change: change, state: self.settingsTracker.state)
+                    }
                     // Only clear durable recovery if no prior unconfirmed temperature write was superseded.
                     if !supersededPriorWaitingTemp {
                         _ = self.clearMachineWriteRecovery(owner: owner, matching: address)
@@ -2196,10 +2598,14 @@ public final class LiveRuntimeBridge {
                     ])
                     self.setLastMessage(reason)
                 } else if outcome == .unknown {
+                    if self.boilerTargetSteps.active {
+                        self.boilerTargetSteps.observe(change: change, state: self.settingsTracker.state)
+                    }
                     self.traceStore?.record(kind: "coffee.setting.failed", fields: [
                         "setting": settingName,
                         "reason": "transport_unknown:\(Self.failureDescription(result))",
                     ])
+                    self.notifyStateChanged()
                 }
             }
         )
@@ -2528,6 +2934,7 @@ public final class LiveRuntimeBridge {
                 coffeeSession.clearBoilerSettingsReadback()
                 activeSettingRecoveryOwner = nil
             }
+            boilerTargetSteps.acknowledgeCleared()
             if let token = cupResetTracker.unknownAcknowledgementToken() {
                 _ = cupResetTracker.acknowledgeUnknown(token: token)
                 coffeeSession.clearCupResetRefresh()
@@ -2584,9 +2991,16 @@ public final class LiveRuntimeBridge {
         guard !isShutDown && !shutdownInFlight else { return }
         shutdownSequence &+= 1
         shutdownInFlight = true
+        stopInternalTicker()
         syncRefreshPermitBox.setAllowed(false)
         defer { shutdownInFlight = false }
         watchdogDeadlines.removeAll()
+        pendingIdleFreshStart = nil
+        settingsReadbackGapAtMs = nil
+        autoRefreshInFlight = false
+        autoSettingsRefresh.reset()
+        boilerTargetSteps.sessionChanged(nil)
+        bufferedExtractionSamples.removeAll()
         startPermitBox.clearAll()
         activeSequence = nil
         sequenceStatusCache = nil
@@ -2622,6 +3036,10 @@ public final class LiveRuntimeBridge {
             throw BluetoothCoordinatorError.transportCloseFailed(firstError.localizedDescription)
         }
         isShutDown = true
+        for continuation in stateNotificationContinuations.values {
+            continuation.finish()
+        }
+        stateNotificationContinuations.removeAll()
     }
 
     // MARK: - Downlink Recovery Execution
@@ -2746,12 +3164,19 @@ public final class LiveRuntimeBridge {
 
     private func handleCoffeeStateChanged(_ newState: DeviceState) {
         if newState == .ready {
+            boilerTargetSteps.sessionChanged(coffeeSession.generation)
+            lastObservedSettingsSerialForBoilerProof = coffeeSession.settingsSerial
             downlinkRecovery.onCoffeeConnectedReady(
                 generation: coffeeSession.generation,
                 freshSettingsHandshake: coffeeSession.lastSettings != nil,
                 uplinkOnlyDegraded: coffeeSession.downlinkUnresponsive
             )
         } else if newState == .disconnected || newState == .failed {
+            settingsReadbackGapAtMs = nil
+            pendingIdleFreshStart = nil
+            autoRefreshInFlight = false
+            autoSettingsRefresh.reset()
+            boilerTargetSteps.sessionChanged(nil)
             MachineWriteDisconnection(
                 settings: settingsTracker,
                 cups: cupResetTracker,
@@ -2773,6 +3198,7 @@ public final class LiveRuntimeBridge {
                 isExpectedReconnectTransition: expectedReconnectInFlight
             )
         }
+        notifyStateChanged()
     }
 
     private func handleScaleStateChanged(_ newState: DeviceState) {
@@ -2791,13 +3217,15 @@ public final class LiveRuntimeBridge {
                 }
             }
         }
+        notifyStateChanged()
     }
 
     private func handleCoffeeFrame(_ frame: HoyiMessage, receivedAtMs: Int64) {
-        lastCoffeeFrame = frame
-        lastCoffeeAtMs = receivedAtMs
         switch frame {
         case .idle(let idle):
+            lastCoffeeFrame = frame
+            lastCoffeeAtMs = receivedAtMs
+            settingsReadbackGapAtMs = nil
             lastAlarmBits = idle.alarmBits
             lastAlarmAtMs = receivedAtMs
             extractionController.machineFrame(frame, receivedAtMs: receivedAtMs)
@@ -2860,9 +3288,22 @@ public final class LiveRuntimeBridge {
                     restoredMachineWriteOrphan = false
                 }
             }
+            if pendingIdleFreshStart != nil,
+               coffeeSession.state == .ready,
+               TelemetryFreshness.isFresh(atMs: receivedAtMs, nowMs: clock()) {
+                Task { @HoyiSessionActor [weak self] in
+                    await self?.resumePendingIdleFreshStart()
+                }
+            }
         case .extraction(let ext):
+            lastCoffeeFrame = frame
+            lastCoffeeAtMs = receivedAtMs
+            settingsReadbackGapAtMs = nil
+            pendingIdleFreshStart = nil
             if activeSequence != nil {
                 pendingRawExtractionForSequence = (ext, receivedAtMs)
+            } else {
+                appendBufferedExtractionSample(ext, receivedAtMs: receivedAtMs)
             }
             extractionController.machineFrame(frame, receivedAtMs: receivedAtMs)
             let actions = downlinkRecovery.onExtractionTelemetryObserved(
@@ -2885,6 +3326,9 @@ public final class LiveRuntimeBridge {
                 }
             }
         case .settings(let settings):
+            let serialBeforeProof = lastObservedSettingsSerialForBoilerProof
+            let serialAfterProof = coffeeSession.settingsSerial
+            lastObservedSettingsSerialForBoilerProof = serialAfterProof
             let trackedSetting = settingsTracker.change
             let allowBoilerReconciliation = coffeeSession.qualifiesBoilerSyncedSettings(intent: trackedSetting)
             _ = OrdinaryWriteReadback.settings(
@@ -2924,6 +3368,20 @@ public final class LiveRuntimeBridge {
                     }
                 }
             )
+            if boilerTargetSteps.active {
+                boilerTargetSteps.observe(change: trackedSetting, state: settingsTracker.state)
+                if boilerTargetSteps.inFlight == nil && boilerTargetSteps.active {
+                    Task { @HoyiSessionActor [weak self] in
+                        _ = await self?.drainBoilerTargetStepsIfIdle()
+                    }
+                }
+            } else if boilerTargetSteps.uncertain {
+                _ = boilerTargetSteps.proveNewBaseline(
+                    sessionKey: coffeeSession.generation,
+                    serialBefore: serialBeforeProof,
+                    serialAfter: serialAfterProof
+                )
+            }
             let cupSettingsEvents = CupResetReadback.observe(
                 tracker: cupResetTracker,
                 recovery: machineWriteRecovery,
@@ -2973,6 +3431,7 @@ public final class LiveRuntimeBridge {
                 }
             )
         }
+        notifyStateChanged()
     }
 
     private func handleScaleObservation(_ obs: ScaleObservation) {
@@ -2992,6 +3451,7 @@ public final class LiveRuntimeBridge {
             capturedAtMs: obs.receivedAtMs
         )
         extractionController.weight(obs)
+        notifyStateChanged()
     }
 
     private func resetSequenceScaleTracking() {

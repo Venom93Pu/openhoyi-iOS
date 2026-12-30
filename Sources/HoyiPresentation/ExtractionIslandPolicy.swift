@@ -452,6 +452,8 @@ public enum ExtractionIslandColors {
 /// Expired (`>1500ms`), future-skewed, or missing telemetry renders `"—"`.
 public struct MachineHomeReadings: Equatable, Sendable {
     public static let placeholder = "—"
+    public static let readbackGapMaxAgeMs: Int64 = 4_000
+    public static let readbackGapCoffeeMaxAgeMs: Int64 = 5_000
 
     public let brewTemperature: String
     public let brewPressure: String
@@ -460,6 +462,7 @@ public struct MachineHomeReadings: Equatable, Sendable {
     public let correctedBrewTempC: Double?
     public let steamTempC: Double?
     public let isFresh: Bool
+    public let steamPausedDuringExtraction: Bool
 
     public static let stale = MachineHomeReadings(
         brewTemperature: placeholder,
@@ -468,7 +471,8 @@ public struct MachineHomeReadings: Equatable, Sendable {
         steamPressure: placeholder,
         correctedBrewTempC: nil,
         steamTempC: nil,
-        isFresh: false
+        isFresh: false,
+        steamPausedDuringExtraction: false
     )
 
     public init(
@@ -478,7 +482,8 @@ public struct MachineHomeReadings: Equatable, Sendable {
         steamPressure: String,
         correctedBrewTempC: Double?,
         steamTempC: Double?,
-        isFresh: Bool
+        isFresh: Bool,
+        steamPausedDuringExtraction: Bool = false
     ) {
         self.brewTemperature = brewTemperature
         self.brewPressure = brewPressure
@@ -487,6 +492,23 @@ public struct MachineHomeReadings: Equatable, Sendable {
         self.correctedBrewTempC = correctedBrewTempC
         self.steamTempC = steamTempC
         self.isFresh = isFresh
+        self.steamPausedDuringExtraction = steamPausedDuringExtraction
+    }
+
+    /// Bounded post-`0x01` readback idle grace window (`gapAtMs <= 4_000ms`, `coffeeAtMs <= 5_000ms`).
+    /// Kept strictly separate from `TelemetryFreshness` (`1500ms`) so expired safety telemetry is never falsified.
+    public static func isWithinReadbackGrace(
+        gapAtMs: Int64?,
+        coffeeAtMs: Int64?,
+        nowMs: Int64
+    ) -> Bool {
+        guard let gapAtMs, let coffeeAtMs,
+              gapAtMs >= 0, coffeeAtMs >= 0,
+              nowMs >= gapAtMs, nowMs >= coffeeAtMs else {
+            return false
+        }
+        return (nowMs - gapAtMs) <= readbackGapMaxAgeMs
+            && (nowMs - coffeeAtMs) <= readbackGapCoffeeMaxAgeMs
     }
 
     public static func from(
@@ -521,7 +543,8 @@ public struct MachineHomeReadings: Equatable, Sendable {
                 steamPressure: fmtPressure(idle.steamPressureTenthsBar),
                 correctedBrewTempC: Double(corrected) / 100.0,
                 steamTempC: Double(idle.steamTemperatureHundredthsC) / 100.0,
-                isFresh: true
+                isFresh: true,
+                steamPausedDuringExtraction: false
             )
         case .extraction(let ext):
             let corrected = BrewTemperaturePolicy.correctedTemperatureOrRaw(
@@ -535,7 +558,8 @@ public struct MachineHomeReadings: Equatable, Sendable {
                 steamPressure: placeholder,
                 correctedBrewTempC: Double(corrected) / 100.0,
                 steamTempC: nil,
-                isFresh: true
+                isFresh: true,
+                steamPausedDuringExtraction: true
             )
         case .settings, .sleepPart:
             return .stale

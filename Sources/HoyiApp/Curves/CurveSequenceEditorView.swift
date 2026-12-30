@@ -440,6 +440,7 @@ struct CurveSequenceEditorView: View {
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .hoyiReadableContentWidth(enabled: true)
             }
+            .scrollDismissesKeyboard(.interactively)
             .hoyiTypeBoundary()
             .background(theme.page)
             .hoyiHaptic(.selection, trigger: stepperHapticTrigger)
@@ -581,13 +582,14 @@ struct CurveSequenceEditorView: View {
 
             HoyiHairlineDivider()
 
-            stepperRow(
+            HoyiNumericStepperRow(
                 title: strings.bi("总目标液重（0 为关闭）", "Total Target Weight (0 = off)"),
-                valueText: targetWeightTenthsG == 0 ? "—" : String(format: "%.1f g", Double(targetWeightTenthsG) / 10.0),
                 value: $targetWeightTenthsG,
                 range: 0...6000,
                 step: 10,
-                accent: theme.weight
+                format: .tenths(unit: "g"),
+                accent: theme.weight,
+                accessibilityId: "sequence_target_weight"
             )
         }
     }
@@ -597,45 +599,125 @@ struct CurveSequenceEditorView: View {
             title: "AUTO_POUR",
             photoWallpaper: isPhotoWallpaper
         ) {
-            stepperRow(title: strings.bi("注水段数", "Pours"), valueText: "\(pours)", value: $pours, range: 2...10, step: 1, accent: theme.flow)
-                .onChange(of: pours) { _, next in
-                    if changeAtPour > next { changeAtPour = next }
-                }
+            HoyiNumericStepperRow(
+                title: strings.bi("注水段数", "Pours"),
+                value: $pours,
+                range: 2...10,
+                step: 1,
+                format: .integer(unit: ""),
+                accent: theme.flow,
+                accessibilityId: "sequence_pours"
+            )
+            .onChange(of: pours) { _, next in
+                if changeAtPour > next { changeAtPour = next }
+            }
             HoyiHairlineDivider()
-            stepperRow(title: strings.bi("常规每段水量", "Water / Pour"), valueText: "\(waterPerPourMl) ml", value: $waterPerPourMl, range: 10...200, step: 5, accent: theme.water)
+            HoyiNumericStepperRow(
+                title: strings.bi("常规每段水量", "Water / Pour"),
+                value: $waterPerPourMl,
+                range: 10...200,
+                step: 5,
+                format: .integer(unit: "ml"),
+                accent: theme.water,
+                accessibilityId: "sequence_water_per_pour"
+            )
             HoyiHairlineDivider()
             Toggle(strings.bi("单独设置首段水量", "Custom First Pour Volume"), isOn: $useFirstPourMl)
                 .hoyiTypography(.auxiliary, weightOverride: 500)
                 .frame(minHeight: 48)
                 .tint(theme.switchOn)
             if useFirstPourMl {
-                stepperRow(title: strings.bi("首段水量", "First Pour"), valueText: "\(firstPourMl) ml", value: $firstPourMl, range: 10...200, step: 5, accent: theme.water)
+                HoyiNumericStepperRow(
+                    title: strings.bi("首段水量", "First Pour"),
+                    value: $firstPourMl,
+                    range: 10...200,
+                    step: 5,
+                    format: .integer(unit: "ml"),
+                    accent: theme.water,
+                    accessibilityId: "sequence_first_pour"
+                )
             }
             HoyiHairlineDivider()
-            stepperRow(title: strings.bi("注水流速", "Flow Rate"), valueText: String(format: "%.1f ml/s", Double(flowTenthsMlPerSec) / 10.0), value: $flowTenthsMlPerSec, range: 10...100, step: 1, accent: theme.flow)
+            HoyiNumericStepperRow(
+                title: strings.bi("注水流速", "Flow Rate"),
+                value: $flowTenthsMlPerSec,
+                range: 10...100,
+                step: 1,
+                format: .tenths(unit: "ml/s"),
+                accent: theme.flow,
+                accessibilityId: "sequence_flow_rate"
+            )
             HoyiHairlineDivider()
-            stepperRow(title: strings.bi("循环间隔 (秒)", "Cycle Interval"), valueText: "\(cycleEverySeconds) s", value: $cycleEverySeconds, range: 10...180, step: 5, accent: theme.ink)
+            HoyiNumericStepperRow(
+                title: strings.bi("循环间隔 (秒)", "Cycle Interval"),
+                value: $cycleEverySeconds,
+                range: 10...180,
+                step: 5,
+                format: .integer(unit: "s"),
+                accent: theme.ink,
+                accessibilityId: "sequence_cycle_interval"
+            )
             HoyiHairlineDivider()
             Toggle(strings.bi("单独设置首段间隔", "Custom First Cycle"), isOn: $useFirstCycleSeconds)
                 .hoyiTypography(.auxiliary, weightOverride: 500)
                 .frame(minHeight: 48)
                 .tint(theme.switchOn)
             if useFirstCycleSeconds {
-                stepperRow(title: strings.bi("首段间隔 (秒)", "First Cycle"), valueText: "\(firstCycleSeconds) s", value: $firstCycleSeconds, range: 10...180, step: 5, accent: theme.ink)
+                HoyiNumericStepperRow(
+                    title: strings.bi("首段间隔 (秒)", "First Cycle"),
+                    value: $firstCycleSeconds,
+                    range: 10...180,
+                    step: 5,
+                    format: .integer(unit: "s"),
+                    accent: theme.ink,
+                    accessibilityId: "sequence_first_cycle"
+                )
             }
             HoyiHairlineDivider()
-            stepperRow(title: strings.bi("起始温度", "Start Temp"), valueText: "\(startTempC) °C", value: $startTempC, range: 75...105, step: 1, accent: theme.temperature)
+            HoyiNumericStepperRow(
+                title: strings.bi("起始温度", "Start Temp"),
+                value: $startTempC,
+                range: 75...105,
+                step: 1,
+                format: .integer(unit: "°C"),
+                accent: theme.temperature,
+                accessibilityId: "sequence_start_temp"
+            )
             HoyiHairlineDivider()
             Toggle(strings.bi("后段变温", "Step-Down Later Temp"), isOn: $useLaterTempC)
                 .hoyiTypography(.auxiliary, weightOverride: 500)
                 .frame(minHeight: 48)
                 .tint(theme.switchOn)
             if useLaterTempC {
-                stepperRow(title: strings.bi("后段温度", "Later Temp"), valueText: "\(laterTempC) °C", value: $laterTempC, range: 75...105, step: 1, accent: theme.temperature)
-                stepperRow(title: strings.bi("从第几段开始变温", "Change at Pour"), valueText: "#\(changeAtPour)", value: $changeAtPour, range: 2...max(pours, 2), step: 1, accent: theme.temperature)
+                HoyiNumericStepperRow(
+                    title: strings.bi("后段温度", "Later Temp"),
+                    value: $laterTempC,
+                    range: 75...105,
+                    step: 1,
+                    format: .integer(unit: "°C"),
+                    accent: theme.temperature,
+                    accessibilityId: "sequence_later_temp"
+                )
+                HoyiNumericStepperRow(
+                    title: strings.bi("从第几段开始变温", "Change at Pour"),
+                    value: $changeAtPour,
+                    range: 2...max(pours, 2),
+                    step: 1,
+                    format: .integer(unit: "", prefix: "#"),
+                    accent: theme.temperature,
+                    accessibilityId: "sequence_change_at_pour"
+                )
             }
             HoyiHairlineDivider()
-            stepperRow(title: strings.bi("参考粉量", "Dose"), valueText: String(format: "%.1f g", Double(doseTenthsG) / 10.0), value: $doseTenthsG, range: 50...500, step: 5, accent: theme.weight)
+            HoyiNumericStepperRow(
+                title: strings.bi("参考粉量", "Dose"),
+                value: $doseTenthsG,
+                range: 50...500,
+                step: 5,
+                format: .tenths(unit: "g"),
+                accent: theme.weight,
+                accessibilityId: "sequence_dose"
+            )
         }
     }
 
@@ -680,13 +762,14 @@ struct CurveSequenceEditorView: View {
                 }
             }
 
-            stepperRow(
+            HoyiNumericStepperRow(
                 title: strings.bi("整组重复次数", "Group Repeat"),
-                valueText: "×\(groupRepeatCount)",
                 value: $groupRepeatCount,
                 range: 1...5,
                 step: 1,
-                accent: theme.primary
+                format: .integer(unit: "", prefix: "×"),
+                accent: theme.primary,
+                accessibilityId: "sequence_group_repeat"
             )
 
             ForEach($steps) { $step in
@@ -762,22 +845,24 @@ struct CurveSequenceEditorView: View {
                         .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
                     }
 
-                    stepperRow(
+                    HoyiNumericStepperRow(
                         title: strings.bi("步骤重复", "Repeat"),
-                        valueText: "×\(step.repeatCount)",
                         value: $step.repeatCount,
                         range: 1...10,
                         step: 1,
-                        accent: theme.ink
+                        format: .integer(unit: "", prefix: "×"),
+                        accent: theme.ink,
+                        accessibilityId: "sequence_step_\(currentIndex ?? 0)_repeat"
                     )
 
-                    stepperRow(
+                    HoyiNumericStepperRow(
                         title: strings.bi("段后静置（4–180s）", "Rest After (4–180s)"),
-                        valueText: "\(step.restAfterSeconds) s",
                         value: $step.restAfterSeconds,
                         range: CurveSequenceDocument.minSettleSeconds...180,
                         step: 1,
-                        accent: theme.flow
+                        format: .integer(unit: "s"),
+                        accent: theme.flow,
+                        accessibilityId: "sequence_step_\(currentIndex ?? 0)_rest"
                     )
                 }
                 .padding(12)
@@ -1017,49 +1102,6 @@ struct CurveSequenceEditorView: View {
         }
         .padding(12)
         .hoyiSurface(.semanticAlarm)
-    }
-
-    private func stepperRow(
-        title: String,
-        valueText: String,
-        value: Binding<Int>,
-        range: ClosedRange<Int>,
-        step: Int,
-        accent: Color
-    ) -> some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
-                    .foregroundStyle(theme.muted)
-                    .lineLimit(1)
-                Text(valueText)
-                    .hoyiNumericReadout(.compactMetric, weightOverride: 700)
-                    .foregroundStyle(accent)
-            }
-            Spacer(minLength: 8)
-            Button {
-                value.wrappedValue = max(range.lowerBound, value.wrappedValue - step)
-                stepperHapticTrigger &+= 1
-            } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: 15, weight: .medium))
-                    .hoyiTouchTarget()
-            }
-            .buttonStyle(.hoyiTinted(shape: .circle))
-            .disabled(value.wrappedValue <= range.lowerBound)
-
-            Button {
-                value.wrappedValue = min(range.upperBound, value.wrappedValue + step)
-                stepperHapticTrigger &+= 1
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 15, weight: .medium))
-                    .hoyiTouchTarget()
-            }
-            .buttonStyle(.hoyiTinted(shape: .circle))
-            .disabled(value.wrappedValue >= range.upperBound)
-        }
     }
 
     private func saveSequence() async {

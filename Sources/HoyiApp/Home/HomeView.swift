@@ -124,7 +124,7 @@ struct HomeView: View {
                 .frame(width: leftWidth, alignment: .topLeading)
 
                 VStack(alignment: .leading, spacing: decision.compactHome ? 10 : 12) {
-                    if !readings.isFresh {
+                    if !readings.isFresh && !store.isWithinReadbackTelemetryGrace {
                         staleTelemetryNoticeBar
                     }
                     dualBoilerSection(readings: readings, availableWidth: rightWidth).hoyiTypeBoundary()
@@ -171,7 +171,7 @@ struct HomeView: View {
         return VStack(alignment: .leading, spacing: 14) {
             activeCurveHeroCard(compact: true).hoyiTypeBoundary()
 
-            if !readings.isFresh {
+            if !readings.isFresh && !store.isWithinReadbackTelemetryGrace {
                 staleTelemetryNoticeBar
             }
 
@@ -332,7 +332,7 @@ struct HomeView: View {
             if let factory = store.activeCurveItem?.factoryCurve ?? store.activeCurve {
                 FactoryCurveSparklineView(curve: factory, showAreaFill: true)
             } else if let custom = store.activeCurveItem?.customDocument {
-                CustomCurveSparklineView(document: custom)
+                CustomCurveSparklineView(document: custom, showAreaFill: true)
             } else if let seq = store.activeCurveItem?.sequenceDocument {
                 SequenceTimelinePreviewView(document: seq)
             } else {
@@ -501,7 +501,7 @@ struct HomeView: View {
             currentTemperatureC: readings.correctedBrewTempC,
             currentTemperatureText: readings.brewTemperature,
             pressureText: readings.brewPressure,
-            targetTemperatureC: settings?.brewTemperatureC,
+            targetTemperatureC: store.effectiveBrewTargetC ?? settings?.brewTemperatureC,
             heatingEnabled: settings?.brewHeating ?? false,
             steam: false,
             controlsEnabled: controlsEnabled,
@@ -510,7 +510,7 @@ struct HomeView: View {
             photoWallpaper: isPhotoWallpaper,
             onAdjustTarget: { nextC in
                 Task {
-                    if let err = await store.changeMachineSetting(.brewTemperature(celsius: nextC)) {
+                    if let err = await store.adjustBoilerTemperature(boiler: .brew, targetC: nextC) {
                         store.statusBannerMessage = err
                     }
                 }
@@ -529,16 +529,17 @@ struct HomeView: View {
             currentTemperatureC: readings.steamTempC,
             currentTemperatureText: readings.steamTemperature,
             pressureText: readings.steamPressure,
-            targetTemperatureC: settings?.steamTemperatureC,
+            targetTemperatureC: store.effectiveSteamTargetC ?? settings?.steamTemperatureC,
             heatingEnabled: settings?.steamHeating ?? false,
             steam: true,
             controlsEnabled: controlsEnabled,
             diameter: dialDiameter,
             compact: decision.compactHome || !decision.twoPaneAllowed,
             photoWallpaper: isPhotoWallpaper,
+            pausedDuringExtraction: readings.steamPausedDuringExtraction,
             onAdjustTarget: { nextC in
                 Task {
-                    if let err = await store.changeMachineSetting(.steamTemperature(celsius: nextC)) {
+                    if let err = await store.adjustBoilerTemperature(boiler: .steam, targetC: nextC) {
                         store.statusBannerMessage = err
                     }
                 }

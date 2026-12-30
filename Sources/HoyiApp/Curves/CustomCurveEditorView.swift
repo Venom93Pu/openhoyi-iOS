@@ -4,125 +4,23 @@ import HoyiProtocol
 import SwiftUI
 
 /// Live SwiftUI `Canvas` sparkline for any `CustomCurveDocument` (schema 1/2/3).
-/// Always uses locked semantic pressure/flow colors and supports solid backing over photo wallpapers.
+/// Delegates to shared `CurveStageSparklineView` for smooth Fritsch–Carlson splines,
+/// seamless area fills, C¹ hybrid pressure↔flow gradient bridges, and locked semantic colors.
 struct CustomCurveSparklineView: View {
     let document: CustomCurveDocument
     var showAxes: Bool = false
-
-    @Environment(\.hoyiTheme) private var theme
+    var showAreaFill: Bool = false
 
     var body: some View {
-        let doc = document
-        let drawAxes = showAxes
-        let gridColor = theme.hairlineColor
-        let mutedColor = theme.muted
-        let pressureColor = theme.pressure
-        let flowColor = theme.flow
-        let isFlowPrimary = doc.controlMode == .flow || doc.controlMode == .flowRaw
-        let totalWaterMl = doc.assignedWaterTenthsMl / 10
-
-        Canvas { context, size in
-            let leftGutter: CGFloat = drawAxes ? 42 : 3
-            let rightGutter: CGFloat = drawAxes ? 8 : 3
-            let topGutter: CGFloat = drawAxes ? 8 : 3
-            let bottomGutter: CGFloat = drawAxes ? 18 : 3
-            let plot = CGRect(
-                x: leftGutter,
-                y: topGutter,
-                width: max(size.width - leftGutter - rightGutter, 1),
-                height: max(size.height - topGutter - bottomGutter, 1)
-            )
-
-            if drawAxes {
-                for step in 0...2 {
-                    let y = plot.minY + plot.height * CGFloat(step) / 2.0
-                    var grid = Path()
-                    grid.move(to: CGPoint(x: plot.minX, y: y))
-                    grid.addLine(to: CGPoint(x: plot.maxX, y: y))
-                    let style = step == 2
-                        ? StrokeStyle(lineWidth: 0.75)
-                        : StrokeStyle(lineWidth: 0.65, dash: [3, 3])
-                    context.stroke(grid, with: .color(gridColor), style: style)
-                }
-
-                let topLabel = isFlowPrimary ? "10 ml/s" : "12 bar"
-                let midLabel = isFlowPrimary ? "5" : "6"
-                context.draw(
-                    Text(topLabel).font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
-                    at: CGPoint(x: plot.minX - 5, y: plot.minY + 4),
-                    anchor: .trailing
-                )
-                context.draw(
-                    Text(midLabel).font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
-                    at: CGPoint(x: plot.minX - 5, y: plot.midY),
-                    anchor: .trailing
-                )
-                context.draw(
-                    Text("0").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
-                    at: CGPoint(x: plot.minX - 5, y: plot.maxY - 2),
-                    anchor: .trailing
-                )
-                context.draw(
-                    Text("0 ml").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
-                    at: CGPoint(x: plot.minX, y: plot.maxY + 10),
-                    anchor: .leading
-                )
-                context.draw(
-                    Text("\(totalWaterMl) ml").font(.system(size: 9, weight: .medium)).foregroundStyle(mutedColor),
-                    at: CGPoint(x: plot.maxX, y: plot.maxY + 10),
-                    anchor: .trailing
-                )
-            }
-
-            let stages = doc.stages
-            guard !stages.isEmpty else { return }
-
-            let weights: [Double] = stages.enumerated().map { idx, stage in
-                let waterMl = Double(stage.waterTenthsMl) / 10.0
-                if waterMl > 0 { return waterMl }
-                if idx == 0, let dur = doc.configuration?.firstDurationSeconds, dur > 0 {
-                    return Double(dur)
-                }
-                return 10.0
-            }
-            let totalWeight = max(weights.reduce(0, +), 1.0)
-            var cursor = 0.0
-            var previousEnd: CGPoint?
-
-            for (idx, stage) in stages.enumerated() {
-                let isFlow = doc.controlMode == .flowRaw || doc.isFlowStage(index: idx)
-                let maxScale: Double = isFlow ? 100.0 : 120.0
-                let normalizedY = min(max(Double(stage.target) / maxScale, 0.0), 1.0)
-                let x0 = plot.minX + CGFloat(cursor / totalWeight) * plot.width
-                cursor += weights[idx]
-                let x1 = plot.minX + CGFloat(cursor / totalWeight) * plot.width
-                let py = plot.maxY - CGFloat(normalizedY) * plot.height
-
-                let startPoint = CGPoint(x: x0, y: py)
-                let endPoint = CGPoint(x: x1, y: py)
-
-                if let prev = previousEnd {
-                    var connector = Path()
-                    connector.move(to: prev)
-                    connector.addLine(to: startPoint)
-                    context.stroke(
-                        connector,
-                        with: .color(gridColor),
-                        style: StrokeStyle(lineWidth: drawAxes ? 1.25 : 1, dash: [3, 3])
-                    )
-                }
-
-                var seg = Path()
-                seg.move(to: startPoint)
-                seg.addLine(to: endPoint)
-                context.stroke(
-                    seg,
-                    with: .color(isFlow ? flowColor : pressureColor),
-                    style: StrokeStyle(lineWidth: drawAxes ? 2.8 : 2, lineCap: .round, lineJoin: .round)
-                )
-                previousEnd = endPoint
-            }
-        }
+        let stages = CurveStageSplinePlanner.stages(from: document)
+        let isFlowPrimary = document.controlMode == .flow || document.controlMode == .flowRaw
+        CurveStageSparklineView(
+            stages: stages,
+            totalWaterMl: document.assignedWaterTenthsMl / 10,
+            showAxes: showAxes,
+            showAreaFill: showAreaFill,
+            hasFlowFallback: isFlowPrimary
+        )
     }
 }
 
@@ -442,6 +340,7 @@ struct CustomCurveEditorView: View {
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .hoyiReadableContentWidth(enabled: true)
             }
+            .scrollDismissesKeyboard(.interactively)
             .hoyiTypeBoundary()
             .background(theme.page)
             .hoyiHaptic(.selection, trigger: stepperHapticTrigger)
@@ -598,24 +497,26 @@ struct CustomCurveEditorView: View {
 
             HoyiHairlineDivider()
 
-            stepperRow(
+            HoyiNumericStepperRow(
                 title: strings.bi("冲煮温度", "Temperature"),
-                valueText: "\(temperatureC) °C",
                 value: $temperatureC,
                 range: CustomCurveDocument.temperatureRange,
                 step: 1,
-                accent: theme.temperature
+                format: .integer(unit: "°C"),
+                accent: theme.temperature,
+                accessibilityId: "custom_curve_temperature"
             )
 
             HoyiHairlineDivider()
 
-            stepperRow(
+            HoyiNumericStepperRow(
                 title: strings.bi("目标液重（0 为关闭）", "Target Weight (0 = off)"),
-                valueText: targetWeightTenthsG == 0 ? "—" : String(format: "%.1f g", Double(targetWeightTenthsG) / 10.0),
                 value: $targetWeightTenthsG,
                 range: 0...2000,
                 step: 5,
-                accent: theme.weight
+                format: .tenths(unit: "g"),
+                accent: theme.weight,
+                accessibilityId: "custom_curve_target_weight"
             )
         }
     }
@@ -709,22 +610,24 @@ struct CustomCurveEditorView: View {
                         }
                     }
 
-                    stepperRow(
+                    HoyiNumericStepperRow(
                         title: isFlow ? strings.bi("目标流速", "Target Flow") : strings.bi("目标压力", "Target Pressure"),
-                        valueText: String(format: "%.1f %@", Double(stage.target) / 10.0, unit),
                         value: $stage.target,
                         range: targetRange,
                         step: 1,
-                        accent: isFlow ? theme.flow : theme.pressure
+                        format: .tenths(unit: unit),
+                        accent: isFlow ? theme.flow : theme.pressure,
+                        accessibilityId: "custom_curve_stage_\(index)_target"
                     )
 
-                    stepperRow(
+                    HoyiNumericStepperRow(
                         title: strings.bi("阶段水量", "Stage Water"),
-                        valueText: "\(stage.waterMl) ml",
                         value: $stage.waterMl,
                         range: waterMin...waterMax,
                         step: 5,
-                        accent: theme.water
+                        format: .integer(unit: "ml"),
+                        accent: theme.water,
+                        accessibilityId: "custom_curve_stage_\(index)_water"
                     )
                 }
                 .padding(12)
@@ -748,13 +651,14 @@ struct CustomCurveEditorView: View {
 
             if useExplicitWaterLimit {
                 HoyiHairlineDivider()
-                stepperRow(
+                HoyiNumericStepperRow(
                     title: strings.bi("总水量上限", "Max Water"),
-                    valueText: "\(totalWaterLimitMl) ml",
                     value: $totalWaterLimitMl,
                     range: 1...maxSupportedWaterLimitMl,
                     step: 5,
-                    accent: theme.water
+                    format: .integer(unit: "ml"),
+                    accent: theme.water,
+                    accessibilityId: "custom_curve_max_water"
                 )
             }
 
@@ -788,33 +692,36 @@ struct CustomCurveEditorView: View {
                 .tint(theme.switchOn)
 
                 HoyiHairlineDivider()
-                stepperRow(
+                HoyiNumericStepperRow(
                     title: strings.bi("预浸泡时长", "Preinfusion"),
-                    valueText: "\(preinfusionSeconds) s",
                     value: $preinfusionSeconds,
                     range: 0...127,
                     step: 1,
-                    accent: theme.flow
+                    format: .integer(unit: "s"),
+                    accent: theme.flow,
+                    accessibilityId: "custom_curve_preinfusion"
                 )
 
                 HoyiHairlineDivider()
-                stepperRow(
+                HoyiNumericStepperRow(
                     title: strings.bi("首段时长上限", "Stage 1 Duration"),
-                    valueText: "\(firstDurationSeconds) s",
                     value: $firstDurationSeconds,
                     range: 0...254,
                     step: 1,
-                    accent: theme.flow
+                    format: .integer(unit: "s"),
+                    accent: theme.flow,
+                    accessibilityId: "custom_curve_first_duration"
                 )
 
                 HoyiHairlineDivider()
-                stepperRow(
+                HoyiNumericStepperRow(
                     title: strings.bi("停秤补偿", "Scale Compensation"),
-                    valueText: String(format: "%.1f g", Double(compensationTenthsG) / 10.0),
                     value: $compensationTenthsG,
                     range: -1000...1000,
                     step: 1,
-                    accent: theme.weight
+                    format: .tenths(unit: "g", signed: true),
+                    accent: theme.weight,
+                    accessibilityId: "custom_curve_compensation"
                 )
             }
         }
@@ -866,49 +773,6 @@ struct CustomCurveEditorView: View {
                     .disabled(isSaving)
                 }
             }
-        }
-    }
-
-    private func stepperRow(
-        title: String,
-        valueText: String,
-        value: Binding<Int>,
-        range: ClosedRange<Int>,
-        step: Int,
-        accent: Color
-    ) -> some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
-                    .foregroundStyle(theme.muted)
-                    .lineLimit(1)
-                Text(valueText)
-                    .hoyiNumericReadout(.compactMetric, weightOverride: 700)
-                    .foregroundStyle(accent)
-            }
-            Spacer(minLength: 8)
-            Button {
-                value.wrappedValue = max(range.lowerBound, value.wrappedValue - step)
-                stepperHapticTrigger &+= 1
-            } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: 15, weight: .medium))
-                    .hoyiTouchTarget()
-            }
-            .buttonStyle(.hoyiTinted(shape: .circle))
-            .disabled(value.wrappedValue <= range.lowerBound)
-
-            Button {
-                value.wrappedValue = min(range.upperBound, value.wrappedValue + step)
-                stepperHapticTrigger &+= 1
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 15, weight: .medium))
-                    .hoyiTouchTarget()
-            }
-            .buttonStyle(.hoyiTinted(shape: .circle))
-            .disabled(value.wrappedValue >= range.upperBound)
         }
     }
 

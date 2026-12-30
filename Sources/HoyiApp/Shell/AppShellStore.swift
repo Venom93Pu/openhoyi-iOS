@@ -132,6 +132,10 @@ final class AppShellStore {
     private(set) var tareState: StandaloneTare.State = .idle
     private(set) var machineWriteBusy: Bool = false
     private(set) var canResyncUnknownWrite: Bool = false
+    private(set) var effectiveBrewTargetC: Int?
+    private(set) var effectiveSteamTargetC: Int?
+    private(set) var latestReadbackGapAtMs: Int64?
+    private(set) var pendingIdleFreshStartActive: Bool = false
     private(set) var lastObservedMonotonicMs: Int64 = 0
 
     // Dynamic Island & fault/recovery state
@@ -169,6 +173,9 @@ final class AppShellStore {
     private(set) var savedCoffeePasswordAddresses: Set<String> = []
     private(set) var coffeeAuthFailureAddress: String?
     private(set) var bleScanMessage: String?
+    private(set) var rememberedDevices: RememberedDevicePreferences = RememberedDevicePreferences()
+    private(set) var coffeeAutoConnectPausedRemainingSec: Int?
+    private(set) var scaleAutoConnectPausedRemainingSec: Int?
 
     // Diagnostics storage & ZIP export
     private(set) var diagnosticsStorageBytes: Int64 = 0
@@ -186,6 +193,11 @@ final class AppShellStore {
 
     private var mockPollingTask: Task<Void, Never>?
     private var livePollingTask: Task<Void, Never>?
+    private var liveNotificationTask: Task<Void, Never>?
+    private var lastDrainedExtractionSampleSeq: UInt64 = 0
+    private var coffeeAutoConnectPolicy = AutoConnectRolePolicy()
+    private var scaleAutoConnectPolicy = AutoConnectRolePolicy()
+    private var autoConnectEvaluationInFlight: Bool = false
     private var liveSnapshotEpoch: UInt64 = 0
     private var lastAppliedBridgeMessageSeq: UInt64 = 0
     private var pendingCoffeePasswordToPersist: (address: String, password: String)?
@@ -263,6 +275,15 @@ final class AppShellStore {
             receivedAtMs: latestCoffeeAtMs,
             nowMs: currentMonotonicNowMs,
             brewCompensationTenthsC: latestSettings?.brewCompensationTenthsC
+        )
+    }
+
+    var isWithinReadbackTelemetryGrace: Bool {
+        guard runtimeMode == .live, coffeeState == .ready else { return false }
+        return MachineHomeReadings.isWithinReadbackGrace(
+            gapAtMs: latestReadbackGapAtMs,
+            coffeeAtMs: latestCoffeeAtMs,
+            nowMs: currentMonotonicNowMs
         )
     }
 
@@ -422,6 +443,9 @@ final class AppShellStore {
         if targetMode == .mock {
             stopLivePolling()
             var faultMessage: String?
+            if let coordinator = bluetoothCoordinator {
+                await coordinator.setBluetoothStateObserver(nil)
+            }
             if let bridge = liveBridge {
                 do {
                     try await bridge.shutdown()
@@ -1078,7 +1102,7 @@ final class AppShellStore {
                 "Previous machine command is awaiting readback; please wait."
             )
         }
-        if runtimeMode == .live && !machineHomeReadings.isFresh {
+        if runtimeMode == .live && !machineHomeReadings.isFresh && !isWithinReadbackTelemetryGrace {
             return strings.bi(
                 "咖啡机遥测已超过 1.5s 未更新，等待最新状态帧后再启动。",
                 "Coffee machine telemetry is stale (>1.5s); waiting for a fresh idle frame before start."
@@ -1617,7 +1641,7 @@ final class AppShellStore {
     }
 
     /// Returns `nil` on success, or a persistent error string on failure (without overwriting Keychain on failure).
-    func connectCoffeeDevice(address: String, password: String?) async -> String? {
+    func connectCoffeeDevice(address: String, password: String?, deviceName: String? = nil) async -> String? {
         let effectivePassword: String
         let newlyProvidedPassword: String?
         if let password, !password.isEmpty {
@@ -1633,6 +1657,9 @@ final class AppShellStore {
         } else {
             return strings.bi("请先输入 6 位数字密码", "Enter the 6-digit password first.")
         }
+
+        coffeeAutoConnectPolicy.clearPauseAndBackoff()
+        updateAutoConnectPauseDisplays(nowMs: Self.monotonicNowMs())
 
         guard runtimeMode == .live else {
             coffeeDeviceAddress = address
@@ -1654,13 +1681,16 @@ final class AppShellStore {
             coffeeDeviceAddress = address
             refreshSavedPasswordPresence(for: address)
             coffeeAuthFailureAddress = nil
+            if let resolvedName = deviceName ?? discoveredName(for: address) {
+                rememberedDevices.coffeeName = resolvedName
+            }
             if let newlyProvidedPassword {
                 // Defer Keychain persistence until coffeeSession actually reaches `.ready` (0x05 auth succeeded).
                 pendingCoffeePasswordToPersist = (address: address.lowercased(), password: newlyProvidedPassword)
             } else {
                 pendingCoffeePasswordToPersist = nil
             }
-            await refreshLiveSnapshot()
+            await refreshLiveSnapshot(triggerTick: false)
             return nil
         } catch {
             guard ownsLiveBridge(bridge) else { return nil }
@@ -1673,8 +1703,19 @@ final class AppShellStore {
 
     func connectScaleDevice(_ device: DiscoveredBluetoothDevice) async {
         guard let protocolId = device.scaleProtocolId else { return }
+        await connectScaleDevice(
+            address: device.id.uuidString,
+            protocolId: protocolId,
+            deviceName: device.advertisedName
+        )
+    }
+
+    func connectScaleDevice(address: String, protocolId: String, deviceName: String? = nil) async {
+        scaleAutoConnectPolicy.clearPauseAndBackoff()
+        updateAutoConnectPauseDisplays(nowMs: Self.monotonicNowMs())
+
         guard runtimeMode == .live else {
-            scaleDeviceAddress = device.id.uuidString
+            scaleDeviceAddress = address
             latestScaleProtocolId = protocolId
             return
         }
@@ -1683,11 +1724,14 @@ final class AppShellStore {
             return
         }
         do {
-            try await bridge.connectScale(address: device.id.uuidString, protocolId: protocolId)
+            try await bridge.connectScale(address: address, protocolId: protocolId)
             guard ownsLiveBridge(bridge) else { return }
-            scaleDeviceAddress = device.id.uuidString
+            scaleDeviceAddress = address
             latestScaleProtocolId = protocolId
-            await refreshLiveSnapshot()
+            if let resolvedName = deviceName ?? discoveredName(for: address) {
+                rememberedDevices.scaleName = resolvedName
+            }
+            await refreshLiveSnapshot(triggerTick: false)
         } catch {
             guard ownsLiveBridge(bridge) else { return }
             statusBannerMessage = String(describing: error)
@@ -1701,6 +1745,9 @@ final class AppShellStore {
             return
         }
         guard let bridge = liveBridge else { return }
+        let now = Self.monotonicNowMs()
+        coffeeAutoConnectPolicy.pauseForManualDisconnect(nowMs: now)
+        updateAutoConnectPauseDisplays(nowMs: now)
         liveSnapshotEpoch &+= 1
         do {
             try await bridge.disconnectCoffee()
@@ -1709,7 +1756,7 @@ final class AppShellStore {
             coffeeDeviceAddress = nil
             pendingCoffeePasswordToPersist = nil
             coffeeAuthFailureAddress = nil
-            await refreshLiveSnapshot()
+            await refreshLiveSnapshot(triggerTick: false)
         } catch {
             guard ownsLiveBridge(bridge) else { return }
             liveSnapshotEpoch &+= 1
@@ -1725,14 +1772,216 @@ final class AppShellStore {
             return
         }
         guard let bridge = liveBridge else { return }
+        let now = Self.monotonicNowMs()
+        scaleAutoConnectPolicy.pauseForManualDisconnect(nowMs: now)
+        updateAutoConnectPauseDisplays(nowMs: now)
         do {
             try await bridge.disconnectScale()
             guard ownsLiveBridge(bridge) else { return }
             scaleDeviceAddress = nil
-            await refreshLiveSnapshot()
+            await refreshLiveSnapshot(triggerTick: false)
         } catch {
             guard ownsLiveBridge(bridge) else { return }
             statusBannerMessage = String(describing: error)
+        }
+    }
+
+    // MARK: - Remembered Devices & Auto-Connect Orchestration
+
+    func setCoffeeAutoConnect(_ enabled: Bool) async {
+        rememberedDevices.coffeeAutoConnect = enabled
+        if enabled {
+            coffeeAutoConnectPolicy.clearPauseAndBackoff()
+            updateAutoConnectPauseDisplays(nowMs: Self.monotonicNowMs())
+        }
+        await persistRememberedDevices()
+        if enabled {
+            await evaluateAutoConnectIfEligible(reason: "coffee_toggle_enabled")
+        }
+    }
+
+    func setScaleAutoConnect(_ enabled: Bool) async {
+        rememberedDevices.scaleAutoConnect = enabled
+        if enabled {
+            scaleAutoConnectPolicy.clearPauseAndBackoff()
+            updateAutoConnectPauseDisplays(nowMs: Self.monotonicNowMs())
+        }
+        await persistRememberedDevices()
+        if enabled {
+            await evaluateAutoConnectIfEligible(reason: "scale_toggle_enabled")
+        }
+    }
+
+    func reconnectRememberedCoffee() async -> String? {
+        guard let addr = rememberedDevices.coffeeAddress else {
+            return strings("task_shell_machine_unavailable")
+        }
+        return await connectCoffeeDevice(
+            address: addr,
+            password: nil,
+            deviceName: rememberedDevices.coffeeName
+        )
+    }
+
+    func reconnectRememberedScale() async {
+        guard let addr = rememberedDevices.scaleAddress,
+              let proto = rememberedDevices.scaleProtocolId else {
+            return
+        }
+        await connectScaleDevice(
+            address: addr,
+            protocolId: proto,
+            deviceName: rememberedDevices.scaleName
+        )
+    }
+
+    func forgetRememberedCoffee() async {
+        if let addr = rememberedDevices.coffeeAddress {
+            clearSavedCoffeePassword(for: addr)
+        }
+        rememberedDevices.coffeeAddress = nil
+        rememberedDevices.coffeeName = nil
+        coffeeAutoConnectPolicy.clearPauseAndBackoff()
+        updateAutoConnectPauseDisplays(nowMs: Self.monotonicNowMs())
+        await persistRememberedDevices()
+    }
+
+    func forgetRememberedScale() async {
+        rememberedDevices.scaleAddress = nil
+        rememberedDevices.scaleName = nil
+        rememberedDevices.scaleProtocolId = nil
+        scaleAutoConnectPolicy.clearPauseAndBackoff()
+        updateAutoConnectPauseDisplays(nowMs: Self.monotonicNowMs())
+        await persistRememberedDevices()
+    }
+
+    private func discoveredName(for address: String) -> String? {
+        discoveredDevices.first(where: { $0.id.uuidString.caseInsensitiveCompare(address) == .orderedSame })?.advertisedName
+    }
+
+    private func persistRememberedDevices() async {
+        try? await preferencesStore.writeRememberedDevices(rememberedDevices)
+    }
+
+    private func updateAutoConnectPauseDisplays(nowMs: Int64) {
+        if let remaining = coffeeAutoConnectPolicy.remainingPauseMs(nowMs: nowMs), remaining > 0 {
+            coffeeAutoConnectPausedRemainingSec = Int((remaining + 999) / 1_000)
+        } else {
+            coffeeAutoConnectPausedRemainingSec = nil
+        }
+        if let remaining = scaleAutoConnectPolicy.remainingPauseMs(nowMs: nowMs), remaining > 0 {
+            scaleAutoConnectPausedRemainingSec = Int((remaining + 999) / 1_000)
+        } else {
+            scaleAutoConnectPausedRemainingSec = nil
+        }
+    }
+
+    private var currentMachineWriteRecoveryKind: MachineWriteRecoveryState.Kind? {
+        switch unknownWriteKind {
+        case .preheat: return .brewWait
+        case .sleep: return .sleepNow
+        case .setting: return .setting
+        case .generic: return .unknown
+        case nil: return nil
+        }
+    }
+
+    func evaluateAutoConnectIfEligible(reason: String) async {
+        guard runtimeMode == .live,
+              appInForeground,
+              !isSwitchingMode,
+              !autoConnectEvaluationInFlight,
+              let bridge = liveBridge,
+              let coordinator = bluetoothCoordinator else {
+            return
+        }
+        let btState = await coordinator.bluetoothState
+        guard btState == .poweredOn else { return }
+
+        autoConnectEvaluationInFlight = true
+        defer { autoConnectEvaluationInFlight = false }
+
+        let now = Self.monotonicNowMs()
+        updateAutoConnectPauseDisplays(nowMs: now)
+
+        // 1. Coffee machine auto-connect
+        if (coffeeState == .disconnected || coffeeState == .failed),
+           let coffeeAddr = rememberedDevices.coffeeAddress,
+           coffeeAuthFailureAddress?.caseInsensitiveCompare(coffeeAddr) != .orderedSame,
+           let savedPassword = loadCoffeePassword(for: coffeeAddr),
+           coffeeAutoConnectPolicy.canAttemptNow(nowMs: now),
+           AutomaticConnectionGate.allows(
+               role: .coffee,
+               runtimeIsLive: runtimeMode == .live,
+               enabled: rememberedDevices.coffeeAutoConnect,
+               paused: coffeeAutoConnectPolicy.isPaused(nowMs: now),
+               foregroundActive: appInForeground,
+               manualScanning: isScanningBLE,
+               shot: shotState,
+               shotRecoveryPending: liveShotRecoveryPending,
+               machineWriteRecoveryKind: currentMachineWriteRecoveryKind,
+               ordinaryWorkBusy: machineWriteBusy,
+               brewPreparationState: brewPreparationState,
+               manualShotActive: manualShotActive
+           ) {
+            coffeeAutoConnectPolicy.recordAttemptDispatched(nowMs: now)
+            traceStore?.record(kind: "ble.auto_connect.attempt", fields: [
+                "role": "coffee",
+                "reason": reason,
+            ])
+            do {
+                try await bridge.connectCoffee(address: coffeeAddr, password: savedPassword)
+                guard ownsLiveBridge(bridge) else { return }
+                coffeeDeviceAddress = coffeeAddr
+                refreshSavedPasswordPresence(for: coffeeAddr)
+            } catch {
+                guard ownsLiveBridge(bridge) else { return }
+                coffeeAutoConnectPolicy.recordFailure(nowMs: Self.monotonicNowMs())
+                traceStore?.record(kind: "ble.auto_connect.failed", fields: [
+                    "role": "coffee",
+                    "reason": String(describing: error),
+                ])
+            }
+        }
+
+        // 2. Bluetooth scale auto-connect (independent of coffee; allowed during normal Studio preheat)
+        if (scaleState == .disconnected || scaleState == .failed),
+           let scaleAddr = rememberedDevices.scaleAddress,
+           let scaleProto = rememberedDevices.scaleProtocolId,
+           scaleAutoConnectPolicy.canAttemptNow(nowMs: now),
+           AutomaticConnectionGate.allows(
+               role: .scale,
+               runtimeIsLive: runtimeMode == .live,
+               enabled: rememberedDevices.scaleAutoConnect,
+               paused: scaleAutoConnectPolicy.isPaused(nowMs: now),
+               foregroundActive: appInForeground,
+               manualScanning: isScanningBLE,
+               shot: shotState,
+               shotRecoveryPending: liveShotRecoveryPending,
+               machineWriteRecoveryKind: currentMachineWriteRecoveryKind,
+               ordinaryWorkBusy: false,
+               brewPreparationState: brewPreparationState,
+               manualShotActive: manualShotActive
+           ) {
+            scaleAutoConnectPolicy.recordAttemptDispatched(nowMs: now)
+            traceStore?.record(kind: "ble.auto_connect.attempt", fields: [
+                "role": "scale",
+                "protocol": scaleProto,
+                "reason": reason,
+            ])
+            do {
+                try await bridge.connectScale(address: scaleAddr, protocolId: scaleProto)
+                guard ownsLiveBridge(bridge) else { return }
+                scaleDeviceAddress = scaleAddr
+                latestScaleProtocolId = scaleProto
+            } catch {
+                guard ownsLiveBridge(bridge) else { return }
+                scaleAutoConnectPolicy.recordFailure(nowMs: Self.monotonicNowMs())
+                traceStore?.record(kind: "ble.auto_connect.failed", fields: [
+                    "role": "scale",
+                    "reason": String(describing: error),
+                ])
+            }
         }
     }
 
@@ -1775,6 +2024,22 @@ final class AppShellStore {
             return
         }
         statusBannerMessage = strings("scale_tare_disconnected_hint")
+    }
+
+    func adjustBoilerTemperature(boiler: BoilerTargetSteps.Boiler, targetC: Int) async -> String? {
+        guard boiler.limits.contains(targetC) else {
+            return strings.bi("目标温度超出允许范围", "Target temperature is out of range.")
+        }
+        if runtimeMode == .mock {
+            return await changeMachineSetting(boiler.change(value: targetC))
+        }
+        if runtimeMode == .live, let bridge = liveBridge {
+            let err = await bridge.queueBoilerTemperatureTarget(boiler: boiler, targetC: targetC)
+            guard ownsLiveBridge(bridge) else { return nil }
+            await refreshLiveSnapshot(triggerTick: false)
+            return err
+        }
+        return strings("task_shell_machine_unavailable")
     }
 
     func changeMachineSetting(_ change: MachineSettingChange) async -> String? {
@@ -1893,6 +2158,11 @@ final class AppShellStore {
     func handleForegroundStateChange(isActive: Bool) {
         appInForeground = isActive
         syncIdleTimer()
+        if isActive && runtimeMode == .live {
+            Task { [weak self] in
+                await self?.evaluateAutoConnectIfEligible(reason: "foreground_active")
+            }
+        }
     }
 
     func syncIdleTimer() {
@@ -1943,6 +2213,16 @@ final class AppShellStore {
         lastStopReasonText = nil
         statusBannerMessage = nil
         savedCoffeePasswordAddresses = []
+        rememberedDevices = RememberedDevicePreferences()
+        coffeeAutoConnectPolicy = AutoConnectRolePolicy()
+        scaleAutoConnectPolicy = AutoConnectRolePolicy()
+        coffeeAutoConnectPausedRemainingSec = nil
+        scaleAutoConnectPausedRemainingSec = nil
+        lastDrainedExtractionSampleSeq = 0
+        effectiveBrewTargetC = nil
+        effectiveSteamTargetC = nil
+        latestReadbackGapAtMs = nil
+        pendingIdleFreshStartActive = false
         coffeeDeviceAddress = nil
         scaleDeviceAddress = nil
         latestCoffeeFrame = nil
@@ -2027,9 +2307,17 @@ final class AppShellStore {
                 }
                 liveBridge = bridge
                 bluetoothCoordinator = bridge.coordinator
+                await bridge.startInternalTicker(intervalMs: 100)
+                await bridge.coordinator.setBluetoothStateObserver { [weak self] state in
+                    guard state == .poweredOn else { return }
+                    Task { @MainActor [weak self] in
+                        await self?.evaluateAutoConnectIfEligible(reason: "bluetooth_powered_on")
+                    }
+                }
                 await refreshLiveSnapshot()
                 guard ownsLiveBridge(bridge) else { return }
                 startLivePolling()
+                await evaluateAutoConnectIfEligible(reason: "sandbox_activated")
             } catch {
                 statusBannerMessage = error.localizedDescription
             }
@@ -2079,6 +2367,12 @@ final class AppShellStore {
            case .bool(let enabled) = idleEntries["enabled"] {
             keepScreenAwakeEnabled = enabled
         }
+        if let loadedDevices = try? await preferencesStore.readRememberedDevices() {
+            rememberedDevices = loadedDevices
+            refreshSavedPasswordPresence(for: loadedDevices.coffeeAddress)
+        } else {
+            rememberedDevices = RememberedDevicePreferences()
+        }
     }
 
     private func resetTransientFaultState() {
@@ -2121,16 +2415,28 @@ final class AppShellStore {
 
     private func startLivePolling() {
         stopLivePolling()
+        guard let bridge = liveBridge else { return }
+        // Reactive push consumer: reflects every BLE frame/readback immediately without 250ms polling lag.
+        liveNotificationTask = Task { [weak self, bridge] in
+            let stream = await bridge.stateNotifications()
+            for await _ in stream {
+                guard !Task.isCancelled, let self else { break }
+                await self.refreshLiveSnapshot(triggerTick: false)
+            }
+        }
+        // Lightweight 500ms heartbeat keeps freshness timestamps, pause countdowns & backoff schedules moving.
         livePollingTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled, let self else { break }
-                await self.refreshLiveSnapshot()
+                await self.refreshLiveSnapshot(triggerTick: true)
             }
         }
     }
 
     private func stopLivePolling() {
+        liveNotificationTask?.cancel()
+        liveNotificationTask = nil
         livePollingTask?.cancel()
         livePollingTask = nil
     }
@@ -2164,12 +2470,14 @@ final class AppShellStore {
         return store
     }
 
-    private func refreshLiveSnapshot() async {
+    private func refreshLiveSnapshot(triggerTick: Bool = true) async {
         guard let bridge = liveBridge else { return }
         let epoch = liveSnapshotEpoch
-        let snap = await bridge.tick()
+        let snap = triggerTick ? await bridge.tick() : await bridge.snapshot()
         guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
 
+        let previousCoffeeState = coffeeState
+        let previousScaleState = scaleState
         let previousCoffeeAddress = coffeeDeviceAddress
         lastObservedMonotonicMs = snap.nowMs
         coffeeState = snap.coffeeState
@@ -2201,8 +2509,64 @@ final class AppShellStore {
         tareState = snap.tareStatus
         machineWriteBusy = snap.machineWritePendingBusy
         canResyncUnknownWrite = snap.canResyncUnknownWrite
+        effectiveBrewTargetC = snap.effectiveBrewTargetC ?? snap.settings?.brewTemperatureC
+        effectiveSteamTargetC = snap.effectiveSteamTargetC ?? snap.settings?.steamTemperatureC
+        latestReadbackGapAtMs = snap.settingsReadbackGapAtMs
+        pendingIdleFreshStartActive = snap.pendingIdleFreshStartActive
         activeSequenceStatus = snap.sequenceStatus
         activeSequenceTerminalReason = snap.sequenceTerminalReason
+
+        // Remember connected coffee machine & scale locally (outside backup ZIPs; passwords remain in Keychain).
+        var rememberedChanged = false
+        if snap.coffeeState == .ready, let addr = snap.coffeeAddress {
+            if previousCoffeeState != .ready {
+                coffeeAutoConnectPolicy.recordConnected()
+            }
+            if rememberedDevices.coffeeAddress?.caseInsensitiveCompare(addr) != .orderedSame {
+                rememberedDevices.coffeeAddress = addr
+                rememberedChanged = true
+            }
+            if let discovered = discoveredName(for: addr), rememberedDevices.coffeeName != discovered {
+                rememberedDevices.coffeeName = discovered
+                rememberedChanged = true
+            }
+        } else if snap.coffeeState == .failed && previousCoffeeState != .failed {
+            coffeeAutoConnectPolicy.recordFailure(nowMs: snap.nowMs)
+        }
+
+        if snap.scaleState == .ready, let addr = snap.scaleAddress, let proto = snap.scaleProtocolId {
+            if previousScaleState != .ready {
+                scaleAutoConnectPolicy.recordConnected()
+            }
+            if rememberedDevices.scaleAddress?.caseInsensitiveCompare(addr) != .orderedSame
+                || rememberedDevices.scaleProtocolId != proto {
+                rememberedDevices.scaleAddress = addr
+                rememberedDevices.scaleProtocolId = proto
+                rememberedChanged = true
+            }
+            if let discovered = discoveredName(for: addr), rememberedDevices.scaleName != discovered {
+                rememberedDevices.scaleName = discovered
+                rememberedChanged = true
+            }
+        } else if snap.scaleState == .failed && previousScaleState != .failed {
+            scaleAutoConnectPolicy.recordFailure(nowMs: snap.nowMs)
+        }
+
+        if rememberedChanged {
+            await persistRememberedDevices()
+            guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
+        }
+
+        let wasCoffeePaused = coffeeAutoConnectPausedRemainingSec != nil
+        let wasScalePaused = scaleAutoConnectPausedRemainingSec != nil
+        updateAutoConnectPauseDisplays(nowMs: snap.nowMs)
+        let pauseJustExpired = (wasCoffeePaused && coffeeAutoConnectPausedRemainingSec == nil)
+            || (wasScalePaused && scaleAutoConnectPausedRemainingSec == nil)
+        if pauseJustExpired || triggerTick {
+            Task { [weak self] in
+                await self?.evaluateAutoConnectIfEligible(reason: pauseJustExpired ? "pause_expired" : "heartbeat")
+            }
+        }
 
         // Persist newly entered coffee password ONLY once `.ready` confirms BLE connect & 0x05 auth succeeded.
         if snap.coffeeState == .ready {
@@ -2248,7 +2612,23 @@ final class AppShellStore {
         case .failed, .unknown: scaleTareStatusKey = "home_tare_unknown"
         }
 
-        if let frame = snap.coffeeFrame {
+        // Drain full-resolution 10Hz 0x80 extraction samples captured directly on @HoyiSessionActor.
+        if activeSequenceStatus == nil && snap.latestExtractionSampleSeq > lastDrainedExtractionSampleSeq {
+            let drained = await bridge.drainExtractionSamples(afterSeq: lastDrainedExtractionSampleSeq)
+            guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
+            for sample in drained {
+                lastDrainedExtractionSampleSeq = max(lastDrainedExtractionSampleSeq, sample.seq)
+                appendLiveShotPointIfNeeded(
+                    ext: sample.frame,
+                    observation: sample.scaleObservation,
+                    nowMonoMs: sample.receivedAtMs,
+                    compensationTenths: sample.brewCompensationTenthsC
+                )
+                if let fbId = activeFeedbackShotId {
+                    brewFeedbackTracker.observe(shotId: fbId, frame: sample.frame, atElapsedMs: activeShotElapsedMs)
+                }
+            }
+        } else if let frame = snap.coffeeFrame {
             switch frame {
             case .extraction(let ext):
                 appendLiveShotPointIfNeeded(
@@ -2267,6 +2647,13 @@ final class AppShellStore {
             default:
                 break
             }
+        }
+        if let frame = snap.coffeeFrame,
+           case .idle(let idle) = frame,
+           snap.shotState == .endedObserved,
+           let fbId = activeFeedbackShotId,
+           let atMs = snap.coffeeAtMs {
+            brewFeedbackTracker.observeEndCupCount(shotId: fbId, cupCount: idle.cupCount, atMs: atMs, nowMs: snap.nowMs)
         }
 
         let previousShot = shotState
@@ -2359,6 +2746,8 @@ final class AppShellStore {
         latestCoffeeAtMs = snapshot.coffeeAt
         latestSettings = snapshot.settings
         latestSettingsAtMs = snapshot.settingsAt
+        effectiveBrewTargetC = snapshot.settings?.brewTemperatureC
+        effectiveSteamTargetC = snapshot.settings?.steamTemperatureC
         latestSleepSchedule = WeeklySleepSchedule.fromReadback(
             first: snapshot.sleepFirst,
             second: snapshot.sleepSecond

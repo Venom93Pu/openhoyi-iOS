@@ -20,6 +20,7 @@ struct BoilerTemperatureDialView: View {
     let diameter: CGFloat
     var compact: Bool = false
     var photoWallpaper: Bool = false
+    var pausedDuringExtraction: Bool = false
     let onAdjustTarget: (Int) -> Void
     let onToggleHeating: (Bool) -> Void
 
@@ -71,6 +72,17 @@ struct BoilerTemperatureDialView: View {
         matrixDigitsText != MachineHomeReadings.placeholder
             && matrixDigitsText != "-"
             && matrixDigitsText != "--"
+    }
+
+    private var isSteamBrewPaused: Bool {
+        steam && pausedDuringExtraction && !hasNumericTemperature
+    }
+
+    private var effectivePressureLineText: String {
+        if isSteamBrewPaused {
+            return strings.bi("萃取中暂停上报", "Paused while brewing")
+        }
+        return pressureText
     }
 
     private var innerCirclePadding: CGFloat {
@@ -158,13 +170,14 @@ struct BoilerTemperatureDialView: View {
                 .allowsHitTesting(false)
 
                 // Sole authoritative Home pressure readout (`.caption`, 12pt, 500, locked `theme.pressure`)
+                // or calm brewing-pause cue when `0x80` extraction telemetry omits steam bytes.
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(theme.pressure)
+                        .fill(isSteamBrewPaused ? theme.muted.opacity(0.65) : theme.pressure)
                         .frame(width: 5, height: 5)
-                    Text(pressureText)
+                    Text(effectivePressureLineText)
                         .hoyiNumericReadout(.caption, weightOverride: 500, rounded: true)
-                        .foregroundStyle(theme.pressure)
+                        .foregroundStyle(isSteamBrewPaused ? theme.muted : theme.pressure)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
@@ -342,9 +355,9 @@ struct BoilerTemperatureDialView: View {
                         .minimumScaleFactor(0.75)
                         .accessibilityIdentifier(steam ? "steam_dial_target_text" : "brew_dial_target_text")
 
-                    Text(pressureText)
+                    Text(effectivePressureLineText)
                         .hoyiNumericReadout(.caption, weightOverride: 500, rounded: true)
-                        .foregroundStyle(theme.pressure)
+                        .foregroundStyle(isSteamBrewPaused ? theme.muted : theme.pressure)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }

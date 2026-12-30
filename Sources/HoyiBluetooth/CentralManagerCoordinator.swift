@@ -184,6 +184,7 @@ public actor CentralManagerCoordinator {
     public private(set) var extractionState: ExtractionState = .idle
     public private(set) var extractionCoffeeAddress: String?
 
+    public var bluetoothState: BLEAdapterState { backend.state }
     public var scaleSlotBlocked: Bool { scaleSlot.blocked }
     public var activeScanOwner: ScanLeaseOwner? { scanOwner }
     public var hasExternalScanLease: Bool { externalLeaseActive }
@@ -208,6 +209,7 @@ public actor CentralManagerCoordinator {
     private var scanRememberedScale: ScaleDeviceSelection?
     private var scanOnDevice: (@Sendable (DiscoveredBluetoothDevice) -> Void)?
     private var scanOnFinished: (@Sendable (String?) -> Void)?
+    private var bluetoothStateObserver: (@Sendable (BLEAdapterState) -> Void)?
     private var scanTimeoutTask: Task<Void, Never>?
     private var loggedTimemoreScans: Set<String> = []
     private var loggedScaleScans: Set<String> = []
@@ -269,6 +271,14 @@ public actor CentralManagerCoordinator {
                 continuation.resume()
             }
         }
+    }
+
+    public func setBluetoothStateObserver(_ observer: (@Sendable (BLEAdapterState) -> Void)?) {
+        guard !closed else {
+            bluetoothStateObserver = nil
+            return
+        }
+        bluetoothStateObserver = observer
     }
 
     public func updateExtractionState(_ state: ExtractionState, coffeeAddress: String? = nil) {
@@ -729,6 +739,7 @@ public actor CentralManagerCoordinator {
     public func close() throws {
         guard !closed else { return }
         closed = true
+        bluetoothStateObserver = nil
         stopActiveScan(reason: "coordinator closed", preserveConnectFallback: false)
         stopConnectFallbackScanIfActive()
         externalLeaseActive = false
@@ -768,6 +779,9 @@ public actor CentralManagerCoordinator {
                     connectFallbackScanActive = false
                     backend.stopScan()
                 }
+            }
+            if !closed {
+                bluetoothStateObserver?(state)
             }
 
         case .discovered(let advertisement):

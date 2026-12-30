@@ -110,11 +110,60 @@ struct DeviceConnectionView: View {
                 title: strings("home_coffee"),
                 photoWallpaper: isPhotoWallpaper
             ) {
+                let coffeeDisplayTitle: String = {
+                    if let addr = store.coffeeDeviceAddress {
+                        return store.rememberedDevices.coffeeName ?? addr
+                    }
+                    if let remembered = store.rememberedDevices.coffeeName ?? store.rememberedDevices.coffeeAddress {
+                        return remembered
+                    }
+                    return strings("task_shell_machine_unavailable")
+                }()
+
                 HoyiGroupedRow(
-                    title: store.coffeeDeviceAddress ?? strings("task_shell_machine_unavailable"),
+                    title: coffeeDisplayTitle,
+                    subtitle: store.coffeeDeviceAddress == nil && store.rememberedDevices.coffeeAddress != nil
+                        ? strings.bi("已记住设备", "Remembered device")
+                        : nil,
                     systemImage: "cup.and.saucer.fill"
                 ) {
                     stateChip(ready: store.coffeeState == .ready)
+                }
+
+                if store.runtimeMode == .live {
+                    HoyiHairlineDivider(insetLeading: 36)
+
+                    Toggle(
+                        isOn: Binding(
+                            get: { store.rememberedDevices.coffeeAutoConnect },
+                            set: { enabled in
+                                selectionHapticTick &+= 1
+                                Task { await store.setCoffeeAutoConnect(enabled) }
+                            }
+                        )
+                    ) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bolt.horizontal.circle.fill")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(theme.coffee)
+                                .frame(width: 24, alignment: .center)
+                            Text(strings.bi("自动连接咖啡机", "Auto-connect coffee machine"))
+                                .hoyiTypography(.auxiliary, weightOverride: 500)
+                                .foregroundStyle(theme.ink)
+                        }
+                    }
+                    .tint(theme.switchOn)
+                    .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
+                    .accessibilityIdentifier("coffee_auto_connect_toggle")
+
+                    if let pausedSec = store.coffeeAutoConnectPausedRemainingSec {
+                        HoyiInlineFooterNote(
+                            text: strings.bi(
+                                "手动断开后已暂停自动连接（剩余 \(formatCountdown(pausedSec))）",
+                                "Auto-connect paused after manual disconnect (\(formatCountdown(pausedSec)) left)"
+                            )
+                        )
+                    }
                 }
 
                 if store.runtimeMode == .mock {
@@ -122,7 +171,8 @@ struct DeviceConnectionView: View {
                         text: strings("machine_settings_mock_connection"),
                         warning: true
                     )
-                } else if let addr = store.coffeeDeviceAddress, store.hasSavedPassword(for: addr) {
+                } else if let addr = store.coffeeDeviceAddress ?? store.rememberedDevices.coffeeAddress,
+                          store.hasSavedPassword(for: addr) {
                     HoyiHairlineDivider(insetLeading: 36)
 
                     HoyiGroupedRow(
@@ -191,6 +241,39 @@ struct DeviceConnectionView: View {
                     }
                     .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                     .disabled(store.isShotActiveOrUnsettled)
+                } else if store.runtimeMode == .live, let rememberedAddr = store.rememberedDevices.coffeeAddress {
+                    HoyiHairlineDivider()
+
+                    HStack(spacing: 8) {
+                        Button {
+                            mediumImpactHapticTick &+= 1
+                            Task {
+                                if let err = await store.reconnectRememberedCoffee() {
+                                    errorHapticTick &+= 1
+                                    openPasswordPrompt(forAddress: rememberedAddr, errorMessage: err)
+                                }
+                            }
+                        } label: {
+                            Text(strings.bi("立即重连", "Reconnect"))
+                                .hoyiTypography(.action, weightOverride: 550, singleLine: true)
+                                .frame(maxWidth: .infinity)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                        .disabled(store.isShotActiveOrUnsettled)
+
+                        Button {
+                            softImpactHapticTick &+= 1
+                            Task { await store.forgetRememberedCoffee() }
+                        } label: {
+                            Text(strings.bi("忘记设备", "Forget"))
+                                .hoyiTypography(.action, weightOverride: 500, singleLine: true)
+                                .padding(.horizontal, 14)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                        .disabled(store.isShotActiveOrUnsettled)
+                    }
                 }
             }
 
@@ -205,9 +288,18 @@ struct DeviceConnectionView: View {
                         .foregroundStyle(theme.weight)
                         .frame(width: 24, alignment: .center)
 
-                    Text(store.freshWeightText)
-                        .hoyiNumericReadout(.section, weightOverride: 700)
-                        .foregroundStyle(theme.weight)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.freshWeightText)
+                            .hoyiNumericReadout(.section, weightOverride: 700)
+                            .foregroundStyle(theme.weight)
+                        if store.scaleState != .ready,
+                           let rememberedScale = store.rememberedDevices.scaleName ?? store.rememberedDevices.scaleAddress {
+                            Text(rememberedScale)
+                                .hoyiTypography(.caption, singleLine: true)
+                                .foregroundStyle(theme.muted)
+                                .lineLimit(1)
+                        }
+                    }
 
                     Spacer(minLength: 8)
 
@@ -215,10 +307,46 @@ struct DeviceConnectionView: View {
                 }
                 .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
 
+                if store.runtimeMode == .live {
+                    HoyiHairlineDivider(insetLeading: 36)
+
+                    Toggle(
+                        isOn: Binding(
+                            get: { store.rememberedDevices.scaleAutoConnect },
+                            set: { enabled in
+                                selectionHapticTick &+= 1
+                                Task { await store.setScaleAutoConnect(enabled) }
+                            }
+                        )
+                    ) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bolt.horizontal.circle.fill")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(theme.weight)
+                                .frame(width: 24, alignment: .center)
+                            Text(strings.bi("自动连接蓝牙秤", "Auto-connect Bluetooth scale"))
+                                .hoyiTypography(.auxiliary, weightOverride: 500)
+                                .foregroundStyle(theme.ink)
+                        }
+                    }
+                    .tint(theme.switchOn)
+                    .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
+                    .accessibilityIdentifier("scale_auto_connect_toggle")
+
+                    if let pausedSec = store.scaleAutoConnectPausedRemainingSec {
+                        HoyiInlineFooterNote(
+                            text: strings.bi(
+                                "手动断开后已暂停自动连接（剩余 \(formatCountdown(pausedSec))）",
+                                "Auto-connect paused after manual disconnect (\(formatCountdown(pausedSec)) left)"
+                            )
+                        )
+                    }
+                }
+
                 HoyiHairlineDivider(insetLeading: 36)
 
                 HStack(spacing: 8) {
-                    if let proto = store.latestScaleProtocolId {
+                    if let proto = store.latestScaleProtocolId ?? store.rememberedDevices.scaleProtocolId {
                         Text("\(strings.bi("协议", "Protocol")): \(proto)")
                             .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                             .foregroundStyle(theme.ink)
@@ -289,6 +417,32 @@ struct DeviceConnectionView: View {
                             Text(strings("home_scale_disconnect"))
                                 .hoyiTypography(.action, weightOverride: 500, singleLine: true)
                                 .frame(maxWidth: .infinity)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                        .disabled(store.isShotActiveOrUnsettled)
+                    } else if store.runtimeMode == .live,
+                              store.rememberedDevices.scaleAddress != nil,
+                              store.rememberedDevices.scaleProtocolId != nil {
+                        Button {
+                            mediumImpactHapticTick &+= 1
+                            Task { await store.reconnectRememberedScale() }
+                        } label: {
+                            Text(strings.bi("立即重连", "Reconnect"))
+                                .hoyiTypography(.action, weightOverride: 550, singleLine: true)
+                                .frame(maxWidth: .infinity)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                        .disabled(store.isShotActiveOrUnsettled)
+
+                        Button {
+                            softImpactHapticTick &+= 1
+                            Task { await store.forgetRememberedScale() }
+                        } label: {
+                            Text(strings.bi("忘记", "Forget"))
+                                .hoyiTypography(.action, weightOverride: 500, singleLine: true)
+                                .padding(.horizontal, 12)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                         }
                         .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
@@ -393,7 +547,11 @@ struct DeviceConnectionView: View {
                 if device.candidateRole == .coffee {
                     if store.hasSavedPassword(for: device.id.uuidString) {
                         Task {
-                            if let error = await store.connectCoffeeDevice(address: device.id.uuidString, password: nil) {
+                            if let error = await store.connectCoffeeDevice(
+                                address: device.id.uuidString,
+                                password: nil,
+                                deviceName: device.advertisedName
+                            ) {
                                 errorHapticTick &+= 1
                                 passwordDraft = ""
                                 passwordErrorMessage = error
@@ -491,7 +649,11 @@ struct DeviceConnectionView: View {
                             isConnectingCoffee = true
                             mediumImpactHapticTick &+= 1
                             Task {
-                                let error = await store.connectCoffeeDevice(address: addr, password: entered)
+                                let error = await store.connectCoffeeDevice(
+                                    address: addr,
+                                    password: entered,
+                                    deviceName: device.advertisedName
+                                )
                                 isConnectingCoffee = false
                                 if let error {
                                     errorHapticTick &+= 1
@@ -637,6 +799,16 @@ struct DeviceConnectionView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .hoyiSurface(.semanticWarning)
+    }
+
+    private func formatCountdown(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        let mins = clamped / 60
+        let secs = clamped % 60
+        if mins > 0 {
+            return String(format: "%d:%02d", mins, secs)
+        }
+        return "\(secs)s"
     }
 
     private func stateChip(ready: Bool) -> some View {
