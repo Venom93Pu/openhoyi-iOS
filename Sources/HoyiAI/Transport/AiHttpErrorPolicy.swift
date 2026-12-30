@@ -107,6 +107,12 @@ public enum AiHttpErrorPolicy {
             return .maxTokens
         }
         if paramStr.contains("thinking")
+            || paramStr.contains("thinkinglevel")
+            || paramStr.contains("thinkingbudget")
+            || paramStr.contains("thinkingconfig")
+            || paramStr.contains("thinking_level")
+            || paramStr.contains("thinking_budget")
+            || paramStr.contains("thinking_config")
             || paramStr.contains("reasoning_effort")
             || paramStr.contains("reasoning") {
             return .thinking
@@ -124,7 +130,16 @@ public enum AiHttpErrorPolicy {
             || combined.contains("maxoutputtokens") {
             return .maxTokens
         }
-        if combined.contains("thinking") || combined.contains("reasoning_effort") { return .thinking }
+        if combined.contains("thinking")
+            || combined.contains("thinkinglevel")
+            || combined.contains("thinkingbudget")
+            || combined.contains("thinkingconfig")
+            || combined.contains("thinking_level")
+            || combined.contains("thinking_budget")
+            || combined.contains("thinking_config")
+            || combined.contains("reasoning_effort") {
+            return .thinking
+        }
         if combined.contains("tool") || combined.contains("function_declaration") { return .tools }
         if combined.contains("image") || combined.contains("vision") { return .image }
         if combined.contains("temperature") { return .temperature }

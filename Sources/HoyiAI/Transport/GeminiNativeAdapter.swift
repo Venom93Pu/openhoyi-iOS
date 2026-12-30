@@ -15,8 +15,54 @@ public struct GeminiNativeAdapter: AiProviderWireAdapter {
     public let protocolKind: AiProviderProtocol = .geminiNative
     private let transport: AiSafeTransport
 
+    private static let geminiThinkingLevelSeriesPrefixes: [String] = [
+        "gemini-4",
+        "gemini-3",
+        "gemini-helium",
+        "gemini-neon",
+        "gemini-carbon",
+        "gemini-hydrogen",
+    ]
+
     public init(transport: AiSafeTransport) {
         self.transport = transport
+    }
+
+    /// Returns `true` when the Gemini model uses `thinkingConfig.thinkingLevel` (Gemini 3 / 4)
+    /// instead of legacy `thinkingConfig.thinkingBudget` (Gemini 2.5 and earlier).
+    public static func usesThinkingLevel(modelId: String) -> Bool {
+        let normalized = modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else {
+            return false
+        }
+        for prefix in geminiThinkingLevelSeriesPrefixes {
+            if prefix == "gemini-3" || prefix == "gemini-4" {
+                if normalized == prefix
+                    || normalized.hasPrefix("\(prefix)-")
+                    || normalized.hasPrefix("\(prefix).")
+                    || normalized.hasPrefix("\(prefix)_") {
+                    return true
+                }
+            } else if normalized.hasPrefix(prefix) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` when a `thinkingLevel` Gemini model supports `"xhigh"` (Gemini 4 family).
+    public static func supportsXHighThinkingLevel(modelId: String) -> Bool {
+        guard usesThinkingLevel(modelId: modelId) else {
+            return false
+        }
+        let normalized = modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == "gemini-3"
+            || normalized.hasPrefix("gemini-3-")
+            || normalized.hasPrefix("gemini-3.")
+            || normalized.hasPrefix("gemini-3_") {
+            return false
+        }
+        return true
     }
 
     public func buildURLRequest(for request: AiCanonicalTurnRequest) throws -> URLRequest {
@@ -58,10 +104,20 @@ public struct GeminiNativeAdapter: AiProviderWireAdapter {
             "maxOutputTokens": request.maxTokens,
         ]
         if request.thinkingEnabled && request.profile.capabilities.supportsReasoningEffort {
-            generationConfig["thinkingConfig"] = [
-                "includeThoughts": true,
-                "thinkingBudget": request.reasoningEffort.geminiThinkingBudgetTokens,
-            ]
+            if Self.usesThinkingLevel(modelId: request.modelId) {
+                let level = request.reasoningEffort.geminiThinkingLevel(
+                    supportsXHigh: Self.supportsXHighThinkingLevel(modelId: request.modelId)
+                )
+                generationConfig["thinkingConfig"] = [
+                    "includeThoughts": true,
+                    "thinkingLevel": level,
+                ]
+            } else {
+                generationConfig["thinkingConfig"] = [
+                    "includeThoughts": true,
+                    "thinkingBudget": request.reasoningEffort.geminiThinkingBudgetTokens,
+                ]
+            }
         }
         if request.expectJSONObject {
             generationConfig["responseMimeType"] = "application/json"
@@ -310,7 +366,7 @@ private final class GeminiSseCollector: @unchecked Sendable {
             throw AiFailure(kind: .protocol)
         }
 
-        if root["error"] != nil {
+        if let errorValue = root["error"], !(errorValue is NSNull) {
             throw AiFailure(kind: .protocol)
         }
 

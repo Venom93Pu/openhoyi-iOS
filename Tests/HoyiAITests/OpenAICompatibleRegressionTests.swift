@@ -572,4 +572,181 @@ struct OpenAICompatibleRegressionTests {
         #expect(!plainNet.userFacingMessageZh.contains("IN_FLIGHT"))
         #expect(!plainNet.userFacingMessageZh.contains("UNKNOWN"))
     }
+
+    // MARK: - 6. Gemini 3 / Gemini 4 thinkingLevel vs Gemini 2.5 thinkingBudget
+
+    @Test("geminiNativeSwitchesToThinkingLevelForGemini3And4AndPreservesThinkingBudgetForGemini25")
+    func geminiNativeSwitchesToThinkingLevelForGemini3And4AndPreservesThinkingBudgetForGemini25() async throws {
+        // 1. Model-family detection matrix.
+        let gemini4Models = [
+            "gemini-4-neon",
+            "GEMINI-4-NEON",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
+            "gemini-4",
+            "gemini-4.0-pro",
+            "gemini-helium",
+            "gemini-helium-1",
+            "gemini-neon",
+            "gemini-carbon",
+            "gemini-hydrogen",
+        ]
+        for model in gemini4Models {
+            #expect(GeminiNativeAdapter.usesThinkingLevel(modelId: model) == true)
+            #expect(GeminiNativeAdapter.supportsXHighThinkingLevel(modelId: model) == true)
+        }
+
+        let gemini3Models = [
+            "gemini-3",
+            "gemini-3-pro",
+            "gemini-3-flash",
+            "gemini-3.5-flash",
+            "gemini-3_preview",
+        ]
+        for model in gemini3Models {
+            #expect(GeminiNativeAdapter.usesThinkingLevel(modelId: model) == true)
+            #expect(GeminiNativeAdapter.supportsXHighThinkingLevel(modelId: model) == false)
+        }
+
+        let legacyGeminiModels = [
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-2.0-flash",
+            "gemini-1.5-pro",
+            "gemini-30-custom",
+        ]
+        for model in legacyGeminiModels {
+            #expect(GeminiNativeAdapter.usesThinkingLevel(modelId: model) == false)
+            #expect(GeminiNativeAdapter.supportsXHighThinkingLevel(modelId: model) == false)
+        }
+
+        let (base, _, keyStore) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let transport = AiSafeTransport(keyStore: keyStore)
+        let adapter = GeminiNativeAdapter(transport: transport)
+
+        func thinkingConfig(for modelId: String, effort: AiReasoningEffort) throws -> [String: Any] {
+            let profile = AiProviderProfile(
+                id: "gem-\(modelId.replacingOccurrences(of: ".", with: "-"))",
+                name: "Google Gemini",
+                protocolKind: .geminiNative,
+                baseURL: "https://generativelanguage.googleapis.com",
+                modelId: modelId,
+                supportsVision: true,
+                supportsReasoningEffort: true
+            )
+            let urlRequest = try adapter.buildURLRequest(
+                for: AiCanonicalTurnRequest(
+                    profile: profile,
+                    modelId: modelId,
+                    systemPrompt: nil,
+                    messages: [AiCanonicalMessage(role: .user, text: "espresso recipe")],
+                    tools: [],
+                    thinkingEnabled: true,
+                    reasoningEffort: effort,
+                    maxTokens: 1_024
+                )
+            )
+            let bodyData = try #require(urlRequest.httpBody)
+            let bodyObj = try #require(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+            let genCfg = try #require(bodyObj["generationConfig"] as? [String: Any])
+            return try #require(genCfg["thinkingConfig"] as? [String: Any])
+        }
+
+        // 2. Gemini 4 Neon: low -> "low", high -> "high", max -> "xhigh" (NO thinkingBudget!).
+        for (effort, expectedLevel) in [
+            (AiReasoningEffort.low, "low"),
+            (AiReasoningEffort.high, "high"),
+            (AiReasoningEffort.max, "xhigh"),
+        ] {
+            let cfg = try thinkingConfig(for: "gemini-4-neon", effort: effort)
+            #expect((cfg["includeThoughts"] as? Bool) == true)
+            #expect((cfg["thinkingLevel"] as? String) == expectedLevel)
+            #expect(cfg["thinkingBudget"] == nil)
+        }
+
+        // 3. Gemini 3.5 Flash: low -> "low", high -> "high", max -> "high" (NO thinkingBudget!).
+        for (effort, expectedLevel) in [
+            (AiReasoningEffort.low, "low"),
+            (AiReasoningEffort.high, "high"),
+            (AiReasoningEffort.max, "high"),
+        ] {
+            let cfg = try thinkingConfig(for: "gemini-3.5-flash", effort: effort)
+            #expect((cfg["includeThoughts"] as? Bool) == true)
+            #expect((cfg["thinkingLevel"] as? String) == expectedLevel)
+            #expect(cfg["thinkingBudget"] == nil)
+        }
+
+        // 4. Gemini 2.5 Flash preserves legacy thinkingBudget (NO thinkingLevel!).
+        let legacyCfg = try thinkingConfig(for: "gemini-2.5-flash", effort: .high)
+        #expect((legacyCfg["includeThoughts"] as? Bool) == true)
+        #expect((legacyCfg["thinkingBudget"] as? Int) == AiReasoningEffort.high.geminiThinkingBudgetTokens)
+        #expect(legacyCfg["thinkingLevel"] == nil)
+
+        // 5. End-to-end streaming roundtrip on gemini-4-neon sends thinkingLevel and parses thoughtSignature cleanly.
+        let neonProfile = AiProviderProfile(
+            id: "gem-4-neon-stream",
+            name: "Gemini 4 Neon",
+            protocolKind: .geminiNative,
+            baseURL: "https://generativelanguage.googleapis.com",
+            modelId: "gemini-4-neon",
+            supportsVision: true,
+            supportsReasoningEffort: true
+        )
+        try keyStore.save(apiKey: "AIzaSyGemini4NeonStreamKey123", forProfileId: neonProfile.id)
+        let routeId = "gem4-neon-\(UUID().uuidString)"
+        defer { AiStubURLProtocol.unregister(routeId: routeId) }
+        AiStubURLProtocol.register(routeId: routeId) { _ in
+            let sse = """
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"评估萃取参数","thought":true,"thoughtSignature":"neon_sig_1"}]}}]}
+
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"建议水温 93°C","thoughtSignature":"neon_sig_2"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":18,"thoughtsTokenCount":12}}
+
+            """
+            return .sse(chunks: [Data(sse.utf8)])
+        }
+        let streamAdapter = GeminiNativeAdapter(transport: makeTransport(keyStore: keyStore, routeId: routeId))
+        let completion = try await streamAdapter.streamTurn(
+            AiCanonicalTurnRequest(
+                profile: neonProfile,
+                modelId: neonProfile.modelId,
+                systemPrompt: nil,
+                messages: [AiCanonicalMessage(role: .user, text: "怎么调参数")],
+                tools: [],
+                thinkingEnabled: true,
+                reasoningEffort: .max,
+                maxTokens: 1_024
+            ),
+            expectedRevision: keyStore.revision,
+            sendPermit: { true },
+            onEvent: { _ in }
+        )
+        #expect(completion.finishReason == .stop)
+        #expect(completion.reasoningContent == "评估萃取参数")
+        #expect(completion.text == "建议水温 93°C")
+        #expect(completion.thoughtSignature == "neon_sig_2")
+
+        let sent = try #require(AiStubURLProtocol.recordedRequests(for: routeId).first)
+        #expect(sent.url?.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse")
+        let sentBody = try #require(JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
+        let sentGenCfg = try #require(sentBody["generationConfig"] as? [String: Any])
+        let sentThinking = try #require(sentGenCfg["thinkingConfig"] as? [String: Any])
+        #expect((sentThinking["thinkingLevel"] as? String) == "xhigh")
+        #expect(sentThinking["thinkingBudget"] == nil)
+
+        // 6. AiHttpErrorPolicy maps Gemini thinkingLevel / thinkingBudget / thinkingConfig 400s to .thinking.
+        for fieldName in ["thinkingLevel", "thinkingBudget", "thinkingConfig"] {
+            let body = Data("""
+            {"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Invalid JSON payload received. Unknown name \\"\(fieldName)\\" at 'generation_config': Cannot find field. RAW_GEM_SECRET"}}
+            """.utf8)
+            let failure = AiHttpErrorPolicy.makeBadRequestFailure(body: body)
+            #expect(failure.kind == .badRequest)
+            #expect(failure.httpStatus == 400)
+            #expect(failure.providerParameter == .thinking)
+            #expect(failure.providerReason == .invalidRequest)
+            #expect(failure.userFacingMessageZh.contains("HTTP 400"))
+            #expect(failure.userFacingMessageZh.contains("支持深度思考"))
+            #expect(!failure.userFacingMessageZh.contains("RAW_GEM_SECRET"))
+        }
+    }
 }

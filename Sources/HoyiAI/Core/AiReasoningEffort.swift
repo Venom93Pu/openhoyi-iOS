@@ -42,12 +42,22 @@ public enum AiReasoningEffort: String, Codable, CaseIterable, Equatable, Hashabl
         }
     }
 
-    /// Gemini `generationConfig.thinkingConfig.thinkingBudget` mapping.
+    /// Gemini 2.5 `generationConfig.thinkingConfig.thinkingBudget` mapping.
     public var geminiThinkingBudgetTokens: Int {
         switch self {
         case .low: return 1_024
         case .high: return 8_192
         case .max: return 24_576
+        }
+    }
+
+    /// Gemini 3 / Gemini 4 `generationConfig.thinkingConfig.thinkingLevel` wire value
+    /// (`"low"` / `"high"`, and `"xhigh"` for `.max` on Gemini 4 models where `supportsXHigh == true`).
+    public func geminiThinkingLevel(supportsXHigh: Bool) -> String {
+        switch self {
+        case .low: return "low"
+        case .high: return "high"
+        case .max: return supportsXHigh ? "xhigh" : "high"
         }
     }
 
