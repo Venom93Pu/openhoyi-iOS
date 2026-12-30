@@ -386,6 +386,15 @@ public final class AiSafeTransport: Sendable {
                 if delegate.didCrossWriteBoundary {
                     await retryState.markWriteBoundaryCrossed()
                 }
+                // Swift's AsyncThrowingStream.Iterator.next() returns nil upon Task cancellation
+                // rather than throwing; re-check cancellation and sendPermit after loop exit so
+                // adapters never treat an aborted stream as a truncated 0-byte EOF (.protocol).
+                if Task.isCancelled
+                    || delegate.wasExternallyCancelled
+                    || !keyStore.isCurrent(revision: expectedRevision)
+                    || !sendPermit() {
+                    throw AiFailure(kind: .cancelled)
+                }
             } onCancel: {
                 delegate.cancelExternally()
                 task.cancel()
@@ -434,6 +443,10 @@ private final class SafeStreamSessionDelegate: NSObject, URLSessionDataDelegate,
 
     var didCrossWriteBoundary: Bool {
         lock.withLock { writeStarted || responseReceived }
+    }
+
+    var wasExternallyCancelled: Bool {
+        lock.withLock { externallyCancelled }
     }
 
     init(

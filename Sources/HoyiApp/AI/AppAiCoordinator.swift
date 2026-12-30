@@ -1,0 +1,2581 @@
+import Foundation
+import HoyiAI
+import HoyiData
+import HoyiDiagnostics
+import HoyiProtocol
+import HoyiSession
+import Observation
+
+// MARK: - Workbench Routing, Proposal Display & Handoff Models
+
+/// Single-point root sheet request consumed by `AdaptiveRootShell`.
+struct AiWorkbenchSheetRequest: Identifiable, Equatable, Sendable {
+    enum InitialSection: String, Equatable, Hashable, Sendable {
+        case chat
+        case providerManager
+        case usage
+    }
+
+    let id: String
+    let contextShotId: String?
+    let completionShotId: String?
+    let initialSection: InitialSection
+    let initialPrompt: String?
+
+    init(
+        id: String = UUID().uuidString.lowercased(),
+        contextShotId: String? = nil,
+        completionShotId: String? = nil,
+        initialSection: InitialSection = .chat,
+        initialPrompt: String? = nil
+    ) {
+        self.id = id
+        self.contextShotId = contextShotId
+        self.completionShotId = completionShotId
+        self.initialSection = initialSection
+        self.initialPrompt = initialPrompt
+    }
+}
+
+/// UI lifecycle state for a draft proposal card rendered inside the HOYI.AI transcript.
+enum AiProposalDisplayStatus: String, Equatable, Hashable, Sendable {
+    case pending
+    case saved
+    case stale
+    case cancelled
+}
+
+/// Transcript-scoped custom curve proposal card state (retains saved/stale badge after commit).
+struct AiDisplayedCurveProposal: Identifiable, Equatable, Sendable {
+    let id: String
+    let proposal: DomainCustomCurveProposal
+    let draftToken: String?
+    let createdAtMs: Int64
+    var status: AiProposalDisplayStatus
+}
+
+/// Transcript-scoped action proposal card state covering Bean v3, Curve Sequence, and Brew Review.
+struct AiDisplayedActionProposal: Identifiable, Equatable, Sendable {
+    let id: String
+    let domain: DomainActionCard.Domain
+    let card: DomainActionCard
+    let typedProposal: AiTypedActionProposal
+    let draftToken: String?
+    let createdAtMs: Int64
+    var status: AiProposalDisplayStatus
+}
+
+/// Active native-editor prefill handoff request carrying a one-shot `DomainEditorDraftTokens.shared` token.
+struct AiEditorHandoffRequest: Identifiable, Equatable, Sendable {
+    enum Target: Equatable, Sendable {
+        case customCurve(proposalId: String, proposal: DomainCustomCurveProposal, draftToken: String)
+        case bean(proposalId: String, proposal: DomainBeanProposal, draftToken: String)
+        case curveSequence(proposalId: String, proposal: DomainSequenceProposal, draftToken: String)
+        case brewReview(proposalId: String, proposal: DomainBrewReviewProposal, draftToken: String)
+    }
+
+    let id: String
+    let target: Target
+
+    init(id: String = UUID().uuidString.lowercased(), target: Target) {
+        self.id = id
+        self.target = target
+    }
+
+    var proposalId: String {
+        switch target {
+        case .customCurve(let proposalId, _, _),
+             .bean(let proposalId, _, _),
+             .curveSequence(let proposalId, _, _),
+             .brewReview(let proposalId, _, _):
+            return proposalId
+        }
+    }
+
+    var draftToken: String {
+        switch target {
+        case .customCurve(_, _, let token),
+             .bean(_, _, let token),
+             .curveSequence(_, _, let token),
+             .brewReview(_, _, let token):
+            return token
+        }
+    }
+}
+
+/// Compact 6pt status dot state displayed on `ExtractionView`'s tools button (0pt layout shift).
+enum AiExtractionReviewDotState: Equatable, Hashable, Sendable {
+    case hidden
+    case pending
+    case ready
+    case failedOrUnknown
+}
+
+/// Result of a bounded, non-redirect provider connection check.
+struct AiConnectionTestResult: Equatable, Sendable {
+    let profileId: String
+    let succeeded: Bool
+    let message: String
+    let testedAtMs: Int64
+}
+
+// MARK: - Sandbox-Isolated Multi-Provider AI Coordinator
+
+/// `@MainActor` sandbox-isolated coordinator bridging four-protocol `HoyiAI` (Live) or
+/// four-protocol offline `AiMockDemoEngine` (Mock) to SwiftUI views.
+///
+/// Hard architectural invariants:
+/// - **Zero BLE / machine control handles**: never holds `LiveRuntimeBridge`, `CentralManagerCoordinator`,
+///   `GattQueue`, or `ExtractionController`.
+/// - **Zero direct domain writes**: every curve/bean/sequence/review suggestion goes through
+///   `HoyiData/DomainBridge/` anti-ABA validators and `DomainEditorDraftTokens.shared` into a native
+///   SwiftUI editor where the user explicitly taps Save.
+/// - **Strict `.live` vs `.mock` isolation**: Live uses `KeychainCredentialVault` + `<base>/live/ai/`;
+///   Mock uses an isolated `InMemoryCredentialVault` + `<base>/mock-sandbox/` + zero `URLSession`.
+/// - **Backup-restore concurrency barrier**: `prepareForBackupRestore()` cancels all in-flight chat,
+///   compaction, OCR, connection-test, and automatic shot-review tasks and invalidates all draft tokens
+///   & completion tickets BEFORE `AppBackupEngine.restoreBackup` swaps files on disk.
+@MainActor
+@Observable
+final class AppAiCoordinator {
+    // MARK: - Immutable Sandbox & Core HoyiAI Services
+
+    let runtimeMode: AppRuntimeMode
+    let sandbox: StorageSandbox
+    let keyStore: AiKeyStore
+    let profileStore: AiProviderProfileStore?
+    let sessionStore: AiSessionStore
+    let attachmentVault: AiAttachmentVault
+    let imageVault: AiPrivateImageVault
+    let usageStore: AiUsageStore
+    let consentPolicy: AiConsentPolicy
+    let proposalCoordinators: AiProposalSessionCoordinators
+    let curveCardCollector: AiCurveCardCollector
+    let attachmentConversation: AiAttachmentConversation
+    let shotReviewPreferences: ShotReviewPreferences
+    let completionShotReview: CompletionShotReview
+
+    private(set) var automaticShotReviewController: AutomaticShotReviewController?
+    private(set) var chatEngine: AiChatEngine?
+    private(set) var mockDemoEngine: AiMockDemoEngine?
+
+    private let credentialVault: any CredentialVault
+    private let preferencesStore: PreferencesStore
+    private let diagnostics: AiDiagnosticRecorder
+    private let dataSource: any AiReadOnlyDataSource
+    private let transport: AiSafeTransport?
+    private let onShotReviewLedgerDidChange: @MainActor () async -> Void
+    private let loadShotRecordForReview: @MainActor (String) async -> (entry: ShotHistoryEntry, points: [ShotPoint])?
+    private let localeIsZhProvider: @MainActor () -> Bool
+
+    // MARK: - Observable Provider, Key & Capability State
+
+    private(set) var profiles: [AiProviderProfile]
+    private(set) var activeProfile: AiProviderProfile
+    private(set) var shotReviewProfileId: String? = nil
+    private(set) var profileKeyPresence: [String: Bool] = [:]
+    private(set) var consentAcceptedProfileIds: Set<String> = []
+    private(set) var isTestingConnection: Bool = false
+    private(set) var lastConnectionTestResult: AiConnectionTestResult? = nil
+
+    // MARK: - Observable Reasoning, Transcript, Streaming & Budget State
+
+    private(set) var reasoningEffort: AiReasoningEffort = .defaultEffort
+    var thinkingEnabled: Bool = true
+    private(set) var transcript: [AiTranscriptMessage] = []
+    private(set) var sessionGeneration: UInt64 = 1
+    private(set) var sessionLockReason: AiSessionUnreadableReason? = nil
+    private(set) var isStreaming: Bool = false
+    private(set) var streamPreview: AiStreamPreview = AiStreamPreview()
+    private(set) var estimatedContextTokens: Int = 0
+    private(set) var contextBudgetTokens: Int = AiContextPolicy.maxInputBudgetTokens
+    private(set) var activeContextShotId: String? = nil
+    private(set) var lastFailure: AiFailure? = nil
+    private(set) var lastErrorMessage: String? = nil
+
+    // MARK: - Observable Attachments & Dual-Track OCR State
+
+    private(set) var draftAttachments: [AiPreparedAttachment] = []
+    private(set) var isExtractingDocument: Bool = false
+
+    // MARK: - Observable Proposals, Cards & Editor Handoff State
+
+    private(set) var presentedCurveCards: [AiCurveRecommendationCard] = []
+    private(set) var pendingCurveProposal: AiPendingCurveProposal? = nil
+    private(set) var pendingActionProposals: [AiPendingActionProposal] = []
+    private(set) var displayedCurveProposals: [AiDisplayedCurveProposal] = []
+    private(set) var displayedActionProposals: [AiDisplayedActionProposal] = []
+    var activeEditorHandoff: AiEditorHandoffRequest? = nil
+
+    // MARK: - Observable Usage State
+
+    private(set) var deviceUsageSnapshot: AiUsageSnapshot = AiUsageSnapshot()
+    private(set) var sessionUsage: AiTokenUsage = AiTokenUsage()
+    private(set) var sessionRequestCount: Int64 = 0
+    private(set) var sessionOcrPages: Int64 = 0
+    private(set) var sessionWebSearches: Int64 = 0
+
+    // MARK: - Observable Automatic Shot Review & Extraction Status Dot State
+
+    private(set) var shotReviewAuthorization = ShotReviewAuthorizationSnapshot(
+        enabledInPreferences: false,
+        boundProfileId: nil,
+        hasValidKeychainGrant: false,
+        epochMatches: false,
+        revocationUnconfirmed: false,
+        consentRevision: 1
+    )
+    /// Offline synthetic 3-line shot review toggle for Mock mode (defaults ON for zero-network demo;
+    /// Live mode strictly obeys dual-gated `ShotReviewPreferences`, default OFF).
+    private(set) var mockAutoShotReviewEnabled: Bool
+    private(set) var autoShotReviewErrorBanner: String? = nil
+    private(set) var completionReviewTicket: CompletionShotReviewTicket? = nil
+    private(set) var completionReviewResult: ShotReviewResult? = nil
+
+    // MARK: - Observable Lifecycle State
+
+    private(set) var isBackupRestoreInFlight: Bool = false
+    private(set) var isBootstrapped: Bool = false
+
+    // MARK: - Private Concurrency & Mock Slot State
+
+    private final class ObserverTokenBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var token: UUID?
+
+        func store(_ value: UUID?) {
+            lock.withLock { token = value }
+        }
+
+        func take() -> UUID? {
+            lock.withLock {
+                let current = token
+                token = nil
+                return current
+            }
+        }
+    }
+
+    private var lifecycleGeneration: UInt64 = 1
+    private let keyMutationObserverBox = ObserverTokenBox()
+    private var activeTurnTask: Task<Void, Never>?
+    private var activeOcrTasks: [String: Task<Void, Never>] = [:]
+    private var activeConnectionTestTask: Task<AiConnectionTestResult, Never>?
+    private var activeShotReviewTasks: [String: Task<AutomaticShotReviewOutcome, Never>] = [:]
+    private var mockTranscriptsBySlot: [String: [AiTranscriptMessage]] = [:]
+    private var mockDemoDrafts: [AiPreparedAttachment] = []
+    private var mockDemoExtractedTexts: [String: String] = [:]
+
+    // MARK: - Computed Properties for Wave 3B UI
+
+    var isMockMode: Bool { runtimeMode == .mock }
+    var activeProfileId: String { activeProfile.id }
+    var activeModelId: String { activeProfile.modelId }
+    var activeCapabilities: AiProviderCapabilities { activeProfile.capabilities }
+    var supportsVision: Bool { activeProfile.capabilities.supportsVision }
+    var supportsReasoningEffort: Bool { activeProfile.capabilities.supportsReasoningEffort }
+    var supportsWebSearch: Bool { activeProfile.capabilities.supportsWebSearch }
+    var supportsCloudOcr: Bool { activeProfile.capabilities.supportsCloudOcr }
+    var effectiveDocumentExtractionMode: AiDocumentExtractionMode { activeProfile.effectiveDocumentExtractionMode }
+    var presetCatalog: [AiProviderPreset] { AiProviderPresetCatalog.allPresets }
+
+    var availableToolNames: [String] {
+        AiMockDemoEngine.availableToolNames(for: activeProfile)
+    }
+
+    var availableToolCount: Int {
+        availableToolNames.count
+    }
+
+    var compactionThresholdTokens: Int {
+        AiContextPolicy.compactionThresholdTokens(for: activeProfile.capabilities.contextWindowTokens)
+    }
+
+    var effectiveShotReviewProfile: AiProviderProfile {
+        if let designatedId = shotReviewProfileId,
+           let match = profiles.first(where: { $0.id == designatedId }) {
+            return match
+        }
+        return activeProfile
+    }
+
+    var activeProfileHasApiKeyOrAllowedEmpty: Bool {
+        if isMockMode { return true }
+        return activeProfile.allowsEmptyApiKey || hasApiKey(forProfileId: activeProfile.id)
+    }
+
+    var hasAcceptedConsentForActiveProfile: Bool {
+        isMockMode || consentAcceptedProfileIds.contains(activeProfile.id)
+    }
+
+    var pendingOcrDrafts: [AiPreparedAttachment] {
+        draftAttachments.filter { $0.kind == .document && $0.ocrRecord != nil }
+    }
+
+    var hasUnreadyDocumentDrafts: Bool {
+        draftAttachments.contains { $0.kind == .document && !$0.isReadyForSend }
+    }
+
+    var hasVisionBlockedImageDrafts: Bool {
+        !supportsVision && draftAttachments.contains { $0.kind == .image }
+    }
+
+    var canSendCurrentTurn: Bool {
+        !isStreaming
+            && !isBackupRestoreInFlight
+            && sessionLockReason == nil
+            && !hasUnreadyDocumentDrafts
+            && !hasVisionBlockedImageDrafts
+    }
+
+    var isAutoShotReviewEnabled: Bool {
+        isMockMode ? mockAutoShotReviewEnabled : shotReviewAuthorization.isAuthorized
+    }
+
+    var isAutoShotReviewRevocationUnconfirmed: Bool {
+        !isMockMode && shotReviewAuthorization.revocationUnconfirmed
+    }
+
+    var effectiveAutoShotReviewBanner: String? {
+        if isAutoShotReviewRevocationUnconfirmed {
+            return localeIsZhProvider()
+                ? ShotReviewPreferences.revocationWarningZh
+                : ShotReviewPreferences.revocationWarningEn
+        }
+        return autoShotReviewErrorBanner
+    }
+
+    var extractionReviewDotState: AiExtractionReviewDotState {
+        guard completionReviewTicket != nil else { return .hidden }
+        guard let result = completionReviewResult else { return .pending }
+        switch result.status {
+        case .pending:
+            return .pending
+        case .ready:
+            return .ready
+        case .failed, .unknown:
+            return .failedOrUnknown
+        }
+    }
+
+    // MARK: - Initialization
+
+    init(
+        sandbox: StorageSandbox,
+        preferencesStore: PreferencesStore,
+        liveCredentialVault: (any CredentialVault)?,
+        shotReviewAttemptsStore: ShotReviewAttemptsStore?,
+        mockStores: AiMockSandboxStores?,
+        traceStore: TraceStore?,
+        dataSource: any AiReadOnlyDataSource,
+        onShotReviewLedgerDidChange: @escaping @MainActor () async -> Void,
+        loadShotRecordForReview: @escaping @MainActor (String) async -> (entry: ShotHistoryEntry, points: [ShotPoint])?,
+        localeIsZh: @escaping @MainActor () -> Bool
+    ) {
+        self.runtimeMode = sandbox.mode
+        self.sandbox = sandbox
+        self.preferencesStore = preferencesStore
+        self.dataSource = dataSource
+        self.onShotReviewLedgerDidChange = onShotReviewLedgerDidChange
+        self.loadShotRecordForReview = loadShotRecordForReview
+        self.localeIsZhProvider = localeIsZh
+
+        let recorder = AiDiagnosticRecorder(traceStore: traceStore)
+        self.diagnostics = recorder
+
+        // Strict credential vault isolation: Live uses KeychainCredentialVault; Mock ALWAYS uses fresh InMemoryCredentialVault.
+        let resolvedVault: any CredentialVault
+        if sandbox.mode == .live {
+            resolvedVault = liveCredentialVault ?? sandbox.makeCredentialVault()
+        } else {
+            resolvedVault = InMemoryCredentialVault()
+        }
+        self.credentialVault = resolvedVault
+
+        let resolvedKeyStore = AiKeyStore(
+            vault: resolvedVault,
+            preferencesDirectory: sandbox.preferencesDirectory,
+            diagnostics: recorder
+        )
+        self.keyStore = resolvedKeyStore
+        self.sessionStore = AiSessionStore(sandbox: sandbox, keyStore: resolvedKeyStore, diagnostics: recorder)
+        self.attachmentVault = AiAttachmentVault(sandbox: sandbox, keyStore: resolvedKeyStore)
+        self.imageVault = AiPrivateImageVault(sandbox: sandbox, keyStore: resolvedKeyStore)
+        self.usageStore = AiUsageStore(sandbox: sandbox)
+        self.consentPolicy = AiConsentPolicy(preferencesStore: preferencesStore)
+        self.proposalCoordinators = AiProposalSessionCoordinators(draftTokens: .shared)
+        self.curveCardCollector = AiCurveCardCollector()
+        self.shotReviewPreferences = ShotReviewPreferences(
+            preferencesStore: preferencesStore,
+            vault: resolvedVault,
+            keyStore: resolvedKeyStore
+        )
+        self.completionShotReview = CompletionShotReview()
+        self.mockAutoShotReviewEnabled = (sandbox.mode == .mock)
+
+        if sandbox.mode == .mock {
+            // 100% offline four-protocol Mock advisor (strictly ZERO URLSession / transport).
+            let demoProfiles = AiMockDemoEngine.defaultDemoProfiles()
+            self.profiles = demoProfiles
+            self.activeProfile = demoProfiles[0]
+            self.profileStore = nil
+            self.transport = nil
+            self.chatEngine = nil
+            self.automaticShotReviewController = nil
+            if let mockStores {
+                self.mockDemoEngine = AiMockDemoEngine(stores: mockStores)
+            } else {
+                self.mockDemoEngine = try? AiMockDemoEngine(sandbox: sandbox)
+            }
+            self.attachmentConversation = AiAttachmentConversation(
+                sandbox: sandbox,
+                attachmentVault: attachmentVault,
+                imageVault: imageVault,
+                keyStore: resolvedKeyStore,
+                ocrClient: nil,
+                diagnostics: recorder
+            )
+        } else {
+            // Real 4-protocol Live advisor over ephemeral no-redirect AiSafeTransport.
+            let liveTransport = AiSafeTransport(keyStore: resolvedKeyStore, diagnostics: recorder)
+            self.transport = liveTransport
+            self.mockDemoEngine = nil
+
+            let resolvedProfileStore = try? AiProviderProfileStore(sandbox: sandbox, keyStore: resolvedKeyStore)
+            self.profileStore = resolvedProfileStore
+            let defaultDeepSeek = AiProviderPresetCatalog.defaultDeepSeekProfile()
+            self.profiles = [defaultDeepSeek]
+            self.activeProfile = defaultDeepSeek
+
+            let webSearchClient = AiWebSearchClient(transport: liveTransport)
+            let toolRegistry = AiToolRegistry(
+                dataSource: dataSource,
+                proposals: proposalCoordinators,
+                curveCardCollector: curveCardCollector,
+                webSearchClient: webSearchClient
+            )
+            if let resolvedProfileStore {
+                self.chatEngine = AiChatEngine(
+                    profileStore: resolvedProfileStore,
+                    keyStore: resolvedKeyStore,
+                    sessionStore: sessionStore,
+                    usageStore: usageStore,
+                    transport: liveTransport,
+                    toolExecutor: toolRegistry,
+                    proposalCoordinators: proposalCoordinators,
+                    diagnostics: recorder
+                )
+                if let attemptsStore = shotReviewAttemptsStore {
+                    self.automaticShotReviewController = AutomaticShotReviewController(
+                        attemptsStore: attemptsStore,
+                        preferences: shotReviewPreferences,
+                        profileStore: resolvedProfileStore,
+                        keyStore: resolvedKeyStore,
+                        transport: liveTransport,
+                        diagnostics: recorder,
+                        isMockMode: false
+                    )
+                } else {
+                    self.automaticShotReviewController = nil
+                }
+            } else {
+                self.chatEngine = nil
+                self.automaticShotReviewController = nil
+            }
+
+            let ocrClient = AiDocumentOcrClient(transport: liveTransport)
+            self.attachmentConversation = AiAttachmentConversation(
+                sandbox: sandbox,
+                attachmentVault: attachmentVault,
+                imageVault: imageVault,
+                keyStore: resolvedKeyStore,
+                ocrClient: ocrClient,
+                diagnostics: recorder
+            )
+        }
+
+        self.contextBudgetTokens = AiContextPolicy.workingBudgetTokens(
+            for: self.activeProfile.capabilities.contextWindowTokens
+        )
+
+        let observerToken = resolvedKeyStore.observeMutation { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.handleKeyStoreMutation()
+            }
+        }
+        self.keyMutationObserverBox.store(observerToken)
+    }
+
+    deinit {
+        if let token = keyMutationObserverBox.take() {
+            keyStore.removeObserver(token)
+        }
+    }
+
+    // MARK: - Lifecycle: Bootstrap, Backup-Restore Barrier & Sandbox Teardown
+
+    func bootstrap() async {
+        guard !isBootstrapped else { return }
+        let expectedGen = lifecycleGeneration
+
+        if isMockMode {
+            if let mockEngine = mockDemoEngine {
+                profiles = await mockEngine.allProfiles()
+                activeProfile = await mockEngine.activeProfile()
+            }
+        } else if let profileStore {
+            let snap = await profileStore.snapshot()
+            profiles = snap.profiles
+            activeProfile = await profileStore.activeProfile()
+            shotReviewProfileId = snap.shotReviewProfileId
+        }
+        guard lifecycleGeneration == expectedGen else { return }
+
+        await reloadReasoningEffortFromStore()
+        await refreshKeyPresenceAndConsent()
+        await refreshShotReviewAuthorization()
+        await refreshUsageSnapshot()
+        await refreshDraftAttachments()
+        await loadActiveSessionIntoUI()
+        guard lifecycleGeneration == expectedGen else { return }
+
+        isBootstrapped = true
+    }
+
+    /// Pre-restore concurrency barrier: MUST run BEFORE `AppBackupEngine.restoreBackup` touches disk.
+    ///
+    /// Cancels all in-flight chat, compaction, OCR, connection-test, and automatic shot-review tasks,
+    /// invalidates `DomainEditorDraftTokens.shared`, `AiProposalSessionCoordinators`, and
+    /// `CompletionShotReview`, and latches `isBackupRestoreInFlight` so stale completions never write back.
+    func prepareForBackupRestore() async {
+        isBackupRestoreInFlight = true
+        lifecycleGeneration &+= 1
+
+        // 1. Cancel all in-flight chat & compaction turns.
+        activeTurnTask?.cancel()
+        if let turnTask = activeTurnTask {
+            await turnTask.value
+            activeTurnTask = nil
+        }
+        await chatEngine?.cancelActiveTurn()
+
+        // 2. Cancel all in-flight OCR / local extraction tasks.
+        let runningOcr = activeOcrTasks
+        activeOcrTasks.removeAll()
+        for task in runningOcr.values {
+            task.cancel()
+        }
+        await attachmentConversation.cancelAllActiveExtractions()
+        for task in runningOcr.values {
+            await task.value
+        }
+
+        // 3. Cancel any connection test.
+        activeConnectionTestTask?.cancel()
+        if let testTask = activeConnectionTestTask {
+            _ = await testTask.value
+            activeConnectionTestTask = nil
+        }
+
+        // 4. Cancel all in-flight automatic shot reviews & latch restore barrier BEFORE disk swap.
+        let runningReviews = activeShotReviewTasks
+        activeShotReviewTasks.removeAll()
+        for task in runningReviews.values {
+            task.cancel()
+        }
+        await automaticShotReviewController?.cancelAllForBackupRestore()
+        for task in runningReviews.values {
+            _ = await task.value
+        }
+
+        // 5. Invalidate all editor draft tokens, pending proposals, and one-shot completion tickets.
+        await DomainEditorDraftTokens.shared.invalidateAll()
+        await proposalCoordinators.cancelAll()
+        await completionShotReview.invalidate()
+
+        // 6. Clear transient UI state cleanly.
+        activeEditorHandoff = nil
+        completionReviewTicket = nil
+        completionReviewResult = nil
+        pendingCurveProposal = nil
+        pendingActionProposals = []
+        displayedCurveProposals = []
+        displayedActionProposals = []
+        presentedCurveCards = []
+        isStreaming = false
+        isExtractingDocument = false
+        isTestingConnection = false
+        streamPreview = AiStreamPreview()
+        sessionGeneration &+= 1
+    }
+
+    /// Post-restore reload: rebinds fresh post-restore stores, reloads `ShotReviewAttemptsStore`,
+    /// `publishRetained`, `PreferenceGroup.aiReasoning`, Provider profiles, and shot-review authorization,
+    /// then lifts the restore barrier cleanly.
+    func reloadAfterBackupRestore(
+        retainedShotIds: Set<String>,
+        shotReviewAttemptsStore: ShotReviewAttemptsStore?,
+        mockStores: AiMockSandboxStores?
+    ) async {
+        // Rebind freshly instantiated post-restore stores so actor identity (`===`) matches AppShellStore.
+        if isMockMode {
+            if let mockStores {
+                let previousActiveId = activeProfile.id
+                let previousModelId = activeProfile.modelId
+                let previousDocMode = activeProfile.documentExtractionMode
+                let engine = AiMockDemoEngine(stores: mockStores)
+                if (try? await engine.selectProfile(id: previousActiveId)) != nil {
+                    _ = try? await engine.setModel(profileId: previousActiveId, modelId: previousModelId)
+                    _ = try? await engine.setDocumentExtractionMode(profileId: previousActiveId, mode: previousDocMode)
+                }
+                mockDemoEngine = engine
+            }
+            if let attempts = shotReviewAttemptsStore {
+                await attempts.reloadFromDisk()
+                await attempts.publishRetained(retainedShotIds)
+            }
+        } else {
+            if let attempts = shotReviewAttemptsStore {
+                await attempts.reloadFromDisk()
+                await attempts.publishRetained(retainedShotIds)
+                if let profileStore, let transport {
+                    automaticShotReviewController = AutomaticShotReviewController(
+                        attemptsStore: attempts,
+                        preferences: shotReviewPreferences,
+                        profileStore: profileStore,
+                        keyStore: keyStore,
+                        transport: transport,
+                        diagnostics: diagnostics,
+                        isMockMode: false
+                    )
+                }
+            } else {
+                await automaticShotReviewController?.resumeAfterBackupRestore()
+            }
+
+            if let profileStore {
+                let snap = await profileStore.snapshot()
+                profiles = snap.profiles
+                activeProfile = await profileStore.activeProfile()
+                shotReviewProfileId = snap.shotReviewProfileId
+            }
+        }
+
+        await reloadReasoningEffortFromStore()
+        await refreshKeyPresenceAndConsent()
+        await refreshShotReviewAuthorization()
+        await refreshUsageSnapshot()
+        await refreshDraftAttachments()
+        await loadActiveSessionIntoUI()
+
+        isBackupRestoreInFlight = false
+        sessionGeneration &+= 1
+        await onShotReviewLedgerDidChange()
+    }
+
+    /// Complete teardown invoked BEFORE switching `.live <-> .mock` sandboxes.
+    func teardownForSandboxSwitch() async {
+        lifecycleGeneration &+= 1
+        if let token = keyMutationObserverBox.take() {
+            keyStore.removeObserver(token)
+        }
+
+        activeTurnTask?.cancel()
+        if let turnTask = activeTurnTask {
+            await turnTask.value
+            activeTurnTask = nil
+        }
+        await chatEngine?.cancelActiveTurn()
+
+        let runningOcr = activeOcrTasks
+        activeOcrTasks.removeAll()
+        for task in runningOcr.values {
+            task.cancel()
+        }
+        await attachmentConversation.cancelAllActiveExtractions()
+        for task in runningOcr.values {
+            await task.value
+        }
+
+        activeConnectionTestTask?.cancel()
+        if let testTask = activeConnectionTestTask {
+            _ = await testTask.value
+            activeConnectionTestTask = nil
+        }
+
+        let runningReviews = activeShotReviewTasks
+        activeShotReviewTasks.removeAll()
+        for task in runningReviews.values {
+            task.cancel()
+        }
+        await automaticShotReviewController?.cancelAllInFlight()
+        for task in runningReviews.values {
+            _ = await task.value
+        }
+
+        await proposalCoordinators.cancelAll()
+        await completionShotReview.invalidate()
+        await DomainEditorDraftTokens.shared.invalidateAll()
+
+        activeEditorHandoff = nil
+        completionReviewTicket = nil
+        completionReviewResult = nil
+        pendingCurveProposal = nil
+        pendingActionProposals = []
+        displayedCurveProposals = []
+        displayedActionProposals = []
+        presentedCurveCards = []
+        mockDemoDrafts = []
+        mockDemoExtractedTexts = [:]
+        draftAttachments = []
+        transcript = []
+        isStreaming = false
+        isExtractingDocument = false
+        isTestingConnection = false
+        streamPreview = AiStreamPreview()
+        sessionGeneration &+= 1
+    }
+
+    // MARK: - Provider & Profile Management
+
+    func hasApiKey(forProfileId profileId: String) -> Bool {
+        profileKeyPresence[profileId] ?? keyStore.hasApiKey(forProfileId: profileId)
+    }
+
+    /// Inline validation for `AiProviderEditorSheet` enforcing `AiEndpointPolicy` & `AiModelPolicy`.
+    /// Returns `nil` when valid, or a localized human-readable error string (zero internal enum jargon).
+    func validateProfileDraft(_ profile: AiProviderProfile) -> String? {
+        let zh = localeIsZhProvider()
+        guard AiProviderProfile.isValidProfileId(profile.id) else {
+            return zh ? "配置标识格式无效。" : "Invalid profile identifier."
+        }
+        let trimmedName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, trimmedName.utf16.count <= 80 else {
+            return zh ? "请输入 1 至 80 字的配置名称。" : "Enter a profile name between 1 and 80 characters."
+        }
+        guard AiModelPolicy.isValidModelId(profile.modelId, protocolKind: profile.protocolKind) else {
+            return zh ? "模型名称格式不受当前协议支持。" : "Model name is not valid for the selected protocol."
+        }
+        do {
+            _ = try AiEndpointPolicy.resolveChatURL(for: profile)
+            return nil
+        } catch let failure as AiFailure {
+            return localizedMessage(for: failure)
+        } catch {
+            return zh ? "服务地址不符合安全规则。" : "Endpoint URL failed security validation."
+        }
+    }
+
+    /// Switches the active Provider Profile (increments ONLY `revision`, NEVER rotates `credentialEpoch`).
+    func switchActiveProfile(id: String) async {
+        guard !isBackupRestoreInFlight else { return }
+        clearError()
+
+        if isMockMode {
+            guard let target = profiles.first(where: { $0.id == id }) else { return }
+            await cancelActiveTurn()
+            await proposalCoordinators.cancelAll()
+            await completionShotReview.invalidate()
+            _ = keyStore.notifyActiveSelectionChanged()
+            if let engine = mockDemoEngine {
+                _ = try? await engine.selectProfile(id: id)
+            }
+            activeProfile = target
+            resetTurnEphemeralUIState()
+            loadMockSlotIntoUI()
+            await refreshDraftAttachments()
+            await refreshShotReviewAuthorization()
+            return
+        }
+
+        guard let chatEngine else { return }
+        activeTurnTask?.cancel()
+        if let turnTask = activeTurnTask {
+            await turnTask.value
+            activeTurnTask = nil
+        }
+        isStreaming = false
+
+        do {
+            let result = try await chatEngine.switchActiveProfile(id: id)
+            activeProfile = result.profile
+            if let profileStore {
+                profiles = await profileStore.allProfiles()
+            }
+            resetTurnEphemeralUIState()
+            applyLoadedSessionState(result.sessionState)
+            await refreshKeyPresenceAndConsent()
+            await refreshShotReviewAuthorization()
+        } catch {
+            presentError(error)
+        }
+    }
+
+    /// Switches the model ID on an existing profile (e.g. `deepseek-flash` <-> `deepseek-v4-pro`).
+    /// Increments ONLY `revision` so encrypted sessions and auto-review grants remain intact.
+    func switchActiveModel(profileId: String, modelId: String) async {
+        guard !isBackupRestoreInFlight else { return }
+        clearError()
+
+        if isMockMode {
+            guard let index = profiles.firstIndex(where: { $0.id == profileId }) else { return }
+            let existing = profiles[index]
+            guard AiModelPolicy.isValidModelId(modelId, protocolKind: existing.protocolKind) else {
+                presentError(AiFailure(kind: .badRequest, providerReason: .invalidModel, providerParameter: .model))
+                return
+            }
+            await cancelActiveTurn()
+            await proposalCoordinators.cancelAll()
+            await completionShotReview.invalidate()
+            _ = keyStore.notifyActiveSelectionChanged()
+
+            let updated: AiProviderProfile
+            if let engine = mockDemoEngine,
+               let synced = try? await engine.setModel(profileId: profileId, modelId: modelId) {
+                updated = synced
+            } else {
+                updated = AiProviderProfile(
+                    id: existing.id,
+                    name: existing.protocolKind == .deepseekOfficial
+                        ? (AiDeepSeekModel.fromWire(modelId)?.displayName ?? existing.name)
+                        : existing.name,
+                    protocolKind: existing.protocolKind,
+                    baseURL: existing.baseURL,
+                    modelId: modelId,
+                    supportsVision: existing.protocolKind == .deepseekOfficial
+                        ? AiModelPolicy.supportsVision(deepSeekModelId: modelId)
+                        : existing.supportsVision,
+                    supportsReasoningEffort: existing.supportsReasoningEffort,
+                    allowLocalNetworkHTTP: existing.allowLocalNetworkHTTP,
+                    contextWindowTokens: existing.contextWindowTokens,
+                    documentExtractionMode: existing.documentExtractionMode,
+                    isBuiltInDefault: existing.isBuiltInDefault
+                )
+            }
+            profiles[index] = updated
+            if activeProfile.id == updated.id {
+                activeProfile = updated
+                resetTurnEphemeralUIState()
+                loadMockSlotIntoUI()
+            }
+            await refreshShotReviewAuthorization()
+            return
+        }
+
+        guard let chatEngine else { return }
+        activeTurnTask?.cancel()
+        if let turnTask = activeTurnTask {
+            await turnTask.value
+            activeTurnTask = nil
+        }
+        isStreaming = false
+
+        do {
+            let result = try await chatEngine.switchActiveModel(profileId: profileId, modelId: modelId)
+            if let profileStore {
+                profiles = await profileStore.allProfiles()
+                activeProfile = await profileStore.activeProfile()
+            } else if activeProfile.id == result.profile.id {
+                activeProfile = result.profile
+            }
+            if activeProfile.id == result.profile.id {
+                resetTurnEphemeralUIState()
+                applyLoadedSessionState(result.sessionState)
+            }
+            await refreshShotReviewAuthorization()
+        } catch {
+            presentError(error)
+        }
+    }
+
+    /// Creates or updates a provider profile after strict `AiEndpointPolicy` validation,
+    /// optionally saving a newly entered write-only API key into that profile's isolated vault slot.
+    @discardableResult
+    func upsertProfile(
+        _ profile: AiProviderProfile,
+        newApiKey: String? = nil
+    ) async throws -> AiProviderProfile {
+        // 1. Validate endpoint URL & model BEFORE touching any store.
+        _ = try AiEndpointPolicy.resolveChatURL(for: profile)
+        let trimmedKey = newApiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let key = trimmedKey, !key.isEmpty {
+            guard AiKeyCodec.isValid(key) else {
+                throw AiKeyStoreError.invalidApiKey
+            }
+        }
+
+        if isMockMode {
+            let saved: AiProviderProfile
+            if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
+                let previous = profiles[idx]
+                let normalized = AiProviderProfile(
+                    id: previous.id,
+                    name: profile.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    protocolKind: previous.isBuiltInDefault ? .deepseekOfficial : profile.protocolKind,
+                    baseURL: previous.isBuiltInDefault ? nil : profile.baseURL,
+                    modelId: profile.modelId,
+                    supportsVision: profile.supportsVision,
+                    supportsReasoningEffort: profile.supportsReasoningEffort,
+                    allowLocalNetworkHTTP: previous.isBuiltInDefault ? false : profile.allowLocalNetworkHTTP,
+                    contextWindowTokens: profile.contextWindowTokens,
+                    documentExtractionMode: profile.documentExtractionMode,
+                    isBuiltInDefault: previous.isBuiltInDefault
+                )
+                profiles[idx] = normalized
+                saved = normalized
+                if previous.effectiveBaseURL != normalized.effectiveBaseURL
+                    || previous.protocolKind != normalized.protocolKind {
+                    _ = try keyStore.rotateCredentialEpoch(forProfileId: normalized.id)
+                } else {
+                    _ = keyStore.notifyActiveSelectionChanged()
+                }
+            } else {
+                var inserted = profile
+                inserted.isBuiltInDefault = false
+                profiles.append(inserted)
+                saved = inserted
+            }
+            if let key = trimmedKey, !key.isEmpty {
+                _ = try keyStore.save(apiKey: key, forProfileId: saved.id)
+            }
+            if let engine = mockDemoEngine {
+                _ = try? await engine.setModel(profileId: saved.id, modelId: saved.modelId)
+                _ = try? await engine.setDocumentExtractionMode(profileId: saved.id, mode: saved.documentExtractionMode)
+            }
+            if activeProfile.id == saved.id {
+                activeProfile = saved
+                contextBudgetTokens = AiContextPolicy.workingBudgetTokens(for: saved.capabilities.contextWindowTokens)
+            }
+            await refreshKeyPresenceAndConsent()
+            await refreshShotReviewAuthorization()
+            return saved
+        }
+
+        guard let profileStore else {
+            throw AiFailure(kind: .storage)
+        }
+        let saved = try await profileStore.upsertProfile(profile)
+        if let key = trimmedKey, !key.isEmpty {
+            _ = try keyStore.save(apiKey: key, forProfileId: saved.id)
+        }
+        profiles = await profileStore.allProfiles()
+        activeProfile = await profileStore.activeProfile()
+        contextBudgetTokens = AiContextPolicy.workingBudgetTokens(for: activeProfile.capabilities.contextWindowTokens)
+        await refreshKeyPresenceAndConsent()
+        await refreshShotReviewAuthorization()
+        if activeProfile.id == saved.id {
+            await loadActiveSessionIntoUI()
+        }
+        return saved
+    }
+
+    func deleteProfile(id: String) async throws {
+        if isMockMode {
+            guard let idx = profiles.firstIndex(where: { $0.id == id }) else {
+                throw AiProviderProfileStoreError.profileNotFound(id)
+            }
+            guard !profiles[idx].isBuiltInDefault else {
+                throw AiProviderProfileStoreError.cannotDeleteBuiltInDefault
+            }
+            await cancelActiveTurn()
+            await proposalCoordinators.cancelAll()
+            await completionShotReview.invalidate()
+            profiles.remove(at: idx)
+            _ = try keyStore.delete(forProfileId: id)
+            if activeProfile.id == id {
+                activeProfile = profiles.first ?? AiMockDemoEngine.defaultDemoProfiles()[0]
+                loadMockSlotIntoUI()
+            }
+            if shotReviewProfileId == id {
+                shotReviewProfileId = nil
+            }
+            await refreshKeyPresenceAndConsent()
+            await refreshShotReviewAuthorization()
+            return
+        }
+
+        guard let profileStore else {
+            throw AiFailure(kind: .storage)
+        }
+        await cancelActiveTurn()
+        await proposalCoordinators.cancelAll()
+        await completionShotReview.invalidate()
+        try await profileStore.deleteProfile(id: id)
+        let snap = await profileStore.snapshot()
+        profiles = snap.profiles
+        activeProfile = await profileStore.activeProfile()
+        shotReviewProfileId = snap.shotReviewProfileId
+        resetTurnEphemeralUIState()
+        await loadActiveSessionIntoUI()
+        await refreshKeyPresenceAndConsent()
+        await refreshShotReviewAuthorization()
+    }
+
+    /// Saves a write-only API key into the profile's isolated Keychain/in-memory slot.
+    /// Rotates ONLY `profileId`'s `credentialEpoch` and increments `revision`.
+    func saveApiKey(_ rawKey: String, forProfileId profileId: String) async throws {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try keyStore.save(apiKey: trimmed, forProfileId: profileId)
+        await refreshKeyPresenceAndConsent()
+        await refreshShotReviewAuthorization()
+        if !isMockMode && activeProfile.id == profileId {
+            await loadActiveSessionIntoUI()
+        }
+    }
+
+    /// Deletes the API key from `profileId`'s isolated slot, rotating ONLY its `credentialEpoch`.
+    func deleteApiKey(forProfileId profileId: String) async throws {
+        _ = try keyStore.delete(forProfileId: profileId)
+        await refreshKeyPresenceAndConsent()
+        await refreshShotReviewAuthorization()
+        if !isMockMode && activeProfile.id == profileId {
+            await loadActiveSessionIntoUI()
+        }
+    }
+
+    /// Toggles document extraction mode on a DeepSeek Official profile (`.deepSeekCloudOcr` vs `.localOffline`).
+    func setDocumentExtractionMode(
+        _ mode: AiDocumentExtractionMode,
+        forProfileId profileId: String
+    ) async throws {
+        guard let existing = profiles.first(where: { $0.id == profileId }) else {
+            throw AiProviderProfileStoreError.profileNotFound(profileId)
+        }
+        var updated = existing
+        updated.documentExtractionMode = (existing.protocolKind == .deepseekOfficial) ? mode : .localOffline
+        _ = try await upsertProfile(updated)
+    }
+
+    /// Executes a bounded non-redirect connection test without mutating conversation history or usage.
+    /// In Mock mode, returns an instant zero-network offline confirmation.
+    @discardableResult
+    func testConnection(for profile: AiProviderProfile) async -> AiConnectionTestResult {
+        activeConnectionTestTask?.cancel()
+        isTestingConnection = true
+        lastConnectionTestResult = nil
+
+        let expectedGen = lifecycleGeneration
+        let task = Task<AiConnectionTestResult, Never> { @MainActor [weak self] in
+            guard let self else {
+                return AiConnectionTestResult(
+                    profileId: profile.id,
+                    succeeded: false,
+                    message: "",
+                    testedAtMs: Self.wallNowMs()
+                )
+            }
+            if let validationError = self.validateProfileDraft(profile) {
+                return AiConnectionTestResult(
+                    profileId: profile.id,
+                    succeeded: false,
+                    message: validationError,
+                    testedAtMs: Self.wallNowMs()
+                )
+            }
+
+            if self.isMockMode {
+                let message: String
+                if let engine = self.mockDemoEngine {
+                    message = await engine.simulateTestConnection(for: profile)
+                } else {
+                    message = "\(profile.name)（\(profile.protocolKind.displayNameZh) · \(profile.modelId)）离线演示连接正常。"
+                }
+                return AiConnectionTestResult(
+                    profileId: profile.id,
+                    succeeded: true,
+                    message: message,
+                    testedAtMs: Self.wallNowMs()
+                )
+            }
+
+            guard let transport = self.transport else {
+                return AiConnectionTestResult(
+                    profileId: profile.id,
+                    succeeded: false,
+                    message: self.localeIsZhProvider() ? "当前网络传输不可用。" : "AI transport is unavailable.",
+                    testedAtMs: Self.wallNowMs()
+                )
+            }
+
+            let expectedRevision = self.keyStore.revision
+            let keyStoreRef = self.keyStore
+            do {
+                _ = try await transport.testConnection(
+                    profile: profile,
+                    expectedRevision: expectedRevision,
+                    sendPermit: { keyStoreRef.isCurrent(revision: expectedRevision) }
+                )
+                let okMsg = self.localeIsZhProvider()
+                    ? "\(profile.name)（\(profile.modelId)）连接测试通过。"
+                    : "\(profile.name) (\(profile.modelId)) connection verified."
+                return AiConnectionTestResult(
+                    profileId: profile.id,
+                    succeeded: true,
+                    message: okMsg,
+                    testedAtMs: Self.wallNowMs()
+                )
+            } catch let failure as AiFailure {
+                return AiConnectionTestResult(
+                    profileId: profile.id,
+                    succeeded: false,
+                    message: self.localizedMessage(for: failure),
+                    testedAtMs: Self.wallNowMs()
+                )
+            } catch {
+                return AiConnectionTestResult(
+                    profileId: profile.id,
+                    succeeded: false,
+                    message: self.localeIsZhProvider() ? "连接测试未通过，请检查网络或配置。" : "Connection test failed.",
+                    testedAtMs: Self.wallNowMs()
+                )
+            }
+        }
+        activeConnectionTestTask = task
+        let result = await task.value
+        if lifecycleGeneration == expectedGen {
+            activeConnectionTestTask = nil
+            isTestingConnection = false
+            lastConnectionTestResult = result
+        }
+        return result
+    }
+
+    func clearConnectionTestResult() {
+        lastConnectionTestResult = nil
+    }
+
+    func acceptConsent(forProfileId profileId: String? = nil) async {
+        let targetId = profileId ?? activeProfile.id
+        try? await consentPolicy.recordConsent(forProfileId: targetId)
+        consentAcceptedProfileIds.insert(targetId)
+    }
+
+    func revokeConsent(forProfileId profileId: String? = nil) async {
+        let targetId = profileId ?? activeProfile.id
+        try? await consentPolicy.revokeConsent(forProfileId: targetId)
+        consentAcceptedProfileIds.remove(targetId)
+    }
+
+    // MARK: - Reasoning Effort (`PreferenceGroup.aiReasoning`) & Shot Context Scope
+
+    func setReasoningEffort(_ effort: AiReasoningEffort) async {
+        let previous = reasoningEffort
+        reasoningEffort = effort
+        if isMockMode, let engine = mockDemoEngine {
+            await engine.setReasoningEffort(effort)
+        }
+        do {
+            try await effort.save(to: preferencesStore)
+        } catch {
+            reasoningEffort = previous
+            presentError(AiFailure(kind: .storage))
+        }
+    }
+
+    func setContextShotScope(_ shotId: String?) {
+        if let shotId, ExtractionSamplesProjection.isValidShotId(shotId) {
+            activeContextShotId = shotId
+        } else {
+            activeContextShotId = nil
+        }
+    }
+
+    // MARK: - Session & Chat Turn Execution
+
+    func sendMessage(
+        _ text: String,
+        contextShotId: String? = nil,
+        mockProposalDomain: AiMockDemoProposalDomain? = nil
+    ) async {
+        guard !isBackupRestoreInFlight, !isStreaming else { return }
+        clearError()
+
+        if let contextShotId, ExtractionSamplesProjection.isValidShotId(contextShotId) {
+            activeContextShotId = contextShotId
+        }
+        let effectiveShotId = contextShotId ?? activeContextShotId
+
+        if isMockMode {
+            await executeMockTurn(
+                prompt: text,
+                contextShotId: effectiveShotId,
+                proposalDomain: mockProposalDomain
+            )
+            return
+        }
+
+        guard let chatEngine else {
+            presentError(AiFailure(kind: .storage))
+            return
+        }
+        if sessionLockReason != nil {
+            presentError(AiFailure(kind: .sessionLocked))
+            return
+        }
+
+        let profile = activeProfile
+        let resolvedAttachments: AiResolvedDraftAttachments
+        do {
+            resolvedAttachments = try await attachmentConversation.resolveDraftsForTurn(for: profile)
+        } catch {
+            presentError(error)
+            return
+        }
+
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !resolvedAttachments.images.isEmpty || !resolvedAttachments.textBlocks.isEmpty else {
+            return
+        }
+
+        let turnInput = AiTurnInput(
+            text: trimmed,
+            images: resolvedAttachments.images,
+            textAttachmentContents: resolvedAttachments.textBlocks.map(\.text),
+            availableImageIds: resolvedAttachments.imageAttachmentIds,
+            selectedHistoryId: effectiveShotId,
+            authorizedShotId: effectiveShotId,
+            thinkingEnabled: thinkingEnabled && profile.capabilities.supportsReasoningEffort,
+            reasoningEffort: reasoningEffort,
+            localeIsZh: localeIsZhProvider()
+        )
+
+        isStreaming = true
+        streamPreview = AiStreamPreview(
+            phase: turnInput.thinkingEnabled ? .thinking : .answering,
+            maxToolCalls: AiChatPolicy.maxToolCallsPerTurn,
+            maxWebSearches: profile.capabilities.supportsWebSearch ? AiChatPolicy.maxWebSearchesPerTurn : 0,
+            estimatedContextTokens: estimatedContextTokens,
+            contextBudgetTokens: contextBudgetTokens,
+            startedAtMs: Self.wallNowMs()
+        )
+
+        let expectedGen = lifecycleGeneration
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let outcome = try await chatEngine.sendTurn(turnInput) { [weak self] updatedPreview in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.lifecycleGeneration == expectedGen else { return }
+                        self.streamPreview = updatedPreview
+                    }
+                }
+                guard self.lifecycleGeneration == expectedGen, !Task.isCancelled else { return }
+
+                self.transcript = outcome.session.transcript
+                self.sessionLockReason = nil
+                self.sessionUsage.inputTokens += outcome.usage.inputTokens
+                self.sessionUsage.outputTokens += outcome.usage.outputTokens
+                self.sessionUsage.reasoningTokens += outcome.usage.reasoningTokens
+                self.sessionRequestCount += 1
+                self.sessionWebSearches += Int64(self.streamPreview.webSearchesUsed)
+
+                await self.syncProposalsAndCardsFromActors()
+                await self.attachmentConversation.clearDrafts()
+                await self.refreshDraftAttachments()
+                await self.refreshUsageSnapshot()
+                self.recomputeEstimatedContextTokens(from: outcome.session)
+                self.isStreaming = false
+                self.sessionGeneration &+= 1
+            } catch {
+                guard self.lifecycleGeneration == expectedGen else { return }
+                self.isStreaming = false
+                if let failure = error as? AiFailure, failure.kind == .cancelled {
+                    self.streamPreview.phase = .idle
+                    return
+                }
+                self.streamPreview.phase = .failed
+                self.presentError(error)
+                if let failure = error as? AiFailure, failure.kind == .sessionLocked {
+                    await self.loadActiveSessionIntoUI()
+                }
+            }
+        }
+        activeTurnTask = task
+        await task.value
+        if lifecycleGeneration == expectedGen {
+            activeTurnTask = nil
+        }
+    }
+
+    func cancelActiveTurn() async {
+        activeTurnTask?.cancel()
+        await chatEngine?.cancelActiveTurn()
+        if let task = activeTurnTask {
+            await task.value
+            activeTurnTask = nil
+        }
+        isStreaming = false
+        if streamPreview.phase != .idle && streamPreview.phase != .completed {
+            streamPreview.phase = .idle
+            streamPreview.isCompacting = false
+        }
+    }
+
+    func startNewSession() async {
+        guard !isBackupRestoreInFlight else { return }
+        clearError()
+        await cancelActiveTurn()
+        await proposalCoordinators.cancelAll()
+        await curveCardCollector.reset()
+        await clearDraftAttachments()
+
+        if isMockMode {
+            mockTranscriptsBySlot[Self.slotKey(for: activeProfile)] = []
+            resetTurnEphemeralUIState()
+            transcript = []
+            estimatedContextTokens = 0
+            sessionGeneration &+= 1
+            return
+        }
+
+        guard let chatEngine else { return }
+        do {
+            try await chatEngine.startNewSession()
+            resetTurnEphemeralUIState()
+            transcript = []
+            sessionLockReason = nil
+            estimatedContextTokens = 0
+            sessionGeneration &+= 1
+        } catch {
+            presentError(error)
+        }
+    }
+
+    /// Durably archives & byte-verifies an unreadable encrypted session slot (`preserveUnreadable()`),
+    /// unlocking a clean fresh session only after verification succeeds.
+    @discardableResult
+    func preserveUnreadableSession() async -> Bool {
+        guard !isMockMode, !isBackupRestoreInFlight, let chatEngine else { return false }
+        clearError()
+        do {
+            _ = try await chatEngine.preserveUnreadableSession()
+            resetTurnEphemeralUIState()
+            transcript = []
+            sessionLockReason = nil
+            estimatedContextTokens = 0
+            sessionGeneration &+= 1
+            return true
+        } catch {
+            presentError(error)
+            return false
+        }
+    }
+
+    func clearError() {
+        lastFailure = nil
+        lastErrorMessage = nil
+    }
+
+    // MARK: - Attachments & Dual-Track Document Extraction
+
+    @discardableResult
+    func stageImageAttachment(data: Data, displayName: String) async -> AiPreparedAttachment? {
+        guard !isBackupRestoreInFlight else { return nil }
+        clearError()
+
+        guard AiModelPolicy.supportsVision(for: activeProfile) else {
+            presentError(AiFailure(kind: .visionUnsupported))
+            return nil
+        }
+
+        do {
+            let staged = try await attachmentConversation.stageImage(
+                data: data,
+                displayName: displayName,
+                profile: activeProfile
+            )
+            await refreshDraftAttachments()
+            return staged
+        } catch {
+            presentError(error)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func stageTextAttachment(
+        data: Data,
+        displayName: String,
+        fileExtension: String? = nil
+    ) async -> AiPreparedAttachment? {
+        guard !isBackupRestoreInFlight else { return nil }
+        clearError()
+        do {
+            let staged = try await attachmentConversation.stageText(
+                data: data,
+                displayName: displayName,
+                fileExtension: fileExtension,
+                profile: activeProfile
+            )
+            await refreshDraftAttachments()
+            return staged
+        } catch {
+            presentError(error)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func stageDocumentAttachment(
+        data: Data,
+        displayName: String,
+        fileExtension: String
+    ) async -> AiPreparedAttachment? {
+        guard !isBackupRestoreInFlight else { return nil }
+        clearError()
+        let profile = activeProfile
+        do {
+            // Strictly 0 network calls during staging (validates PDF/DOCX/PPTX & ZIP-bomb locally).
+            let staged = try await attachmentConversation.stageDocument(
+                data: data,
+                displayName: displayName,
+                fileExtension: fileExtension,
+                profile: profile,
+                autoExtractOffline: false
+            )
+            await refreshDraftAttachments()
+
+            // For non-DeepSeek providers or DeepSeek local-offline mode, start zero-cost offline extraction automatically.
+            if profile.effectiveDocumentExtractionMode == .localOffline {
+                await extractDocumentLocally(attachmentId: staged.id)
+                return draftAttachments.first(where: { $0.id == staged.id }) ?? staged
+            }
+            return staged
+        } catch {
+            presentError(error)
+            return nil
+        }
+    }
+
+    /// Mock-only convenience for demonstrating DeepSeek paid OCR confirmation vs non-DeepSeek
+    /// zero-cost offline extraction in UI / XCUITests without needing external sample files.
+    @discardableResult
+    func stageMockDemoDocument(
+        fileName: String = "recipe-guide.pdf",
+        format: AiAttachmentDocumentFormat = .pdf
+    ) async -> AiPreparedAttachment? {
+        guard isMockMode, !isBackupRestoreInFlight, let engine = mockDemoEngine else { return nil }
+        clearError()
+
+        do {
+            try AiAttachmentDraftLimits.validateAddition(existing: draftAttachments, addingBytes: 4_096)
+        } catch {
+            presentError(error)
+            return nil
+        }
+
+        let profile = activeProfile
+        let id = AiAttachmentDraftLimits.makeAttachmentId(prefix: "mockdoc")
+        let sim = await engine.simulateDocumentExtraction(
+            fileName: fileName,
+            format: format,
+            profile: profile,
+            userConfirmedCloudOcr: false
+        )
+
+        let record: AiOcrRecord
+        switch sim {
+        case .awaitingDeepSeekPaidConfirmation:
+            record = AiOcrRecord(
+                attachmentId: id,
+                profileId: profile.id,
+                format: format,
+                track: .deepSeekCloudOcr,
+                status: .staged,
+                updatedAtMs: Self.wallNowMs()
+            )
+        case .extracted(let track, let pages, let extractedText, _, _):
+            mockDemoExtractedTexts[id] = extractedText
+            record = AiOcrRecord(
+                attachmentId: id,
+                profileId: profile.id,
+                format: format,
+                track: track,
+                status: .ready,
+                extractedAttachmentId: "ocr_\(id)",
+                pageCount: pages,
+                extractedTextBytes: extractedText.utf8.count,
+                updatedAtMs: Self.wallNowMs()
+            )
+        }
+
+        let attachment = AiPreparedAttachment(
+            id: id,
+            kind: .document,
+            displayName: fileName,
+            mimeType: format.mimeType,
+            byteCount: 4_096,
+            documentFormat: format,
+            sha256Hex: AiAttachmentDraftLimits.sha256Hex(Data("\(id)|\(fileName)".utf8)),
+            ocrRecord: record
+        )
+        mockDemoDrafts.append(attachment)
+        await refreshDraftAttachments()
+        return attachment
+    }
+
+    /// Runs DeepSeek paid cloud OCR AFTER explicit user tap on the bottom confirmation strip.
+    /// In Mock mode, simulates extraction offline (0 network, 0 cost).
+    func confirmCloudOcr(attachmentId: String) async {
+        guard !isBackupRestoreInFlight else { return }
+        clearError()
+
+        if isMockMode {
+            await completeMockDocumentExtraction(attachmentId: attachmentId, forceLocalOffline: false)
+            return
+        }
+
+        let profile = activeProfile
+        let expectedRevision = keyStore.revision
+        let keyStoreRef = keyStore
+        let expectedGen = lifecycleGeneration
+
+        isExtractingDocument = true
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let updated = try await self.attachmentConversation.confirmDeepSeekCloudOcr(
+                    attachmentId: attachmentId,
+                    profile: profile,
+                    expectedRevision: expectedRevision,
+                    sendPermit: { keyStoreRef.isCurrent(revision: expectedRevision) }
+                )
+                guard self.lifecycleGeneration == expectedGen else { return }
+                let pages = Int64(max(1, updated.ocrRecord?.pageCount ?? 1))
+                self.sessionOcrPages += pages
+                try? await self.usageStore.record(
+                    profileId: profile.id,
+                    modelId: profile.modelId,
+                    requests: 1,
+                    ocrPages: pages,
+                    atMs: Self.wallNowMs()
+                )
+                await self.refreshUsageSnapshot()
+                await self.refreshDraftAttachments()
+            } catch {
+                guard self.lifecycleGeneration == expectedGen else { return }
+                await self.refreshDraftAttachments()
+                if let failure = error as? AiFailure, failure.kind == .cancelled {
+                    return
+                }
+                self.presentError(error)
+            }
+        }
+        activeOcrTasks[attachmentId] = task
+        await task.value
+        if lifecycleGeneration == expectedGen {
+            activeOcrTasks.removeValue(forKey: attachmentId)
+            isExtractingDocument = !activeOcrTasks.isEmpty
+        }
+    }
+
+    /// Runs zero-cost Apple-native offline document text extraction (`PDFKit` + `Vision` + ZIP/XML),
+    /// or offline simulated local extraction for synthetic Mock demo documents.
+    func extractDocumentLocally(attachmentId: String) async {
+        guard !isBackupRestoreInFlight else { return }
+        clearError()
+
+        if isMockMode && mockDemoDrafts.contains(where: { $0.id == attachmentId }) {
+            await completeMockDocumentExtraction(attachmentId: attachmentId, forceLocalOffline: true)
+            return
+        }
+
+        let profile = activeProfile
+        let expectedGen = lifecycleGeneration
+        isExtractingDocument = true
+
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.attachmentConversation.extractDocumentLocally(
+                    attachmentId: attachmentId,
+                    profile: profile
+                )
+                guard self.lifecycleGeneration == expectedGen else { return }
+                await self.refreshDraftAttachments()
+            } catch {
+                guard self.lifecycleGeneration == expectedGen else { return }
+                await self.refreshDraftAttachments()
+                if let failure = error as? AiFailure, failure.kind == .cancelled {
+                    return
+                }
+                self.presentError(error)
+            }
+        }
+        activeOcrTasks[attachmentId] = task
+        await task.value
+        if lifecycleGeneration == expectedGen {
+            activeOcrTasks.removeValue(forKey: attachmentId)
+            isExtractingDocument = !activeOcrTasks.isEmpty
+        }
+    }
+
+    func removeDraftAttachment(id: String) async {
+        activeOcrTasks[id]?.cancel()
+        activeOcrTasks.removeValue(forKey: id)
+        mockDemoDrafts.removeAll { $0.id == id }
+        mockDemoExtractedTexts.removeValue(forKey: id)
+        await attachmentConversation.removeDraft(id: id)
+        isExtractingDocument = !activeOcrTasks.isEmpty
+        await refreshDraftAttachments()
+    }
+
+    func clearDraftAttachments() async {
+        let running = activeOcrTasks
+        activeOcrTasks.removeAll()
+        for task in running.values {
+            task.cancel()
+        }
+        mockDemoDrafts.removeAll()
+        mockDemoExtractedTexts.removeAll()
+        await attachmentConversation.clearDrafts()
+        isExtractingDocument = false
+        await refreshDraftAttachments()
+    }
+
+    // MARK: - Proposals & Native Editor Handoff (Zero Direct Writes)
+
+    @discardableResult
+    func openCurveProposalInEditor(id: String) async -> Bool {
+        guard let item = displayedCurveProposals.first(where: { $0.id == id }),
+              item.status == .pending,
+              let token = item.draftToken else {
+            markProposalStale(id: id)
+            return false
+        }
+        let available = await DomainEditorDraftTokens.shared.isCurveAvailable(token: token)
+        guard available else {
+            markProposalStale(id: id)
+            return false
+        }
+        activeEditorHandoff = AiEditorHandoffRequest(
+            target: .customCurve(proposalId: item.id, proposal: item.proposal, draftToken: token)
+        )
+        return true
+    }
+
+    @discardableResult
+    func openActionProposalInEditor(id: String) async -> Bool {
+        guard let item = displayedActionProposals.first(where: { $0.id == id }),
+              item.status == .pending,
+              let token = item.draftToken else {
+            markProposalStale(id: id)
+            return false
+        }
+
+        let available: Bool
+        switch item.typedProposal {
+        case .bean:
+            available = await DomainEditorDraftTokens.shared.isBeanAvailable(token: token)
+        case .sequence:
+            available = await DomainEditorDraftTokens.shared.isSequenceAvailable(token: token)
+        case .brewReview:
+            available = await DomainEditorDraftTokens.shared.isReviewAvailable(token: token)
+        }
+        guard available else {
+            markProposalStale(id: id)
+            return false
+        }
+
+        switch item.typedProposal {
+        case .bean(let proposal):
+            activeEditorHandoff = AiEditorHandoffRequest(
+                target: .bean(proposalId: item.id, proposal: proposal, draftToken: token)
+            )
+        case .sequence(let proposal):
+            activeEditorHandoff = AiEditorHandoffRequest(
+                target: .curveSequence(proposalId: item.id, proposal: proposal, draftToken: token)
+            )
+        case .brewReview(let proposal):
+            activeEditorHandoff = AiEditorHandoffRequest(
+                target: .brewReview(proposalId: item.id, proposal: proposal, draftToken: token)
+            )
+        }
+        return true
+    }
+
+    func dismissEditorHandoff() {
+        activeEditorHandoff = nil
+    }
+
+    func markProposalCommitted(id: String) async {
+        await proposalCoordinators.markCurveCommitted(id: id)
+        await proposalCoordinators.markActionCommitted(id: id)
+        if let idx = displayedCurveProposals.firstIndex(where: { $0.id == id }) {
+            displayedCurveProposals[idx].status = .saved
+        }
+        if let idx = displayedActionProposals.firstIndex(where: { $0.id == id }) {
+            displayedActionProposals[idx].status = .saved
+        }
+        if activeEditorHandoff?.proposalId == id {
+            activeEditorHandoff = nil
+        }
+        await refreshPendingProposalMirror()
+    }
+
+    func markProposalStale(id: String) {
+        if let idx = displayedCurveProposals.firstIndex(where: { $0.id == id }) {
+            displayedCurveProposals[idx].status = .stale
+        }
+        if let idx = displayedActionProposals.firstIndex(where: { $0.id == id }) {
+            displayedActionProposals[idx].status = .stale
+        }
+        if activeEditorHandoff?.proposalId == id {
+            activeEditorHandoff = nil
+        }
+    }
+
+    func cancelCurveProposal(id: String) async {
+        await proposalCoordinators.cancelCurve()
+        if let idx = displayedCurveProposals.firstIndex(where: { $0.id == id }) {
+            if let token = displayedCurveProposals[idx].draftToken {
+                await DomainEditorDraftTokens.shared.removeCurve(token: token)
+            }
+            displayedCurveProposals[idx].status = .cancelled
+        }
+        if activeEditorHandoff?.proposalId == id {
+            activeEditorHandoff = nil
+        }
+        await refreshPendingProposalMirror()
+    }
+
+    func cancelActionProposal(id: String) async {
+        await proposalCoordinators.cancelAction(id: id)
+        if let idx = displayedActionProposals.firstIndex(where: { $0.id == id }) {
+            if let token = displayedActionProposals[idx].draftToken {
+                switch displayedActionProposals[idx].domain {
+                case .bean:
+                    await DomainEditorDraftTokens.shared.removeBean(token: token)
+                case .sequence:
+                    await DomainEditorDraftTokens.shared.removeSequence(token: token)
+                case .brewReview:
+                    await DomainEditorDraftTokens.shared.removeReview(token: token)
+                }
+            }
+            displayedActionProposals[idx].status = .cancelled
+        }
+        if activeEditorHandoff?.proposalId == id {
+            activeEditorHandoff = nil
+        }
+        await refreshPendingProposalMirror()
+    }
+
+    // MARK: - Usage Counters
+
+    func refreshUsageSnapshot() async {
+        deviceUsageSnapshot = await usageStore.snapshot()
+    }
+
+    func resetDeviceUsage() async {
+        do {
+            try await usageStore.reset()
+            deviceUsageSnapshot = await usageStore.snapshot()
+        } catch {
+            presentError(AiFailure(kind: .storage))
+        }
+    }
+
+    // MARK: - Automatic 3-Line Shot Review & Extraction Completion Ticket
+
+    func setShotReviewProfile(id: String?) async throws {
+        autoShotReviewErrorBanner = nil
+        if let id {
+            guard profiles.contains(where: { $0.id == id }) else {
+                throw AiProviderProfileStoreError.profileNotFound(id)
+            }
+        }
+        if isMockMode {
+            shotReviewProfileId = id
+            await refreshShotReviewAuthorization()
+            return
+        }
+        guard let profileStore else { throw AiFailure(kind: .storage) }
+        try await profileStore.setShotReviewProfile(id: id)
+        shotReviewProfileId = id
+        await refreshShotReviewAuthorization()
+    }
+
+    func enableAutoShotReview(forProfileId profileId: String? = nil) async throws {
+        autoShotReviewErrorBanner = nil
+        if isMockMode {
+            if let profileId {
+                guard profiles.contains(where: { $0.id == profileId }) else {
+                    throw AiProviderProfileStoreError.profileNotFound(profileId)
+                }
+                shotReviewProfileId = profileId
+            }
+            mockAutoShotReviewEnabled = true
+            await refreshShotReviewAuthorization()
+            return
+        }
+
+        let targetId = profileId ?? effectiveShotReviewProfile.id
+        if let profileId {
+            try await setShotReviewProfile(id: profileId)
+        }
+        do {
+            shotReviewAuthorization = try await shotReviewPreferences.enable(forProfileId: targetId)
+        } catch let err as ShotReviewPreferencesError {
+            autoShotReviewErrorBanner = localizedShotReviewError(err)
+            await refreshShotReviewAuthorization()
+            throw err
+        }
+    }
+
+    func disableAutoShotReview() async throws {
+        autoShotReviewErrorBanner = nil
+        if isMockMode {
+            mockAutoShotReviewEnabled = false
+            await refreshShotReviewAuthorization()
+            return
+        }
+        do {
+            shotReviewAuthorization = try await shotReviewPreferences.disable()
+        } catch let err as ShotReviewPreferencesError {
+            await refreshShotReviewAuthorization()
+            autoShotReviewErrorBanner = localizedShotReviewError(err)
+            throw err
+        }
+    }
+
+    func retryAutoShotReviewRevocation() async throws {
+        autoShotReviewErrorBanner = nil
+        if isMockMode {
+            mockAutoShotReviewEnabled = false
+            await refreshShotReviewAuthorization()
+            return
+        }
+        do {
+            shotReviewAuthorization = try await shotReviewPreferences.retryRevocation()
+        } catch let err as ShotReviewPreferencesError {
+            await refreshShotReviewAuthorization()
+            autoShotReviewErrorBanner = localizedShotReviewError(err)
+            throw err
+        }
+    }
+
+    func clearAutoShotReviewErrorBanner() {
+        autoShotReviewErrorBanner = nil
+    }
+
+    /// Invoked by `AppShellStore.finalizeActiveShotIfNeeded` ONLY AFTER `ShotHistoryStore` entry,
+    /// samples, and `refreshHistory()` (`publishRetained`) have durably persisted an `ENDED` shot.
+    func handleShotPersisted(
+        entry: ShotHistoryEntry,
+        points: [ShotPoint],
+        observedRunning: Bool,
+        retainedShotIds: Set<String>
+    ) {
+        guard !isBackupRestoreInFlight,
+              entry.status == .ended,
+              observedRunning,
+              entry.machineTimingInterrupted != true,
+              !points.isEmpty else {
+            return
+        }
+        guard activeShotReviewTasks[entry.id] == nil else { return }
+
+        let expectedGen = lifecycleGeneration
+        let shotId = entry.id
+
+        let task = Task<AutomaticShotReviewOutcome, Never> { @MainActor [weak self] in
+            guard let self else { return .skipped }
+            return await self.runAutomaticShotReview(
+                entry: entry,
+                points: points,
+                observedRunning: observedRunning,
+                retainedShotIds: retainedShotIds,
+                expectedGen: expectedGen
+            )
+        }
+        activeShotReviewTasks[shotId] = task
+    }
+
+    /// Explicitly attempts an automatic shot review for a persisted eligible `shotId` that has NOT
+    /// been attempted yet (`ShotReviewAttemptsStore` strictly prevents replaying existing `PENDING`/terminal rows).
+    @discardableResult
+    func triggerShotReviewIfEligible(
+        shotId: String,
+        retainedShotIds: Set<String>
+    ) async -> AutomaticShotReviewOutcome {
+        guard !isBackupRestoreInFlight else { return .cancelledForBackupRestore }
+        guard let record = await loadShotRecordForReview(shotId) else { return .skipped }
+        guard activeShotReviewTasks[shotId] == nil else { return .alreadyAttemptedOrUnretained }
+
+        let expectedGen = lifecycleGeneration
+        let task = Task<AutomaticShotReviewOutcome, Never> { @MainActor [weak self] in
+            guard let self else { return .skipped }
+            return await self.runAutomaticShotReview(
+                entry: record.entry,
+                points: record.points,
+                observedRunning: record.entry.observedRunning,
+                retainedShotIds: retainedShotIds,
+                expectedGen: expectedGen
+            )
+        }
+        activeShotReviewTasks[shotId] = task
+        return await task.value
+    }
+
+    func syncCompletionReviewResult(from ledger: [String: ShotReviewResult]) {
+        guard let shotId = completionReviewTicket?.completionShotId else {
+            completionReviewResult = nil
+            return
+        }
+        completionReviewResult = ledger[shotId]
+    }
+
+    @discardableResult
+    func consumeCompletionReviewTicket(shotId: String) async -> CompletionShotReviewTicket? {
+        let consumed = await completionShotReview.consume(
+            completionShotId: shotId,
+            ticketId: completionReviewTicket?.ticketId,
+            currentKeyRevision: keyStore.revision
+        )
+        completionReviewTicket = await completionShotReview.peek()
+        if completionReviewTicket == nil {
+            completionReviewResult = nil
+        }
+        return consumed
+    }
+
+    func dismissCompletionReviewTicket() async {
+        await completionShotReview.invalidate()
+        completionReviewTicket = nil
+        completionReviewResult = nil
+    }
+
+    // MARK: - Private Execution Helpers
+
+    private func runAutomaticShotReview(
+        entry: ShotHistoryEntry,
+        points: [ShotPoint],
+        observedRunning: Bool,
+        retainedShotIds: Set<String>,
+        expectedGen: UInt64
+    ) async -> AutomaticShotReviewOutcome {
+        defer {
+            if lifecycleGeneration == expectedGen {
+                activeShotReviewTasks.removeValue(forKey: entry.id)
+            }
+        }
+
+        if isMockMode {
+            guard mockAutoShotReviewEnabled,
+                  !isBackupRestoreInFlight,
+                  let mockEngine = mockDemoEngine else {
+                return .skipped
+            }
+
+            let ticket = await completionShotReview.issue(
+                completionShotId: entry.id,
+                keyRevision: keyStore.revision
+            )
+            if lifecycleGeneration == expectedGen {
+                completionReviewTicket = ticket
+                completionReviewResult = ShotReviewResult(status: .pending)
+            }
+
+            do {
+                let result = try await mockEngine.generateSyntheticShotReview(
+                    shotId: entry.id,
+                    points: points,
+                    retainedShotIds: retainedShotIds
+                )
+                guard lifecycleGeneration == expectedGen, !isBackupRestoreInFlight, !Task.isCancelled else {
+                    return .cancelledForBackupRestore
+                }
+                completionReviewResult = result
+                await onShotReviewLedgerDidChange()
+                return .finalized(result)
+            } catch {
+                guard lifecycleGeneration == expectedGen, !isBackupRestoreInFlight else {
+                    return .cancelledForBackupRestore
+                }
+                let failed = ShotReviewResult(status: .failed)
+                completionReviewResult = failed
+                await onShotReviewLedgerDidChange()
+                return .finalized(failed)
+            }
+        }
+
+        // Live path: strict ShotReviewPreferences dual authorization + AutomaticShotReviewController.
+        guard let controller = automaticShotReviewController,
+              !isBackupRestoreInFlight else {
+            return .skipped
+        }
+
+        let targetProfile = effectiveShotReviewProfile
+        guard await shotReviewPreferences.isAuthorized(forProfileId: targetProfile.id) else {
+            return .skipped
+        }
+        guard targetProfile.allowsEmptyApiKey || keyStore.hasApiKey(forProfileId: targetProfile.id) else {
+            return .skipped
+        }
+
+        let ticket = await completionShotReview.issue(
+            completionShotId: entry.id,
+            keyRevision: keyStore.revision
+        )
+        if lifecycleGeneration == expectedGen {
+            completionReviewTicket = ticket
+            completionReviewResult = ShotReviewResult(status: .pending)
+        }
+
+        let outcome = await controller.reviewShotIfEligible(
+            shotId: entry.id,
+            status: entry.status,
+            observedRunning: observedRunning,
+            machineTimingInterrupted: entry.machineTimingInterrupted,
+            points: points
+        )
+
+        guard lifecycleGeneration == expectedGen, !isBackupRestoreInFlight else {
+            return .cancelledForBackupRestore
+        }
+
+        switch outcome {
+        case .finalized(let result):
+            completionReviewResult = result
+            await onShotReviewLedgerDidChange()
+        case .cancelledForBackupRestore:
+            completionReviewTicket = nil
+            completionReviewResult = nil
+        case .skipped, .alreadyAttemptedOrUnretained:
+            if completionReviewTicket?.completionShotId == entry.id {
+                await completionShotReview.invalidate()
+                completionReviewTicket = nil
+                completionReviewResult = nil
+            }
+            await onShotReviewLedgerDidChange()
+        }
+        return outcome
+    }
+
+    private func executeMockTurn(
+        prompt: String,
+        contextShotId: String?,
+        proposalDomain: AiMockDemoProposalDomain?
+    ) async {
+        guard let mockEngine = mockDemoEngine else {
+            presentError(AiFailure(kind: .storage))
+            return
+        }
+        let profile = activeProfile
+        let hasImage = draftAttachments.contains { $0.kind == .image }
+        if hasImage && !AiModelPolicy.supportsVision(for: profile) {
+            presentError(AiFailure(kind: .visionUnsupported))
+            return
+        }
+        if hasUnreadyDocumentDrafts {
+            let hasUnknown = draftAttachments.contains { $0.ocrRecord?.status == .unknown }
+            presentError(AiFailure(kind: hasUnknown ? .ocrUnknown : .ocrIncomplete))
+            return
+        }
+
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !draftAttachments.isEmpty || proposalDomain != nil else {
+            return
+        }
+
+        let attachmentCount = draftAttachments.count
+        let expectedGen = lifecycleGeneration
+        isStreaming = true
+        streamPreview = AiStreamPreview(
+            phase: profile.capabilities.supportsReasoningEffort ? .thinking : .answering,
+            maxToolCalls: AiChatPolicy.maxToolCallsPerTurn,
+            maxWebSearches: profile.capabilities.supportsWebSearch ? AiChatPolicy.maxWebSearchesPerTurn : 0,
+            estimatedContextTokens: estimatedContextTokens,
+            contextBudgetTokens: contextBudgetTokens,
+            startedAtMs: Self.wallNowMs()
+        )
+
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await mockEngine.runDemoTurn(
+                    prompt: trimmed.isEmpty ? "请帮我分析当前附件内容" : trimmed,
+                    profile: profile,
+                    hasImageAttachment: hasImage,
+                    proposalDomain: proposalDomain,
+                    contextShotId: contextShotId
+                ) { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.lifecycleGeneration == expectedGen else { return }
+                        self.applyMockStreamEvent(event)
+                    }
+                }
+                guard self.lifecycleGeneration == expectedGen, !Task.isCancelled else { return }
+
+                let ts = Self.wallNowMs()
+                var actionPayloads: [String] = []
+
+                if let curveProp = result.curveProposal, let token = result.curveDraftToken {
+                    let pendingId = UUID().uuidString.lowercased()
+                    if let staged = await self.proposalCoordinators.stageCurve(
+                        id: pendingId,
+                        curveProp,
+                        draftToken: token,
+                        atMs: ts
+                    ) {
+                        self.upsertDisplayedCurveProposal(staged)
+                    }
+                }
+                if let beanProp = result.beanProposal, let token = result.beanDraftToken,
+                   let card = try? DomainActionCard.bean(beanProp) {
+                    let pendingId = UUID().uuidString.lowercased()
+                    if let staged = await self.proposalCoordinators.stageAction(
+                        id: pendingId,
+                        card: card,
+                        typedProposal: .bean(beanProp),
+                        draftToken: token,
+                        atMs: ts
+                    ) {
+                        self.upsertDisplayedActionProposal(staged)
+                        if let encoded = try? card.encode() { actionPayloads.append(encoded) }
+                    }
+                }
+                if let seqProp = result.sequenceProposal, let token = result.sequenceDraftToken,
+                   let card = try? DomainActionCard.sequence(seqProp) {
+                    let pendingId = UUID().uuidString.lowercased()
+                    if let staged = await self.proposalCoordinators.stageAction(
+                        id: pendingId,
+                        card: card,
+                        typedProposal: .sequence(seqProp),
+                        draftToken: token,
+                        atMs: ts
+                    ) {
+                        self.upsertDisplayedActionProposal(staged)
+                        if let encoded = try? card.encode() { actionPayloads.append(encoded) }
+                    }
+                }
+                if let reviewProp = result.reviewProposal, let token = result.reviewDraftToken,
+                   let card = try? DomainActionCard.brewReview(reviewProp) {
+                    let pendingId = UUID().uuidString.lowercased()
+                    if let staged = await self.proposalCoordinators.stageAction(
+                        id: pendingId,
+                        card: card,
+                        typedProposal: .brewReview(reviewProp),
+                        draftToken: token,
+                        atMs: ts
+                    ) {
+                        self.upsertDisplayedActionProposal(staged)
+                        if let encoded = try? card.encode() { actionPayloads.append(encoded) }
+                    }
+                }
+
+                let userRow = AiTranscriptMessage(
+                    role: .user,
+                    text: trimmed.isEmpty ? "（已发送附件）" : trimmed,
+                    createdAtMs: ts,
+                    attachmentCount: attachmentCount
+                )
+                let assistantRow = AiTranscriptMessage(
+                    role: .assistant,
+                    text: result.answerMarkdown,
+                    reasoningSummary: result.reasoningText,
+                    isPartial: false,
+                    createdAtMs: ts,
+                    toolCallCount: 1,
+                    curveCardIds: [],
+                    actionCardPayloads: actionPayloads
+                )
+
+                let slot = Self.slotKey(for: profile)
+                var rows = self.mockTranscriptsBySlot[slot] ?? []
+                rows.append(userRow)
+                rows.append(assistantRow)
+                self.mockTranscriptsBySlot[slot] = rows
+                self.transcript = rows
+
+                self.sessionUsage.inputTokens += result.usage.inputTokens
+                self.sessionUsage.outputTokens += result.usage.outputTokens
+                self.sessionUsage.reasoningTokens += result.usage.reasoningTokens
+                self.sessionRequestCount += 1
+                self.estimatedContextTokens += result.usage.totalTokens
+                try? await self.usageStore.record(
+                    profileId: profile.id,
+                    modelId: profile.modelId,
+                    requests: 1,
+                    inputTokens: Int64(result.usage.inputTokens),
+                    outputTokens: Int64(result.usage.outputTokens),
+                    reasoningTokens: Int64(result.usage.reasoningTokens),
+                    webSearches: profile.capabilities.supportsWebSearch ? 1 : 0,
+                    atMs: ts
+                )
+                await self.refreshPendingProposalMirror()
+                await self.clearDraftAttachments()
+                await self.refreshUsageSnapshot()
+                self.streamPreview.phase = .completed
+                self.isStreaming = false
+                self.sessionGeneration &+= 1
+            } catch {
+                guard self.lifecycleGeneration == expectedGen else { return }
+                self.isStreaming = false
+                if let failure = error as? AiFailure, failure.kind == .cancelled {
+                    self.streamPreview.phase = .idle
+                    return
+                }
+                self.streamPreview.phase = .failed
+                self.presentError(error)
+            }
+        }
+        activeTurnTask = task
+        await task.value
+        if lifecycleGeneration == expectedGen {
+            activeTurnTask = nil
+        }
+    }
+
+    private func completeMockDocumentExtraction(attachmentId: String, forceLocalOffline: Bool) async {
+        guard let engine = mockDemoEngine else { return }
+
+        if let idx = mockDemoDrafts.firstIndex(where: { $0.id == attachmentId }) {
+            let item = mockDemoDrafts[idx]
+            let format = item.documentFormat ?? .pdf
+            var effectiveProfile = activeProfile
+            if forceLocalOffline {
+                effectiveProfile.documentExtractionMode = .localOffline
+            }
+            let sim = await engine.simulateDocumentExtraction(
+                fileName: item.displayName,
+                format: format,
+                profile: effectiveProfile,
+                userConfirmedCloudOcr: !forceLocalOffline
+            )
+            if case .extracted(let track, let pages, let text, _, _) = sim {
+                mockDemoExtractedTexts[attachmentId] = text
+                let updatedRecord = AiOcrRecord(
+                    attachmentId: attachmentId,
+                    profileId: activeProfile.id,
+                    format: format,
+                    track: track,
+                    status: .ready,
+                    extractedAttachmentId: "ocr_\(attachmentId)",
+                    pageCount: pages,
+                    extractedTextBytes: text.utf8.count,
+                    updatedAtMs: Self.wallNowMs()
+                )
+                mockDemoDrafts[idx].ocrRecord = updatedRecord
+                if track == .deepSeekCloudOcr {
+                    sessionOcrPages += Int64(pages)
+                    try? await usageStore.record(
+                        profileId: activeProfile.id,
+                        modelId: activeProfile.modelId,
+                        requests: 1,
+                        ocrPages: Int64(pages),
+                        atMs: Self.wallNowMs()
+                    )
+                    await refreshUsageSnapshot()
+                }
+                await refreshDraftAttachments()
+            }
+            return
+        }
+
+        // Real file staged in Mock mode under DeepSeek cloud OCR -> simulate offline without network!
+        guard let staged = draftAttachments.first(where: { $0.id == attachmentId }),
+              let format = staged.documentFormat else {
+            return
+        }
+        if forceLocalOffline {
+            await extractDocumentLocally(attachmentId: attachmentId)
+            return
+        }
+        let sim = await engine.simulateDocumentExtraction(
+            fileName: staged.displayName,
+            format: format,
+            profile: activeProfile,
+            userConfirmedCloudOcr: true
+        )
+        if case .extracted(let track, let pages, let text, _, _) = sim {
+            await attachmentConversation.removeDraft(id: attachmentId)
+            mockDemoExtractedTexts[attachmentId] = text
+            let record = AiOcrRecord(
+                attachmentId: attachmentId,
+                profileId: activeProfile.id,
+                format: format,
+                track: track,
+                status: .ready,
+                extractedAttachmentId: "ocr_\(attachmentId)",
+                pageCount: pages,
+                extractedTextBytes: text.utf8.count,
+                updatedAtMs: Self.wallNowMs()
+            )
+            let replaced = AiPreparedAttachment(
+                id: attachmentId,
+                kind: .document,
+                displayName: staged.displayName,
+                mimeType: staged.mimeType,
+                byteCount: staged.byteCount,
+                documentFormat: format,
+                sha256Hex: staged.sha256Hex,
+                ocrRecord: record
+            )
+            mockDemoDrafts.append(replaced)
+            sessionOcrPages += Int64(pages)
+            await refreshDraftAttachments()
+        }
+    }
+
+    private func applyMockStreamEvent(_ event: AiStreamEvent) {
+        switch event {
+        case .reasoningDelta(let delta):
+            streamPreview.appendReasoning(delta)
+        case .textDelta(let delta):
+            streamPreview.appendAnswer(delta)
+        case .toolCallDelta(_, let id, let name):
+            if let name, !name.isEmpty {
+                let stepIdx = streamPreview.toolSteps.count + 1
+                streamPreview.phase = .runningTool
+                streamPreview.toolCallsUsed = stepIdx
+                streamPreview.toolSteps.append(
+                    AiToolStepPreview(id: id ?? "mock-\(stepIdx)", toolName: name, stepIndex: stepIdx, isFinished: true)
+                )
+            }
+        case .usage(let usage):
+            streamPreview.estimatedContextTokens = estimatedContextTokens + usage.totalTokens
+        }
+    }
+
+    private func handleKeyStoreMutation() async {
+        // Invalidates one-shot completion tickets and refreshes credential/authorization projections
+        // immediately whenever any key, baseURL, or active profile selection changes.
+        await completionShotReview.invalidate()
+        completionReviewTicket = nil
+        completionReviewResult = nil
+        await refreshKeyPresenceAndConsent()
+        await refreshShotReviewAuthorization()
+    }
+
+    private func reloadReasoningEffortFromStore() async {
+        if let loaded = try? await AiReasoningEffort.load(from: preferencesStore) {
+            reasoningEffort = loaded
+        } else {
+            reasoningEffort = .defaultEffort
+        }
+        if isMockMode, let engine = mockDemoEngine {
+            await engine.setReasoningEffort(reasoningEffort)
+        }
+    }
+
+    private func refreshKeyPresenceAndConsent() async {
+        var keys: [String: Bool] = [:]
+        var consented: Set<String> = []
+        for profile in profiles {
+            keys[profile.id] = keyStore.hasApiKey(forProfileId: profile.id)
+            if isMockMode {
+                consented.insert(profile.id)
+            } else if (try? await consentPolicy.hasAcceptedConsent(forProfileId: profile.id)) == true {
+                consented.insert(profile.id)
+            }
+        }
+        profileKeyPresence = keys
+        consentAcceptedProfileIds = consented
+    }
+
+    private func refreshShotReviewAuthorization() async {
+        if isMockMode {
+            shotReviewAuthorization = ShotReviewAuthorizationSnapshot(
+                enabledInPreferences: mockAutoShotReviewEnabled,
+                boundProfileId: effectiveShotReviewProfile.id,
+                hasValidKeychainGrant: mockAutoShotReviewEnabled,
+                epochMatches: true,
+                revocationUnconfirmed: false,
+                consentRevision: await shotReviewPreferences.currentConsentRevision()
+            )
+            return
+        }
+        shotReviewAuthorization = await shotReviewPreferences.snapshot(
+            forProfileId: effectiveShotReviewProfile.id
+        )
+    }
+
+    private func refreshDraftAttachments() async {
+        let realDrafts = await attachmentConversation.allDrafts()
+        draftAttachments = realDrafts + mockDemoDrafts
+    }
+
+    private func loadActiveSessionIntoUI() async {
+        contextBudgetTokens = AiContextPolicy.workingBudgetTokens(
+            for: activeProfile.capabilities.contextWindowTokens
+        )
+        if isMockMode {
+            loadMockSlotIntoUI()
+            return
+        }
+        guard let chatEngine else {
+            transcript = []
+            sessionLockReason = nil
+            estimatedContextTokens = 0
+            return
+        }
+        do {
+            let state = try await chatEngine.loadActiveSession()
+            applyLoadedSessionState(state)
+        } catch {
+            presentError(error)
+        }
+    }
+
+    private func loadMockSlotIntoUI() {
+        contextBudgetTokens = AiContextPolicy.workingBudgetTokens(
+            for: activeProfile.capabilities.contextWindowTokens
+        )
+        let rows = mockTranscriptsBySlot[Self.slotKey(for: activeProfile)] ?? []
+        transcript = rows
+        sessionLockReason = nil
+        estimatedContextTokens = rows.reduce(0) { $0 + max(16, $1.text.utf8.count / 2) }
+        sessionGeneration &+= 1
+    }
+
+    private func applyLoadedSessionState(_ state: AiSessionState) {
+        switch state {
+        case .empty:
+            transcript = []
+            sessionLockReason = nil
+            estimatedContextTokens = 0
+        case .ready(let snapshot):
+            transcript = snapshot.transcript
+            sessionLockReason = nil
+            recomputeEstimatedContextTokens(from: snapshot)
+        case .locked(let reason):
+            transcript = []
+            sessionLockReason = reason
+            estimatedContextTokens = 0
+        }
+        sessionGeneration &+= 1
+    }
+
+    private func recomputeEstimatedContextTokens(from snapshot: AiChatSessionSnapshot) {
+        let systemPrompt = AiPromptTemplates.buildSystemPrompt(
+            capabilities: activeProfile.capabilities,
+            selectedHistoryId: activeContextShotId,
+            localeIsZh: localeIsZhProvider()
+        )
+        let localEstimate = AiContextCompactor.estimateContextTokens(
+            systemPrompt: systemPrompt,
+            messages: snapshot.protocolHistory.messages
+        )
+        let reportedEstimate = snapshot.protocolHistory.lastReportedInputTokens
+            + snapshot.protocolHistory.lastReportedOutputTokens
+        estimatedContextTokens = max(localEstimate, reportedEstimate)
+        contextBudgetTokens = AiContextPolicy.workingBudgetTokens(
+            for: activeProfile.capabilities.contextWindowTokens
+        )
+    }
+
+    private func syncProposalsAndCardsFromActors() async {
+        presentedCurveCards = await curveCardCollector.currentPresentedCards()
+        let snap = await proposalCoordinators.snapshot()
+        pendingCurveProposal = snap.pendingCurve
+        pendingActionProposals = snap.pendingActions
+        if let curve = snap.pendingCurve {
+            upsertDisplayedCurveProposal(curve)
+        }
+        for action in snap.pendingActions {
+            upsertDisplayedActionProposal(action)
+        }
+    }
+
+    private func refreshPendingProposalMirror() async {
+        let snap = await proposalCoordinators.snapshot()
+        pendingCurveProposal = snap.pendingCurve
+        pendingActionProposals = snap.pendingActions
+    }
+
+    private func upsertDisplayedCurveProposal(_ pending: AiPendingCurveProposal) {
+        if let idx = displayedCurveProposals.firstIndex(where: { $0.id == pending.id }) {
+            displayedCurveProposals[idx].status = .pending
+        } else {
+            displayedCurveProposals.append(
+                AiDisplayedCurveProposal(
+                    id: pending.id,
+                    proposal: pending.proposal,
+                    draftToken: pending.draftToken,
+                    createdAtMs: pending.createdAtMs,
+                    status: .pending
+                )
+            )
+        }
+    }
+
+    private func upsertDisplayedActionProposal(_ pending: AiPendingActionProposal) {
+        if let idx = displayedActionProposals.firstIndex(where: { $0.id == pending.id }) {
+            displayedActionProposals[idx].status = .pending
+        } else {
+            displayedActionProposals.append(
+                AiDisplayedActionProposal(
+                    id: pending.id,
+                    domain: pending.domain,
+                    card: pending.card,
+                    typedProposal: pending.typedProposal,
+                    draftToken: pending.draftToken,
+                    createdAtMs: pending.createdAtMs,
+                    status: .pending
+                )
+            )
+        }
+    }
+
+    private func resetTurnEphemeralUIState() {
+        activeEditorHandoff = nil
+        presentedCurveCards = []
+        pendingCurveProposal = nil
+        pendingActionProposals = []
+        displayedCurveProposals = []
+        displayedActionProposals = []
+        streamPreview = AiStreamPreview()
+        isStreaming = false
+    }
+
+    private func presentError(_ error: Error) {
+        if let failure = error as? AiFailure {
+            lastFailure = failure
+            lastErrorMessage = localizedMessage(for: failure)
+            return
+        }
+        if let keyError = error as? AiKeyStoreError {
+            let mapped: AiFailure
+            switch keyError {
+            case .staleRevision:
+                mapped = AiFailure(kind: .cancelled)
+            case .missingApiKey, .invalidApiKey, .invalidProfileId, .failedWrite, .vaultUnavailable:
+                mapped = AiFailure(kind: .key)
+            }
+            lastFailure = mapped
+            lastErrorMessage = localizedMessage(for: mapped)
+            return
+        }
+        lastFailure = AiFailure(kind: .storage)
+        lastErrorMessage = localeIsZhProvider()
+            ? "操作未能完成，请检查当前配置后重试。"
+            : "The operation could not be completed. Please check your configuration and try again."
+    }
+
+    private func localizedMessage(for failure: AiFailure) -> String {
+        localeIsZhProvider() ? failure.userFacingMessageZh : failure.userFacingMessageEn
+    }
+
+    private func localizedShotReviewError(_ error: ShotReviewPreferencesError) -> String {
+        let zh = localeIsZhProvider()
+        switch error {
+        case .invalidProfileId:
+            return zh ? "所选点评服务配置无效。" : "Selected shot-review provider profile is invalid."
+        case .revocationUnconfirmedMustBeCleared:
+            return zh ? ShotReviewPreferences.revocationWarningZh : ShotReviewPreferences.revocationWarningEn
+        case .authorizationWriteFailed:
+            return zh ? "保存自动单杯点评授权失败，请重试。" : "Could not save automatic shot review authorization. Please try again."
+        case .revocationFailed:
+            return zh ? ShotReviewPreferences.revocationWarningZh : ShotReviewPreferences.revocationWarningEn
+        }
+    }
+
+    private static func slotKey(for profile: AiProviderProfile) -> String {
+        "\(profile.id)::\(profile.modelId)"
+    }
+
+    private static func wallNowMs() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1_000)
+    }
+}

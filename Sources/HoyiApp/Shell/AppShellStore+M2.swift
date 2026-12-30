@@ -1340,10 +1340,12 @@ extension AppShellStore {
     func refreshShotReviewAttempts() async {
         guard let reviewStore = shotReviewAttemptsStore else {
             shotReviewAttempts = [:]
+            aiCoordinator?.syncCompletionReviewResult(from: [:])
             return
         }
         await reviewStore.publishRetained(Set(historyEntries.map(\.id)))
         shotReviewAttempts = (try? await reviewStore.allEntries()) ?? [:]
+        aiCoordinator?.syncCompletionReviewResult(from: shotReviewAttempts)
     }
 
     func shotReviewResult(for shotId: String) -> ShotReviewResult? {
@@ -1803,20 +1805,29 @@ extension AppShellStore {
         guard let engine = appBackupEngine else {
             throw AppBackupError.ioError("AppBackupEngine unavailable")
         }
+        guard !isDeviceBusyForBackup else {
+            throw AppBackupError.deviceOperationActive
+        }
         isBackupOperationInFlight = true
         defer { isBackupOperationInFlight = false }
-        // Invalidate all in-memory editor draft tokens BEFORE restoring backup files onto disk (anti-ABA).
-        await DomainEditorDraftTokens.shared.invalidateAll()
-        let manifest = try await engine.restoreBackup(
-            from: archiveURL,
-            isDeviceOperationActive: isDeviceBusyForBackup
-        )
-        lastBackupManifest = manifest
-        await reloadAllM2StoresAfterRestore()
-        return manifest
+        // Cancel all in-flight AI turns, compaction, OCR, and automatic shot reviews, and invalidate
+        // all DomainEditorDraftTokens, pending proposals, and completion tickets BEFORE swapping disk files.
+        await prepareAiForBackupRestore()
+        do {
+            let manifest = try await engine.restoreBackup(
+                from: archiveURL,
+                isDeviceOperationActive: isDeviceBusyForBackup
+            )
+            lastBackupManifest = manifest
+            await reloadAllM2StoresAfterRestore()
+            return manifest
+        } catch {
+            await reloadAiAfterBackupRestore()
+            throw error
+        }
     }
 
-    /// Re-opens all M2/M5a stores and reloads preferences & snapshots after a backup restore.
+    /// Re-opens all M2/M5a/M5b stores and reloads preferences & snapshots after a backup restore.
     func reloadAllM2StoresAfterRestore() async {
         stopPendingDeletionCountdown()
         pendingCurveDeletionState.clear()
@@ -1828,6 +1839,7 @@ extension AppShellStore {
         await reloadPreferencesFromExtension()
         await reloadM2PreferencesAndSnapshots()
         await refreshHistory()
+        await reloadAiAfterBackupRestore()
         await refreshDiagnosticsStorage()
     }
 

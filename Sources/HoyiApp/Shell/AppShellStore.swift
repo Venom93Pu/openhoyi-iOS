@@ -125,6 +125,10 @@ final class AppShellStore {
     var lastBackupManifest: AppBackupManifest?
     var isBackupOperationInFlight: Bool = false
 
+    // M5b Multi-Provider HOYI.AI Coordinator & single-point Sheet routing
+    private(set) var aiCoordinator: AppAiCoordinator?
+    var activeAiWorkbenchRequest: AiWorkbenchSheetRequest?
+
     // Live / mock hardware telemetry projections driving shell status, Home, Extraction & locks
     private(set) var shotState: ExtractionState = .idle
     private(set) var manualShotActive: Bool = false
@@ -751,6 +755,14 @@ final class AppShellStore {
 
     func monotonicNowMsInternal() -> Int64 {
         Self.monotonicNowMs()
+    }
+
+    var currentMonotonicNowMsInternal: Int64 {
+        currentMonotonicNowMs
+    }
+
+    func setAiCoordinatorInternal(_ coordinator: AppAiCoordinator?) {
+        aiCoordinator = coordinator
     }
 
     func wallNowMsInternal() -> Int64 {
@@ -1747,6 +1759,7 @@ final class AppShellStore {
                 interrupted: status == .unknown
             )
         }
+        var persistedShotSuccessfully = false
         do {
             if !liveShotPoints.isEmpty {
                 try await history.saveSamples(id: shotId, points: liveShotPoints)
@@ -1760,6 +1773,7 @@ final class AppShellStore {
                 timing: timing
             )
             guard runtimeMode == expectedMode, activeShotId == shotId else { return }
+            persistedShotSuccessfully = true
             traceStore?.record(kind: "shot.finalized", fields: [
                 "status": status.rawValue,
                 "points": String(liveShotPoints.count),
@@ -1794,8 +1808,15 @@ final class AppShellStore {
         activeShotStartMonotonicMs = nil
         activeShotObservedRunning = false
         await refreshHistory()
-        if historyEntries.contains(where: { $0.id == shotId }) {
+        if let persistedEntry = historyEntries.first(where: { $0.id == shotId }) {
             selectedHistoryId = shotId
+            if persistedShotSuccessfully && status == .ended && capturedObservedRunning && !capturedPoints.isEmpty {
+                handlePersistedShotForAiReview(
+                    entry: persistedEntry,
+                    points: capturedPoints,
+                    observedRunning: persistedEntry.observedRunning || capturedObservedRunning
+                )
+            }
         }
     }
 
@@ -2488,6 +2509,7 @@ final class AppShellStore {
     // MARK: - Sandbox Activation
 
     private func activateSandbox(for mode: AppRuntimeMode) async {
+        await teardownAiForSandboxSwitch()
         stopMockPolling()
         stopLivePolling()
         stopMockSequenceTask()
@@ -2587,6 +2609,8 @@ final class AppShellStore {
         }
         await refreshHistory()
         await refreshDiagnosticsStorage()
+        await bootstrapAiForCurrentSandbox()
+        guard runtimeMode == mode else { return }
 
         if mode == .mock {
             let mock = MockDeviceRuntime(
