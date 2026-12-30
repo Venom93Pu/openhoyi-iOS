@@ -72,13 +72,16 @@ final class AppShellStore {
     var activeShotSlot: Int = 7
     var activeShotSequenceDoc: CurveSequenceDocument?
 
-    // M2 Beans & Brew Journal state (Task 10)
+    // M2 Beans & Brew Journal state (Task 10) + M5a Default Bean, Cup Estimate & Review Attempts
     var beanInventoryStore: BeanInventoryStore?
     var beanMetadataStore: BeanMetadataStore?
     var todayBeanMenuStore: TodayBeanMenuStore?
     var beanPreparationStore: BeanPreparationStore?
     var brewJournalStore: BrewJournalStore?
+    var defaultBeanPreferenceStore: DefaultBeanPreferenceStore?
+    var shotReviewAttemptsStore: ShotReviewAttemptsStore?
     var beanBalances: [BatchBalance] = []
+    var beanInventoryEvents: [InventoryEvent] = []
     var beanMetadataSnapshot = BeanMetadataSnapshot()
     var todayMenuSnapshot = TodayBeanMenuSnapshot(
         barSignature: TodayBeanMenuStore.defaultBarSignature,
@@ -91,6 +94,23 @@ final class AppShellStore {
     var unconfirmedDoseBanner: BeanPreparationDose?
     var brewJournalEntries: [String: BrewJournalEntry] = [:]
     var lastBeanSettlementReport: BeanSettlementReport?
+    var defaultBeanConfig: DefaultBeanConfig?
+    var defaultBeanSkipNextShot: Bool = false
+    var defaultBeanRevision: UInt64 = 0
+    var effectiveBeanState: DefaultBeanResolver.EffectiveBeanState = .none
+    var resolvedDefaultBadgeBatchId: String?
+    var beanDoseLookup = BeanCupEstimate.DoseLookup(
+        journalEntries: [],
+        inventoryBatches: [],
+        inventoryEvents: []
+    )
+    var beanInventoryCupSummary: BeanCupEstimate.InventoryCupSummary?
+    var beanShotOriginLookup: [String: BeanLedgerReasonFormatter.ShotOrigin] = [:]
+    var shotReviewAttempts: [String: ShotReviewResult] = [:]
+
+    // M5a Chart series visibility (`chart_series`) & toggleable `#378` pure-display smoothing (`chart_display`)
+    private(set) var chartSeriesSelection: ChartSeriesSelection.State = .default
+    private(set) var chartAdaptiveSmoothingEnabled: Bool = FixedChartAxes.defaultAdaptiveSmoothing
 
     // M2 Media, Preferences, Audio Hook & Backup state (Task 11)
     // Concrete media/audio/backup-folder coordinators bind to these hooks without Task 8 referencing sibling files.
@@ -108,6 +128,11 @@ final class AppShellStore {
     // Live / mock hardware telemetry projections driving shell status, Home, Extraction & locks
     private(set) var shotState: ExtractionState = .idle
     private(set) var manualShotActive: Bool = false
+    private(set) var rightLeverAutoActive: Bool = false
+    private(set) var canDismissUnconfirmedWriteReminder: Bool = false
+    private(set) var latestLeverOpeningPercent: Int?
+    private(set) var hasRawUnconfirmedMachineWriteForRemoteControl: Bool = false
+    private(set) var rawMachineWriteRecoveryKind: MachineWriteRecoveryState.Kind?
     private(set) var scalePreflight: Bool = false
     private(set) var brewPreparationState: BrewPreparation.State = .idle
     private(set) var preheatTargetC: Int?
@@ -160,6 +185,8 @@ final class AppShellStore {
     private(set) var isStoppingExtraction: Bool = false
     private var emergencyStopRequestedDuringStart: Bool = false
     private var activeShotObservedRunning: Bool = false
+    var activeShotIsPassive: Bool = false
+    var activeShotPassiveRightLever: Bool = false
 
     // History list & selection
     private(set) var historyEntries: [ShotHistoryEntry] = []
@@ -185,6 +212,8 @@ final class AppShellStore {
 
     // Mock-only UI simulation toggles
     private(set) var mockReadOnlyScaleMode: Bool = false
+    private(set) var mockManualLeverActive: Bool = false
+    private var mockPassiveShotDetector = PassiveShotDetector()
 
     var statusBannerMessage: String?
     private(set) var isSwitchingMode: Bool = false
@@ -217,6 +246,76 @@ final class AppShellStore {
     var activeCurve: FactoryCurve? {
         guard let activeCurveId else { return nil }
         return factoryCurveCatalog?.curve(id: activeCurveId)
+    }
+
+    var isPureLeftLeverObserveOnly: Bool {
+        manualShotActive && !rightLeverAutoActive
+    }
+
+    var chartDisplaySmoother: any ChartDisplaySmoothingPolicy {
+        ChartDisplaySmoother.policy(adaptiveSmoothingEnabled: chartAdaptiveSmoothingEnabled)
+    }
+
+    var hasLeverOpeningInLiveShot: Bool {
+        isPureLeftLeverObserveOnly || liveShotPoints.contains { $0.leverOpeningPercent != nil }
+    }
+
+    var machineRecoveryGuide: MachineRecoveryGuide? {
+        if liveShotRecoveryPending || (shotState == .outcomeUnknown && !canDismissUnconfirmedWriteReminder) {
+            return MachineRecoveryGuide.build(
+                kind: .shot,
+                connectedOriginal: coffeeState == .ready,
+                awakeIdle: coffeeState == .ready && sleepRaw != 1 && !isShotActiveOrUnsettled && !manualShotActive,
+                freshEvidenceReady: machineHomeReadings.isFresh,
+                canAcknowledge: coffeeState == .ready && sleepRaw != 1 && !isShotActiveOrUnsettled && !manualShotActive,
+                canRefreshReadback: canResyncUnknownWrite,
+                refreshBusy: machineWriteBusy,
+                canDismiss: false
+            )
+        }
+        let writeKind = currentMachineWriteRecoveryKind
+        if let visibleKind = MachineRecoveryGuide.visibleKindForWrite(
+            kind: writeKind,
+            preparation: brewPreparationState,
+            consumedByActiveShot: manualShotActive
+        ) {
+            return MachineRecoveryGuide.build(
+                kind: visibleKind,
+                connectedOriginal: coffeeState == .ready,
+                awakeIdle: coffeeState == .ready && sleepRaw != 1 && !isShotActiveOrUnsettled && !manualShotActive,
+                freshEvidenceReady: machineHomeReadings.isFresh,
+                canAcknowledge: coffeeState == .ready && sleepRaw != 1 && machineHomeReadings.isFresh,
+                canRefreshReadback: canResyncUnknownWrite,
+                refreshBusy: machineWriteBusy,
+                canDismiss: canDismissUnconfirmedWriteReminder
+            )
+        }
+        if writeKind == nil && brewPreparationState == .unknown && canDismissUnconfirmedWriteReminder {
+            return MachineRecoveryGuide.build(
+                kind: .brewWait,
+                connectedOriginal: coffeeState == .ready,
+                awakeIdle: coffeeState == .ready && sleepRaw != 1 && !isShotActiveOrUnsettled && !manualShotActive,
+                freshEvidenceReady: machineHomeReadings.isFresh,
+                canAcknowledge: coffeeState == .ready && sleepRaw != 1 && machineHomeReadings.isFresh,
+                canRefreshReadback: canResyncUnknownWrite,
+                refreshBusy: machineWriteBusy,
+                canDismiss: true
+            )
+        }
+        return nil
+    }
+
+    var shouldShowHomeRecoveryAcknowledgeButton: Bool {
+        HomeRecoveryNoticePolicy.shouldShowAcknowledgeButton(
+            splitRecovery: false,
+            hasManualSafetyMessage: liveShotRecoveryPending || shotState == .outcomeUnknown || isTareUnknownActive,
+            machineWriteRecoveryKind: currentMachineWriteRecoveryKind,
+            brewPreparationState: brewPreparationState,
+            brewWaitConsumedByActiveShot: manualShotActive,
+            machineWriteAcknowledgementAvailable: coffeeState == .ready && sleepRaw != 1,
+            localWriteProgress: machineWriteBusy,
+            canDismissWrite: canDismissUnconfirmedWriteReminder
+        )
     }
 
     var isNavigationLocked: Bool {
@@ -349,8 +448,8 @@ final class AppShellStore {
             : nil)
 
         return ExtractionIslandFacts(
-            extracting: isShotActiveOrUnsettled,
-            observeOnly: false,
+            extracting: isShotActiveOrUnsettled || manualShotActive,
+            observeOnly: isPureLeftLeverObserveOnly,
             running: isBootstrapped && (coffeeState == .ready || isUnknownOutcomeActive),
             alarmBits: freshAlarmBits,
             primaryAlarmShortLabel: alarmShort,
@@ -737,6 +836,46 @@ final class AppShellStore {
         }
     }
 
+    // MARK: - Chart Series Visibility & Adaptive Display Smoothing (`#372` / `#378` / `#379`)
+
+    func updateChartSeriesSelection(_ next: ChartSeriesSelection.State) async {
+        let previous = chartSeriesSelection
+        chartSeriesSelection = next
+        do {
+            var entries = (try? await preferencesStore.readEntries(group: .chartSeries)) ?? [:]
+            entries[ChartSeriesSelection.visibleKey] = .stringSet(ChartSeriesSelection.encode(next.visible))
+            entries[ChartSeriesSelection.leverVisibleKey] = .bool(next.leverOpeningVisible)
+            try await preferencesStore.writeEntries(entries, group: .chartSeries)
+        } catch {
+            chartSeriesSelection = previous
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
+    func toggleChartSeriesMetric(_ metric: LiveChartMetric) async {
+        let next = chartSeriesSelection.toggling(metric)
+        guard next != chartSeriesSelection else { return }
+        await updateChartSeriesSelection(next)
+    }
+
+    func setLeverOpeningCurveVisible(_ visible: Bool) async {
+        guard chartSeriesSelection.leverOpeningVisible != visible else { return }
+        var next = chartSeriesSelection
+        next.leverOpeningVisible = visible
+        await updateChartSeriesSelection(next)
+    }
+
+    func updateChartAdaptiveSmoothing(_ enabled: Bool) async {
+        let previous = chartAdaptiveSmoothingEnabled
+        chartAdaptiveSmoothingEnabled = enabled
+        do {
+            try await preferencesStore.writeChartAdaptiveSmoothing(enabled)
+        } catch {
+            chartAdaptiveSmoothingEnabled = previous
+            statusBannerMessage = error.localizedDescription
+        }
+    }
+
     // MARK: - Dynamic Island Controls
 
     func syncIslandState() {
@@ -784,13 +923,127 @@ final class AppShellStore {
     func injectMockUnknownOutcome(kind: ExtractionIslandUnknownWriteKind = .generic) {
         guard runtimeMode == .mock else { return }
         injectedUnknownActive = true
-        shotState = .outcomeUnknown
+        if kind == .preheat {
+            brewPreparationState = .unknown
+            rawMachineWriteRecoveryKind = .brewWait
+            canDismissUnconfirmedWriteReminder = true
+        } else {
+            shotState = .outcomeUnknown
+            rawMachineWriteRecoveryKind = .unknown
+            canDismissUnconfirmedWriteReminder = false
+        }
         unknownWriteKind = kind
         unknownWriteDetail = strings.bi(
             "模拟写入结果未确认：请核对咖啡机实际状态后再手动清除。",
             "Simulated outcome unknown: inspect the coffee machine before manually clearing."
         )
         syncIslandState()
+    }
+
+    /// Starts the Mock-only 30-second simulated physical left-lever extraction (`slot 7`, `0x40`,
+    /// `3% -> 85% -> 12%` opening profile) routed through passive left-lever tracking and `v5` sample capture.
+    @discardableResult
+    func startMockManualLever() async -> String? {
+        guard runtimeMode == .mock, let mock = mockRuntime else {
+            return strings("machine_settings_mock_connection")
+        }
+        guard !isStartingOrStopping, !isShotActiveOrUnsettled, !mockManualLeverActive else {
+            return strings("extraction_nav_locked_toast")
+        }
+        if isUnknownOutcomeActive {
+            let msg = strings("island_unknown_pop_title")
+            statusBannerMessage = msg
+            return msg
+        }
+        if let alarm = primaryBlockingAlarm {
+            let desc = language == .chinese ? alarm.localizedMessage : alarm.message
+            let msg = strings.format("alarm_start_block", alarm.code, desc)
+            statusBannerMessage = msg
+            return msg
+        }
+        if sleepRaw == 1 {
+            let msg = strings("task_shell_machine_asleep")
+            statusBannerMessage = msg
+            return msg
+        }
+
+        let startMonoMs = Self.monotonicNowMs()
+        let startWallMs = Self.wallNowMs()
+        if let err = await mock.startManualLever(nowMs: startMonoMs) {
+            guard ownsMockRuntime(mock) else { return nil }
+            statusBannerMessage = err.rawValue
+            return err.rawValue
+        }
+        guard ownsMockRuntime(mock) else { return nil }
+
+        mockPassiveShotDetector = PassiveShotDetector()
+        mockManualLeverActive = true
+        manualShotActive = true
+        rightLeverAutoActive = false
+        latestLeverOpeningPercent = MockDeviceRuntime.manualLeverOpeningAt(elapsedMs: 0)
+        await beginPassiveShotIfNeeded(
+            rightLeverAuto: false,
+            startMonoMs: startMonoMs,
+            startWallMs: startWallMs
+        )
+        guard ownsMockRuntime(mock) else { return nil }
+        traceStore?.record(kind: "mock.manual_lever.start", fields: ["slot": String(MockDeviceRuntime.manualLeverSlot)])
+        await refreshMockSnapshot()
+        syncIslandState()
+        syncIdleTimer()
+        return nil
+    }
+
+    /// Stops an active Mock 30-second left-lever simulation and settles history (`v5`), journal (`v6`), and bean rinse guard.
+    func stopMockManualLever() async {
+        guard runtimeMode == .mock, let mock = mockRuntime else { return }
+        guard mockManualLeverActive else { return }
+        await mock.stopManualLever()
+        guard ownsMockRuntime(mock) else { return }
+        mockManualLeverActive = false
+        manualShotActive = false
+        rightLeverAutoActive = false
+        latestLeverOpeningPercent = nil
+        mockPassiveShotDetector = PassiveShotDetector()
+        lastStopReasonText = "手动停止"
+        await finalizeActiveShotIfNeeded(status: .ended, reason: "手动停止")
+        guard ownsMockRuntime(mock) else { return }
+        traceStore?.record(kind: "mock.manual_lever.stop", fields: [:])
+        await refreshMockSnapshot()
+        syncIslandState()
+        syncIdleTimer()
+    }
+
+    /// Explicit offline-capable dismissal of a dismissible unconfirmed write reminder (0 BLE writes).
+    @discardableResult
+    func dismissUnconfirmedWriteReminder() async -> Bool {
+        if runtimeMode == .live, let bridge = liveBridge {
+            liveSnapshotEpoch &+= 1
+            let dismissed = await bridge.dismissUnconfirmedWriteReminder()
+            guard ownsLiveBridge(bridge) else { return false }
+            if dismissed {
+                statusBannerMessage = nil
+            }
+            liveSnapshotEpoch &+= 1
+            await refreshLiveSnapshot(triggerTick: false)
+            return dismissed
+        }
+
+        guard canDismissUnconfirmedWriteReminder else { return false }
+        injectedUnknownActive = false
+        unknownWriteKind = nil
+        unknownWriteDetail = nil
+        rawMachineWriteRecoveryKind = nil
+        canDismissUnconfirmedWriteReminder = false
+        if brewPreparationState == .unknown {
+            brewPreparationState = .idle
+        }
+        if shotState == .outcomeUnknown {
+            shotState = .idle
+        }
+        statusBannerMessage = nil
+        syncIslandState()
+        return true
     }
 
     func injectMockAlarm(bits: UInt16) async {
@@ -842,9 +1095,14 @@ final class AppShellStore {
         injectedUnknownActive = false
         unknownWriteKind = nil
         unknownWriteDetail = nil
+        rawMachineWriteRecoveryKind = nil
+        canDismissUnconfirmedWriteReminder = false
         liveShotRecoveryPending = false
         tareState = .idle
         canResyncUnknownWrite = false
+        if brewPreparationState == .unknown {
+            brewPreparationState = .idle
+        }
         if shotState == .outcomeUnknown {
             shotState = .idle
         }
@@ -1093,7 +1351,7 @@ final class AppShellStore {
         if controlUnresponsive {
             return strings("extraction_start_blocked_downlink_unresponsive")
         }
-        if isShotActiveOrUnsettled {
+        if isShotActiveOrUnsettled || manualShotActive {
             return strings("extraction_nav_locked_toast")
         }
         if runtimeMode == .live && machineWriteBusy {
@@ -1229,6 +1487,8 @@ final class AppShellStore {
                 activeShotId = createdShotId
                 activeShotCurveId = curve.id
                 activeShotSlot = 7
+                activeShotIsPassive = false
+                activeShotPassiveRightLever = false
                 activeShotSequenceDoc = nil
                 activeShotStartWallMs = startWallMs
                 activeShotStartMonotonicMs = startMonoMs
@@ -1342,6 +1602,8 @@ final class AppShellStore {
             activeShotId = createdShotId
             activeShotCurveId = curve.id
             activeShotSlot = 7
+            activeShotIsPassive = false
+            activeShotPassiveRightLever = false
             activeShotSequenceDoc = nil
             activeShotStartWallMs = startWallMs
             activeShotStartMonotonicMs = startMonoMs
@@ -1418,10 +1680,45 @@ final class AppShellStore {
         statusBannerMessage = strings("task_shell_machine_unavailable")
     }
 
+    private func beginPassiveShotIfNeeded(
+        rightLeverAuto: Bool,
+        startMonoMs: Int64,
+        startWallMs: Int64
+    ) async {
+        guard activeShotId == nil, !activeShotIsPassive else { return }
+        let expectedMode = runtimeMode
+        let curveId = rightLeverAuto ? ShotHistoryStore.leverAutoCurveId : ShotHistoryStore.manualCurveId
+        let slot = rightLeverAuto ? ShotHistoryStore.rightLeverSlot : 6
+        liveShotPoints.removeAll(keepingCapacity: true)
+        activeShotIsPassive = true
+        activeShotPassiveRightLever = rightLeverAuto
+        activeShotCurveId = curveId
+        activeShotSlot = slot
+        activeShotSequenceDoc = nil
+        activeShotStartWallMs = startWallMs
+        activeShotStartMonotonicMs = startMonoMs
+        activeShotElapsedMs = 0
+        activeShotObservedRunning = true
+        lastStopReasonText = nil
+
+        if let history = shotHistoryStore {
+            if let createdShotId = try? await history.begin(curveId: curveId, atMs: startWallMs, slot: slot) {
+                guard runtimeMode == expectedMode, activeShotIsPassive else {
+                    try? await history.abandon(id: createdShotId, reason: "mode switched", atMs: Self.wallNowMs())
+                    return
+                }
+                activeShotId = createdShotId
+                _ = try? await claimBeanDoseIfReady(shotId: createdShotId, passive: true)
+            }
+        }
+    }
+
     private func finalizeActiveShotIfNeeded(status: ShotStatus, reason: String?) async {
         guard let shotId = activeShotId, let history = shotHistoryStore else {
             activeShotId = nil
             activeShotCurveId = nil
+            activeShotIsPassive = false
+            activeShotPassiveRightLever = false
             activeShotSequenceDoc = nil
             activeFeedbackShotId = nil
             brewFeedbackTracker = BrewFeedbackTracker()
@@ -1436,6 +1733,7 @@ final class AppShellStore {
         let capturedElapsedMs = activeShotElapsedMs
         let capturedPoints = liveShotPoints
         let capturedSlot = activeShotSlot
+        let capturedIsPassive = activeShotIsPassive
         let capturedObservedRunning = activeShotObservedRunning
         let capturedSequenceDoc = activeShotSequenceDoc
         let endWallMs = Self.wallNowMs()
@@ -1475,6 +1773,7 @@ final class AppShellStore {
             shotId: shotId,
             curveId: capturedCurveId,
             slot: capturedSlot,
+            isPassiveShot: capturedIsPassive,
             status: status,
             reason: reason,
             startedAtMs: capturedStartWallMs,
@@ -1488,6 +1787,8 @@ final class AppShellStore {
         guard runtimeMode == expectedMode, activeShotId == shotId else { return }
         activeShotId = nil
         activeShotCurveId = nil
+        activeShotIsPassive = false
+        activeShotPassiveRightLever = false
         activeShotSequenceDoc = nil
         activeShotStartWallMs = nil
         activeShotStartMonotonicMs = nil
@@ -1500,6 +1801,8 @@ final class AppShellStore {
     func refreshHistory() async {
         guard let history = shotHistoryStore else {
             historyEntries = []
+            beanShotOriginLookup = [:]
+            shotReviewAttempts = [:]
             return
         }
         historyEntries = await history.entries()
@@ -1508,6 +1811,11 @@ final class AppShellStore {
         } else if let selected = selectedHistoryId, !historyEntries.contains(where: { $0.id == selected }) {
             selectedHistoryId = historyEntries.first?.id
         }
+        beanShotOriginLookup = BeanLedgerReasonFormatter.buildLookupMap(
+            historyEntries: historyEntries,
+            journalEntries: Array(brewJournalEntries.values)
+        )
+        await refreshShotReviewAttempts()
     }
 
     func loadHistorySamples(id: String) async -> [ShotPoint] {
@@ -1877,6 +2185,9 @@ final class AppShellStore {
     }
 
     private var currentMachineWriteRecoveryKind: MachineWriteRecoveryState.Kind? {
+        if let rawMachineWriteRecoveryKind {
+            return rawMachineWriteRecoveryKind
+        }
         switch unknownWriteKind {
         case .preheat: return .brewWait
         case .sleep: return .sleepNow
@@ -2179,6 +2490,7 @@ final class AppShellStore {
         stopMockSequenceTask()
         stopPendingDeletionCountdown()
         pendingCurveDeletionState.clear()
+        await DomainEditorDraftTokens.shared.invalidateAll()
 
         // Strictly reset in-memory sandbox-scoped state & UI preferences before loading target sandbox
         // so stale preferences never leak across `.live` <-> `.mock` switches or on preference load errors.
@@ -2188,6 +2500,8 @@ final class AppShellStore {
         language = .chinese
         strings = HoyiStrings.make(language: .chinese)
         navigationVisibility = NavigationVisibility()
+        chartSeriesSelection = .default
+        chartAdaptiveSmoothingEnabled = FixedChartAxes.defaultAdaptiveSmoothing
         selectedDestination = TaskNavigationModel.fallbackDestination(
             from: selectedDestination,
             visibility: navigationVisibility
@@ -2367,6 +2681,31 @@ final class AppShellStore {
            case .bool(let enabled) = idleEntries["enabled"] {
             keepScreenAwakeEnabled = enabled
         }
+        if let chartSeriesEntries = try? await preferencesStore.readEntries(group: .chartSeries) {
+            let visibleSet: Set<LiveChartMetric>
+            if case .stringSet(let rawNames) = chartSeriesEntries[ChartSeriesSelection.visibleKey] {
+                visibleSet = ChartSeriesSelection.decode(rawNames)
+            } else {
+                visibleSet = ChartSeriesSelection.defaults
+            }
+            let leverVisible: Bool
+            if case .bool(let flag) = chartSeriesEntries[ChartSeriesSelection.leverVisibleKey] {
+                leverVisible = flag
+            } else {
+                leverVisible = ChartSeriesSelection.leverDefaultVisible
+            }
+            chartSeriesSelection = ChartSeriesSelection.State(
+                visible: visibleSet,
+                leverOpeningVisible: leverVisible
+            )
+        } else {
+            chartSeriesSelection = .default
+        }
+        if let adaptiveSmoothing = try? await preferencesStore.readChartAdaptiveSmoothing() {
+            chartAdaptiveSmoothingEnabled = adaptiveSmoothing
+        } else {
+            chartAdaptiveSmoothingEnabled = FixedChartAxes.defaultAdaptiveSmoothing
+        }
         if let loadedDevices = try? await preferencesStore.readRememberedDevices() {
             rememberedDevices = loadedDevices
             refreshSavedPasswordPresence(for: loadedDevices.coffeeAddress)
@@ -2382,11 +2721,21 @@ final class AppShellStore {
         reconnectedNotice = false
         unknownWriteKind = nil
         unknownWriteDetail = nil
+        rawMachineWriteRecoveryKind = nil
+        canDismissUnconfirmedWriteReminder = false
+        hasRawUnconfirmedMachineWriteForRemoteControl = false
+        manualShotActive = false
+        rightLeverAutoActive = false
+        latestLeverOpeningPercent = nil
+        mockManualLeverActive = false
+        mockPassiveShotDetector = PassiveShotDetector()
         liveShotRecoveryPending = false
         tareState = .idle
         machineWriteBusy = false
         canResyncUnknownWrite = false
         activeShotId = nil
+        activeShotIsPassive = false
+        activeShotPassiveRightLever = false
         activeShotStartWallMs = nil
         activeShotStartMonotonicMs = nil
         activeShotElapsedMs = 0
@@ -2479,6 +2828,8 @@ final class AppShellStore {
         let previousCoffeeState = coffeeState
         let previousScaleState = scaleState
         let previousCoffeeAddress = coffeeDeviceAddress
+        let wasManualShotActive = manualShotActive
+        let wasRightLeverAuto = rightLeverAutoActive
         lastObservedMonotonicMs = snap.nowMs
         coffeeState = snap.coffeeState
         coffeeDeviceAddress = snap.coffeeAddress
@@ -2515,6 +2866,24 @@ final class AppShellStore {
         pendingIdleFreshStartActive = snap.pendingIdleFreshStartActive
         activeSequenceStatus = snap.sequenceStatus
         activeSequenceTerminalReason = snap.sequenceTerminalReason
+        manualShotActive = snap.manualShotActive
+        rightLeverAutoActive = snap.rightLeverAutoActive
+        canDismissUnconfirmedWriteReminder = snap.canDismissUnconfirmedWriteReminder
+        latestLeverOpeningPercent = snap.latestLeverOpeningPercent
+        hasRawUnconfirmedMachineWriteForRemoteControl = snap.hasRawUnconfirmedMachineWriteForRemoteControl
+        rawMachineWriteRecoveryKind = snap.unknownWriteKind
+
+        // Passive physical-lever shot start transition (live BLE PassiveShotDetector).
+        if !wasManualShotActive && snap.manualShotActive && !activeShotIsPassive && activeShotId == nil && !isShotActiveOrUnsettled {
+            await beginPassiveShotIfNeeded(
+                rightLeverAuto: snap.rightLeverAutoActive,
+                startMonoMs: snap.nowMs,
+                startWallMs: Self.wallNowMs()
+            )
+            guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
+        } else if activeShotIsPassive && snap.manualShotActive && snap.rightLeverAutoActive != activeShotPassiveRightLever {
+            activeShotPassiveRightLever = snap.rightLeverAutoActive
+        }
 
         // Remember connected coffee machine & scale locally (outside backup ZIPs; passwords remain in Keychain).
         var rememberedChanged = false
@@ -2656,9 +3025,20 @@ final class AppShellStore {
             brewFeedbackTracker.observeEndCupCount(shotId: fbId, cupCount: idle.cupCount, atMs: atMs, nowMs: snap.nowMs)
         }
 
+        // Passive physical-lever shot completion transition (after draining final buffered 0x80 frames).
+        if wasManualShotActive && !snap.manualShotActive && activeShotIsPassive {
+            let passiveStatus: ShotStatus = (snap.coffeeState == .ready) ? .ended : .unknown
+            let passiveReason: String = (passiveStatus == .ended)
+                ? (wasRightLeverAuto ? "右拨杆自动萃取" : "手动停止")
+                : strings("history_unknown_warning")
+            lastStopReasonText = passiveReason
+            await finalizeActiveShotIfNeeded(status: passiveStatus, reason: passiveReason)
+            guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
+        }
+
         let previousShot = shotState
         shotState = snap.shotState
-        if snap.shotState == .running && activeShotId != nil && !activeShotObservedRunning {
+        if !activeShotIsPassive && snap.shotState == .running && activeShotId != nil && !activeShotObservedRunning {
             if let history = shotHistoryStore {
                 if (try? await history.observeRunning()) != nil {
                     activeShotObservedRunning = true
@@ -2668,17 +3048,17 @@ final class AppShellStore {
                 activeShotObservedRunning = true
             }
         }
-        if previousShot != .endedObserved && snap.shotState == .endedObserved && activeShotId != nil {
+        if !activeShotIsPassive && previousShot != .endedObserved && snap.shotState == .endedObserved && activeShotId != nil {
             let reason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue ?? strings("history_status_ended")
             lastStopReasonText = reason
             await finalizeActiveShotIfNeeded(status: .ended, reason: reason)
             guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
-        } else if previousShot != .outcomeUnknown && snap.shotState == .outcomeUnknown && activeShotId != nil {
+        } else if !activeShotIsPassive && previousShot != .outcomeUnknown && snap.shotState == .outcomeUnknown && activeShotId != nil {
             let reason = snap.sequenceTerminalReason ?? strings("history_unknown_warning")
             lastStopReasonText = reason
             await finalizeActiveShotIfNeeded(status: .unknown, reason: reason)
             guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
-        } else if snap.shotState == .idle && !snap.shotRecoveryUnknown && (activeShotId != nil || activeShotCurveId != nil || activeShotSequenceDoc != nil || activeFeedbackShotId != nil) {
+        } else if !activeShotIsPassive && snap.shotState == .idle && !snap.shotRecoveryUnknown && (activeShotId != nil || activeShotCurveId != nil || activeShotSequenceDoc != nil || activeFeedbackShotId != nil) {
             // Preflight tare/precondition abort (including before first poll) returned controller to .idle — abandon cleanly.
             let reason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue ?? "aborted before start"
             lastStopReasonText = reason
@@ -2704,12 +3084,18 @@ final class AppShellStore {
             let abandonedShotId = activeShotId
             activeShotId = nil
             activeShotCurveId = nil
+            activeShotIsPassive = false
+            activeShotPassiveRightLever = false
             activeShotSequenceDoc = nil
             activeFeedbackShotId = nil
             brewFeedbackTracker = BrewFeedbackTracker()
             activeShotStartWallMs = nil
             activeShotStartMonotonicMs = nil
             activeShotObservedRunning = false
+            if let shotId = abandonedShotId {
+                await cleanupAbandonedShotBeanClaim(shotId: shotId)
+                guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
+            }
             if let history = shotHistoryStore, let shotId = abandonedShotId {
                 try? await history.abandon(id: shotId, reason: reason, atMs: Self.wallNowMs())
                 guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
@@ -2736,6 +3122,7 @@ final class AppShellStore {
         let isPreheatActive = await mock.preheatActive
         let isSleeping = await mock.isSleeping
         let currentShotState = await mock.shotState
+        let isMockLeverRunning = await mock.manualLeverActive
         guard ownsMockRuntime(mock) else { return }
 
         lastObservedMonotonicMs = now
@@ -2775,10 +3162,18 @@ final class AppShellStore {
 
         let compensationTenths = snapshot.settings?.brewCompensationTenthsC ?? 0
         if let frame = snapshot.coffee {
+            _ = mockPassiveShotDetector.observe(
+                frame,
+                atMs: now,
+                appShotInProgress: isShotActiveOrUnsettled
+            )
             let rawHundredths: Int
             switch frame {
             case .extraction(let ext):
                 rawHundredths = ext.brewTemperatureHundredthsC
+                if mockManualLeverActive {
+                    latestLeverOpeningPercent = ManualLeverOpening.extractPercent(ext)
+                }
                 if mockSequenceTask == nil {
                     appendLiveShotPointIfNeeded(
                         ext: ext,
@@ -2804,7 +3199,19 @@ final class AppShellStore {
             )
         }
 
-        if !injectedUnknownActive && mockSequenceTask == nil {
+        // Complete Mock 30s left-lever simulation when MockDeviceRuntime finishes naturally.
+        if mockManualLeverActive && !isMockLeverRunning {
+            mockManualLeverActive = false
+            manualShotActive = false
+            rightLeverAutoActive = false
+            latestLeverOpeningPercent = nil
+            mockPassiveShotDetector = PassiveShotDetector()
+            lastStopReasonText = "手动停止"
+            await finalizeActiveShotIfNeeded(status: .ended, reason: "手动停止")
+            guard ownsMockRuntime(mock) else { return }
+        }
+
+        if !injectedUnknownActive && mockSequenceTask == nil && !activeShotIsPassive {
             let previousShot = shotState
             shotState = currentShotState
             if previousShot == .running && currentShotState == .endedObserved && activeShotId != nil {
@@ -2820,7 +3227,7 @@ final class AppShellStore {
             } else {
                 brewPreparationState = .waitingTemp
             }
-        } else if !isPreheatActive && brewPreparationState != .idle {
+        } else if !isPreheatActive && brewPreparationState != .idle && !injectedUnknownActive {
             brewPreparationState = .idle
             preheatTargetC = nil
             preheatCurveName = nil
@@ -2836,12 +3243,18 @@ final class AppShellStore {
         nowMonoMs: Int64,
         compensationTenths: Int
     ) {
+        guard isShotActiveOrUnsettled || activeShotIsPassive || manualShotActive else { return }
         guard liveShotPoints.count < Self.maxLivePoints else { return }
         let start = activeShotStartMonotonicMs ?? nowMonoMs
         let rawElapsed = max(0, nowMonoMs - start)
         let lastElapsed = liveShotPoints.last?.elapsedMs ?? -1
         let elapsed = max(rawElapsed, lastElapsed + 1)
         activeShotElapsedMs = elapsed
+
+        let leverOpening: Int? = (activeShotIsPassive && !activeShotPassiveRightLever)
+            ? ManualLeverOpening.extractPercent(ext)
+            : nil
+        let isBrewing = ext.valveOpen && !ext.brewWait
 
         let point = ShotPoint(
             elapsedMs: elapsed,
@@ -2851,9 +3264,10 @@ final class AppShellStore {
             temperatureHundredthsC: ext.brewTemperatureHundredthsC,
             weightHundredthsGram: observation?.hundredthsGram,
             scaleFlowHundredths: observation?.hundredthsGramPerSecond,
-            brewing: true,
+            brewing: isBrewing,
             statusBits: ext.statusBits,
-            brewCompensationTenthsC: compensationTenths
+            brewCompensationTenthsC: compensationTenths,
+            leverOpeningPercent: leverOpening
         )
         liveShotPoints.append(point)
     }

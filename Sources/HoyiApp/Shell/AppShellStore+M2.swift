@@ -92,7 +92,10 @@ extension AppShellStore {
         todayBeanMenuStore = nil
         beanPreparationStore = nil
         brewJournalStore = nil
+        defaultBeanPreferenceStore = nil
+        shotReviewAttemptsStore = nil
         beanBalances = []
+        beanInventoryEvents = []
         beanMetadataSnapshot = BeanMetadataSnapshot()
         todayMenuSnapshot = TodayBeanMenuSnapshot(
             barSignature: TodayBeanMenuStore.defaultBarSignature,
@@ -105,6 +108,19 @@ extension AppShellStore {
         unconfirmedDoseBanner = nil
         brewJournalEntries = [:]
         lastBeanSettlementReport = nil
+        defaultBeanConfig = nil
+        defaultBeanSkipNextShot = false
+        defaultBeanRevision = 0
+        effectiveBeanState = .none
+        resolvedDefaultBadgeBatchId = nil
+        beanDoseLookup = BeanCupEstimate.DoseLookup(
+            journalEntries: [],
+            inventoryBatches: [],
+            inventoryEvents: []
+        )
+        beanInventoryCupSummary = nil
+        beanShotOriginLookup = [:]
+        shotReviewAttempts = [:]
 
         appBackupEngine = nil
         pageBackgroundConfig = PageBackgroundConfig()
@@ -152,6 +168,8 @@ extension AppShellStore {
         beanMetadataStore = try? BeanMetadataStore(sandbox: targetSandbox)
         todayBeanMenuStore = TodayBeanMenuStore(preferences: preferencesStore)
         beanPreparationStore = try? BeanPreparationStore(sandbox: targetSandbox)
+        defaultBeanPreferenceStore = DefaultBeanPreferenceStore(preferences: preferencesStore)
+        shotReviewAttemptsStore = ShotReviewAttemptsStore(sandbox: targetSandbox)
 
         let historyForTiming = shotHistoryStore
         brewJournalStore = try? BrewJournalStore(
@@ -747,6 +765,8 @@ extension AppShellStore {
             setLiveShotPointsInternal([])
             activeShotCurveId = document.id
             activeShotSlot = 7
+            activeShotIsPassive = false
+            activeShotPassiveRightLever = false
             activeShotSequenceDoc = document
             setActiveShotMetadataInternal(
                 shotId: createdShotId,
@@ -881,6 +901,8 @@ extension AppShellStore {
         activeSequenceTerminalReason = nil
         activeShotCurveId = document.id
         activeShotSlot = 7
+        activeShotIsPassive = false
+        activeShotPassiveRightLever = false
         activeShotSequenceDoc = document
         setLiveShotPointsInternal([])
         setActiveShotMetadataInternal(
@@ -908,6 +930,10 @@ extension AppShellStore {
             return
         }
         if isEmergencyStopRequestedDuringStartInternal {
+            if let createdShotId {
+                await cleanupAbandonedShotBeanClaim(shotId: createdShotId)
+                guard ownsMockRuntimeInternal(mock) else { return }
+            }
             if let history = shotHistoryStore, let createdShotId {
                 try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
                 guard ownsMockRuntimeInternal(mock) else { return }
@@ -932,6 +958,10 @@ extension AppShellStore {
         if isEmergencyStopRequestedDuringStartInternal {
             await mock.stop()
             await mock.endSequenceMode()
+            if let createdShotId {
+                await cleanupAbandonedShotBeanClaim(shotId: createdShotId)
+                guard ownsMockRuntimeInternal(mock) else { return }
+            }
             if let history = shotHistoryStore, let createdShotId {
                 try? await history.abandon(id: createdShotId, reason: strings("extraction_stop_manual"), atMs: wallNowMsInternal())
                 guard ownsMockRuntimeInternal(mock) else { return }
@@ -1082,13 +1112,15 @@ extension AppShellStore {
         }
     }
 
-    // MARK: - Beans & Brew Journal API (Task 10)
+    // MARK: - Beans, Default Bean, Cup Estimates & Brew Journal API (Task 10 + M5a)
 
     func refreshBeanAndJournalSnapshots() async {
         if let inventory = beanInventoryStore {
             beanBalances = await inventory.batches()
+            beanInventoryEvents = await inventory.events()
         } else {
             beanBalances = []
+            beanInventoryEvents = []
         }
         if let meta = beanMetadataStore {
             beanMetadataSnapshot = BeanMetadataSnapshot(
@@ -1103,7 +1135,7 @@ extension AppShellStore {
         }
         if let prep = beanPreparationStore {
             beanPreparationState = await prep.current()
-            unconfirmedDoseBanner = await prep.unconfirmedDoseForIsland(active: isShotActiveOrUnsettled)
+            unconfirmedDoseBanner = await prep.unconfirmedDoseForIsland(active: isShotActiveOrUnsettled || manualShotActive)
         } else {
             beanPreparationState = nil
             unconfirmedDoseBanner = nil
@@ -1117,7 +1149,205 @@ extension AppShellStore {
         } else {
             brewJournalEntries = [:]
         }
+
+        let journalList = Array(brewJournalEntries.values)
+        beanDoseLookup = BeanCupEstimate.DoseLookup(
+            journalEntries: journalList,
+            inventoryBatches: beanBalances,
+            inventoryEvents: beanInventoryEvents
+        )
+        let metaBeans = beanMetadataSnapshot.beans
+        let metaBatches = beanMetadataSnapshot.batches
+        let activeInventoryBatches = beanBalances.filter { balance in
+            let batchMeta = metaBatches[balance.batch.id]
+            let status = BeanMetadataStore.effectiveStorageStatus(batchMeta)
+            let disabled = batchMeta?.archived == true
+                || status.caseInsensitiveCompare(BeanMetadataStore.statusDone) == .orderedSame
+                || status.caseInsensitiveCompare(BeanMetadataStore.statusFrozen) == .orderedSame
+            return !disabled && balance.balanceMg > 0
+        }
+        beanInventoryCupSummary = BeanCupEstimate.summarizeInventoryCups(
+            batches: activeInventoryBatches,
+            metadataForBean: { metaBeans[$0] },
+            lookup: beanDoseLookup
+        )
+        beanShotOriginLookup = BeanLedgerReasonFormatter.buildLookupMap(
+            historyEntries: historyEntries,
+            journalEntries: journalList
+        )
+
+        // Default extraction bean projection (`DefaultBeanPreferenceStore` + `DefaultBeanResolver`)
+        if let defaultPref = defaultBeanPreferenceStore {
+            let loadedConfig = try? await defaultPref.current()
+            let skipping = (try? await defaultPref.isSkippingNextShot()) ?? false
+            defaultBeanConfig = loadedConfig
+            defaultBeanSkipNextShot = skipping
+            defaultBeanRevision = await defaultPref.revision
+
+            let snapshots: [DefaultBeanResolver.BatchSnapshot]
+            if let inventory = beanInventoryStore {
+                snapshots = await DefaultBeanResolver.snapshots(from: inventory, metadata: beanMetadataStore)
+            } else {
+                snapshots = []
+            }
+            let lookupSnapshot = beanDoseLookup
+            let explicitPending = (beanPreparationState?.shotId == nil) ? beanPreparationState : nil
+            effectiveBeanState = DefaultBeanResolver.resolve(
+                defaultConfig: loadedConfig,
+                skipNextShot: skipping,
+                explicitPendingDose: explicitPending,
+                batches: snapshots,
+                lastDoseMgForBean: { beanId in
+                    if let configured = metaBeans[beanId]?.defaultDoseMg, configured > 0 {
+                        return configured
+                    }
+                    let resolved = lookupSnapshot.resolveDose(beanId: beanId, beanMeta: metaBeans[beanId])
+                    return resolved.source == .brewStyleFallback ? nil : resolved.doseMg
+                },
+                beanDisplayNameFor: { beanId, fallback in
+                    let name = metaBeans[beanId]?.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (name?.isEmpty == false) ? name : fallback
+                }
+            )
+            resolvedDefaultBadgeBatchId = DefaultBeanResolver.resolvedDefaultBadgeBatchId(
+                defaultConfig: loadedConfig,
+                batches: snapshots,
+                lastDoseMgForBean: { beanId in
+                    if let configured = metaBeans[beanId]?.defaultDoseMg, configured > 0 {
+                        return configured
+                    }
+                    let resolved = lookupSnapshot.resolveDose(beanId: beanId, beanMeta: metaBeans[beanId])
+                    return resolved.source == .brewStyleFallback ? nil : resolved.doseMg
+                }
+            )
+        } else {
+            defaultBeanConfig = nil
+            defaultBeanSkipNextShot = false
+            defaultBeanRevision = 0
+            effectiveBeanState = (beanPreparationState?.shotId == nil)
+                ? beanPreparationState.map { .explicitOverride(dose: $0) } ?? .none
+                : .none
+            resolvedDefaultBadgeBatchId = nil
+        }
+
+        await refreshShotReviewAttempts()
         syncIslandState()
+    }
+
+    func cupEstimate(for batch: BatchBalance) -> BeanCupEstimate.Estimate? {
+        BeanCupEstimate.estimateForBatch(
+            batch,
+            beanMeta: beanMetadataSnapshot.beans[batch.batch.bean.id],
+            lookup: beanDoseLookup
+        )
+    }
+
+    func formatBeanLedgerReason(_ event: InventoryEvent) -> BeanLedgerReasonFormatter.Formatted {
+        let labels: BeanLedgerReasonFormatter.Labels = (language == .chinese)
+            ? .defaultChinese
+            : .defaultEnglish
+        return BeanLedgerReasonFormatter.format(
+            event: event,
+            lookupShot: { [beanShotOriginLookup] shotId in
+                beanShotOriginLookup[shotId]
+            },
+            resolveCurveName: { [weak self] curveId in
+                self?.resolveCurveDisplayName(for: curveId)
+            },
+            labels: labels
+        )
+    }
+
+    func resolveCurveDisplayName(for curveId: String) -> String? {
+        if let item = allCurveLibraryItems.first(where: { $0.id == curveId }) {
+            return item.name
+        }
+        if let factory = factoryCurveCatalog?.curve(id: curveId) {
+            return factory.name
+        }
+        if let custom = customCurves.first(where: { $0.id == curveId }) {
+            return custom.name
+        }
+        if let seq = (userSequences + presetSequences).first(where: { $0.id == curveId }) {
+            return seq.name
+        }
+        return nil
+    }
+
+    func isDefaultBeanBatchBadgeVisible(for batch: BatchBalance) -> Bool {
+        let batchMeta = beanMetadataSnapshot.batches[batch.batch.id]
+        let status = BeanMetadataStore.effectiveStorageStatus(batchMeta)
+        let isDisabled = batchMeta?.archived == true
+            || status.caseInsensitiveCompare(BeanMetadataStore.statusDone) == .orderedSame
+            || status.caseInsensitiveCompare(BeanMetadataStore.statusFrozen) == .orderedSame
+        return DefaultBeanResolver.shouldShowListDefaultBadge(
+            batchId: batch.batch.id,
+            beanId: batch.batch.bean.id,
+            isDisabled: isDisabled,
+            defaultBeanId: defaultBeanConfig?.beanId,
+            resolvedTargetBatchId: resolvedDefaultBadgeBatchId
+        )
+    }
+
+    func setDefaultBean(
+        beanId: String,
+        preferredBatchId: String? = nil,
+        doseMg: Int64? = nil
+    ) async throws {
+        guard let pref = defaultBeanPreferenceStore else { return }
+        try await pref.set(beanId: beanId, preferredBatchId: preferredBatchId, doseMg: doseMg)
+        await refreshBeanAndJournalSnapshots()
+    }
+
+    @discardableResult
+    func updateDefaultBeanDose(beanId: String, doseMg: Int64) async throws -> Bool {
+        guard let pref = defaultBeanPreferenceStore else { return false }
+        let updated = try await pref.updateDoseIfMatches(beanId: beanId, doseMg: doseMg)
+        await refreshBeanAndJournalSnapshots()
+        return updated
+    }
+
+    @discardableResult
+    func updateDefaultBeanPreferredBatch(beanId: String, batchId: String?) async throws -> Bool {
+        guard let pref = defaultBeanPreferenceStore else { return false }
+        let updated = try await pref.updatePreferredBatchIfMatches(beanId: beanId, batchId: batchId)
+        await refreshBeanAndJournalSnapshots()
+        return updated
+    }
+
+    func clearDefaultBean() async throws {
+        guard let pref = defaultBeanPreferenceStore else { return }
+        try await pref.clear()
+        await refreshBeanAndJournalSnapshots()
+    }
+
+    @discardableResult
+    func skipDefaultBeanForNextShot() async throws -> Bool {
+        guard let pref = defaultBeanPreferenceStore else { return false }
+        let skipped = try await pref.skipNextShot()
+        await refreshBeanAndJournalSnapshots()
+        return skipped
+    }
+
+    @discardableResult
+    func restoreDefaultBeanAfterSkip() async -> Bool {
+        guard let pref = defaultBeanPreferenceStore else { return false }
+        let restored = await pref.restoreAfterSkip()
+        await refreshBeanAndJournalSnapshots()
+        return restored
+    }
+
+    func refreshShotReviewAttempts() async {
+        guard let reviewStore = shotReviewAttemptsStore else {
+            shotReviewAttempts = [:]
+            return
+        }
+        await reviewStore.publishRetained(Set(historyEntries.map(\.id)))
+        shotReviewAttempts = (try? await reviewStore.allEntries()) ?? [:]
+    }
+
+    func shotReviewResult(for shotId: String) -> ShotReviewResult? {
+        shotReviewAttempts[shotId]
     }
 
     @discardableResult
@@ -1217,16 +1447,47 @@ extension AppShellStore {
     @discardableResult
     func claimBeanDoseIfReady(shotId: String, passive: Bool = false) async throws -> BeanPreparationDose? {
         guard let prep = beanPreparationStore else { return nil }
+        let metaBeans = beanMetadataSnapshot.beans
+        let lookup = beanDoseLookup
+        let lastDoseProvider: @Sendable (String) -> Int64? = { beanId in
+            if let configured = metaBeans[beanId]?.defaultDoseMg, configured > 0 {
+                return configured
+            }
+            let resolved = lookup.resolveDose(beanId: beanId, beanMeta: metaBeans[beanId])
+            return resolved.source == .brewStyleFallback ? nil : resolved.doseMg
+        }
         let claimed: BeanPreparationDose?
         if passive {
-            claimed = try await prep.claimPassive(shotId: shotId)
+            claimed = await DefaultBeanShotBinder.claimForPassiveShot(
+                shotId: shotId,
+                preparation: prep,
+                inventory: beanInventoryStore,
+                metadata: beanMetadataStore,
+                preference: defaultBeanPreferenceStore,
+                lastDoseMgForBean: lastDoseProvider,
+                nowMs: wallNowMsInternal()
+            )
         } else {
-            claimed = try await prep.claim(shotId: shotId)
+            claimed = await DefaultBeanShotBinder.claimForAppShot(
+                shotId: shotId,
+                preparation: prep,
+                inventory: beanInventoryStore,
+                metadata: beanMetadataStore,
+                preference: defaultBeanPreferenceStore,
+                lastDoseMgForBean: lastDoseProvider
+            )
         }
         beanPreparationState = await prep.current()
-        unconfirmedDoseBanner = await prep.unconfirmedDoseForIsland(active: isShotActiveOrUnsettled)
+        unconfirmedDoseBanner = await prep.unconfirmedDoseForIsland(active: isShotActiveOrUnsettled || manualShotActive)
         syncIslandState()
         return claimed
+    }
+
+    func cleanupAbandonedShotBeanClaim(shotId: String) async {
+        guard let prep = beanPreparationStore else { return }
+        _ = try? await prep.releaseClaim(shotId: shotId)
+        _ = await DefaultBeanShotBinder.cleanupReleasedDefaultDose(preparation: prep)
+        await refreshBeanAndJournalSnapshots()
     }
 
     @discardableResult
@@ -1262,10 +1523,12 @@ extension AppShellStore {
               let journal = brewJournalStore else {
             return .notEligible
         }
-        let outcome = try await prep.revertSettledShot(
+        let outcome = try await DefaultBeanShotBinder.revertSettledShot(
             shotId: shotId,
+            preparation: prep,
             inventory: inventory,
             journal: journal,
+            preference: defaultBeanPreferenceStore,
             reason: reason
         )
         await refreshBeanAndJournalSnapshots()
@@ -1301,10 +1564,36 @@ extension AppShellStore {
         activeFeedbackShotId = shotId
     }
 
+    private func isLowPressureProfile(curveId: String, sequenceDocument: CurveSequenceDocument?) async -> Bool {
+        if sequenceDocument != nil || CurveSequenceDocument.isSequenceId(curveId) {
+            return true
+        }
+        if let custom = await customCurveStore?.find(id: curveId) {
+            if custom.controlMode == .flow || custom.controlMode == .flowRaw {
+                return true
+            }
+            guard !custom.stages.isEmpty else { return false }
+            return custom.stages.enumerated().allSatisfy { index, stage in
+                custom.isFlowStage(index: index) || stage.target <= 20
+            }
+        }
+        if let factory = factoryCurveCatalog?.curve(id: curveId) {
+            let count = min(max(factory.segmentCount, 1), 4)
+            let targets = factory.targets.prefix(count)
+            guard !targets.isEmpty else { return false }
+            return targets.enumerated().allSatisfy { index, target in
+                let isFlow = factory.variableFlowLogic && index > 0
+                return isFlow || target <= 20
+            }
+        }
+        return false
+    }
+
     func recordPostShotM2SideEffects(
         shotId: String,
         curveId: String,
         slot: Int,
+        isPassiveShot: Bool = false,
         status: ShotStatus,
         reason: String?,
         startedAtMs: Int64,
@@ -1315,8 +1604,12 @@ extension AppShellStore {
         finalWeightHundredths: Int?,
         sequenceDocument: CurveSequenceDocument?
     ) async {
+        let validSlot: Int? = (1...9).contains(slot) ? slot : nil
+        let elapsedSeconds: Int? = elapsedMs > 0 ? min(max(Int(elapsedMs / 1_000), 0), 65_535) : nil
+
         // 1. Curve usage ledger (+ recipe fingerprint when applicable).
-        if curveId != ShotHistoryStore.manualCurveId, let ledger = curveUsageLedger {
+        if curveId != ShotHistoryStore.manualCurveId && curveId != ShotHistoryStore.leverAutoCurveId,
+           let ledger = curveUsageLedger {
             _ = try? await ledger.record(shotId: shotId, curveId: curveId, startedAtMs: startedAtMs)
             if let sequenceDocument, let fp = try? CurveSequenceDocument.fingerprint(sequenceDocument) {
                 _ = try? await ledger.attachFingerprint(shotId: shotId, fingerprint: fp)
@@ -1327,7 +1620,7 @@ extension AppShellStore {
             }
         }
 
-        // 2. Brew journal observation.
+        // 2. Brew journal observation (conditional schema v6 with `slot`).
         if let journal = brewJournalStore {
             let obs = BrewJournalObservation(
                 id: shotId,
@@ -1338,26 +1631,46 @@ extension AppShellStore {
                 status: status,
                 reason: reason,
                 weightHundredthsGram: status == .ended ? finalWeightHundredths : nil,
-                observedSampleCoverageMs: elapsedMs > 0 ? elapsedMs : nil
+                observedMachineElapsedSeconds: elapsedSeconds,
+                timingEvidenceVersion: elapsedSeconds != nil ? 1 : 0,
+                observedSampleCoverageMs: elapsedMs > 0 ? elapsedMs : nil,
+                machineTimingInterrupted: status == .unknown ? true : false,
+                slot: validSlot
             )
             try? await journal.observe(obs)
         }
 
-        // 3. Delayed bean settlement.
+        // 3. Delayed bean settlement + DefaultBeanShotBinder post-shot cleanup, dose memory & skip reset.
+        let wasPassiveClaimed = await beanPreparationStore?.isPassiveClaimed(shotId: shotId) ?? false
+        let lowPressure = await isLowPressureProfile(curveId: curveId, sequenceDocument: sequenceDocument)
         let evidence = BeanPreparationShotEvidence(
             status: status,
             curveId: curveId,
-            slot: slot,
+            slot: validSlot,
             observedRunning: observedRunning,
+            observedMachineElapsedSeconds: elapsedSeconds,
             observedSampleCoverageMs: elapsedMs > 0 ? elapsedMs : nil,
+            machineTimingInterrupted: status == .unknown,
             stopReason: reason,
             endedAtMs: endedAtMs,
+            isLowPressureProfile: lowPressure,
             points: points,
             completionWeight: finalWeightHundredths.map {
                 RealExtractionClassifier.CompletionWeight(hundredthsGram: $0, source: .beverage)
             }
         )
         let settlement = try? await settleBeanPreparationIfNeeded(shotId: shotId, evidence: evidence)
+        await DefaultBeanShotBinder.onShotFinished(
+            completedCup: status == .ended,
+            evidence: evidence,
+            passiveConfirmed: wasPassiveClaimed || isPassiveShot,
+            settlement: settlement,
+            preparation: beanPreparationStore,
+            inventory: beanInventoryStore,
+            metadata: beanMetadataStore,
+            preference: defaultBeanPreferenceStore
+        )
+        await refreshBeanAndJournalSnapshots()
 
         // 4. Local audio encouragement trigger (delegates playback via `onBrewFeedbackReady`).
         if let fbId = activeFeedbackShotId, fbId == shotId {
@@ -1492,6 +1805,8 @@ extension AppShellStore {
         }
         isBackupOperationInFlight = true
         defer { isBackupOperationInFlight = false }
+        // Invalidate all in-memory editor draft tokens BEFORE restoring backup files onto disk (anti-ABA).
+        await DomainEditorDraftTokens.shared.invalidateAll()
         let manifest = try await engine.restoreBackup(
             from: archiveURL,
             isDeviceOperationActive: isDeviceBusyForBackup
@@ -1501,13 +1816,15 @@ extension AppShellStore {
         return manifest
     }
 
-    /// Re-opens all M2 stores and reloads preferences & snapshots after a backup restore.
+    /// Re-opens all M2/M5a stores and reloads preferences & snapshots after a backup restore.
     func reloadAllM2StoresAfterRestore() async {
         stopPendingDeletionCountdown()
         pendingCurveDeletionState.clear()
         pendingDeletionBanner = nil
         setShotHistoryStoreInternal(try? ShotHistoryStore(sandbox: sandbox))
         await instantiateM2Stores(sandbox: sandbox)
+        await defaultBeanPreferenceStore?.reloadAfterExternalChange()
+        await shotReviewAttemptsStore?.reloadFromDisk()
         await reloadPreferencesFromExtension()
         await reloadM2PreferencesAndSnapshots()
         await refreshHistory()
