@@ -56,17 +56,17 @@ Open MCP 服务端 SHALL 经 `_openhoyi-mcp._tcp` 实现 MCP `2025-03-26`（兼�
 - **THEN** `0x80` 帧绝不发射 `alarm.cleared`；5s 内恢复不发 `device.offline`；`sleep=1` 静默超 15s 收敛 `ASLEEP` 而不误报离线；手动断连立即收敛 `disconnected`
 
 ### Requirement: Foreground Lifecycle, Screen-Awake Coordination, and Backup-Restore Concurrency Barrier
-局域网服务 SHALL 严格履行「仅前台常亮活跃」契约（严禁违规后台保活）：切后台 MUST 经 `beginBackgroundTask` 排空在途写（`<=15s`）、发 SSE `: server-suspending-background\n\n` 后停毁 `NWListener`/Bonjour；回前台自动重建并刷新 IP/QR；`.live`↔`.mock` 切换前强制停服清内存态。「保持屏幕常亮」开启且任一局域网服务运行时 MUST 计入 `IdleTimerPolicy` 防熄屏。`isDeviceBusyForBackup` MUST 纳入在途局域网写事务；`restoreBackup` 前 MUST 停服排空、发 SSE `: server-reloading-backup\n\n`、使 `DomainEditorDraftTokens` 失效，恢复后重载 `BeanSyncLinkStore`/核心库、校验过期提案并按开关与前台态重启。
+局域网服务 SHALL 履行「仅前台常亮活跃」契约（禁后台保活）：**仅** `scenePhase == .background` 触发 `beginBackgroundTask` 排空（`<=15s`）、发 `: server-suspending-background\n\n` 并停毁监听（`.inactive` 权限弹窗/控制中心 MUST 不停服），回 `.active` 按挂起态重建；沙盒切换先停服清态；常亮开启时计入 `IdleTimerPolicy`。`exportBackup` 期间 MUST 暂停新局域网写并排空防跨文件撕裂；`restoreBackup` 前停服失效草稿令牌，成功重载且 `catch` 回滚必解除挂起。
 
-#### Scenario: Background drain and foreground recovery keep port bindings clean
+#### Scenario: Inactive system prompt preserves listeners while background drains cleanly
 - **GIVEN** BeanShelf 与 Open MCP 均在前台运行且存在活跃 SSE 与在途同步写
-- **WHEN** 应用切入后台再返回前台
-- **THEN** 切后台先拒新写并等待在途事务排空（`<=15s`），发送 `: server-suspending-background\n\n` 后释放监听；回前台自动按开关重建监听与 Bonjour
+- **WHEN** 系统因本地网络权限弹窗或下拉控制中心进入 `.inactive`，随后再切入 `.background` 并返回 `.active`
+- **THEN** `.inactive` 期间 `NWListener`、Bonjour 与 SSE 保持完好不被拆毁；仅 `.background` 拒新写排空（`<=15s`）并广播 `: server-suspending-background\n\n` 后停毁监听；回 `.active` 自动重建
 
-#### Scenario: Backup restore suspends LAN servers and invalidates pending proposal tokens
-- **GIVEN** Open MCP 运行中且存在待审外部提案草稿令牌，或 BeanShelf 存在在途同步写事务
-- **WHEN** `AppShellStore.restoreBackup` 被触发
-- **THEN** 在途写时 `isDeviceBusyForBackup` 阻断导出/恢复；空闲时恢复前先停服排空并清空 `DomainEditorDraftTokens`，恢复后重载 `BeanSyncLinkStore` 与核心库，校验并标记已失效提案
+#### Scenario: Export write pause and restore rollback keep backup and LAN state consistent
+- **GIVEN** Open MCP 运行中且存在待审外部提案草稿令牌，或正在执行手动/自动 `exportBackup` 与 `restoreBackup`
+- **WHEN** 执行导出备份，或 `restoreBackup` 正常完成 / 校验失败抛错回滚
+- **THEN** 导出期间暂停新入站写并排空在途写（不断 SSE）防跨文件撕裂；恢复前停服排空并失效 `DomainEditorDraftTokens`，成功则重载 `BeanSyncLinkStore` 与核心库并校验过期提案，失败回滚同样必调 `reloadLanAfterBackupRestore()` 恢复服务
 
 ### Requirement: Printer-Free Dual-Group DeviceHub UI, Universal Responsiveness, Stack Safety, and Verification Boundaries
 应用 SHALL 保持 6 项顶层导航不变，将 `.scale` Tab 升级为无打印机双组 `DeviceHubWorkbenchView`（设备：咖啡机/电子秤；局域网联动：豆仓同步/开放 MCP；零打印机占位，保留设置页快捷入口，带暖金待审角标且预热卡维持 `0pt` 不变式）。界面 MUST 适配 iPad 11" 横屏双栏（`>=840×360pt`）与 iPhone 18 Pro Max 竖屏/横屏安全区，所有触控区 `>=48×48pt`、审批箱统一左 `拒绝`/右 `审阅并确认`、禁用安全类瞬态 Toast、零内部枚举文案；扁平视图 + `VStack` 短列表 + `.hoyiTypeBoundary()` MUST 过 Release `arm64` 栈审（`DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED < 12,000`）与公开安全审计；单测/Mock/双模拟器 UITest 与真实局域网/真机休眠 MUST 如实区分「已验」与「待真机验收」。
