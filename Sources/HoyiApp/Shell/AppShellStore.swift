@@ -148,6 +148,11 @@ final class AppShellStore {
     @ObservationIgnored var isApplyingCloudDriveSyncReload: Bool = false
     @ObservationIgnored var cloudDriveObservationArmed: Bool = false
 
+    // M8 LAN Full Cross-Device Incremental Sync Coordinator (`_openhoyi-sync._tcp`, `full_sync_v1`)
+    let lanFullSyncCoordinator = LanFullSyncCoordinator()
+    @ObservationIgnored let lanFullSyncHostBusyBox = LanFullSyncBusyFlagBox()
+    var pendingLanFullSyncPairRequest: LanFullSyncPairLaunchRequest? = nil
+
     // M7 Module B: One-Shot Brew Override & Adaptive Predictive Stop state
     var oneShotBrewOverride: OneShotBrewOverride?
     var predictiveStopEnabled: Bool = false
@@ -631,6 +636,7 @@ final class AppShellStore {
         syncIdleTimer()
         Task { [weak self] in
             await self?.bootstrapCloudDriveSync()
+            await self?.bootstrapLanFullSync()
         }
     }
 
@@ -650,6 +656,7 @@ final class AppShellStore {
             syncIslandState()
             syncIdleTimer()
             handleCloudDriveSyncRuntimeModeChanged()
+            handleLanFullSyncRuntimeModeChanged()
         }
 
         if targetMode == .mock {
@@ -2970,6 +2977,7 @@ final class AppShellStore {
         appInForeground = isActive
         syncIdleTimer()
         handleCloudDriveSyncForegroundChange(isActive: isActive)
+        handleLanFullSyncForegroundChange(isActive: isActive)
         if isActive && runtimeMode == .live {
             let now = Self.monotonicNowMs()
             coffeeAutoConnectPolicy.requestSoon(nowMs: now)

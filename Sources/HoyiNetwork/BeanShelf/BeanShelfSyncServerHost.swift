@@ -154,6 +154,7 @@ public actor BeanShelfSyncServerHost {
     private let clock: @Sendable () -> Int64
     private let diagnostics: LanDiagnosticRecorder
     private let onStateChanged: (@Sendable () async -> Void)?
+    private var fullSyncDelegate: (any LanFullSyncServerDelegate)?
 
     private var nonceCache = NonceCache()
     private var rateLimiter = PinRateLimiter()
@@ -180,7 +181,8 @@ public actor BeanShelfSyncServerHost {
         serverVersionName: String = "1.0.0",
         clock: @escaping @Sendable () -> Int64 = BeanClock.defaultEpochMs,
         diagnostics: LanDiagnosticRecorder = LanDiagnosticRecorder(),
-        onStateChanged: (@Sendable () async -> Void)? = nil
+        onStateChanged: (@Sendable () async -> Void)? = nil,
+        fullSyncDelegate: (any LanFullSyncServerDelegate)? = nil
     ) {
         self.backend = backend
         self.secretsStore = secretsStore
@@ -190,6 +192,12 @@ public actor BeanShelfSyncServerHost {
         self.clock = clock
         self.diagnostics = diagnostics
         self.onStateChanged = onStateChanged
+        self.fullSyncDelegate = fullSyncDelegate
+    }
+
+    /// Attaches or clears the optional LAN full cross-device sync delegate (`/v1/full-sync/*`).
+    public func setFullSyncDelegate(_ delegate: (any LanFullSyncServerDelegate)?) {
+        self.fullSyncDelegate = delegate
     }
 
     /// Returns a `Sendable` handler closure ready to pass into `HoyiNWHTTPServer(config:handler:)`.
@@ -236,6 +244,7 @@ public actor BeanShelfSyncServerHost {
         nonceCache.clear()
         rateLimiter.clearAll()
         await backend.resetActiveSessions()
+        await fullSyncDelegate?.resetTransientUploads()
     }
 
     // MARK: - PIN & Interactive Pairing Controls (Wave 3 UI API)
@@ -421,6 +430,9 @@ public actor BeanShelfSyncServerHost {
             if request.method == "POST" && request.path.hasPrefix("/v1/sync/") {
                 return try await handleAuthenticatedSync(request)
             }
+            if request.method == "POST" && request.path.hasPrefix("/v1/full-sync/") {
+                return try await handleAuthenticatedFullSync(request)
+            }
             return errorResponse(statusCode: 404, code: SyncProtocol.errNotFound, message: "Unknown endpoint: \(request.path)")
         } catch is DecodingError {
             return errorResponse(statusCode: 400, code: SyncProtocol.errBadRequest, message: "Invalid JSON payload")
@@ -442,6 +454,11 @@ public actor BeanShelfSyncServerHost {
             paired = false
         }
 
+        var capabilities = SyncProtocol.defaultCapabilities
+        if fullSyncDelegate != nil {
+            capabilities.append(LanFullSyncProtocol.capabilityFullSyncV1)
+        }
+
         let payload = HelloResponse(
             protocolVersion: SyncProtocol.protocolVersion,
             minCompatibleVersion: SyncProtocol.minCompatibleVersion,
@@ -451,7 +468,7 @@ public actor BeanShelfSyncServerHost {
             serverVersionName: serverVersionName,
             deviceName: identity.displayName,
             serverTimeMs: clock(),
-            capabilities: SyncProtocol.defaultCapabilities,
+            capabilities: capabilities,
             requiresPairing: true,
             pairedWithClient: paired
         )
@@ -624,33 +641,34 @@ public actor BeanShelfSyncServerHost {
         return .json(statusCode: 200, data: try SyncDTOCodec.encode(resp))
     }
 
-    private func handleAuthenticatedSync(_ request: HTTPRequest) async throws -> HTTPResponse {
-        guard SyncProtocol.syncPaths.contains(request.path) else {
-            return errorResponse(statusCode: 404, code: SyncProtocol.errNotFound, message: "Unknown endpoint: \(request.path)")
-        }
+    private enum AuthCheckResult {
+        case authenticated(String)
+        case rejected(HTTPResponse)
+    }
 
+    private func authenticateAndConsumeNonce(_ request: HTTPRequest) async -> AuthCheckResult {
         guard let clientId = request.header(SyncProtocol.headerClientId), !clientId.isEmpty,
               let tsRaw = request.header(SyncProtocol.headerTimestampMs),
               let nonce = request.header(SyncProtocol.headerNonce),
               let signature = request.header(SyncProtocol.headerSignature) else {
             diagnostics.record(.syncAuthFailed, service: .beanShelf, httpStatus: 401, code: SyncProtocol.errUnauthorized, reason: "missing_headers")
-            return errorResponse(statusCode: 401, code: SyncProtocol.errUnauthorized, message: "Missing authentication headers")
+            return .rejected(errorResponse(statusCode: 401, code: SyncProtocol.errUnauthorized, message: "Missing authentication headers"))
         }
 
         guard let timestampMs = Int64(tsRaw.trimmingCharacters(in: .whitespaces)) else {
             diagnostics.record(.syncAuthFailed, service: .beanShelf, httpStatus: 401, code: SyncProtocol.errUnauthorized, reason: "bad_timestamp")
-            return errorResponse(statusCode: 401, code: SyncProtocol.errUnauthorized, message: "Invalid timestamp header")
+            return .rejected(errorResponse(statusCode: 401, code: SyncProtocol.errUnauthorized, message: "Invalid timestamp header"))
         }
 
         let now = clock()
         guard SyncSigner.isTimestampWithinWindow(requestTimestampMs: timestampMs, nowMs: now) else {
             diagnostics.record(.syncAuthFailed, service: .beanShelf, httpStatus: 401, code: SyncProtocol.errClockSkew)
-            return errorResponse(statusCode: 401, code: SyncProtocol.errClockSkew, message: "Clock skew exceeds 5 minutes")
+            return .rejected(errorResponse(statusCode: 401, code: SyncProtocol.errClockSkew, message: "Clock skew exceeds 5 minutes"))
         }
 
         guard let authToken = await secretsStore.authToken(for: clientId), !authToken.isEmpty else {
             diagnostics.record(.syncAuthFailed, service: .beanShelf, httpStatus: 401, code: SyncProtocol.errUnauthorized, reason: "unpaired")
-            return errorResponse(statusCode: 401, code: SyncProtocol.errUnauthorized, message: "Client is not paired")
+            return .rejected(errorResponse(statusCode: 401, code: SyncProtocol.errUnauthorized, message: "Client is not paired"))
         }
 
         guard SyncSigner.verifyRequest(
@@ -663,22 +681,38 @@ public actor BeanShelfSyncServerHost {
             providedSignatureHex: signature
         ) else {
             diagnostics.record(.syncAuthFailed, service: .beanShelf, httpStatus: 401, code: SyncProtocol.errUnauthorized, reason: "bad_hmac")
-            return errorResponse(statusCode: 401, code: SyncProtocol.errUnauthorized, message: "Invalid HMAC signature")
+            return .rejected(errorResponse(statusCode: 401, code: SyncProtocol.errUnauthorized, message: "Invalid HMAC signature"))
         }
 
         // Reject cleanly with 503 BEFORE consuming the nonce if backup/background drain paused writes.
         guard acceptingWrites else {
-            return errorResponse(
+            return .rejected(errorResponse(
                 statusCode: 503,
                 code: SyncProtocol.errServiceUnavailable,
                 message: "Sync writes temporarily paused",
                 retryAfterSeconds: 2
-            )
+            ))
         }
 
         guard nonceCache.checkAndRecord(clientId: clientId, nonce: nonce, nowMs: now) else {
             diagnostics.record(.syncAuthFailed, service: .beanShelf, httpStatus: 401, code: SyncProtocol.errReplayNonce)
-            return errorResponse(statusCode: 401, code: SyncProtocol.errReplayNonce, message: "Replayed or invalid nonce")
+            return .rejected(errorResponse(statusCode: 401, code: SyncProtocol.errReplayNonce, message: "Replayed or invalid nonce"))
+        }
+
+        return .authenticated(clientId)
+    }
+
+    private func handleAuthenticatedSync(_ request: HTTPRequest) async throws -> HTTPResponse {
+        guard SyncProtocol.syncPaths.contains(request.path) else {
+            return errorResponse(statusCode: 404, code: SyncProtocol.errNotFound, message: "Unknown endpoint: \(request.path)")
+        }
+
+        let clientId: String
+        switch await authenticateAndConsumeNonce(request) {
+        case .authenticated(let id):
+            clientId = id
+        case .rejected(let errResp):
+            return errResp
         }
 
         let bodyData = request.body.isEmpty ? Data("{}".utf8) : request.body
@@ -737,6 +771,114 @@ public actor BeanShelfSyncServerHost {
 
         default:
             return errorResponse(statusCode: 404, code: SyncProtocol.errNotFound, message: "Unknown endpoint")
+        }
+    }
+
+    private func handleAuthenticatedFullSync(_ request: HTTPRequest) async throws -> HTTPResponse {
+        guard LanFullSyncProtocol.allPaths.contains(request.path) else {
+            return errorResponse(statusCode: 404, code: SyncProtocol.errNotFound, message: "Unknown endpoint: \(request.path)")
+        }
+
+        let clientId: String
+        switch await authenticateAndConsumeNonce(request) {
+        case .authenticated(let id):
+            clientId = id
+        case .rejected(let errResp):
+            return errResp
+        }
+
+        guard let delegate = fullSyncDelegate else {
+            return errorResponse(
+                statusCode: 503,
+                code: LanFullSyncProtocol.errFullSyncUnavailable,
+                message: "Full cross-device sync is not enabled on this host"
+            )
+        }
+
+        let bodyData = request.body.isEmpty ? Data("{}".utf8) : request.body
+
+        inFlightWriteCount += 1
+        defer { releaseInFlightWrite() }
+
+        await acquireSyncTxLock()
+        defer { releaseSyncTxLock() }
+
+        guard acceptingWrites else {
+            return errorResponse(
+                statusCode: 503,
+                code: SyncProtocol.errServiceUnavailable,
+                message: "Sync writes temporarily paused",
+                retryAfterSeconds: 2
+            )
+        }
+
+        do {
+            switch request.path {
+            case LanFullSyncProtocol.pathIndex:
+                let req = try SyncDTOCodec.decode(LanFullSyncIndexRequest.self, from: bodyData)
+                let resp = try await delegate.buildIndex(clientId: clientId, request: req)
+                return .json(statusCode: 200, data: try SyncDTOCodec.encode(resp))
+
+            case LanFullSyncProtocol.pathDownload:
+                let req = try SyncDTOCodec.decode(LanFullSyncDownloadRequest.self, from: bodyData)
+                let file = try await delegate.readFile(clientId: clientId, relativePath: req.path)
+                return HTTPResponse(
+                    statusCode: 200,
+                    contentType: "application/octet-stream",
+                    body: file.data,
+                    extraHeaders: [LanFullSyncProtocol.headerFileSha256: file.sha256]
+                )
+
+            case LanFullSyncProtocol.pathUpload:
+                let req = try SyncDTOCodec.decode(LanFullSyncUploadRequest.self, from: bodyData)
+                let resp = try await delegate.receiveUploadChunk(clientId: clientId, request: req)
+                return .json(statusCode: 200, data: try SyncDTOCodec.encode(resp))
+
+            case LanFullSyncProtocol.pathCommit:
+                let req = try SyncDTOCodec.decode(LanFullSyncCommitRequest.self, from: bodyData)
+                let resp = try await delegate.commit(clientId: clientId, request: req)
+                let peerName = (await secretsStore.pairedDevices().first(where: { $0.clientId == clientId })?.clientDeviceName)
+                    .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? clientId
+                let summaryText = "全量同步完成（杯数 ↓\(resp.summary.shotsDownloaded)，曲线 \(resp.summary.curvesMerged + resp.summary.sequencesMerged)，报告 \(resp.summary.aiReportsMerged)）"
+                let existingCursor = await linkStore.peerCursor(peerId: clientId)
+                try? await linkStore.commitPeerSync(
+                    peerId: clientId,
+                    eventSeq: existingCursor.lastEventSeq,
+                    brewSeq: existingCursor.lastBrewSeq,
+                    syncedAtMs: clock(),
+                    summary: summaryText
+                )
+                appendLog(level: "INFO", message: "与 \(peerName) \(summaryText)")
+                diagnostics.record(.syncCommitted, service: .beanShelf, httpStatus: 200)
+                await onStateChanged?()
+                return .json(statusCode: 200, data: try SyncDTOCodec.encode(resp))
+
+            default:
+                return errorResponse(statusCode: 404, code: SyncProtocol.errNotFound, message: "Unknown endpoint")
+            }
+        } catch let serverErr as LanFullSyncServerError {
+            return mapFullSyncError(serverErr)
+        }
+    }
+
+    private func mapFullSyncError(_ error: LanFullSyncServerError) -> HTTPResponse {
+        switch error {
+        case .unavailable(let msg):
+            return errorResponse(statusCode: 503, code: LanFullSyncProtocol.errFullSyncUnavailable, message: msg, retryAfterSeconds: 2)
+        case .mockSandboxForbidden:
+            return errorResponse(statusCode: 403, code: LanFullSyncProtocol.errMockForbidden, message: "Mock sandbox cannot run live full sync")
+        case .extractionActive:
+            return errorResponse(statusCode: 503, code: LanFullSyncProtocol.errExtractionActive, message: "Host is actively brewing", retryAfterSeconds: 3)
+        case .badRequest(let msg):
+            return errorResponse(statusCode: 400, code: SyncProtocol.errBadRequest, message: msg)
+        case .notFound(let msg):
+            return errorResponse(statusCode: 404, code: SyncProtocol.errNotFound, message: msg)
+        case .payloadTooLarge(let msg):
+            return errorResponse(statusCode: 413, code: SyncProtocol.errPayloadTooLarge, message: msg)
+        case .checksumMismatch(let msg):
+            return errorResponse(statusCode: 400, code: LanFullSyncProtocol.errChecksumMismatch, message: msg)
+        case .internalError(let msg):
+            return errorResponse(statusCode: 500, code: SyncProtocol.errInternal, message: msg)
         }
     }
 

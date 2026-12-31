@@ -224,6 +224,7 @@ struct AdaptiveRootShell: View {
                     showingScaleConnectionSheet = false
                     store.closeAiWorkbench()
                     store.closeMcpEditorHandoff()
+                    store.dismissLanFullSyncPairing()
                     showingExtraction = true
                 }
             }
@@ -233,6 +234,7 @@ struct AdaptiveRootShell: View {
                     showingScaleConnectionSheet = false
                     store.closeAiWorkbench()
                     store.closeMcpEditorHandoff()
+                    store.dismissLanFullSyncPairing()
                 }
             }
             .onChange(of: store.selectedDestination) { _, _ in
@@ -296,6 +298,20 @@ struct AdaptiveRootShell: View {
                     }
                 )
                 .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
+            }
+            .sheet(
+                item: $store.pendingLanFullSyncPairRequest,
+                onDismiss: {
+                    store.dismissLanFullSyncPairing()
+                }
+            ) { request in
+                LanFullSyncPairSheet(
+                    store: store,
+                    prefill: request.prefill,
+                    onDismiss: {
+                        store.dismissLanFullSyncPairing()
+                    }
+                )
             }
         }
     }

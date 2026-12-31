@@ -65,6 +65,7 @@ extension AppShellStore {
     }
 
     func notifyCloudDriveShotSettled() {
+        notifyLanFullSyncShotSettled()
         guard isBootstrapped,
               runtimeMode == .live,
               cloudDriveSyncCoordinator.settings.enabled,
@@ -78,6 +79,7 @@ extension AppShellStore {
     }
 
     func notifyCloudDriveLocalChange(reason: String) {
+        notifyLanFullSyncLocalChange(reason: reason)
         guard isBootstrapped,
               runtimeMode == .live,
               !isSwitchingMode,
@@ -214,7 +216,7 @@ extension AppShellStore {
         return result
     }
 
-    private func makePortableAiSyncBridgeIfAvailable(for targetSandbox: StorageSandbox) -> (any CloudDriveAiSyncBridge)? {
+    func makePortableAiSyncBridgeIfAvailable(for targetSandbox: StorageSandbox) -> (any CloudDriveAiSyncBridge)? {
         guard targetSandbox.mode == .live,
               let ai = aiCoordinator,
               let profileStore = ai.profileStore else {
@@ -230,9 +232,9 @@ extension AppShellStore {
         )
     }
 
-    /// Reloads local domain stores & AI projections cleanly after remote cloud changes land on disk,
+    /// Reloads local domain stores & AI projections cleanly after remote cloud or LAN changes land on disk,
     /// without tearing down active BLE sessions.
-    private func reloadStoresAfterCloudDriveSync() async {
+    func reloadStoresAfterCloudDriveSync() async {
         isApplyingCloudDriveSyncReload = true
         defer { isApplyingCloudDriveSyncReload = false }
 
@@ -304,10 +306,19 @@ extension AppShellStore {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let nowBusy = self.isDeviceBusyForCloudDriveSync
-                if wasBusy && !nowBusy && self.cloudDriveSyncCoordinator.hasPendingDeferredSync {
-                    self.cloudDriveSyncCoordinator.clearDeferredSyncFlag()
-                    if self.runtimeMode == .live && self.cloudDriveSyncCoordinator.settings.enabled {
-                        _ = await self.performCloudDriveSync(isManual: false, reason: "deferred_after_extraction")
+                self.updateLanFullSyncHostBusyFlag()
+                if wasBusy && !nowBusy {
+                    if self.cloudDriveSyncCoordinator.hasPendingDeferredSync {
+                        self.cloudDriveSyncCoordinator.clearDeferredSyncFlag()
+                        if self.runtimeMode == .live && self.cloudDriveSyncCoordinator.settings.enabled {
+                            _ = await self.performCloudDriveSync(isManual: false, reason: "deferred_after_extraction")
+                        }
+                    }
+                    if self.lanFullSyncCoordinator.hasPendingDeferredSync {
+                        self.lanFullSyncCoordinator.clearDeferredSyncFlag()
+                        if self.runtimeMode == .live && self.lanFullSyncCoordinator.canAutoSync {
+                            _ = await self.performLanFullSync(isManual: false, reason: "deferred_after_extraction")
+                        }
                     }
                 } else {
                     self.notifyCloudDriveLocalChange(reason: "observed_store_change")

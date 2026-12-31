@@ -97,6 +97,7 @@ extension AppShellStore {
                 isForeground: appInForegroundInternal,
                 updatedStores: updatedStores
             )
+            await attachLanFullSyncHostBridgeIfEligible(to: coordinator)
         }
         syncIdleTimer()
         forwardCurrentDeviceTelemetryToLanIfActive()
@@ -128,6 +129,7 @@ extension AppShellStore {
                 }
             )
             setLanCoordinatorInternal(coordinator)
+            await attachLanFullSyncHostBridgeIfEligible(to: coordinator)
             await coordinator.bootstrap(isForeground: appInForegroundInternal)
             guard runtimeMode == targetMode, sandbox == targetSandbox else {
                 await coordinator.teardownForSandboxSwitch()

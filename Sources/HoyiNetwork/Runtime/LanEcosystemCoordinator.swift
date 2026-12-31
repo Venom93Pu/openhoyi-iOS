@@ -360,6 +360,7 @@ public actor LanEcosystemCoordinator {
 
     private var onSnapshotChanged: SnapshotObserver?
     private var onLocalDataMutated: LocalDataMutationObserver?
+    private var fullSyncDelegate: (any LanFullSyncServerDelegate)?
 
     public init(
         config: LanEcosystemConfig,
@@ -495,6 +496,11 @@ public actor LanEcosystemCoordinator {
 
     public func updateDeviceBridge(_ bridge: any HoyiNetworkDeviceBridge) async {
         await openMcpToolRegistry.updateDeviceBridge(bridge)
+    }
+
+    public func setFullSyncDelegate(_ delegate: (any LanFullSyncServerDelegate)?) async {
+        self.fullSyncDelegate = delegate
+        await beanShelfHost.setFullSyncDelegate(delegate)
     }
 
     private func ensureCallbacksWired() async {
@@ -1410,7 +1416,8 @@ public actor LanEcosystemCoordinator {
             diagnostics: config.diagnostics,
             onStateChanged: {
                 await weakBox.get()?.notifySnapshotChanged()
-            }
+            },
+            fullSyncDelegate: fullSyncDelegate
         )
     }
 

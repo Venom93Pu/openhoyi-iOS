@@ -555,7 +555,12 @@ extension AppShellStore {
     func handleIncomingURL(_ url: URL) {
         let raw = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
-        guard !LanEcosystemCoordinator.isLanPairingDeepLink(rawURL: raw) else { return }
+        if LanEcosystemCoordinator.isLanPairingDeepLink(rawURL: raw) {
+            if let payload = SyncPairingQRCodec.decode(raw) {
+                presentLanFullSyncPairing(prefill: payload)
+            }
+            return
+        }
         let lower = raw.lowercased()
         let isOpenHoyiDeepLink = lower.hasPrefix("openhoyi://curve")
             || lower.hasPrefix(CurveShareCodec.pagesBaseUrl.lowercased())

@@ -6,7 +6,7 @@
 
 **A native SwiftUI control center for HOYI espresso machines on iPad &amp; iPhone**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.7.4-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Release-v0.8.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-step-free-self-signing-install)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#build-from-source)
@@ -107,9 +107,10 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 - **Three-way curve collaboration**: Ask AI to draft a starting curve for your active bean from inside the editor, fine-tune an AI curve proposal with the wizard or tap-to-edit chart, or send a work-in-progress draft to AI for feedback.
 - **Strict human-in-the-loop safety**: HOYI.AI never silently overwrites saved recipes and never controls the coffee machine—every proposal requires your review and manual save.
 
-### Automatic iPad &amp; iPhone Sync on a Free Apple ID
-- **Point both devices to one iCloud Drive folder**: No paid Apple Developer membership needed. Open your chosen iCloud Drive subfolder in the native Files picker and sync activates automatically—keeping shot history, curves, beans, wallpapers, text-only AI chats, and **saved AI analysis reports** in sync. Peer devices can read and share synced AI reports even without an API key configured.
-- **Secrets stay local**: Machine passwords, AI keys, LAN pairing secrets, and tokens stay strictly in each device's local Keychain and are never written to the sync folder. Full ZIP export/import also stays compatible with Android OpenHOYI backups.
+### Local Wi-Fi Direct Sync + iCloud Drive Across iPad &amp; iPhone
+- **One-tap incremental Wi-Fi sync (recommended, no folder picker or paid account needed)**: Turn on **Local Wi-Fi Sync Host** on your iPad and pair your iPhone on the same Wi-Fi via automatic discovery + 6-digit PIN, QR code, or host approval. Shot history, raw telemetry curves, custom profiles, pour sequences, beans, default bean, themes/wallpapers, text-only AI chats, and **saved AI analysis reports** all sync incrementally—working reliably even with third-party re-signing tools.
+- **iCloud Drive folder sync kept as an option**: On Xcode / AltStore / SideStore setups where the system Files folder picker is available, you can still point both devices to a shared iCloud Drive subfolder.
+- **Secrets stay local**: Machine passwords, AI keys, LAN pairing tokens, and offline demo data stay strictly in each device's local Keychain and are never synced. Full ZIP export/import also stays compatible with Android OpenHOYI backups.
 
 ### Bean Cellar &amp; Open Ecosystem
 - **Practical bean tracking**: Track active and archived bags with remaining weight and estimated shots left, low-bean reminders, automatic post-shot deduction, quick rating bars, and multi-filter history search.
@@ -122,7 +123,7 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 One Universal installer covers both **iPad and iPhone** and uses just **1 free Apple ID App ID**—no jailbreak and no paid Apple Developer account required.
 
 1. **Download the unsigned IPA**
-   Grab the latest `OpenHOYI-v0.7.4-unsigned.ipa` from [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) (and optionally verify it with `SHA256SUMS.txt` on the same page).
+   Grab the latest `OpenHOYI-v0.8.0-unsigned.ipa` from [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) (and optionally verify it with `SHA256SUMS.txt` on the same page).
 2. **Install with your preferred sideloading tool**
    - **SideStore (recommended, computer-free refresh)**: Open SideStore on your iPad/iPhone, tap `+`, and choose the downloaded IPA.
    - **AltStore**: Run AltServer on macOS/Windows over the same Wi-Fi (or USB) and import the IPA in AltStore.
@@ -132,7 +133,7 @@ One Universal installer covers both **iPad and iPhone** and uses just **1 free A
 
 > **Keeping Your Data Safe Across 7-Day Renewals**
 > - **Never uninstall an expired build**—uninstalling wipes local app storage. Simply re-sign over the existing app using the same Apple ID and Bundle ID to restore everything in place.
-> - Enable **iCloud Drive folder sync** or periodically export a ZIP backup under **Settings → Backup &amp; Restore** to the Files app.
+> - Enable **Local Wi-Fi Sync** or **iCloud Drive folder sync**, or periodically export a ZIP backup under **Settings → Backup &amp; Restore** to the Files app.
 > - Want to explore the full UI without connecting a machine? Turn on the built-in offline Mock mode—mock data stays completely isolated from live machine data.
 
 ---
@@ -181,32 +182,32 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for full setup details and pre-PR checks.
 All core logic, safety guards, and iPad/iPhone UI flows have been verified through unit tests, the isolated offline Mock sandbox, and dual-simulator UI testing. However, **simulated tests are never a substitute for real espresso hardware**:
 
 - Live brewing and control on a physical HOYI machine (`1.1.3`–`1.1.6`), mid-shot Bluetooth recovery, real scale tare and adaptive drip-lag learning, and guided descaling checks;
-- Long-term iCloud Drive folder sync across physical iPads/iPhones, plus local-network Bonjour discovery for BeanShelf and Open MCP;
+- Local Wi-Fi auto-discovery, 6-digit PIN / QR pairing, and full incremental sync between physical iPads/iPhones, long-term iCloud Drive folder sync, plus local-network Bonjour discovery for BeanShelf and Open MCP;
 - On-device Siri / Shortcuts invocation, Taptic Engine feedback, paid live AI provider calls, and direct Visualizer.coffee uploads;
 
 Please stay beside the machine during your first real runs and report any hardware quirks via [GitHub Issues](https://github.com/Venom93Pu/openhoyi-iOS/issues).
 
 <details>
-<summary><strong>Developer Verification &amp; Release Audit Details (v0.7.4)</strong></summary>
+<summary><strong>Developer Verification &amp; Release Audit Details (v0.8.0)</strong></summary>
 
-#### Automated Gates &amp; Audits (`v0.7.4`)
+#### Automated Gates &amp; Audits (`v0.8.0`)
 
 | Check | Result |
 |---|---|
-| SwiftPM unit tests (8 test targets) | **594 / 594 PASS** (48 XCTest + 546 Swift Testing across 75 suites: protocol codec, safety state machines, 12 scale adapters, backup round-trip, history reconciliation, predictive stop, puck physics, curve semantic wizard, unbounded HOYI.AI turns &amp; history pagination, security-scope ownership, non-atomic probe write &amp; `.tmp` fallback, 10s coordinator timeout cancellation, drag-and-drop temp-copy rejection &amp; app-documents live/mock isolation, standalone AI report sync &amp; keyless peer readability, HD long-poster Markdown formatting &amp; height bounds, and loopback BeanShelf/Open MCP tests) |
-| Dual-simulator sharded Mock XCUITests (iPad Pro 11" + iPhone 18 Pro Max) | 9-suite baseline all passing on both devices; `v0.7.4` targeted regression (`M2SettingsAndBackupUITests`, including full-screen native folder picker cancel-callback recovery, one-tap app-documents auto-backup, and real enabled "Open" tap selection) **3 / 3 PASS** on both devices (iPad 128.5s / iPhone 140.1s) |
-| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `109,405` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 9,227` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
-| OpenSpec strict validation &amp; `Info.plist` | Active **23 / 23 PASS** &amp; Archived **21 / 21 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK`; zero `.entitlements` added |
+| SwiftPM unit tests (8 test targets) | **598 / 598 PASS** (48 XCTest + 550 Swift Testing across 76 suites: protocol codec, safety state machines, 12 scale adapters, backup round-trip, history reconciliation, predictive stop, puck physics, curve semantic wizard, unbounded HOYI.AI turns &amp; history pagination, iCloud Drive folder security-scope &amp; probe checks, **LAN full cross-device incremental sync (Bonjour discovery, PIN/approval auth, replay &amp; path-traversal rejection, 4.8 MiB chunked transfer with SHA-256 verification, active-extraction/Mock guards, zero secret leakage)**, standalone AI report sync, HD long-poster layout, and loopback BeanShelf/Open MCP tests) |
+| Dual-simulator sharded Mock XCUITests (iPad Pro 11" + iPhone 18 Pro Max) | 9-suite baseline all passing on both devices; `v0.8.0` targeted regression `M2SettingsAndBackupUITests` (**4 / 4 PASS** including LAN Full Sync card placement above Cloud Sync &amp; offline Mock guard: iPad 177.5s / iPhone 200.7s) and `M5cDeviceHubLanUITests` (**PASS** on both: iPad 142.8s / iPhone 145.2s) |
+| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `112,899` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 9,227` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
+| OpenSpec strict validation &amp; `Info.plist` | Active **24 / 24 PASS** &amp; Archived **22 / 22 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK`; zero `.entitlements` added |
 | Public safety &amp; privacy audit (`scripts/audit_public_safety.py`) | **0 findings** |
-| `v0.7.4` unsigned IPA SHA-256 | `077707fd5fc2f7e795f10ab8b4845cc201a1f3e2d0a25bb17ee154e774f8d062` |
+| `v0.8.0` unsigned IPA SHA-256 | `01332b58e1c1a1d5d374e01d46cdf9381f4be3e81019920d53d0618c58dfab1b` |
 
 #### Pending Physical Hardware &amp; Live Network Acceptance
 
 - Physical HOYI machine (`1.1.3`–`1.1.6`) runs across all 4 semantic curve styles, single-shot overrides, predictive stop-by-weight &amp; drip-lag learning, passive physical left-lever observation, mid-shot BLE frame resynchronization, descaling safety gates, and 20-second boiler thermal stability.
 - Physical Bluetooth scale tare confirmation, scale switch/reconnect beverage-weight segmentation, and low-battery alerts.
-- Cross-device physical iPad / iPhone native iCloud Drive folder picking, FileProvider coordinated read/write probes, live AI report &amp; session sync, keyless peer reading, and Photos add-only permission prompts.
+- Cross-device physical iPad / iPhone Local Wi-Fi Full Sync: Local Network permission prompts, Bonjour peer discovery, 6-digit PIN / QR / host-approval pairing, DHCP IP refresh, chunked large-wallpaper transfer, and automatic post-shot sync; plus native iCloud Drive folder sync and Photos add-only permission prompts.
 - On-device MetricKit crash/exit payload delivery, Siri / Shortcuts / Action Button execution (including live machine sleep safety gates), Taptic feedback, and live alarm auto-dismissal on the bar standby screen.
-- On-device Local Network permission prompts, cross-device Bonjour discovery for BeanShelf / Open MCP, and background drain/resume lifecycle.
+- On-device cross-device Bonjour discovery for BeanShelf / Open MCP, and background drain/resume lifecycle.
 - Live paid multi-provider HOYI.AI long-reasoning conversations (unbounded tool calls), AI curve drafting &amp; review round-trips, DeepSeek OCR consent flow, and live Visualizer.coffee uploads.
 
 </details>

@@ -459,12 +459,44 @@ public actor CloudDriveSyncEngine {
         self.nowMs = nowMs
     }
 
-    /// Executes one full bidirectional incremental sync pass against `syncRootURL`.
-    public func synchronize(
-        syncRootURL: URL,
+    /// Publishes this device's latest local snapshot (`devices/<deviceId>/*.json`, immutable `shots/`,
+    /// and optional content-addressed wallpaper under `assets/`) into `syncRootURL` without merging
+    /// peer files or mutating local stores/sync baselines.
+    ///
+    /// Used by LAN Full Cross-Device Sync so either peer can materialize an up-to-date local mirror
+    /// before diffing manifests and exchanging deltas over HTTP.
+    @discardableResult
+    public func publishLocalSnapshot(
+        to syncRootURL: URL,
         syncAppearanceAndWallpaper: Bool,
         isExtractionActive: @Sendable () -> Bool = { false }
-    ) async throws -> CloudDriveSyncSummary {
+    ) async throws -> Int {
+        let published = try await publishLocalSnapshotInternal(
+            syncRootURL: syncRootURL,
+            syncAppearanceAndWallpaper: syncAppearanceAndWallpaper,
+            isExtractionActive: isExtractionActive
+        )
+        return published.shotsUploaded
+    }
+
+    private struct PublishedLocalSnapshot: Sendable {
+        let rootURL: URL
+        let shotsDir: URL
+        let devicesDir: URL
+        let assetsDir: URL
+        let syncTimestampMs: Int64
+        let localState: CloudDriveSyncLocalState
+        let localSnapshot: LocalSnapshot
+        let shotsUploaded: Int
+        let wallpaperSynced: Bool
+        let ownAiPayload: Data?
+    }
+
+    private func publishLocalSnapshotInternal(
+        syncRootURL: URL,
+        syncAppearanceAndWallpaper: Bool,
+        isExtractionActive: @Sendable () -> Bool
+    ) async throws -> PublishedLocalSnapshot {
         guard sandbox.mode == .live else {
             throw CloudDriveSyncError.mockSandboxForbidden
         }
@@ -573,6 +605,41 @@ public actor CloudDriveSyncEngine {
                 )
             }
         }
+
+        return PublishedLocalSnapshot(
+            rootURL: rootURL,
+            shotsDir: shotsDir,
+            devicesDir: devicesDir,
+            assetsDir: assetsDir,
+            syncTimestampMs: syncTimestampMs,
+            localState: localState,
+            localSnapshot: localSnapshot,
+            shotsUploaded: shotsUploaded,
+            wallpaperSynced: wallpaperSynced,
+            ownAiPayload: ownAiPayload
+        )
+    }
+
+    /// Executes one full bidirectional incremental sync pass against `syncRootURL`.
+    public func synchronize(
+        syncRootURL: URL,
+        syncAppearanceAndWallpaper: Bool,
+        isExtractionActive: @Sendable () -> Bool = { false }
+    ) async throws -> CloudDriveSyncSummary {
+        let published = try await publishLocalSnapshotInternal(
+            syncRootURL: syncRootURL,
+            syncAppearanceAndWallpaper: syncAppearanceAndWallpaper,
+            isExtractionActive: isExtractionActive
+        )
+        let shotsDir = published.shotsDir
+        let devicesDir = published.devicesDir
+        let assetsDir = published.assetsDir
+        let syncTimestampMs = published.syncTimestampMs
+        let localState = published.localState
+        let localSnapshot = published.localSnapshot
+        let shotsUploaded = published.shotsUploaded
+        var wallpaperSynced = published.wallpaperSynced
+        let ownAiPayload = published.ownAiPayload
 
         // 3. Collect all device documents (self + peers) and shot shards with `.icloud` auto-download.
         var pendingCloudDownloads = 0

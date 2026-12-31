@@ -261,6 +261,10 @@ final class AppLanCoordinator {
 
     // MARK: - Service Toggles & Alias Controls
 
+    func setFullSyncDelegate(_ delegate: (any LanFullSyncServerDelegate)?) async {
+        await engine.setFullSyncDelegate(delegate)
+    }
+
     func setBeanShelfEnabled(_ enabled: Bool) async {
         lastErrorMessage = nil
         do {

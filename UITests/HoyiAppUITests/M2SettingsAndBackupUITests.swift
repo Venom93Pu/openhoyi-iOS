@@ -278,4 +278,35 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
             "Picker must dismiss cleanly back to Settings"
         )
     }
+
+    func testM2LanFullSyncSettingsCardRendersAboveCloudSyncWithMockGuard() throws {
+        setOrientation(.landscapeLeft)
+        launchApp()
+        tapNav("settings")
+
+        let lanSection = anyEl("settings_lan_full_sync_section")
+        XCTAssertTrue(
+            scrollInRightPaneToElement(lanSection, maxSwipes: 10) || scrollToElement(lanSection, maxSwipes: 10),
+            "Expected LAN Full Sync section in Settings"
+        )
+
+        let pairBtn = button("settings_lan_full_sync_pair_button")
+        XCTAssertTrue(
+            scrollInRightPaneToElement(pairBtn, maxSwipes: 6) || scrollToElement(pairBtn, maxSwipes: 6),
+            "Expected Connect to LAN Host button in LAN Full Sync section"
+        )
+        XCTAssertGreaterThanOrEqual(pairBtn.frame.height, 47.5, "Connect to LAN Host button must be >= 48pt")
+        XCTAssertFalse(pairBtn.isEnabled, "LAN Full Sync pairing must stay disabled in Demo Sandbox mode")
+
+        let hostToggle = resolveSwitch("settings_lan_full_sync_host_toggle")
+        XCTAssertTrue(hostToggle.exists, "Expected LAN Full Sync host toggle")
+        XCTAssertFalse(hostToggle.isEnabled, "LAN Full Sync host toggle must stay disabled in Demo Sandbox mode")
+
+        let cloudSection = anyEl("settings_cloud_sync_section")
+        XCTAssertTrue(
+            scrollInRightPaneToElement(cloudSection, maxSwipes: 6) || scrollToElement(cloudSection, maxSwipes: 6),
+            "Expected iCloud Drive Sync section preserved below LAN Full Sync"
+        )
+        attachQAScreenshot("\(deviceLandscapePrefix)_09c_settings_lan_full_sync")
+    }
 }
