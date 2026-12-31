@@ -131,6 +131,7 @@ extension AppShellStore {
         curveShareOptions = CurveShareOptions()
         lastBackupManifest = nil
         isBackupOperationInFlight = false
+        resetBrewOverrideStateForSandboxSwitch()
     }
 
     func instantiateM2Stores(sandbox targetSandbox: StorageSandbox) async {
@@ -188,6 +189,7 @@ extension AppShellStore {
             preferencesStore: preferencesStore,
             shotHistoryStore: shotHistoryStore
         )
+        await instantiateBrewOverrideStores(sandbox: targetSandbox)
     }
 
     func reloadM2PreferencesAndSnapshots() async {
@@ -197,6 +199,7 @@ extension AppShellStore {
             setActiveCurveIdInternal(selected)
         }
         await reloadM2MediaPreferences()
+        await reloadBrewOverridePreferences()
         await refreshCurveLibrarySnapshots()
         await refreshBeanAndJournalSnapshots()
     }
@@ -267,6 +270,9 @@ extension AppShellStore {
         let validFactory = factoryCurveCatalog?.curve(id: id) != nil
         let validLibrary = allCurveLibraryItems.contains { $0.id == id }
         guard validFactory || validLibrary else { return }
+        if id != oneShotBrewOverride?.curveId {
+            oneShotBrewOverride = nil
+        }
         setActiveCurveIdInternal(id)
         if let library = curveLibrary {
             do {
@@ -566,14 +572,23 @@ extension AppShellStore {
             await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
             return
         }
-        if item.customDocument != nil {
+        if item.customDocument != nil || activeOneShotOverrideForCurrentCurve != nil {
             var pressureAllowed: Set<StartParameters> = []
             var curveAllowed: Set<StartParameters> = []
-            if await library.permitsCustomPressureStart(selectedId: item.id, parameters: profile.parameters) {
-                pressureAllowed.insert(profile.parameters)
-            }
-            if await library.permitsCustomStart(selectedId: item.id, parameters: profile.parameters) {
-                curveAllowed.insert(profile.parameters)
+            if activeOneShotOverrideForCurrentCurve != nil {
+                if CustomPressureStartPolicy.permits(profile.parameters) {
+                    pressureAllowed.insert(profile.parameters)
+                }
+                if CustomCurveStartPolicy.permits(profile.parameters) {
+                    curveAllowed.insert(profile.parameters)
+                }
+            } else {
+                if await library.permitsCustomPressureStart(selectedId: item.id, parameters: profile.parameters) {
+                    pressureAllowed.insert(profile.parameters)
+                }
+                if await library.permitsCustomStart(selectedId: item.id, parameters: profile.parameters) {
+                    curveAllowed.insert(profile.parameters)
+                }
             }
             await bridge.authorizeCustomStart(
                 curveId: item.id,

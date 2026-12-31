@@ -661,6 +661,7 @@ public final class RightLeverAutoController {
     public private(set) var autoStopIssued: Bool = false
     public private(set) var stopInFlight: Bool = false
     public private(set) var scaleDisarmed: Bool = false
+    public private(set) var lastStopTriggerSnapshot: PredictiveStopTriggerSnapshot?
 
     public var stopIssued: Bool {
         autoStopIssued || stopInFlight || stopReason != nil
@@ -678,6 +679,8 @@ public final class RightLeverAutoController {
     private var startedAtMs: Int64 = 0
     private var armedScaleEpoch: UInt64 = 0
     private var expectation: SnapshotExpectation?
+    private var predictiveStop: PredictiveStopConfiguration = .disabled
+    private var rateCalculator = VolumetricRateCalculator()
     private var tareRequestedAtMs: Int64?
     private var tareDispatchSucceeded: Bool = false
     private var baselineFromFallback: Bool = false
@@ -714,7 +717,8 @@ public final class RightLeverAutoController {
         expectation: SnapshotExpectation?,
         initialElapsedSeconds: Int = 0,
         scaleReadyAtStart: Bool = true,
-        initialScaleEpoch: UInt64 = 0
+        initialScaleEpoch: UInt64 = 0,
+        predictiveStop: PredictiveStopConfiguration = .disabled
     ) throws {
         reset()
         guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, startedAtMs >= 0 else {
@@ -724,6 +728,8 @@ public final class RightLeverAutoController {
         self.shotId = id
         self.startedAtMs = startedAtMs
         self.expectation = expectation
+        self.predictiveStop = predictiveStop
+        self.rateCalculator = VolumetricRateCalculator(windowMs: predictiveStop.windowMs)
         self.armedScaleEpoch = initialScaleEpoch
         self.scaleDisarmed = !scaleReadyAtStart || initialElapsedSeconds > 2
     }
@@ -768,6 +774,7 @@ public final class RightLeverAutoController {
         baselineFromFallback = false
         tareConfirmed = false
         tareDispatchSucceeded = false
+        rateCalculator.reset()
     }
 
     public func onCupPlacementRebaseCancelled() {
@@ -795,6 +802,7 @@ public final class RightLeverAutoController {
             baselineHundredthsGram = nil
             baselineFromFallback = false
             tareConfirmed = false
+            rateCalculator.reset()
         }
     }
 
@@ -811,6 +819,7 @@ public final class RightLeverAutoController {
         cupRebaseInProgress = false
         cupRebaseStartedAtMs = nil
         lastSampleAtMs = atMs
+        rateCalculator.reset()
     }
 
     public func onTareResult(succeeded: Bool, atMs: Int64) {
@@ -869,6 +878,7 @@ public final class RightLeverAutoController {
                 cupRebaseInProgress = false
                 cupRebaseStartedAtMs = nil
                 lastSampleAtMs = fresh.receivedAtMs
+                rateCalculator.reset()
                 return .none
             }
             let fallbackReady: Bool
@@ -886,6 +896,7 @@ public final class RightLeverAutoController {
                 cupRebaseInProgress = false
                 cupRebaseStartedAtMs = nil
                 lastSampleAtMs = fresh.receivedAtMs
+                rateCalculator.reset()
                 return .none
             }
             return .none
@@ -900,12 +911,19 @@ public final class RightLeverAutoController {
             baselineFromFallback = false
             tareConfirmed = true
             lastSampleAtMs = fresh.receivedAtMs
+            rateCalculator.reset()
             return .none
         }
 
         guard fresh.receivedAtMs > baselineSetAtMs else { return .none }
         if let lastSampleAtMs, fresh.receivedAtMs <= lastSampleAtMs { return .none }
         lastSampleAtMs = fresh.receivedAtMs
+
+        let rawNet = Int64(fresh.hundredthsGram) - Int64(baselineHundredthsGram!)
+        rateCalculator.record(
+            timestampMs: fresh.receivedAtMs,
+            netHundredthsGram: Int(clamping: rawNet)
+        )
 
         let freshMachineSeconds: Int?
         if let secs = machineElapsedSeconds,
@@ -920,8 +938,24 @@ public final class RightLeverAutoController {
             ?? (elapsedWallMs >= minimumBrewMs)
         guard elapsedEnough else { return .none }
 
-        let net = Int64(fresh.hundredthsGram) - Int64(baselineHundredthsGram!) + Int64(expected.compensationHundredthsGram)
+        let currentRate = rateCalculator.rateHundredthsGramPerSecond()
+        let predictedAdded = predictiveStop.predictedAddedHundredthsGram(
+            rateHundredthsGramPerSecond: currentRate
+        )
+        let lead: Int64 = predictiveStop.enabled
+            ? Int64(predictedAdded)
+            : Int64(expected.compensationHundredthsGram)
+        let net = rawNet + lead
         if net >= Int64(expected.targetHundredthsGram) {
+            lastStopTriggerSnapshot = PredictiveStopTriggerSnapshot(
+                triggeredAtMs: fresh.receivedAtMs,
+                targetHundredthsGram: expected.targetHundredthsGram,
+                netAtTriggerHundredthsGram: Int(clamping: rawNet),
+                rateHundredthsGramPerSecond: currentRate,
+                predictedAddedHundredthsGram: predictiveStop.enabled ? predictedAdded : 0,
+                effectiveLagMs: predictiveStop.effectiveLagMs,
+                usedPredictiveMode: predictiveStop.enabled
+            )
             autoStopIssued = true
             stopInFlight = true
             return .stopTargetWeight
@@ -954,9 +988,12 @@ public final class RightLeverAutoController {
         autoStopIssued = false
         stopInFlight = false
         scaleDisarmed = false
+        lastStopTriggerSnapshot = nil
         startedAtMs = 0
         armedScaleEpoch = 0
         expectation = nil
+        predictiveStop = .disabled
+        rateCalculator.reset()
         tareRequestedAtMs = nil
         tareDispatchSucceeded = false
         baselineFromFallback = false

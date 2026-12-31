@@ -111,6 +111,10 @@ public struct LiveRuntimeSnapshot: Sendable {
     /// Read-only confirmed net beverage weight (`>= 0`, hundredths of a gram) above an active confirmed tare baseline.
     /// Display/recording only; never grants pump-stop, tare, or extraction-start authority.
     public let confirmedBeverageHundredthsGram: Int?
+    /// Completed read-only post-stop drip observation (strictly non-blocking; decoupled from shot/write busy flags).
+    public let completedPostStopDripObservation: PostStopDripObservation?
+    /// Monotonic sequence number incremented each time a read-only post-stop drip observation finishes.
+    public let completedPostStopDripSeq: UInt64
 
     public init(
         nowMs: Int64,
@@ -160,7 +164,9 @@ public struct LiveRuntimeSnapshot: Sendable {
         hasRawUnconfirmedMachineWriteForRemoteControl: Bool = false,
         sleepWriteInProgress: Bool = false,
         scaleEpoch: Int64 = 0,
-        confirmedBeverageHundredthsGram: Int? = nil
+        confirmedBeverageHundredthsGram: Int? = nil,
+        completedPostStopDripObservation: PostStopDripObservation? = nil,
+        completedPostStopDripSeq: UInt64 = 0
     ) {
         self.nowMs = nowMs
         self.coffeeState = coffeeState
@@ -210,6 +216,8 @@ public struct LiveRuntimeSnapshot: Sendable {
         self.sleepWriteInProgress = sleepWriteInProgress
         self.scaleEpoch = scaleEpoch
         self.confirmedBeverageHundredthsGram = confirmedBeverageHundredthsGram
+        self.completedPostStopDripObservation = completedPostStopDripObservation
+        self.completedPostStopDripSeq = completedPostStopDripSeq
     }
 }
 
@@ -584,9 +592,16 @@ public final class LiveRuntimeBridge {
     private var lastObservedPassiveBaselineGen: Int = 0
     private struct PendingIdleFreshStart {
         let profile: CurveProfile
+        let predictiveStop: PredictiveStopConfiguration
         let generation: UInt64
         let deadlineMs: Int64
     }
+
+    // Read-only, non-blocking 3.5 s post-stop drip observer (strictly decoupled from shot/write busy states).
+    private let postStopDripObserver = PostStopDripObserver()
+    private var activeShotCurveIdForDrip: String?
+    private var completedPostStopDripObservation: PostStopDripObservation?
+    private var completedPostStopDripSeq: UInt64 = 0
 
     private let boilerTargetSteps = BoilerTargetSteps()
     private let autoSettingsRefresh = AutomaticSettingsRefresh()
@@ -880,6 +895,7 @@ public final class LiveRuntimeBridge {
         self.scaleEpoch += 1
         self.lastKnownScaleState = .disconnected
         self.lastObservedPassiveBaselineGen = 0
+        self.postStopDripObserver.cancel()
         _ = scaleDriverBridge.rebind(to: session) { events in
             scaleFactory(adapter, events)
         }
@@ -1027,6 +1043,20 @@ public final class LiveRuntimeBridge {
 
         if !sequenceActiveBeforeTick && activeSequence == nil && activeShotOwnedByController && !rawShotUnsettled && !sequenceEndedAsUnknown {
             if currentShotState == .endedObserved || currentShotState == .idle {
+                if currentShotState == .endedObserved,
+                   extractionController.stopReason == .targetWeight,
+                   let curveId = activeShotCurveIdForDrip,
+                   let trigger = extractionController.lastStopTriggerSnapshot,
+                   let baseline = extractionController.displayTareBaseline,
+                   scaleSession.state == .ready {
+                    postStopDripObserver.begin(
+                        curveId: curveId,
+                        trigger: trigger,
+                        baselineHundredthsGram: baseline.baselineHundredthsGram,
+                        scaleEpoch: scaleEpoch,
+                        stopSettledAtMs: now
+                    )
+                }
                 if let owner = activeShotRecoveryOwner {
                     _ = shotRecovery.clear(owner: owner, matching: coffeeSession.address)
                 } else {
@@ -1035,9 +1065,18 @@ public final class LiveRuntimeBridge {
                 activeShotRecoveryOwner = nil
                 activeShotOwnedByController = false
                 activeShotAddress = nil
+                activeShotCurveIdForDrip = nil
                 restoredShotRecoveryOrphan = false
                 lastObservedStartSentAtMs = nil
                 brewWaitAppShotStarted = false
+            }
+        }
+
+        if postStopDripObserver.isObserving {
+            if case .completed(let observation) = postStopDripObserver.tick(nowMs: now) {
+                completedPostStopDripObservation = observation
+                completedPostStopDripSeq &+= 1
+                notifyStateChanged()
             }
         }
 
@@ -1205,7 +1244,9 @@ public final class LiveRuntimeBridge {
             hasRawUnconfirmedMachineWriteForRemoteControl: hasRawUnconfirmed,
             sleepWriteInProgress: sleepBusy,
             scaleEpoch: scaleEpoch,
-            confirmedBeverageHundredthsGram: currentConfirmedBeverageHundredthsGram(nowMs: nowMs)
+            confirmedBeverageHundredthsGram: currentConfirmedBeverageHundredthsGram(nowMs: nowMs),
+            completedPostStopDripObservation: completedPostStopDripObservation,
+            completedPostStopDripSeq: completedPostStopDripSeq
         )
     }
 
@@ -1830,9 +1871,13 @@ public final class LiveRuntimeBridge {
     }
 
     // Real BLE custom-curve execution remains pending physical HOYI verification (待真机验收).
-    public func startExtraction(profile: CurveProfile) async -> String? {
+    public func startExtraction(
+        profile: CurveProfile,
+        predictiveStop: PredictiveStopConfiguration = .disabled
+    ) async -> String? {
         let now = clock()
         pendingIdleFreshStart = nil
+        postStopDripObserver.cancel()
         traceStore?.record(kind: "coffee.start.attempt", fields: [
             "kind": "single",
             "curveId": profile.id,
@@ -1867,6 +1912,7 @@ public final class LiveRuntimeBridge {
                 let gapDeadline = (settingsReadbackGapAtMs ?? now) + 4_000
                 pendingIdleFreshStart = PendingIdleFreshStart(
                     profile: profile,
+                    predictiveStop: predictiveStop,
                     generation: coffeeSession.generation,
                     deadlineMs: min(gapDeadline, now + 3_000)
                 )
@@ -1910,12 +1956,14 @@ public final class LiveRuntimeBridge {
         activeShotRecoveryOwner = owner
         activeShotOwnedByController = true
         activeShotAddress = address
+        activeShotCurveIdForDrip = profile.id
         sequenceTerminalReason = nil
 
         let started = extractionController.start(
             parameters: profile.parameters,
             targetHundredthsGram: profile.targetHundredthsGram,
             compensationHundredthsGram: profile.compensationHundredthsGram,
+            predictiveStop: predictiveStop,
             beforeDispatch: { [weak self] in
                 guard let self else { return false }
                 return self.shotRecovery.owns(owner)
@@ -1932,6 +1980,7 @@ public final class LiveRuntimeBridge {
             activeShotRecoveryOwner = nil
             activeShotOwnedByController = false
             activeShotAddress = nil
+            activeShotCurveIdForDrip = nil
             let diag = diagnoseStartRejection(
                 parameters: profile.parameters,
                 targetHundredthsGram: profile.targetHundredthsGram,
@@ -1971,6 +2020,7 @@ public final class LiveRuntimeBridge {
         scaleMode: Bool = false
     ) async -> String? {
         let now = clock()
+        postStopDripObserver.cancel()
         traceStore?.record(kind: "coffee.start.attempt", fields: [
             "kind": "sequence",
             "curveId": document.id,
@@ -2237,6 +2287,13 @@ public final class LiveRuntimeBridge {
         }
         guard let settings = coffeeSession.lastSettings, settings.studioMode else {
             return "需开启 Studio 模式才能预热 / Studio mode required for preheat"
+        }
+        if let capWarning = OneShotBrewOverride.preheatCapWarning(
+            requestedTemperatureC: targetC,
+            studioMode: settings.studioMode,
+            firmwareInteger: settings.firmwareInteger
+        ) {
+            return capWarning
         }
         guard settings.brewHeating else {
             return "冲泡锅炉加热已关闭，请先开启冲泡锅炉加热再预热 / Brew boiler heating is off; enable brew heating before preheating"
@@ -2855,7 +2912,7 @@ public final class LiveRuntimeBridge {
             notifyStateChanged()
             return
         }
-        if let err = await startExtraction(profile: pending.profile) {
+        if let err = await startExtraction(profile: pending.profile, predictiveStop: pending.predictiveStop) {
             setLastMessage(err)
         } else {
             notifyStateChanged()
@@ -4054,6 +4111,7 @@ public final class LiveRuntimeBridge {
         for event in events {
             switch event {
             case .started(_, let second, let kind):
+                postStopDripObserver.cancel()
                 passiveShotSerial &+= 1
                 passiveCommitted = false
                 passiveArmedRecovery = false
@@ -4172,6 +4230,8 @@ public final class LiveRuntimeBridge {
         defer { shutdownInFlight = false }
         watchdogDeadlines.removeAll()
         pendingIdleFreshStart = nil
+        postStopDripObserver.cancel()
+        activeShotCurveIdForDrip = nil
         settingsReadbackGapAtMs = nil
         autoRefreshInFlight = false
         recoveryReadbackRefreshInFlight = false
@@ -4422,6 +4482,7 @@ public final class LiveRuntimeBridge {
         }
         if newState == .disconnected || newState == .failed {
             lastObservedPassiveBaselineGen = 0
+            postStopDripObserver.cancel()
             scaleControl.disconnected()
             extractionController.scaleDisconnected()
             passiveScaleTare.onScaleDisconnected()
@@ -4698,6 +4759,22 @@ public final class LiveRuntimeBridge {
             capturedAtMs: obs.receivedAtMs
         )
         extractionController.weight(obs)
+        if postStopDripObserver.isObserving,
+           ScaleObservation.isEligibleForTargetWeight(
+               evidence: obs.evidence,
+               capabilities: scaleSession.scaleCapabilities
+           ),
+           ScaleReadingPolicy.isValidWeight(obs.hundredthsGram) {
+            if case .completed(let observation) = postStopDripObserver.observeWeight(
+                rawHundredthsGram: obs.hundredthsGram,
+                receivedAtMs: obs.receivedAtMs,
+                scaleEpoch: scaleEpoch,
+                scaleReady: scaleSession.state == .ready
+            ) {
+                completedPostStopDripObservation = observation
+                completedPostStopDripSeq &+= 1
+            }
+        }
         if manualShotActive && passiveScaleTare.active {
             let reading = WeightReading(hundredthsGram: obs.hundredthsGram, receivedAtMs: obs.receivedAtMs)
             let caps = scaleControl.capabilities
