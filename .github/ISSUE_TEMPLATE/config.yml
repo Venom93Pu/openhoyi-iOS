@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞与硬件安全私密上报 / Security & Hardware Safety Advisories
+    url: https://github.com/PuGuanyu/openhoyi-iOS/security/advisories/new
+    about: 涉及凭证泄露或物理硬件控制安全的问题，请通过 GitHub Security Advisories 私密提交。
+  - name: 下载最新版本 IPA / Latest Releases
+    url: https://github.com/PuGuanyu/openhoyi-iOS/releases
+    about: 获取最新的 Universal 未签名 IPA 与 SHA-256 校验文件。
+  - name: 上游 Android 开源项目 / Upstream Android Project (boolean93/openhoyi)
+    url: https://github.com/boolean93/openhoyi
+    about: 如需反馈 Android 客户端问题，请前往上游仓库。

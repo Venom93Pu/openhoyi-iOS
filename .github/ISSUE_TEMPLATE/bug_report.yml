@@ -1,0 +1,104 @@
+name: Bug 反馈 / Bug Report
+description: 反馈程序异常、设备连接问题或界面显示问题 / Report a bug, connection issue, or UI defect
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认**不要粘贴**任何真实 API 密钥、访问令牌或咖啡机密码。
+        如涉及安全漏洞或潜在硬件安全风险，请改用 [GitHub Security Advisories](https://github.com/PuGuanyu/openhoyi-iOS/security/advisories/new) 私密上报。
+
+        Thanks for reporting! Please **never paste** real API keys, tokens, or machine passwords. For security or hardware-safety vulnerabilities, use [GitHub Security Advisories](https://github.com/PuGuanyu/openhoyi-iOS/security/advisories/new).
+
+  - type: input
+    id: device_model
+    attributes:
+      label: 设备型号 / Device Model
+      description: 例如：iPad Pro 11" (M4)、iPhone 16 Pro Max
+      placeholder: iPad Pro 11" / iPhone 16 Pro Max
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: iOS / iPadOS 版本 / OS Version
+      description: 例如：iPadOS 18.4、iOS 18.4
+      placeholder: iPadOS 18.4
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: App 版本 / App Version
+      description: Release 标签号（如 v0.7.1）或本地源码编译 commit
+      placeholder: v0.7.1
+    validations:
+      required: true
+
+  - type: input
+    id: firmware_version
+    attributes:
+      label: HOYI 固件版本 / HOYI Firmware Version
+      description: 如连接了真机请填写机器固件版本（如 1.1.6）；未连机请填「无 / N/A」
+      placeholder: 1.1.6 / N/A
+    validations:
+      required: true
+
+  - type: input
+    id: scale_model
+    attributes:
+      label: 蓝牙电子秤型号 / Bluetooth Scale Model
+      description: 如连接了蓝牙秤请填写品牌与型号（如 BOOKOO Mini、Acaia Lunar、TIMEMORE 等）；未使用请留空或填「无」
+      placeholder: BOOKOO Mini / Acaia Lunar / None
+    validations:
+      required: false
+
+  - type: dropdown
+    id: run_mode
+    attributes:
+      label: 运行模式 / Runtime Mode
+      description: 问题发生时处于真实设备模式还是内置离线模拟模式？
+      options:
+        - Live（连接真机 / Physical Hardware）
+        - Mock（离线模拟沙盒 / Offline Mock Sandbox）
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro_steps
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      description: 请按顺序列出触发问题的具体操作步骤
+      placeholder: |
+        1. 打开首页并连接咖啡机 / 开启模拟模式
+        2. 进入「...」页面并点击「...」
+        3. 观察到异常现象
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: 预期行为 / Expected Behavior
+      description: 你原本期望应用如何表现？
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual_behavior
+    attributes:
+      label: 实际行为 / Actual Behavior
+      description: 实际发生了什么？（如有错误提示，请附上原文）
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: 截图或补充信息 / Screenshots & Additional Context
+      description: 可直接拖入界面截图或粘贴已脱敏的诊断日志片段（切勿包含密钥或密码）
+    validations:
+      required: false
