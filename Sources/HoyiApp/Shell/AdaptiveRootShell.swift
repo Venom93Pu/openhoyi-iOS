@@ -284,6 +284,7 @@ struct AdaptiveRootShell: View {
                 item: $store.activeMcpEditorHandoffRequest,
                 onDismiss: {
                     store.closeMcpEditorHandoff()
+                    store.consumePendingCurveAiHandoffIfNeeded()
                 }
             ) { mcpRequest in
                 AiEditorHandoffSheetHost(

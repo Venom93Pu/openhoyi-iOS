@@ -132,4 +132,85 @@ final class M2CurvesAndSequencesUITests: HoyiAppUITestBase {
             attachQAScreenshot("\(portraitPrefix)_02_curves_library")
         }
     }
+
+    func testM7bSemanticWizardSparklineTapAndAiCurveHandoff() throws {
+        setOrientation(.landscapeLeft)
+        launchApp()
+        ensureChineseLanguageIfNeeded()
+
+        tapNav("curves")
+        let newCustomBtn = button("curves_new_custom_button")
+        XCTAssertTrue(waitForElement(newCustomBtn, timeout: 5), "Expected New Custom Curve button")
+        newCustomBtn.tap()
+
+        // 1. Verify dual-mode picker defaults to Semantic Wizard on brand-new curve & >= 48pt style cards.
+        let modePicker = segmented("custom_curve_editor_experience_picker")
+        XCTAssertTrue(waitForElement(modePicker, timeout: 5), "Expected dual-mode picker")
+        XCTAssertTrue(modePicker.buttons.element(boundBy: 0).isSelected, "Brand-new curve should open in Semantic Wizard")
+
+        let leverStyleBtn = button("custom_curve_semantic_style_lever_decline")
+        XCTAssertTrue(scrollCenterToElement(leverStyleBtn, maxSwipes: 4), "Expected lever_decline style card")
+        XCTAssertGreaterThanOrEqual(leverStyleBtn.frame.height, 47.5, "Semantic style card must be >= 48pt")
+        tapFixedButton(leverStyleBtn)
+
+        // 2. Tap interactive sparkline to jump/highlight a stage without breaking outer vertical scroll.
+        let sparkline = anyEl("curve_sparkline_interactive")
+        XCTAssertTrue(scrollCenterUpFirstToElement(sparkline, maxSwipes: 4), "Expected interactive curve sparkline")
+        let tapCoord = sparkline.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.5))
+        tapCoord.tap()
+        settle(0.2)
+
+        // Switch to Pro Stages and verify stage controls exist, then verify vertical scroll reaches Save button.
+        XCTAssertTrue(scrollCenterUpFirstToElement(modePicker, maxSwipes: 4), "Expected mode picker reachable")
+        modePicker.buttons.element(boundBy: 1).tap()
+        settle(0.15)
+        let saveBtn = button("custom_curve_save_button")
+        XCTAssertTrue(scrollCenterToElement(saveBtn, maxSwipes: 10), "Vertical scrolling must remain fluid after sparkline tap")
+
+        // 3. Handoff (a): Request AI bean recommendation -> dismisses editor -> opens HOYI.AI with prefilled prompt.
+        let recommendBtn = button("custom_curve_ai_recommend_button")
+        XCTAssertTrue(scrollCenterUpFirstToElement(recommendBtn, maxSwipes: 10), "Expected AI recommend button")
+        XCTAssertGreaterThanOrEqual(recommendBtn.frame.height, 47.5, "AI recommend button must be >= 48pt")
+        tapFixedButton(recommendBtn)
+
+        let workbenchRoot = anyEl("ai_workbench_root")
+        XCTAssertTrue(waitForElement(workbenchRoot, timeout: 6), "Expected HOYI.AI workbench after editor handoff")
+        let sendBtn = button("ai_composer_send_button")
+        XCTAssertTrue(waitForElement(sendBtn, timeout: 4) && sendBtn.isEnabled, "Expected prefilled bean prompt to enable Send")
+        tapFixedButton(sendBtn)
+        settle(0.2)
+
+        // 4. Handoff (b) + (c): Open AI curve proposal -> switch to Semantic Wizard (shows approximate notice) -> request AI draft review.
+        let curveOpenBtn = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'ai_curve_proposal_open_'")
+        ).firstMatch
+        XCTAssertTrue(waitForElement(curveOpenBtn, timeout: 6), "Expected Mock AI custom curve proposal card")
+        tapFixedButton(curveOpenBtn)
+
+        XCTAssertTrue(waitForElement(anyEl("custom_curve_ai_draft_banner"), timeout: 5), "Expected AI draft banner in editor")
+        XCTAssertTrue(waitForElement(modePicker, timeout: 4), "Expected mode picker in AI proposal editor")
+        XCTAssertTrue(modePicker.buttons.element(boundBy: 1).isSelected, "AI draft should open in Pro Stages preserving exact values")
+        modePicker.buttons.element(boundBy: 0).tap()
+        settle(0.15)
+        let approxNotice = anyEl("custom_curve_semantic_approx_notice")
+        XCTAssertTrue(scrollCenterToElement(approxNotice, maxSwipes: 4), "Expected honest approximate notice for non-semantic AI draft")
+
+        let reviewBtn = button("custom_curve_ai_review_button")
+        if isPadDevice {
+            // Pull back down inside the iPad page sheet so reviewBtn clears the sheet's translucent navigation bar.
+            let win = app.windows.firstMatch
+            fastDrag(
+                from: win.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.36)),
+                to: win.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.72))
+            )
+            settle(0.15)
+        }
+        XCTAssertTrue(scrollCenterUpFirstToElement(reviewBtn, maxSwipes: 5), "Expected AI review draft button")
+        XCTAssertGreaterThanOrEqual(reviewBtn.frame.height, 47.5, "AI review button must be >= 48pt")
+        tapFixedButton(reviewBtn)
+
+        XCTAssertTrue(waitUntilElementGone(reviewBtn, timeout: 5), "Editor sheet should dismiss back to HOYI.AI workbench")
+        XCTAssertTrue(waitForElement(sendBtn, timeout: 5) && sendBtn.isEnabled, "Expected draft review prompt prefilled in HOYI.AI composer")
+        closeAiWorkbenchSheet()
+    }
 }

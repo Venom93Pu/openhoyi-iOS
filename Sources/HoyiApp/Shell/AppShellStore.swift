@@ -133,6 +133,7 @@ final class AppShellStore {
     // M5b Multi-Provider HOYI.AI Coordinator & single-point Sheet routing
     private(set) var aiCoordinator: AppAiCoordinator?
     var activeAiWorkbenchRequest: AiWorkbenchSheetRequest?
+    var pendingCurveAiHandoffRequest: AiWorkbenchSheetRequest?
 
     // M5c LAN Ecosystem (BeanShelf Sync + Open MCP) Coordinator & Proposal Handoff
     private(set) var lanCoordinator: AppLanCoordinator?

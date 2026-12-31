@@ -42,6 +42,10 @@
   - **首页原地微调、粉液比算重与自适应预测停机**：支持不修改曲线模板的临时调温、按默认豆粉重×粉液比算目标重或临时关闭到重停机（仅自定义曲线允许显式写回模板，完整保留固件 `1.1.4` `0x11` `96°C` 上限与安全放宽最大水量）；预测停机采用 1.5–2.0s OLS 流速斜率与 `<=6.0g` 前瞻硬钳位，保留 7s 防误停、1.5s 断秤停机与左拨杆纯观测保护，并在停泵后以非阻塞只读 3.5s 余滴窗口自学习按曲线分桶的滞后时间。
   - **实时参考轨（Ghost）与粉饼物理诊断**：萃取实时图表支持自动匹配同豆/同曲线 5★ 记录或手动钉选作为虚线参考轨（按 `beverageSegmentId` 断段、零 BLE 副作用）；历史复盘、HOYI.AI 与 Open MCP 1:1 透出经居中平滑降噪与有效主萃取区门禁（`P>=1.5 bar && Q_in>=0.3 mL/s`）计算的粉饼阻力、导流度、`dC/dt` 通道尖峰、连秤首滴与机+粉滞留（无秤严格 `nil` 不伪造）。
   - **社区生态互通、设备保养向导与界面文案净化**：支持 Visualizer.coffee Shot JSON 导出与 Keychain 隔离直传（模拟沙盒零外网）、Decent `.tcl`/JSON / GaggiMate / Meticulous 曲线近似导入（强制勾选确认有损提示后保存）、带蒸汽关闭与 `<=60°C` 强门禁校验的半自动除垢/反冲洗保养向导、20s 锅炉温稳状态、蓝牙秤 `<=20%` 低电提醒、冲后快评条，并完成全仓日常界面文案去 debug 化与自然双语净化。
+- **M7b 曲线语义向导、预览图点选切段与 HOYI.AI 三向联动（`v0.7.1`）**
+  - **四风格确定性语义编译与诚实反解（`CurveSemanticProfile`）**：内置「经典 9 bar」「模拟拉杆渐降」「浅烘长焖高流」「低压柔和」4 套风格，支持预浸时长/强度、主萃峰值、尾段衰减（`0–60%`）、水温、目标液重/可选粉液比联动与总水量上限确定性编译为 3–4 段合法 Schema 3 曲线（100% 通过 `validate()`、`CustomCurveAdapter` 双态校验与 `OutboundWritePolicy`）；反向解析既有曲线或 AI 草稿时诚实标记 `isApproximate`，未主动调整语义控件前绝不覆写原精确 4 段数值。
+  - **预览图点选切段（`CurveStageSparklineView` + `ScrollViewReader`）**：在统一平滑样条预览图上新增可选高亮区间与 `SpatialTapGesture` 点击切段（严禁 `DragGesture` 避免抢占外层 `ScrollView` 纵滑），点击任一段自动高亮并滚动定位下方对应阶段或语义参数区，所有既有只读预览图调用零破坏。
+  - **HOYI.AI 曲线三向联动（零静默写盘、零自动启萃）**：支持在编辑器内一键带默认豆背景请 AI 推荐并起草曲线、从 AI 提案进入编辑器后点预览图或切语义模式微调确认保存、以及将当前草稿发往 HOYI.AI 复核优化；未配置 AI 密钥时友好引导前往配置，离线语义编辑与点图切段零阻塞。
 
 ---
 
@@ -75,17 +79,19 @@
 
 Mock 与单元测试绝不等同于真实硬件验收。以下如实区分当前已完成验证的范围与仍需真实设备验收的边界：
 
-### ✅ 单测 / Mock / 模拟器已验（M1–M7）
+### ✅ 单测 / Mock / 模拟器已验（M1–M7b / `v0.7.1`）
 
 | 验证项 | 实测结果 |
 |---|---|
-| SwiftPM 全量单元测试（8 个 Test Target） | **559 / 559 PASS**（39 XCTest + 520 Swift Testing，71 个 Swift Testing 套件；在 M1–M6 全量基础上新增 M7 iCloud Drive 增量合并/防泄露/AI 跨密钥重加密、一次覆写与自适应预测停机/余滴自学习、Ghost 参考轨与粉饼物理诊断 + AI/MCP 1:1 契约、Visualizer 直传、三格式曲线近似导入、保养除垢降温互锁与 20s 锅炉温稳全套单测） |
-| 双模拟器 9 类分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | **9 / 9 类双端全通过**（持久化热机克隆 `--workers 2`；`--full` 实测 iPad **9/9 PASS** / 428s、iPhone **8/9 PASS** / 490s，同提交 `73b8ffb` 定向复验 `M6bExperienceUITests` 双端 PASS：iPad 42.9s / iPhone 36.5s，全部 9×2 套件均在最新提交上实测通过） |
-| Release `arm64` 全符号 SwiftUI 栈深度审计 | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`105,214` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 9,227`（`OVER_12K = 0`，远低于 `< 12,000` 红线，守护真机 1 MB 主线程栈；含 `Metadata.appintents` 进程内提取） |
-| OpenSpec 严格校验 & `Info.plist` | **20 / 20 passed（0 错 0 警）** & 归档校验 **17 / 17 passed**（含 M7 4 份新主规格），`plutil -lint Config/Info.plist: OK`，零 `.entitlements` 或 iCloud 权限新增 |
+| SwiftPM 全量单元测试（8 个 Test Target） | **571 / 571 PASS**（39 XCTest + 532 Swift Testing，73 个 Swift Testing 套件；在 M1–M7 全量基础上新增 M7b `CurveSemanticProfileTests` 4 风格编译/边界钳位/协议双态与 `OutboundWritePolicy` 校验/无损与近似反解/阶段映射、`CurveAiHandoffPromptTests` 双语豆仓推荐与草稿复核提示词净化、以及 `CurveStageSplinePlannerTests` 归一化点选命中单测） |
+| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | M1–M7 基线 **9 / 9 类双端全通过**；`v0.7.1` 定向复验受影响 2 套套件（含新增 `testM7bSemanticWizardSparklineTapAndAiCurveHandoff`）：`M2CurvesAndSequencesUITests`（iPad `140.3s` PASS / iPhone `204.6s` PASS）与 `M5bAiWorkbenchUITests`（iPad `181.1s` PASS / iPhone `185.2s` PASS）双端 **2 / 2 PASS** |
+| Release `arm64` 全符号 SwiftUI 栈深度审计 | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`106,139` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 9,227`（`OVER_12K = 0`，远低于 `< 12,000` 红线，守护真机 1 MB 主线程栈；含 `Metadata.appintents` 进程内提取） |
+| OpenSpec 严格校验 & `Info.plist` | **21 / 21 passed（0 错 0 警）** & 归档校验 **18 / 18 passed**（含 `curve-semantic-wizard-and-ai-handoff` 主规格），`plutil -lint Config/Info.plist: OK`，零 `.entitlements` 或 iCloud 权限新增 |
 | 公开仓隐私与安全审计 & GitHub Actions CI | `scripts/audit_public_safety.py` 全量扫描 **0 findings**（零公司信息/密钥/本机绝对路径） |
 
 ### ⚠️ 待真机验收（物理硬件 & 实网环境）
+
+- **M7b 真机实萃与实网 AI 曲线联动（`v0.7.1`）**：真机连接真实 HOYI 咖啡机运行语义向导编译生成的 4 套风格曲线（含拉杆 4 段渐降与浅烘长焖高流），以及真实付费 LLM API 下的「按当前豆子推荐起草 → 编辑器语义微调 → 复核优化」实网往返与未配置密钥真机切换引导。
 
 - **M7 真机硬件与实网协同**：跨真实 iPad / iPhone 的 iCloud Drive 物理目录增量同步、`.icloud` 占位文件拉取与 Security-Scoped Bookmark 长期授权刷新；真实 HOYI 咖啡机与蓝牙秤组合下的预测到重停机、`3.5s` 余滴滞后自学习收敛、单次覆盖启动、`0x40` 20s 锅炉温稳观察、除垢蒸汽关闭/降温门禁实操与低电蓝牙秤实测；真实 Visualizer.coffee 线上账号直传。
 

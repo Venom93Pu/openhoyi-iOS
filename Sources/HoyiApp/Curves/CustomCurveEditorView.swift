@@ -5,11 +5,15 @@ import SwiftUI
 
 /// Live SwiftUI `Canvas` sparkline for any `CustomCurveDocument` (schema 1/2/3).
 /// Delegates to shared `CurveStageSparklineView` for smooth Fritsch–Carlson splines,
-/// seamless area fills, C¹ hybrid pressure↔flow gradient bridges, and locked semantic colors.
+/// seamless area fills, C¹ hybrid pressure↔flow gradient bridges, locked semantic colors,
+/// and optional non-scrolling tap-to-select stage navigation.
 struct CustomCurveSparklineView: View {
     let document: CustomCurveDocument
     var showAxes: Bool = false
     var showAreaFill: Bool = false
+    var selectedStageIndex: Int? = nil
+    var highlightedStageIndices: Set<Int> = []
+    var onSelectStage: ((Int) -> Void)? = nil
 
     var body: some View {
         let stages = CurveStageSplinePlanner.stages(from: document)
@@ -19,15 +23,26 @@ struct CustomCurveSparklineView: View {
             totalWaterMl: document.assignedWaterTenthsMl / 10,
             showAxes: showAxes,
             showAreaFill: showAreaFill,
-            hasFlowFallback: isFlowPrimary
+            hasFlowFallback: isFlowPrimary,
+            selectedStageIndex: selectedStageIndex,
+            highlightedStageIndices: highlightedStageIndices,
+            onSelectStage: onSelectStage
         )
     }
 }
 
-/// Editor sheet supporting Pressure (schema 1/2), Pressure Advanced (schema 3),
-/// and Flow (schema 3, 2..4 stages) custom curves with live sparkline preview
-/// and real-time `CustomCurveStartPolicy` / `CustomPressureStartPolicy` validation.
+/// Dual-mode custom curve editor supporting Semantic Wizard (`语义向导`) and
+/// Professional Stages (`专业分段`: Classic Pressure, Advanced Pressure, and Flow Control),
+/// with tap-to-select live sparkline preview, real-time protocol validation, and three-way
+/// HOYI.AI recommendation & draft review handoff.
 struct CustomCurveEditorView: View {
+    private enum EditorExperience: String, CaseIterable, Identifiable {
+        case semantic
+        case professional
+
+        var id: String { rawValue }
+    }
+
     private enum EditorMode: String, CaseIterable, Identifiable {
         case pressureLegacy
         case pressureAdvanced
@@ -63,6 +78,7 @@ struct CustomCurveEditorView: View {
     @State private var curveId: String
     @State private var name: String
     @State private var category: String
+    @State private var editorExperience: EditorExperience
     @State private var mode: EditorMode
     @State private var isReadOnlyFlowRaw: Bool
     @State private var temperatureC: Int
@@ -75,6 +91,12 @@ struct CustomCurveEditorView: View {
     @State private var firstDurationSeconds: Int
     @State private var compensationTenthsG: Int
     @State private var stages: [EditableStage]
+
+    @State private var semanticExtraction: CurveSemanticExtraction
+    @State private var semanticParameters: CurveSemanticParameters
+    @State private var semanticHasUserEdited: Bool = false
+    @State private var selectedStageIndex: Int? = nil
+    @State private var showAiUnconfiguredNotice: Bool = false
 
     @State private var isSaving: Bool = false
     @State private var errorMessage: String?
@@ -102,11 +124,26 @@ struct CustomCurveEditorView: View {
         self.onSaved = onSaved
         self.onDeleted = onDeleted
 
-        let seed = prefill ?? original ?? Self.defaultFlowCurve()
-        _curveId = State(initialValue: (preservePrefillId ? prefill?.id : nil) ?? original?.id ?? CustomCurveDocument.newId())
+        let isFreshBlankCurve = (prefill == nil && original == nil && !isEmbeddedStepEditor)
+        let resolvedId = (preservePrefillId ? prefill?.id : nil) ?? original?.id ?? CustomCurveDocument.newId()
+        let seed: CustomCurveDocument
+        if isFreshBlankCurve {
+            let defaultStyle = CurveSemanticStyle.classicNineBar
+            seed = CurveSemanticProfile.compile(
+                defaultStyle.defaultParameters,
+                id: resolvedId,
+                name: defaultStyle.defaultCurveName(zh: store.language == .chinese),
+                category: defaultStyle.defaultCategory
+            )
+        } else {
+            seed = prefill ?? original ?? Self.defaultFlowCurve()
+        }
+
+        _curveId = State(initialValue: resolvedId)
         _name = State(initialValue: seed.name)
         _category = State(initialValue: seed.category ?? "")
         _isReadOnlyFlowRaw = State(initialValue: seed.controlMode == .flowRaw)
+        _editorExperience = State(initialValue: isFreshBlankCurve ? .semantic : .professional)
 
         let initialMode: EditorMode
         if seed.controlMode == .flow {
@@ -130,6 +167,10 @@ struct CustomCurveEditorView: View {
         _stages = State(initialValue: seed.stages.map {
             EditableStage(target: $0.target, waterMl: $0.waterTenthsMl / 10)
         })
+
+        let extracted = CurveSemanticProfile.extract(from: seed)
+        _semanticExtraction = State(initialValue: extracted)
+        _semanticParameters = State(initialValue: extracted.parameters)
     }
 
     static func defaultFlowCurve() -> CustomCurveDocument {
@@ -170,6 +211,35 @@ struct CustomCurveEditorView: View {
 
     private var maxSupportedWaterLimitMl: Int {
         max(assignedWaterMl, 800)
+    }
+
+    private var highlightedStageIndices: Set<Int> {
+        guard let selectedStageIndex, stages.indices.contains(selectedStageIndex) else {
+            return []
+        }
+        switch editorExperience {
+        case .professional:
+            return [selectedStageIndex]
+        case .semantic:
+            let section = CurveSemanticProfile.semanticSection(
+                forStageIndex: selectedStageIndex,
+                stageCount: stages.count
+            )
+            let mapped = CurveSemanticProfile.stageIndices(for: section, stageCount: stages.count)
+            return Set(mapped.isEmpty ? [selectedStageIndex] : mapped)
+        }
+    }
+
+    private var highlightedSemanticSection: CurveSemanticSection? {
+        guard editorExperience == .semantic,
+              let selectedStageIndex,
+              stages.indices.contains(selectedStageIndex) else {
+            return nil
+        }
+        return CurveSemanticProfile.semanticSection(
+            forStageIndex: selectedStageIndex,
+            stageCount: stages.count
+        )
     }
 
     private var candidateDocument: CustomCurveDocument {
@@ -322,36 +392,63 @@ struct CustomCurveEditorView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let aiDraftBanner {
-                        aiDraftBannerCard(aiDraftBanner)
-                    }
-
-                    if isReadOnlyFlowRaw {
-                        readOnlyNoticeCard
-                    }
-
-                    previewCard.hoyiTypeBoundary()
-
-                    if !isReadOnlyFlowRaw {
-                        if !validationIssues.isEmpty {
-                            validationBanner(issues: validationIssues)
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let aiDraftBanner {
+                            aiDraftBannerCard(aiDraftBanner)
                         }
-                        if let errorMessage {
-                            inlineErrorBanner(errorMessage)
+
+                        if isReadOnlyFlowRaw {
+                            readOnlyNoticeCard
+                        } else {
+                            experiencePickerBar.hoyiTypeBoundary()
                         }
-                        basicsCard.hoyiTypeBoundary()
-                        modeCard.hoyiTypeBoundary()
-                        stagesCard.hoyiTypeBoundary()
-                        advancedCard.hoyiTypeBoundary()
-                        actionBar.hoyiTypeBoundary()
+
+                        previewCard(scrollProxy: scrollProxy).hoyiTypeBoundary()
+
+                        if !isReadOnlyFlowRaw {
+                            if !validationIssues.isEmpty {
+                                validationBanner(issues: validationIssues)
+                            }
+                            if let errorMessage {
+                                inlineErrorBanner(errorMessage)
+                            }
+                            if !isEmbeddedStepEditor {
+                                aiAssistantCard.hoyiTypeBoundary()
+                            }
+                            basicsCard.hoyiTypeBoundary()
+
+                            if editorExperience == .semantic {
+                                CurveSemanticEditorSection(
+                                    parameters: semanticParameters,
+                                    isApproximate: semanticExtraction.isApproximate,
+                                    hasUserEditedSemantic: semanticHasUserEdited,
+                                    highlightedSection: highlightedSemanticSection,
+                                    defaultDoseGrams: store.currentDefaultDoseGrams,
+                                    defaultBeanName: store.currentDefaultDoseBeanName,
+                                    photoWallpaper: isPhotoWallpaper,
+                                    onSelectStyle: { style in
+                                        applySemanticStyleSelection(style)
+                                    },
+                                    onSemanticEdit: { updated in
+                                        applySemanticParameters(updated)
+                                    }
+                                )
+                            } else {
+                                modeCard.hoyiTypeBoundary()
+                                stagesCard.hoyiTypeBoundary()
+                                advancedCard.hoyiTypeBoundary()
+                            }
+
+                            actionBar.hoyiTypeBoundary()
+                        }
                     }
+                    .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                    .hoyiReadableContentWidth(enabled: true)
                 }
-                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-                .hoyiReadableContentWidth(enabled: true)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
             .hoyiTypeBoundary()
             .background(theme.page)
             .hoyiHaptic(.selection, trigger: stepperHapticTrigger)
@@ -380,6 +477,118 @@ struct CustomCurveEditorView: View {
                 Button(strings.bi("取消", "Cancel"), role: .cancel) {}
             }
         }
+    }
+
+    // MARK: - Top Experience Mode Switcher
+
+    private var experiencePickerBar: some View {
+        Picker(strings.bi("编辑视图", "Editor View"), selection: $editorExperience) {
+            Text(strings.bi("语义向导", "Semantic Wizard")).tag(EditorExperience.semantic)
+            Text(strings.bi("专业分段", "Pro Stages")).tag(EditorExperience.professional)
+        }
+        .pickerStyle(.segmented)
+        .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
+        .accessibilityIdentifier("custom_curve_editor_experience_picker")
+        .onChange(of: editorExperience) { _, next in
+            stepperHapticTrigger &+= 1
+            if next == .semantic {
+                syncSemanticFromCanonicalDocument()
+            }
+            clampSelectedStageIndex()
+        }
+    }
+
+    // MARK: - HOYI.AI Recommendation & Review Strip
+
+    private var aiAssistantCard: some View {
+        let beanName = store.activeCurveAiBeanContext?.beanName
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.pressure)
+                Text(strings.bi("HOYI.AI 曲线助手", "HOYI.AI Curve Assistant"))
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.ink)
+                Spacer(minLength: 4)
+                if let beanName, !beanName.isEmpty {
+                    Text(beanName)
+                        .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    triggerAiBeanRecommendation()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "leaf.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(strings.bi("按豆推荐曲线", "Recommend for Bean"))
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget()
+                }
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                .accessibilityIdentifier("custom_curve_ai_recommend_button")
+
+                Button {
+                    triggerAiDraftReview()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(strings.bi("AI 复核当前草稿", "AI Review Draft"))
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget()
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .accessibilityIdentifier("custom_curve_ai_review_button")
+            }
+
+            if showAiUnconfiguredNotice && !store.isAiReadyForCurveHandoff {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(strings.bi(
+                        "尚未配置 HOYI.AI 密钥。离线可继续使用语义向导与点图切段，如需 AI 推荐或复核请先配置模型。",
+                        "No HOYI.AI API key is configured yet. Semantic wizard and chart tap work offline; configure a provider to use AI recommendations."
+                    ))
+                    .hoyiTypography(.navBottomLabel)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Button {
+                        if !store.handoffOpenAiProviderSettingsFromCurveEditor(fromPresentedEditor: true) {
+                            dismiss()
+                        }
+                    } label: {
+                        Text(strings.bi("前往配置 HOYI.AI", "Configure HOYI.AI"))
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                            .frame(maxWidth: .infinity)
+                            .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityIdentifier("custom_curve_ai_configure_button")
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+                .accessibilityIdentifier("custom_curve_ai_unconfigured_notice")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.card, cornerRadius: theme.groupedCardRadius, photoWallpaper: isPhotoWallpaper)
     }
 
     private func aiDraftBannerCard(_ text: String) -> some View {
@@ -418,7 +627,7 @@ struct CustomCurveEditorView: View {
         .hoyiSurface(.semanticWarning)
     }
 
-    private var previewCard: some View {
+    private func previewCard(scrollProxy: ScrollViewProxy) -> some View {
         let doc = candidateDocument
         return HoyiGroupedSection(
             title: strings.bi("曲线实时预览", "Live Profile Preview"),
@@ -438,15 +647,34 @@ struct CustomCurveEditorView: View {
                     .background(Capsule(style: .continuous).fill((validationIssues.isEmpty ? theme.success : theme.alarm).opacity(theme.isDark ? 0.20 : 0.12)))
             }
 
-            CustomCurveSparklineView(document: doc, showAxes: true)
-                .frame(maxWidth: .infinity)
-                .frame(height: 156)
-                .padding(10)
-                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+            CustomCurveSparklineView(
+                document: doc,
+                showAxes: true,
+                selectedStageIndex: selectedStageIndex,
+                highlightedStageIndices: highlightedStageIndices,
+                onSelectStage: isReadOnlyFlowRaw ? nil : { index in
+                    handleSparklineStageTap(index, scrollProxy: scrollProxy)
+                }
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: 156)
+            .padding(10)
+            .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
 
-            HStack {
-                Spacer()
-                Text("\(temperatureC)°C · \(assignedWaterMl) ml")
+            HStack(spacing: 8) {
+                if !isReadOnlyFlowRaw {
+                    if let idx = selectedStageIndex, stages.indices.contains(idx) {
+                        Text(verbatim: strings.bi("已选第 \(idx + 1) 段", "Stage \(idx + 1) Selected"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.pressure)
+                    } else {
+                        Text(strings.bi("点预览图可快速跳至对应段", "Tap chart to jump to a stage"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                    }
+                }
+                Spacer(minLength: 4)
+                Text(verbatim: "\(temperatureC)°C · \(assignedWaterMl) ml")
                     .hoyiNumericReadout(.auxiliary, weightOverride: 500, rounded: false)
                     .foregroundStyle(theme.muted)
             }
@@ -524,29 +752,31 @@ struct CustomCurveEditorView: View {
                 }
             }
 
-            HoyiHairlineDivider()
+            if editorExperience == .professional {
+                HoyiHairlineDivider()
 
-            HoyiNumericStepperRow(
-                title: strings.bi("冲煮温度", "Temperature"),
-                value: $temperatureC,
-                range: CustomCurveDocument.temperatureRange,
-                step: 1,
-                format: .integer(unit: "°C"),
-                accent: theme.temperature,
-                accessibilityId: "custom_curve_temperature"
-            )
+                HoyiNumericStepperRow(
+                    title: strings.bi("冲煮温度", "Temperature"),
+                    value: $temperatureC,
+                    range: CustomCurveDocument.temperatureRange,
+                    step: 1,
+                    format: .integer(unit: "°C"),
+                    accent: theme.temperature,
+                    accessibilityId: "custom_curve_temperature"
+                )
 
-            HoyiHairlineDivider()
+                HoyiHairlineDivider()
 
-            HoyiNumericStepperRow(
-                title: strings.bi("目标液重（0 为关闭）", "Target Weight (0 = off)"),
-                value: $targetWeightTenthsG,
-                range: 0...2000,
-                step: 5,
-                format: .tenths(unit: "g"),
-                accent: theme.weight,
-                accessibilityId: "custom_curve_target_weight"
-            )
+                HoyiNumericStepperRow(
+                    title: strings.bi("目标液重（0 为关闭）", "Target Weight (0 = off)"),
+                    value: $targetWeightTenthsG,
+                    range: 0...2000,
+                    step: 5,
+                    format: .tenths(unit: "g"),
+                    accent: theme.weight,
+                    accessibilityId: "custom_curve_target_weight"
+                )
+            }
         }
     }
 
@@ -586,6 +816,7 @@ struct CustomCurveEditorView: View {
                     Button {
                         let flowNext = mode == .flow
                         stages.append(EditableStage(target: flowNext ? 35 : 60, waterMl: 30))
+                        selectedStageIndex = stages.count - 1
                         stepperHapticTrigger &+= 1
                     } label: {
                         HStack(spacing: 5) {
@@ -615,20 +846,22 @@ struct CustomCurveEditorView: View {
                 let stageColor = theme.stageColors[index % theme.stageColors.count]
                 let waterMin = (mode == .flow) ? 0 : 1
                 let waterMax = (mode == .pressureLegacy) ? 2000 : 999
+                let isSelected = selectedStageIndex == index
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         RoundedRectangle(cornerRadius: 2, style: .continuous)
                             .fill(stageColor)
                             .frame(width: 4, height: 16)
-                        Text(strings.bi("阶段 \(index + 1) · \(isFlow ? "流速" : "压力")", "Stage \(index + 1) · \(isFlow ? "Flow" : "Pressure")"))
+                        Text(verbatim: strings.bi("阶段 \(index + 1) · \(isFlow ? "流速" : "压力")", "Stage \(index + 1) · \(isFlow ? "Flow" : "Pressure")"))
                             .hoyiTypography(.auxiliary, weightOverride: 700)
-                            .foregroundStyle(theme.ink)
+                            .foregroundStyle(isSelected ? stageColor : theme.ink)
                         Spacer()
                         if stages.count > minStages {
                             Button {
                                 guard let idx = stages.firstIndex(where: { $0.id == stageId }), stages.count > minStages else { return }
                                 stages.remove(at: idx)
+                                clampSelectedStageIndex()
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.system(size: 14, weight: .medium))
@@ -661,6 +894,14 @@ struct CustomCurveEditorView: View {
                 }
                 .padding(12)
                 .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+                .overlay {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                            .strokeBorder(stageColor, lineWidth: 1.8)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .id("curve_pro_stage_\(index)")
             }
         }
     }
@@ -813,6 +1054,149 @@ struct CustomCurveEditorView: View {
                 .foregroundStyle(theme.ink)
         }
     }
+
+    // MARK: - Interactive Sparkline Selection & Semantic Sync
+
+    private func handleSparklineStageTap(_ index: Int, scrollProxy: ScrollViewProxy) {
+        guard stages.indices.contains(index) else { return }
+        selectedStageIndex = index
+        stepperHapticTrigger &+= 1
+
+        let targetAnchor: String
+        switch editorExperience {
+        case .professional:
+            targetAnchor = "curve_pro_stage_\(index)"
+        case .semantic:
+            let section = CurveSemanticProfile.semanticSection(
+                forStageIndex: index,
+                stageCount: stages.count
+            )
+            targetAnchor = CurveSemanticEditorSection.scrollAnchor(for: section)
+        }
+        withAnimation(HoyiMotion.quickFade) {
+            scrollProxy.scrollTo(targetAnchor, anchor: .center)
+        }
+    }
+
+    private func clampSelectedStageIndex() {
+        guard let idx = selectedStageIndex else { return }
+        if stages.isEmpty {
+            selectedStageIndex = nil
+        } else if idx >= stages.count {
+            selectedStageIndex = stages.count - 1
+        }
+    }
+
+    /// Re-extracts semantic parameters from the current canonical document WITHOUT overwriting
+    /// any underlying 4-stage values or advanced hardware flags.
+    private func syncSemanticFromCanonicalDocument() {
+        let extracted = CurveSemanticProfile.extract(from: candidateDocument)
+        semanticExtraction = extracted
+        semanticParameters = extracted.parameters
+        semanticHasUserEdited = false
+    }
+
+    private func applySemanticStyleSelection(_ style: CurveSemanticStyle) {
+        stepperHapticTrigger &+= 1
+        var next = style.defaultParameters
+        // Preserve active brew-ratio linkage if user already turned it on.
+        if let dose = semanticParameters.doseTenthsG,
+           let ratio = semanticParameters.brewRatioTenths {
+            next = next.applyingBrewRatio(doseTenthsG: dose, ratioTenths: ratio)
+        }
+        if isUsingDefaultStyleName(name) {
+            name = style.defaultCurveName(zh: store.language == .chinese)
+            category = style.defaultCategory
+        }
+        applySemanticParameters(next)
+    }
+
+    private func applySemanticParameters(_ updated: CurveSemanticParameters) {
+        let clamped = updated.clamped()
+        semanticParameters = clamped
+        semanticHasUserEdited = true
+
+        let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? clamped.style.defaultCurveName(zh: store.language == .chinese)
+            : name
+        let compiled = CurveSemanticProfile.compile(
+            clamped,
+            id: curveId,
+            name: resolvedName,
+            category: category.isEmpty ? nil : category,
+            compensationHundredthsGram: compensationTenthsG * 10
+        )
+        applyCompiledDocumentToCanonicalFields(compiled)
+        semanticExtraction = CurveSemanticProfile.extract(from: compiled)
+        clampSelectedStageIndex()
+    }
+
+    private func applyCompiledDocumentToCanonicalFields(_ doc: CustomCurveDocument) {
+        mode = doc.controlMode == .flow ? .flow : .pressureAdvanced
+        temperatureC = doc.temperatureC
+        targetWeightTenthsG = doc.targetHundredthsGram / 10
+        useExplicitWaterLimit = doc.totalWaterLimitMl != nil
+        totalWaterLimitMl = doc.totalWaterLimitMl ?? max(1, doc.assignedWaterTenthsMl / 10)
+        pressureLogic = doc.configuration?.pressureLogic ?? false
+        firstSegmentFlowMode = doc.configuration?.firstSegmentFlowMode ?? (doc.controlMode == .flow)
+        preinfusionSeconds = doc.configuration?.preinfusionSeconds ?? 0
+        firstDurationSeconds = doc.configuration?.firstDurationSeconds ?? 0
+        compensationTenthsG = (doc.configuration?.compensationHundredthsGram ?? 0) / 10
+        stages = doc.stages.map {
+            EditableStage(target: $0.target, waterMl: $0.waterTenthsMl / 10)
+        }
+    }
+
+    private func isUsingDefaultStyleName(_ candidate: String) -> Bool {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "Custom Flow" {
+            return true
+        }
+        return CurveSemanticStyle.allCases.contains { style in
+            trimmed == style.defaultCurveName(zh: true) || trimmed == style.defaultCurveName(zh: false)
+        }
+    }
+
+    // MARK: - HOYI.AI Actions
+
+    private func triggerAiBeanRecommendation() {
+        stepperHapticTrigger &+= 1
+        guard store.isAiReadyForCurveHandoff else {
+            withAnimation(HoyiMotion.quickFade) {
+                showAiUnconfiguredNotice = true
+            }
+            return
+        }
+        showAiUnconfiguredNotice = false
+        if !store.handoffBeanCurveRecommendationToAi(
+            currentCurveName: name,
+            fromPresentedEditor: true
+        ) {
+            dismiss()
+        }
+    }
+
+    private func triggerAiDraftReview() {
+        stepperHapticTrigger &+= 1
+        guard store.isAiReadyForCurveHandoff else {
+            withAnimation(HoyiMotion.quickFade) {
+                showAiUnconfiguredNotice = true
+            }
+            return
+        }
+        showAiUnconfiguredNotice = false
+        let doc = candidateDocument
+        let extraction = CurveSemanticProfile.extract(from: doc)
+        if !store.handoffCurveDraftReviewToAi(
+            document: doc,
+            semantic: extraction,
+            fromPresentedEditor: true
+        ) {
+            dismiss()
+        }
+    }
+
+    // MARK: - Pro Mode & Persistence Actions
 
     private func applyModeChange(_ next: EditorMode) {
         if next == .flow {

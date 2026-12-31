@@ -282,7 +282,9 @@ struct CurvesM1PickerView: View {
                 showImportSheet = true
             }
         }
-        .sheet(item: $customEditorRequest) { req in
+        .sheet(item: $customEditorRequest, onDismiss: {
+            store.consumePendingCurveAiHandoffIfNeeded()
+        }) { req in
             CustomCurveEditorView(
                 store: store,
                 original: req.original,

@@ -284,4 +284,39 @@ public enum CurveStageSplinePlanner {
             )
         }
     }
+
+    /// Maps a normalized horizontal position (`0...1` across `plotRect`) to the original 0-based
+    /// stage index in `stages`, using the exact same sanitization boundaries as `plan(...)`.
+    public static func stageIndex(
+        atNormalizedX normalizedX: Double,
+        in stages: [CurveStageSegment]
+    ) -> Int? {
+        guard normalizedX.isFinite, !stages.isEmpty else { return nil }
+        let clampedX = min(max(normalizedX, 0.0), 1.0)
+
+        let indexedValid: [(index: Int, startX: Double, endX: Double)] = stages.enumerated().compactMap { index, stage in
+            guard stage.startX.isFinite, stage.endX.isFinite, stage.normalizedY.isFinite else {
+                return nil
+            }
+            let start = min(max(stage.startX, 0.0), 1.0)
+            let end = min(max(stage.endX, 0.0), 1.0)
+            guard end - start > minSpanEpsilon else { return nil }
+            return (index: index, startX: start, endX: end)
+        }
+
+        guard !indexedValid.isEmpty else { return nil }
+
+        for (offset, item) in indexedValid.enumerated() {
+            let isLast = offset + 1 == indexedValid.count
+            if clampedX >= item.startX && (isLast ? clampedX <= item.endX : clampedX < item.endX) {
+                return item.index
+            }
+        }
+
+        return indexedValid.min { lhs, rhs in
+            let lhsDist = min(abs(clampedX - lhs.startX), abs(clampedX - lhs.endX))
+            let rhsDist = min(abs(clampedX - rhs.startX), abs(clampedX - rhs.endX))
+            return lhsDist < rhsDist
+        }?.index
+    }
 }

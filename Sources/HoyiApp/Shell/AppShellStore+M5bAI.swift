@@ -286,6 +286,7 @@ extension AppShellStore {
     }
 
     func teardownAiForSandboxSwitch() async {
+        pendingCurveAiHandoffRequest = nil
         activeAiWorkbenchRequest = nil
         if let existing = aiCoordinator {
             setAiCoordinatorInternal(nil)
@@ -297,6 +298,7 @@ extension AppShellStore {
 
     /// Invoked BEFORE `AppBackupEngine.restoreBackup` touches disk.
     func prepareAiForBackupRestore() async {
+        pendingCurveAiHandoffRequest = nil
         activeAiWorkbenchRequest = nil
         if let coordinator = aiCoordinator {
             await coordinator.prepareForBackupRestore()

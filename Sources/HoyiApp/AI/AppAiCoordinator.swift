@@ -206,6 +206,8 @@ final class AppAiCoordinator {
     private(set) var displayedCurveProposals: [AiDisplayedCurveProposal] = []
     private(set) var displayedActionProposals: [AiDisplayedActionProposal] = []
     var activeEditorHandoff: AiEditorHandoffRequest? = nil
+    var pendingComposerPrompt: String? = nil
+    var pendingOpenProviderManager: Bool = false
 
     // MARK: - Observable Usage State
 
@@ -595,6 +597,8 @@ final class AppAiCoordinator {
 
         // 6. Clear transient UI state cleanly.
         activeEditorHandoff = nil
+        pendingComposerPrompt = nil
+        pendingOpenProviderManager = false
         completionReviewTicket = nil
         completionReviewResult = nil
         pendingCurveProposal = nil
@@ -718,6 +722,8 @@ final class AppAiCoordinator {
         await DomainEditorDraftTokens.shared.invalidateAll()
 
         activeEditorHandoff = nil
+        pendingComposerPrompt = nil
+        pendingOpenProviderManager = false
         completionReviewTicket = nil
         completionReviewResult = nil
         pendingCurveProposal = nil

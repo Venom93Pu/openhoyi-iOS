@@ -205,6 +205,18 @@ struct AiWorkbenchView: View {
             }
             viewModel.applyWorkbenchRequest(request)
         }
+        .onChange(of: coordinator.pendingComposerPrompt) { _, next in
+            guard let prompt = next?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty else {
+                return
+            }
+            viewModel.draftText = prompt
+            coordinator.pendingComposerPrompt = nil
+        }
+        .onChange(of: coordinator.pendingOpenProviderManager) { _, shouldOpen in
+            guard shouldOpen else { return }
+            coordinator.pendingOpenProviderManager = false
+            viewModel.isShowingProviderManager = true
+        }
         .hoyiTypeBoundary()
     }
 

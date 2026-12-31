@@ -240,4 +240,26 @@ struct CurveStageSplinePlannerTests {
         #expect(customPlan.runs.count == 2)
         #expect(customPlan.bridges.count == 1)
     }
+
+    @Test("stageIndex(atNormalizedX:in:) maps tap positions cleanly across multi-stage intervals and boundaries")
+    func normalizedTapPositionMapsToCorrectStageIndex() {
+        let stages = [
+            CurveStageSegment(startX: 0.0, endX: 0.20, normalizedY: 0.25, isFlow: false),
+            CurveStageSegment(startX: 0.20, endX: 0.55, normalizedY: 0.75, isFlow: false),
+            CurveStageSegment(startX: 0.55, endX: 0.80, normalizedY: 0.55, isFlow: false),
+            CurveStageSegment(startX: 0.80, endX: 1.00, normalizedY: 0.40, isFlow: false),
+        ]
+
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: -0.2, in: stages) == 0)
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: 0.0, in: stages) == 0)
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: 0.19, in: stages) == 0)
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: 0.20, in: stages) == 1)
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: 0.54, in: stages) == 1)
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: 0.55, in: stages) == 2)
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: 0.80, in: stages) == 3)
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: 1.00, in: stages) == 3)
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: 1.50, in: stages) == 3)
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: Double.nan, in: stages) == nil)
+        #expect(CurveStageSplinePlanner.stageIndex(atNormalizedX: 0.5, in: []) == nil)
+    }
 }

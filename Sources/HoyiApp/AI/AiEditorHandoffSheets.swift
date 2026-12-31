@@ -143,8 +143,8 @@ struct AiEditorHandoffSheetHost: View {
                         prefill: proposal.after,
                         preservePrefillId: true,
                         aiDraftBanner: strings.bi(
-                            "\(resolvedOriginLabel) 已预填曲线草稿，核对后点击下方「保存曲线」生效。",
-                            "Prefilled from \(resolvedOriginLabel) draft. Review and tap Save Curve to apply."
+                            "\(resolvedOriginLabel) 已预填曲线草稿，可点预览图切段或切到语义向导微调，核对后点击「保存曲线」生效。",
+                            "Prefilled from \(resolvedOriginLabel) draft. Tap the chart to jump stages, switch to Semantic Wizard to fine-tune, or save below."
                         ),
                         customSaveAction: { edited in
                             do {
