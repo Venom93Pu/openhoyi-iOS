@@ -221,8 +221,14 @@ final class BackupFolderCoordinator {
     }
 
     @discardableResult
-    func selectFolder(url: URL) async throws -> String {
-        let authorized = try await CloudDriveFolderAccess.authorizeFolderAsync(url: url)
+    func selectFolder(
+        url: URL,
+        alreadyAccessingSecurityScope: Bool = false
+    ) async throws -> String {
+        let authorized = try await CloudDriveFolderAccess.authorizeFolderAsync(
+            url: url,
+            alreadyAccessingSecurityScope: alreadyAccessingSecurityScope
+        )
         userDefaults.set(authorized.bookmarkData, forKey: bookmarkKey)
         scheduleState.markAuthorized(folderLabel: authorized.displayName, bookmarkData: nil)
         persistScheduleState()

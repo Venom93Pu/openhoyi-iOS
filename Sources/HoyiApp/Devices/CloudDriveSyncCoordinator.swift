@@ -182,10 +182,16 @@ final class CloudDriveSyncCoordinator {
     // MARK: - Folder Authorization & Settings
 
     @discardableResult
-    func selectFolder(url: URL) async throws -> String {
+    func selectFolder(
+        url: URL,
+        alreadyAccessingSecurityScope: Bool = false
+    ) async throws -> String {
         let hadExistingFolder = (userDefaults.data(forKey: bookmarkKey)?.isEmpty == false)
             && settings.folderLabel != nil
-        let authorized = try await CloudDriveFolderAccess.authorizeFolderAsync(url: url)
+        let authorized = try await CloudDriveFolderAccess.authorizeFolderAsync(
+            url: url,
+            alreadyAccessingSecurityScope: alreadyAccessingSecurityScope
+        )
 
         userDefaults.set(authorized.bookmarkData, forKey: bookmarkKey)
         settings.markAuthorized(folderLabel: authorized.displayName)

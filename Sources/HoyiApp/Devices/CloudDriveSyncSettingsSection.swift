@@ -1,7 +1,6 @@
 import HoyiData
 import HoyiPresentation
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Independent zero-entitlement iCloud Drive incremental sync section rendered in `AppSettingsM1View`.
 ///
@@ -18,7 +17,6 @@ struct CloudDriveSyncSettingsSection: View {
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
-    @State private var showFolderPicker: Bool = false
     @State private var isSelectingFolder: Bool = false
     @State private var folderPickerError: String?
     @State private var syncNotice: String?
@@ -84,21 +82,43 @@ struct CloudDriveSyncSettingsSection: View {
         }
         .hoyiHaptic(.selection, trigger: hapticTick)
         .hoyiTypeBoundary()
-        .fileImporter(
-            isPresented: $showFolderPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
+    }
+
+    // MARK: - Folder Selection via Standalone UIKit Presenter
+
+    private func openSyncFolderPicker() {
+        guard !isMockMode, !coordinator.isSyncing, !isSelectingFolder else { return }
+        let expectedMode = store.runtimeMode
+        folderPickerError = nil
+        syncNotice = nil
+
+        SystemFolderPickerPresenter.shared.presentFolderPicker { outcome in
+            guard store.runtimeMode == expectedMode, store.runtimeMode == .live else {
+                if case .picked(let selection) = outcome {
+                    selection.release()
+                }
+                store.recordFolderPickDiagnostic(target: "icloud_sync", outcome: "stale_mode_discarded")
+                return
+            }
+
+            switch outcome {
+            case .picked(let selection):
                 isSelectingFolder = true
                 folderPickerError = nil
                 syncNotice = nil
                 Task { @MainActor in
-                    defer { isSelectingFolder = false }
+                    defer {
+                        selection.release()
+                        isSelectingFolder = false
+                    }
                     do {
-                        let label = try await store.selectCloudDriveSyncFolder(url: url)
+                        let label = try await store.selectCloudDriveSyncFolder(
+                            url: selection.url,
+                            alreadyAccessingSecurityScope: true
+                        )
+                        guard store.runtimeMode == expectedMode, store.runtimeMode == .live else {
+                            return
+                        }
                         folderPickerError = nil
                         syncNotice = coordinator.settings.enabled
                             ? strings.bi(
@@ -110,21 +130,38 @@ struct CloudDriveSyncSettingsSection: View {
                                 "Sync folder authorized: \(label)"
                             )
                         hapticTick &+= 1
+                        store.recordFolderPickDiagnostic(
+                            target: "icloud_sync",
+                            outcome: "authorized",
+                            securityScopeAccessed: selection.accessed
+                        )
                     } catch {
+                        let code = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+                        store.recordFolderPickDiagnostic(
+                            target: "icloud_sync",
+                            outcome: "authorize_failed",
+                            errorCode: code,
+                            securityScopeAccessed: selection.accessed
+                        )
+                        guard store.runtimeMode == expectedMode else { return }
                         folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
                             for: error,
                             localeIsZh: store.language == .chinese
                         )
                     }
                 }
-            case .failure(let error):
-                let nsError = error as NSError
-                if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
-                    folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
-                        for: error,
-                        localeIsZh: store.language == .chinese
-                    )
-                }
+
+            case .cancelled:
+                store.recordFolderPickDiagnostic(target: "icloud_sync", outcome: "cancelled")
+                syncNotice = strings.bi("已取消选择目录。", "Folder selection cancelled.")
+
+            case .failed(let pickerError):
+                store.recordFolderPickDiagnostic(
+                    target: "icloud_sync",
+                    outcome: "picker_failed",
+                    errorCode: pickerError.diagnosticCode
+                )
+                folderPickerError = pickerError.userFacingMessage(localeIsZh: store.language == .chinese)
             }
         }
     }
@@ -151,7 +188,7 @@ struct CloudDriveSyncSettingsSection: View {
 
             Button {
                 hapticTick &+= 1
-                showFolderPicker = true
+                openSyncFolderPicker()
             } label: {
                 Text(strings.bi("重新授权同步目录", "Re-authorize Sync Folder"))
                     .hoyiTypography(.action, weightOverride: 700, singleLine: true)
@@ -159,6 +196,7 @@ struct CloudDriveSyncSettingsSection: View {
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             }
             .buttonStyle(.hoyiDestructive(prominent: true, shape: .rounded(theme.innerCellRadius)))
+            .disabled(isMockMode || coordinator.isSyncing || isSelectingFolder)
             .accessibilityIdentifier("settings_cloud_sync_reauthorize_button")
         }
         .padding(12)
@@ -184,7 +222,7 @@ struct CloudDriveSyncSettingsSection: View {
             HStack(spacing: 8) {
                 Button {
                     hapticTick &+= 1
-                    showFolderPicker = true
+                    openSyncFolderPicker()
                 } label: {
                     HStack(spacing: 6) {
                         if isSelectingFolder {

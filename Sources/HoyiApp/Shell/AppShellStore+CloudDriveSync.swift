@@ -100,8 +100,14 @@ extension AppShellStore {
     // MARK: - User Actions from Settings UI
 
     @discardableResult
-    func selectCloudDriveSyncFolder(url: URL) async throws -> String {
-        let label = try await cloudDriveSyncCoordinator.selectFolder(url: url)
+    func selectCloudDriveSyncFolder(
+        url: URL,
+        alreadyAccessingSecurityScope: Bool = false
+    ) async throws -> String {
+        let label = try await cloudDriveSyncCoordinator.selectFolder(
+            url: url,
+            alreadyAccessingSecurityScope: alreadyAccessingSecurityScope
+        )
         if runtimeMode == .live && cloudDriveSyncCoordinator.settings.enabled {
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -109,6 +115,27 @@ extension AppShellStore {
             }
         }
         return label
+    }
+
+    /// Records a closed-set, path-free diagnostic event for folder picker flows
+    /// (`icloud_sync` and `auto_backup`). Strictly excludes local paths, folder names, and bookmarks.
+    func recordFolderPickDiagnostic(
+        target: String,
+        outcome: String,
+        errorCode: String? = nil,
+        securityScopeAccessed: Bool? = nil
+    ) {
+        var fields: [String: String] = [
+            "target": target,
+            "outcome": outcome,
+        ]
+        if let errorCode, !errorCode.isEmpty {
+            fields["errorCode"] = errorCode
+        }
+        if let securityScopeAccessed {
+            fields["scopeAccessed"] = securityScopeAccessed ? "true" : "false"
+        }
+        traceStore?.record(kind: "cloud_sync.folder_pick", fields: fields)
     }
 
     func clearCloudDriveSyncFolder() {

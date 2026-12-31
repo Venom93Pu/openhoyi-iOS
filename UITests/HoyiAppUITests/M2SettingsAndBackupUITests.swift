@@ -105,4 +105,79 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
             attachQAScreenshot("\(portraitPrefix)_00_home_studio_light")
         }
     }
+
+    func testM2BackupFolderPickerPresentsNativeSystemDocumentPickerAndRecovers() throws {
+        setOrientation(.landscapeLeft)
+        launchApp()
+
+        let landscapePrefix = deviceLandscapePrefix
+        tapNav("settings")
+
+        let selectFolderBtn = button("settings_backup_select_folder_button")
+        XCTAssertTrue(
+            scrollInRightPaneToElement(selectFolderBtn, maxSwipes: 8) || scrollToElement(selectFolderBtn, maxSwipes: 8),
+            "Expected Auto-Backup Select Folder button in Settings"
+        )
+        XCTAssertTrue(selectFolderBtn.isEnabled, "Select Folder button must be enabled")
+        selectFolderBtn.tap()
+
+        // Verify the native UIKit UIDocumentPickerViewController actually presented.
+        let cancelBtn = app.buttons.matching(
+            NSPredicate(format: "label IN {'Cancel', '取消'} OR identifier IN {'Cancel', 'DOC.cancel'}")
+        ).firstMatch
+        let openBtn = app.buttons.matching(
+            NSPredicate(format: "label IN {'Open', '打开'} OR identifier == 'DOC.open'")
+        ).firstMatch
+        let pickerChrome = app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "label IN {'Cancel', '取消', 'Open', '打开', 'Browse', '浏览', 'Recents', '最近项目', 'On My iPad', '我的 iPad', 'On My iPhone', '我的 iPhone', 'iCloud Drive', 'iCloud 云盘'}"
+            )
+        ).firstMatch
+
+        let pickerPresented = waitUntil(timeout: 10.0) {
+            cancelBtn.exists || openBtn.exists || pickerChrome.exists
+        }
+        XCTAssertTrue(
+            pickerPresented,
+            "Tapping settings_backup_select_folder_button must present the native iOS system folder picker"
+        )
+        attachQAScreenshot("\(landscapePrefix)_09b_backup_system_folder_picker")
+
+        // Dismiss the system folder picker via Cancel (falling back to sheet swipe-down if needed).
+        if cancelBtn.exists && cancelBtn.isHittable {
+            cancelBtn.tap()
+        } else {
+            let navCancel = app.navigationBars.buttons.matching(
+                NSPredicate(format: "label IN {'Cancel', '取消'}")
+            ).firstMatch
+            if navCancel.exists && navCancel.isHittable {
+                navCancel.tap()
+            } else {
+                let win = app.windows.firstMatch
+                let top = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.20))
+                let bottom = win.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+                top.press(forDuration: 0.05, thenDragTo: bottom)
+            }
+        }
+
+        // Settings must recover cleanly and receive the UIKit delegate callback with zero error.
+        let recovered = waitUntil(timeout: 8.0) {
+            !cancelBtn.exists && selectFolderBtn.exists && selectFolderBtn.isHittable
+        }
+        XCTAssertTrue(recovered, "Settings view must become interactive again after closing the folder picker")
+        XCTAssertTrue(selectFolderBtn.isEnabled, "Select Folder button must remain enabled after dismissal")
+
+        let cancelNotice = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS '已取消选择目录' OR label CONTAINS 'Folder selection cancelled'")
+        ).firstMatch
+        XCTAssertTrue(
+            waitForElement(cancelNotice, timeout: 4.0),
+            "UIKit folder picker delegate must deliver cancellation feedback back to Settings"
+        )
+
+        let errorBanner = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS '暂时无法打开' OR label CONTAINS 'Could not open' OR label CONTAINS '未获取到'")
+        ).firstMatch
+        XCTAssertFalse(errorBanner.exists, "Dismissing the system folder picker must not trigger an error banner")
+    }
 }

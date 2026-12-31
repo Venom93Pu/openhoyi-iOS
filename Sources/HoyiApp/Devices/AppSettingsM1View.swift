@@ -103,10 +103,7 @@ struct AppSettingsM1View: View {
     @State private var restoreImporterExpectedGeneration: UInt64?
     @State private var pendingRestorePayload: StagedRestorePayload?
     @State private var stagedRestoreTempDir: URL?
-    @State private var showFolderPicker: Bool = false
     @State private var isSelectingBackupFolder: Bool = false
-    @State private var folderPickerExpectedMode: AppRuntimeMode?
-    @State private var folderPickerExpectedGeneration: UInt64?
     @State private var folderPickerError: String?
     @State private var modeGeneration: UInt64 = 0
 
@@ -224,9 +221,6 @@ struct AppSettingsM1View: View {
         }
         .onChange(of: store.runtimeMode) { _, _ in
             modeGeneration &+= 1
-            showFolderPicker = false
-            folderPickerExpectedMode = nil
-            folderPickerExpectedGeneration = nil
             showRestoreImporter = false
             restoreImporterExpectedMode = nil
             restoreImporterExpectedGeneration = nil
@@ -254,76 +248,28 @@ struct AppSettingsM1View: View {
             maskCommitTask?.cancel()
             maskCommitTask = nil
         }
-        .fileExporter(
-            isPresented: $showExportPicker,
-            document: exportDocument,
-            contentType: .zip,
-            defaultFilename: exportDefaultFilename
-        ) { result in
-            let expectedMode = exportExpectedMode
-            let expectedGeneration = exportExpectedGeneration
-            exportExpectedMode = nil
-            exportExpectedGeneration = nil
-            guard let expectedMode,
-                  let expectedGeneration,
-                  store.runtimeMode == expectedMode,
-                  modeGeneration == expectedGeneration else {
-                cleanupLastManualExport()
-                return
-            }
-            switch result {
-            case .success:
-                let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
-                backupCoordinator.recordManualBackupSuccess(atMs: nowMs)
-                backupErrorMessage = nil
-                if let summary = store.lastBackupManifest?.summary {
-                    backupNotice = strings.format(
-                        "backup_export_success",
-                        summary.customCurves + summary.curveSequences,
-                        summary.beans,
-                        summary.shots
-                    )
-                } else {
-                    backupNotice = strings("backup_auto_run_success")
+        .background {
+            Color.clear
+                .allowsHitTesting(false)
+                .fileExporter(
+                    isPresented: $showExportPicker,
+                    document: exportDocument,
+                    contentType: .zip,
+                    defaultFilename: exportDefaultFilename
+                ) { result in
+                    handleManualExportResult(result)
                 }
-            case .failure(let error):
-                let nsError = error as NSError
-                if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
-                    backupErrorMessage = strings.format("backup_export_failed", error.localizedDescription)
-                }
-            }
         }
-        .fileImporter(
-            isPresented: $showRestoreImporter,
-            allowedContentTypes: [.zip],
-            allowsMultipleSelection: false
-        ) { result in
-            let expectedMode = restoreImporterExpectedMode
-            let expectedGeneration = restoreImporterExpectedGeneration
-            restoreImporterExpectedMode = nil
-            restoreImporterExpectedGeneration = nil
-            guard let expectedMode,
-                  let expectedGeneration,
-                  store.runtimeMode == expectedMode,
-                  modeGeneration == expectedGeneration else {
-                return
-            }
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                Task {
-                    await inspectSelectedRestoreArchive(
-                        url,
-                        expectedMode: expectedMode,
-                        expectedGeneration: expectedGeneration
-                    )
+        .background {
+            Color.clear
+                .allowsHitTesting(false)
+                .fileImporter(
+                    isPresented: $showRestoreImporter,
+                    allowedContentTypes: [.zip],
+                    allowsMultipleSelection: false
+                ) { result in
+                    handleRestoreImportResult(result)
                 }
-            case .failure(let error):
-                let nsError = error as NSError
-                if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
-                    backupErrorMessage = strings.format("backup_inspect_failed", error.localizedDescription)
-                }
-            }
         }
         .sheet(item: $pendingRestorePayload, onDismiss: {
             clearPendingRestore()
@@ -925,6 +871,7 @@ struct AppSettingsM1View: View {
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                     }
                     .buttonStyle(.hoyiDestructive(prominent: true, shape: .rounded(theme.innerCellRadius)))
+                    .disabled(isSelectingBackupFolder || backupCoordinator.isRunningBackup)
                 }
                 .padding(12)
                 .hoyiSurface(.semanticAlarm)
@@ -1036,8 +983,8 @@ struct AppSettingsM1View: View {
 
             HoyiHairlineDivider()
 
-            // External 5-copy Auto-Backup sub-group (carries its own `.fileImporter` to avoid
-            // colliding with the root-level ZIP restore `.fileImporter`).
+            // External 5-copy Auto-Backup sub-group (uses standalone `SystemFolderPickerPresenter`
+            // so SwiftUI view updates never drop folder picker callbacks).
             VStack(alignment: .leading, spacing: 10) {
                 HoyiGroupedRow(
                     title: strings("backup_auto_folder_label"),
@@ -1152,58 +1099,6 @@ struct AppSettingsM1View: View {
 
                 autoBackupStatusText
             }
-            .fileImporter(
-                isPresented: $showFolderPicker,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
-            ) { result in
-                let expectedMode = folderPickerExpectedMode
-                let expectedGeneration = folderPickerExpectedGeneration
-                folderPickerExpectedMode = nil
-                folderPickerExpectedGeneration = nil
-                guard let expectedMode,
-                      let expectedGeneration,
-                      store.runtimeMode == expectedMode,
-                      modeGeneration == expectedGeneration else {
-                    return
-                }
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    isSelectingBackupFolder = true
-                    folderPickerError = nil
-                    Task { @MainActor in
-                        defer { isSelectingBackupFolder = false }
-                        do {
-                            let label = try await backupCoordinator.selectFolder(url: url)
-                            guard store.runtimeMode == expectedMode,
-                                  modeGeneration == expectedGeneration else {
-                                return
-                            }
-                            folderPickerError = nil
-                            backupNotice = strings.format("backup_auto_folder_selected", label)
-                            softImpactHapticTick &+= 1
-                        } catch {
-                            guard store.runtimeMode == expectedMode,
-                                  modeGeneration == expectedGeneration else {
-                                return
-                            }
-                            folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
-                                for: error,
-                                localeIsZh: store.language == .chinese
-                            )
-                        }
-                    }
-                case .failure(let error):
-                    let nsError = error as NSError
-                    if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
-                        folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
-                            for: error,
-                            localeIsZh: store.language == .chinese
-                        )
-                    }
-                }
-            }
 
             if let pruneWarning = backupCoordinator.lastPruneWarning, !pruneWarning.isEmpty {
                 inlineNoticeBanner(
@@ -1315,9 +1210,151 @@ struct AppSettingsM1View: View {
     }
 
     private func openFolderPicker() {
-        folderPickerExpectedMode = store.runtimeMode
-        folderPickerExpectedGeneration = modeGeneration
-        showFolderPicker = true
+        guard !isSelectingBackupFolder, !backupCoordinator.isRunningBackup else { return }
+        let expectedMode = store.runtimeMode
+        let expectedGeneration = modeGeneration
+        folderPickerError = nil
+        backupErrorMessage = nil
+        backupNotice = nil
+
+        SystemFolderPickerPresenter.shared.presentFolderPicker { outcome in
+            guard store.runtimeMode == expectedMode,
+                  modeGeneration == expectedGeneration else {
+                if case .picked(let selection) = outcome {
+                    selection.release()
+                }
+                store.recordFolderPickDiagnostic(target: "auto_backup", outcome: "stale_mode_discarded")
+                return
+            }
+
+            switch outcome {
+            case .picked(let selection):
+                isSelectingBackupFolder = true
+                folderPickerError = nil
+                backupNotice = nil
+                Task { @MainActor in
+                    defer {
+                        selection.release()
+                        isSelectingBackupFolder = false
+                    }
+                    do {
+                        let label = try await backupCoordinator.selectFolder(
+                            url: selection.url,
+                            alreadyAccessingSecurityScope: true
+                        )
+                        guard store.runtimeMode == expectedMode,
+                              modeGeneration == expectedGeneration else {
+                            return
+                        }
+                        folderPickerError = nil
+                        backupNotice = strings.format("backup_auto_folder_selected", label)
+                        softImpactHapticTick &+= 1
+                        store.recordFolderPickDiagnostic(
+                            target: "auto_backup",
+                            outcome: "authorized",
+                            securityScopeAccessed: selection.accessed
+                        )
+                    } catch {
+                        let code = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+                        store.recordFolderPickDiagnostic(
+                            target: "auto_backup",
+                            outcome: "authorize_failed",
+                            errorCode: code,
+                            securityScopeAccessed: selection.accessed
+                        )
+                        guard store.runtimeMode == expectedMode,
+                              modeGeneration == expectedGeneration else {
+                            return
+                        }
+                        folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
+                            for: error,
+                            localeIsZh: store.language == .chinese
+                        )
+                    }
+                }
+
+            case .cancelled:
+                store.recordFolderPickDiagnostic(target: "auto_backup", outcome: "cancelled")
+                backupNotice = strings.bi("已取消选择目录。", "Folder selection cancelled.")
+
+            case .failed(let pickerError):
+                store.recordFolderPickDiagnostic(
+                    target: "auto_backup",
+                    outcome: "picker_failed",
+                    errorCode: pickerError.diagnosticCode
+                )
+                folderPickerError = pickerError.userFacingMessage(localeIsZh: store.language == .chinese)
+            }
+        }
+    }
+
+    private func handleManualExportResult(_ result: Result<URL, Error>) {
+        let expectedMode = exportExpectedMode
+        let expectedGeneration = exportExpectedGeneration
+        exportExpectedMode = nil
+        exportExpectedGeneration = nil
+        guard let expectedMode,
+              let expectedGeneration,
+              store.runtimeMode == expectedMode,
+              modeGeneration == expectedGeneration else {
+            cleanupLastManualExport()
+            return
+        }
+        switch result {
+        case .success:
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+            backupCoordinator.recordManualBackupSuccess(atMs: nowMs)
+            backupErrorMessage = nil
+            if let summary = store.lastBackupManifest?.summary {
+                backupNotice = strings.format(
+                    "backup_export_success",
+                    summary.customCurves + summary.curveSequences,
+                    summary.beans,
+                    summary.shots
+                )
+            } else {
+                backupNotice = strings("backup_auto_run_success")
+            }
+        case .failure(let error):
+            let nsError = error as NSError
+            if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
+                backupErrorMessage = strings.format("backup_export_failed", error.localizedDescription)
+            }
+        }
+    }
+
+    private func handleRestoreImportResult(_ result: Result<[URL], Error>) {
+        let expectedMode = restoreImporterExpectedMode
+        let expectedGeneration = restoreImporterExpectedGeneration
+        restoreImporterExpectedMode = nil
+        restoreImporterExpectedGeneration = nil
+        guard let expectedMode,
+              let expectedGeneration,
+              store.runtimeMode == expectedMode,
+              modeGeneration == expectedGeneration else {
+            return
+        }
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            // Acquire security scope synchronously before hopping into an async Task.
+            let accessed = url.startAccessingSecurityScopedResource()
+            let selection = SecurityScopedFolderSelection(url: url, accessed: accessed)
+            Task { @MainActor in
+                defer { selection.release() }
+                await inspectSelectedRestoreArchive(
+                    selection.url,
+                    alreadyAccessingSecurityScope: true,
+                    expectedMode: expectedMode,
+                    expectedGeneration: expectedGeneration
+                )
+            }
+        case .failure(let error):
+            let nsError = error as NSError
+            if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
+                backupErrorMessage = strings.format("backup_inspect_failed", error.localizedDescription)
+            }
+        }
     }
 
     private func openRestoreImporter() {
@@ -1376,6 +1413,7 @@ struct AppSettingsM1View: View {
 
     private func inspectSelectedRestoreArchive(
         _ pickedURL: URL,
+        alreadyAccessingSecurityScope: Bool = false,
         expectedMode: AppRuntimeMode,
         expectedGeneration: UInt64
     ) async {
@@ -1395,9 +1433,9 @@ struct AppSettingsM1View: View {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
-            let accessing = pickedURL.startAccessingSecurityScopedResource()
+            let acquiredLocally = alreadyAccessingSecurityScope ? false : pickedURL.startAccessingSecurityScopedResource()
             defer {
-                if accessing { pickedURL.stopAccessingSecurityScopedResource() }
+                if acquiredLocally { pickedURL.stopAccessingSecurityScopedResource() }
             }
             try FileManager.default.copyItem(at: pickedURL, to: stagedURL)
             let manifest = try await store.inspectBackup(at: stagedURL)

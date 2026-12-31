@@ -624,6 +624,179 @@ final class CloudDriveSyncTests: XCTestCase {
             XCTAssertFalse(userMessage.contains(readOnlyDir.path))
         }
     }
+
+    // MARK: - 8. Security-Scope Ownership, Non-Atomic Dotfile Fallback & Coordinator Timeout
+
+    func testAuthorizeFolderAsyncRespectsAlreadyAccessingSecurityScopeFlag() async throws {
+        let writableDir = try makeTempDir("scope-ownership")
+        let counter = ScopeCallCounter()
+
+        // 1. alreadyAccessingSecurityScope == true: MUST NOT call startScope or stopScope early
+        let authorizedHeld = try await CloudDriveFolderAccess.authorizeFolderAsyncImpl(
+            url: writableDir,
+            alreadyAccessingSecurityScope: true,
+            startScope: { _ in
+                counter.recordStart()
+                return true
+            },
+            stopScope: { _ in
+                counter.recordStop()
+            }
+        )
+        XCTAssertFalse(authorizedHeld.bookmarkData.isEmpty)
+        XCTAssertEqual(authorizedHeld.displayName, writableDir.lastPathComponent)
+        XCTAssertEqual(counter.startCount, 0, "Caller already owns scope; authorizeFolderAsync must not re-acquire")
+        XCTAssertEqual(counter.stopCount, 0, "Caller owns scope lifecycle; authorizeFolderAsync must not stop early")
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: writableDir.path).isEmpty)
+
+        // Exercise public API overload with alreadyAccessingSecurityScope: true
+        let publicAuthorized = try await CloudDriveFolderAccess.authorizeFolderAsync(
+            url: writableDir,
+            alreadyAccessingSecurityScope: true
+        )
+        XCTAssertFalse(publicAuthorized.bookmarkData.isEmpty)
+        XCTAssertEqual(publicAuthorized.displayName, writableDir.lastPathComponent)
+
+        // 2. alreadyAccessingSecurityScope == false: acquires and releases symmetrically
+        let authorizedInternal = try await CloudDriveFolderAccess.authorizeFolderAsyncImpl(
+            url: writableDir,
+            alreadyAccessingSecurityScope: false,
+            startScope: { _ in
+                counter.recordStart()
+                return true
+            },
+            stopScope: { _ in
+                counter.recordStop()
+            }
+        )
+        XCTAssertFalse(authorizedInternal.bookmarkData.isEmpty)
+        XCTAssertEqual(counter.startCount, 1)
+        XCTAssertEqual(counter.stopCount, 1)
+
+        // 3. Even when probe fails (symlink), alreadyAccessingSecurityScope == false still balances stopScope
+        let symlinkParent = try makeTempDir("scope-symlink-parent")
+        let symlinkURL = symlinkParent.appendingPathComponent("evil-folder")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: writableDir)
+        do {
+            _ = try await CloudDriveFolderAccess.authorizeFolderAsyncImpl(
+                url: symlinkURL,
+                alreadyAccessingSecurityScope: false,
+                startScope: { _ in
+                    counter.recordStart()
+                    return true
+                },
+                stopScope: { _ in
+                    counter.recordStop()
+                }
+            )
+            XCTFail("Expected symlink to fail authorization")
+        } catch let error as CloudDriveSyncError {
+            if case .symlinkDetected = error {
+                // expected
+            } else {
+                XCTFail("Expected symlinkDetected, got \(error)")
+            }
+        }
+        XCTAssertEqual(counter.startCount, 2)
+        XCTAssertEqual(counter.stopCount, 2)
+    }
+
+    func testNonAtomicProbeWriteFallsBackFromDotfileToVisibleTmpAndCleansUp() throws {
+        let writableDir = try makeTempDir("probe-dotfile-fallback")
+        var attemptedNames: [String] = []
+
+        try CloudDriveFolderAccess.writeAndRemoveProbeFile(in: writableDir) { data, url in
+            let name = url.lastPathComponent
+            attemptedNames.append(name)
+            if name.hasPrefix(".") {
+                throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteInvalidFileNameError)
+            }
+            // Non-atomic direct write (`options: []`)
+            try data.write(to: url, options: [])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        }
+
+        XCTAssertEqual(attemptedNames.count, 2, "Should try hidden dotfile first then visible .tmp fallback")
+        XCTAssertTrue(attemptedNames[0].hasPrefix(".openhoyi-sync-probe-"))
+        XCTAssertTrue(attemptedNames[1].hasPrefix("openhoyi-sync-probe-"))
+        XCTAssertTrue(attemptedNames[1].hasSuffix(".tmp"))
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: writableDir.path)
+        XCTAssertTrue(remaining.isEmpty, "Both hidden and fallback .tmp probe files must be cleaned up immediately")
+    }
+
+    func testCoordinatorTimeoutCancelsAndMapsDownloadTimeoutMessage() throws {
+        let writableDir = try makeTempDir("probe-timeout")
+        let hangingHandle = HangingMockCoordinatorHandle()
+        let start = Date()
+
+        do {
+            try CloudDriveFolderAccess.coordinateFolderProbe(
+                at: writableDir,
+                timeoutSeconds: 0.08,
+                coordinator: hangingHandle,
+                probeOperation: { _, _ in
+                    XCTFail("Probe operation should not execute while coordinator is blocked")
+                }
+            )
+            XCTFail("Expected coordinateFolderProbe to time out with CloudDriveSyncError.downloadTimeout")
+        } catch let error as CloudDriveSyncError {
+            let elapsed = Date().timeIntervalSince(start)
+            XCTAssertLessThan(elapsed, 1.0, "Timeout must abort promptly instead of hanging")
+            if case .downloadTimeout = error {
+                // expected
+            } else {
+                XCTFail("Expected downloadTimeout, got \(error)")
+            }
+            XCTAssertEqual(hangingHandle.cancelCount, 1, "Timeout must invoke coordinator.cancel()")
+            XCTAssertEqual(CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error), "CLOUD_TIMEOUT")
+
+            let zhMessage = CloudDriveFolderAccess.userFacingFolderErrorMessage(for: error, localeIsZh: true)
+            XCTAssertTrue(zhMessage.contains("超时"))
+            XCTAssertTrue(zhMessage.contains("CLOUD_TIMEOUT"))
+            XCTAssertFalse(zhMessage.contains(writableDir.path))
+
+            let enMessage = CloudDriveFolderAccess.userFacingFolderErrorMessage(for: error, localeIsZh: false)
+            XCTAssertTrue(enMessage.contains("Timed out"))
+            XCTAssertTrue(enMessage.contains("CLOUD_TIMEOUT"))
+            XCTAssertFalse(enMessage.contains(writableDir.path))
+        }
+    }
+}
+
+private final class ScopeCallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _starts: Int = 0
+    private var _stops: Int = 0
+
+    var startCount: Int { lock.withLock { _starts } }
+    var stopCount: Int { lock.withLock { _stops } }
+
+    func recordStart() { lock.withLock { _starts += 1 } }
+    func recordStop() { lock.withLock { _stops += 1 } }
+}
+
+private final class HangingMockCoordinatorHandle: ProbeCoordinatorHandle, @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private var _cancelCount: Int = 0
+
+    var cancelCount: Int { lock.withLock { _cancelCount } }
+
+    func coordinateWriting(
+        at url: URL,
+        options: NSFileCoordinator.WritingOptions,
+        error outError: NSErrorPointer,
+        byAccessor writer: (URL) -> Void
+    ) {
+        _ = (url, options, writer)
+        _ = gate.wait(timeout: .now() + 2.0)
+        outError?.pointee = NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)
+    }
+
+    func cancel() {
+        lock.withLock { _cancelCount += 1 }
+        gate.signal()
+    }
 }
 
 private final class MockUbiquitousDriver: CloudDriveUbiquitousDriver, @unchecked Sendable {

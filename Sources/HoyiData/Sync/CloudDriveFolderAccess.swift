@@ -6,12 +6,18 @@ import Foundation
 /// Key iOS/iPadOS FileProvider invariants:
 /// - Never invokes bare `lstat` before `NSFileCoordinator`, because an unmaterialized iCloud Drive
 ///   folder can return `ENOENT` or fail until coordinated.
-/// - Always runs inside `NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt:options:.forMerging)`
-///   and verifies directory/non-symlink status via Foundation `resourceValues(forKeys:)`.
-/// - Verifies writability with Foundation atomic write (`Data.write(to:options:.atomic)`) and cleanup
-///   instead of bare POSIX `open(..., O_NOFOLLOW)`, which some FileProvider volumes reject.
+/// - Runs inside `NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt:options:.forMerging)`
+///   with a hard timeout (default 10s) that cancels coordination and throws `downloadTimeout`
+///   instead of hanging indefinitely on unmaterialized FileProvider folders.
+/// - Verifies directory/non-symlink status via Foundation `resourceValues(forKeys:)`.
+/// - Verifies writability with non-atomic direct write (`options: []`) and immediate cleanup,
+///   falling back once from a hidden dot-file to a regular `.tmp` file if the FileProvider rejects
+///   hidden dotfiles (avoiding `.atomic` hidden temp dirs & `rename` rejected by FileProvider).
 /// - Creates security-scoped bookmarks with `.minimalBookmark` and falls back to `[]` when needed.
 public enum CloudDriveFolderAccess {
+    /// Hard upper bound for FileProvider-backed `NSFileCoordinator` folder probes.
+    public static let defaultCoordinatorTimeoutSeconds: TimeInterval = 10.0
+
     public struct AuthorizedFolder: Equatable, Sendable {
         public let bookmarkData: Data
         public let displayName: String
@@ -23,44 +29,107 @@ public enum CloudDriveFolderAccess {
     }
 
     /// Synchronously validates that `folderURL` is a real (non-symlink), readable, writable directory
-    /// using `NSFileCoordinator` first so FileProvider-backed iCloud Drive directories materialize cleanly.
+    /// using `NSFileCoordinator` with hard timeout cancellation so unmaterialized FileProvider folders
+    /// never hang indefinitely.
     ///
     /// - Important: Call off `@MainActor` (or use `probeFolderReadWriteAsync(at:)`).
-    public static func probeFolderReadWrite(at folderURL: URL) throws {
-        var coordinatorError: NSError?
-        var probeError: Error?
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        coordinator.coordinate(writingItemAt: folderURL, options: .forMerging, error: &coordinatorError) { coordinatedURL in
-            do {
-                try validateDirectoryAndNotSymlink(originalURL: folderURL, coordinatedURL: coordinatedURL)
+    public static func probeFolderReadWrite(
+        at folderURL: URL,
+        timeoutSeconds: TimeInterval = defaultCoordinatorTimeoutSeconds
+    ) throws {
+        try coordinateFolderProbe(
+            at: folderURL,
+            timeoutSeconds: timeoutSeconds,
+            coordinator: LiveProbeCoordinatorHandle(),
+            probeOperation: { original, coordinated in
+                try validateDirectoryAndNotSymlink(originalURL: original, coordinatedURL: coordinated)
 
                 _ = try FileManager.default.contentsOfDirectory(
-                    at: coordinatedURL,
+                    at: coordinated,
                     includingPropertiesForKeys: nil
                 )
 
-                let probeURL = coordinatedURL.appendingPathComponent(".openhoyi-sync-probe-\(UUID().uuidString)")
-                defer {
-                    try? FileManager.default.removeItem(at: probeURL)
-                }
-                try Data("ok".utf8).write(to: probeURL, options: .atomic)
-            } catch {
-                probeError = error
+                try writeAndRemoveProbeFile(in: coordinated)
             }
+        )
+    }
+
+    /// Executes `probeFolderReadWrite(at:timeoutSeconds:)` off the caller's actor so UI never blocks.
+    public static func probeFolderReadWriteAsync(
+        at folderURL: URL,
+        timeoutSeconds: TimeInterval = defaultCoordinatorTimeoutSeconds
+    ) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try probeFolderReadWrite(at: folderURL, timeoutSeconds: timeoutSeconds)
+        }.value
+    }
+
+    /// Internal seam allowing deterministic unit testing of `NSFileCoordinator` timeout & cancellation.
+    internal static func coordinateFolderProbe(
+        at folderURL: URL,
+        timeoutSeconds: TimeInterval,
+        coordinator: any ProbeCoordinatorHandle,
+        probeOperation: @escaping @Sendable (URL, URL) throws -> Void
+    ) throws {
+        let clampedTimeout = max(0.05, timeoutSeconds)
+        let state = ProbeCoordinatorState()
+        let semaphore = DispatchSemaphore(value: 0)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            var coordinatorError: NSError?
+            var probeError: Error?
+            coordinator.coordinateWriting(
+                at: folderURL,
+                options: .forMerging,
+                error: &coordinatorError
+            ) { coordinatedURL in
+                guard !state.isTimedOut() else { return }
+                do {
+                    try probeOperation(folderURL, coordinatedURL)
+                } catch {
+                    probeError = error
+                }
+            }
+            state.complete(coordinatorError: coordinatorError, probeError: probeError)
+            semaphore.signal()
         }
-        if let coordinatorError {
-            throw coordinatorError
+
+        let waitResult = semaphore.wait(timeout: .now() + clampedTimeout)
+        if waitResult == .timedOut {
+            state.markTimedOut()
+            coordinator.cancel()
+            throw CloudDriveSyncError.downloadTimeout("folder_probe_timeout")
         }
-        if let probeError {
-            throw probeError
+
+        if let error = state.takeError() {
+            throw error
         }
     }
 
-    /// Executes `probeFolderReadWrite(at:)` off the caller's actor so UI never blocks on FileProvider XPC.
-    public static func probeFolderReadWriteAsync(at folderURL: URL) async throws {
-        try await Task.detached(priority: .userInitiated) {
-            try probeFolderReadWrite(at: folderURL)
-        }.value
+    /// Writes and immediately deletes a tiny non-atomic probe file (`options: []`),
+    /// avoiding `.atomic` hidden temp directories and `rename` that some FileProvider volumes reject.
+    /// If the hidden dot-file `.openhoyi-sync-probe-<uuid>` fails, falls back once to
+    /// `openhoyi-sync-probe-<uuid>.tmp` and removes it immediately.
+    internal static func writeAndRemoveProbeFile(
+        in directoryURL: URL,
+        writer: (Data, URL) throws -> Void = { try $0.write(to: $1, options: []) }
+    ) throws {
+        let payload = Data("ok".utf8)
+        let token = UUID().uuidString
+        let hiddenProbeURL = directoryURL.appendingPathComponent(".openhoyi-sync-probe-\(token)")
+        do {
+            defer {
+                try? FileManager.default.removeItem(at: hiddenProbeURL)
+            }
+            try writer(payload, hiddenProbeURL)
+            return
+        } catch {
+            let fallbackProbeURL = directoryURL.appendingPathComponent("openhoyi-sync-probe-\(token).tmp")
+            defer {
+                try? FileManager.default.removeItem(at: fallbackProbeURL)
+            }
+            try writer(payload, fallbackProbeURL)
+        }
     }
 
     /// Creates a persistent bookmark for `url`, trying `.minimalBookmark` first and falling back to `[]`.
@@ -98,16 +167,49 @@ public enum CloudDriveFolderAccess {
 
     /// Performs complete security-scoped authorization, coordinated read/write probe, and bookmark
     /// creation off `@MainActor` for a user-picked folder URL.
-    public static func authorizeFolderAsync(url: URL) async throws -> AuthorizedFolder {
+    ///
+    /// - Parameters:
+    ///   - url: Selected folder URL.
+    ///   - alreadyAccessingSecurityScope: Pass `true` when the caller has already synchronously called
+    ///     `startAccessingSecurityScopedResource()` inside `UIDocumentPickerDelegate.didPickDocumentsAt`
+    ///     and owns the matching `stopAccessingSecurityScopedResource()` release. When `false`, this
+    ///     function acquires and releases security-scoped access internally.
+    ///   - probeTimeoutSeconds: Hard timeout for `NSFileCoordinator` folder probe (default 10s).
+    public static func authorizeFolderAsync(
+        url: URL,
+        alreadyAccessingSecurityScope: Bool = false,
+        probeTimeoutSeconds: TimeInterval = defaultCoordinatorTimeoutSeconds
+    ) async throws -> AuthorizedFolder {
+        try await authorizeFolderAsyncImpl(
+            url: url,
+            alreadyAccessingSecurityScope: alreadyAccessingSecurityScope,
+            probeTimeoutSeconds: probeTimeoutSeconds,
+            startScope: { $0.startAccessingSecurityScopedResource() },
+            stopScope: { $0.stopAccessingSecurityScopedResource() }
+        )
+    }
+
+    internal static func authorizeFolderAsyncImpl(
+        url: URL,
+        alreadyAccessingSecurityScope: Bool,
+        probeTimeoutSeconds: TimeInterval = defaultCoordinatorTimeoutSeconds,
+        startScope: @escaping @Sendable (URL) -> Bool,
+        stopScope: @escaping @Sendable (URL) -> Void
+    ) async throws -> AuthorizedFolder {
         try await Task.detached(priority: .userInitiated) {
-            let accessing = url.startAccessingSecurityScopedResource()
+            let acquiredLocally: Bool
+            if alreadyAccessingSecurityScope {
+                acquiredLocally = false
+            } else {
+                acquiredLocally = startScope(url)
+            }
             defer {
-                if accessing {
-                    url.stopAccessingSecurityScopedResource()
+                if acquiredLocally {
+                    stopScope(url)
                 }
             }
 
-            try probeFolderReadWrite(at: url)
+            try probeFolderReadWrite(at: url, timeoutSeconds: probeTimeoutSeconds)
             let bookmark = try createBookmark(for: url)
             let displayName = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
             return AuthorizedFolder(bookmarkData: bookmark, displayName: displayName)
@@ -218,6 +320,10 @@ public enum CloudDriveFolderAccess {
                 return localeIsZh
                     ? "所选项目不是文件夹，请进入目标子文件夹后再点右上角“打开”。"
                     : "The selected item is not a folder. Open your target subfolder and tap \"Open\"."
+            case .downloadTimeout:
+                return localeIsZh
+                    ? "等待 iCloud 目录响应超时（10 秒）。请确认网络正常，或先在“文件”App 中打开该文件夹后再试。（CLOUD_TIMEOUT）"
+                    : "Timed out waiting for iCloud Drive (10s). Check your connection or open the folder once in the Files app, then try again. (CLOUD_TIMEOUT)"
             default:
                 break
             }
@@ -232,5 +338,64 @@ public enum CloudDriveFolderAccess {
         return localeIsZh
             ? "目录授权未能完成，请稍后重试或新建一个 iCloud 子文件夹后再选。（\(code)）"
             : "Could not authorize this folder. Please try again or create a new iCloud subfolder. (\(code))"
+    }
+}
+
+// MARK: - Timeout-Guarded Coordinator Support
+
+internal protocol ProbeCoordinatorHandle: Sendable {
+    func coordinateWriting(
+        at url: URL,
+        options: NSFileCoordinator.WritingOptions,
+        error outError: NSErrorPointer,
+        byAccessor writer: (URL) -> Void
+    )
+    func cancel()
+}
+
+private final class LiveProbeCoordinatorHandle: ProbeCoordinatorHandle, @unchecked Sendable {
+    private let coordinator = NSFileCoordinator(filePresenter: nil)
+
+    func coordinateWriting(
+        at url: URL,
+        options: NSFileCoordinator.WritingOptions,
+        error outError: NSErrorPointer,
+        byAccessor writer: (URL) -> Void
+    ) {
+        coordinator.coordinate(writingItemAt: url, options: options, error: outError, byAccessor: writer)
+    }
+
+    func cancel() {
+        coordinator.cancel()
+    }
+}
+
+private final class ProbeCoordinatorState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timedOut: Bool = false
+    private var coordinatorError: NSError?
+    private var probeError: Error?
+
+    func markTimedOut() {
+        lock.withLock {
+            timedOut = true
+        }
+    }
+
+    func isTimedOut() -> Bool {
+        lock.withLock { timedOut }
+    }
+
+    func complete(coordinatorError: NSError?, probeError: Error?) {
+        lock.withLock {
+            self.coordinatorError = coordinatorError
+            self.probeError = probeError
+        }
+    }
+
+    func takeError() -> Error? {
+        lock.withLock {
+            coordinatorError ?? probeError
+        }
     }
 }
