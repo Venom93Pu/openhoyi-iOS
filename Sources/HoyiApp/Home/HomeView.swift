@@ -20,6 +20,7 @@ struct HomeView: View {
     var onOpenStandbyDashboard: () -> Void = {}
 
     @State private var showConnectionSheet: Bool = false
+    @State private var showOneShotOverrideSheet: Bool = false
     @State private var softHapticTrigger: Int = 0
     @State private var mediumHapticTrigger: Int = 0
 
@@ -58,7 +59,7 @@ struct HomeView: View {
     }
 
     private var activeTargetC: Int {
-        store.activeCurveTemperatureC ?? 93
+        store.effectiveActiveCurveTemperatureC ?? 93
     }
 
     var body: some View {
@@ -128,6 +129,9 @@ struct HomeView: View {
                         }
                     }
             }
+        }
+        .sheet(isPresented: $showOneShotOverrideSheet) {
+            OneShotOverrideSheet(store: store)
         }
     }
 
@@ -315,7 +319,33 @@ struct HomeView: View {
                 .buttonStyle(.hoyiSubtle(shape: .capsule))
             }
 
-            activeCurveMetaLine
+            HStack(alignment: .center, spacing: 8) {
+                activeCurveMetaLine
+                Spacer(minLength: 4)
+                if store.canUseOneShotOverrideOnActiveCurve {
+                    Button {
+                        softHapticTrigger &+= 1
+                        showOneShotOverrideSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(strings.bi("本次微调", "Quick Tweak"))
+                                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 12)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .capsule))
+                    .disabled(store.isNavigationLocked)
+                    .accessibilityIdentifier("home_oneshot_override_button")
+                }
+            }
+
+            if let overrideSummary = store.activeOneShotOverrideSummaryText {
+                activeOneShotOverridePill(summary: overrideSummary)
+            }
 
             // Sparkline inside Level-2 borderless trough
             activeCurveSparklineTrough(height: compact ? 58 : 82)
@@ -395,20 +425,60 @@ struct HomeView: View {
             .background(Capsule(style: .continuous).fill(theme.selected))
     }
 
+    private func activeOneShotOverridePill(summary: String) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(theme.preheatAmber)
+                Text(verbatim: "\(strings.bi("仅本次", "1-Shot")) · \(summary)")
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.ink)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+            }
+            Spacer(minLength: 4)
+            Button {
+                softHapticTrigger &+= 1
+                store.clearOneShotOverride()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(theme.muted)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isNavigationLocked)
+            .accessibilityLabel(strings.bi("清除本次微调", "Clear One-Shot Override"))
+            .accessibilityIdentifier("home_oneshot_override_clear_button")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+        .accessibilityIdentifier("home_oneshot_override_pill")
+    }
+
     @ViewBuilder
     private var activeCurveMetaLine: some View {
         if let factory = store.activeCurveItem?.factoryCurve ?? store.activeCurve {
-            Text("\(factory.temperatureC)°C · \(factory.flowMl) ml · \(factory.segmentCount)\(strings.bi("段", " stg"))")
+            let displayTemp = store.effectiveActiveCurveTemperatureC ?? factory.temperatureC
+            Text(verbatim: "\(displayTemp)°C · \(factory.flowMl) ml · \(factory.segmentCount)\(strings.bi("段", " stg"))")
                 .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                 .foregroundStyle(theme.muted)
                 .monospacedDigit()
                 .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .allowsTightening(true)
         } else if let custom = store.activeCurveItem?.customDocument {
-            Text("\(custom.temperatureC)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))")
+            let displayTemp = store.effectiveActiveCurveTemperatureC ?? custom.temperatureC
+            Text(verbatim: "\(displayTemp)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))")
                 .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                 .foregroundStyle(theme.muted)
                 .monospacedDigit()
                 .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .allowsTightening(true)
         } else if let seq = store.activeCurveItem?.sequenceDocument {
             let runs = seq.buildRuns()
             let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }

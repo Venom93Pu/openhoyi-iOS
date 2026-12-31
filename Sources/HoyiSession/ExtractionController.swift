@@ -44,12 +44,22 @@ public final class ExtractionPolicy {
     private var started: Int64 = 0
     private var target: Int = 0
     private var compensation: Int = 0
+    private var predictiveStop: PredictiveStopConfiguration = .disabled
+    private var rateCalculator = VolumetricRateCalculator()
     private var baseline: Int?
     private var tareAt: Int64 = 0
     private var lastWeightAt: Int64?
     private var machineElapsedSeconds: Int?
     private var machineElapsedAtMs: Int64?
     private var stopIssued: Bool = false
+
+    /// Read-only trigger snapshot captured when `.targetWeight` fires (for post-stop drip learning).
+    public private(set) var lastStopTriggerSnapshot: PredictiveStopTriggerSnapshot?
+
+    /// Current sliding-window flow rate in hundredths of a gram per second (`>= 0`).
+    public var currentFlowRateHundredthsGramPerSecond: Double {
+        rateCalculator.rateHundredthsGramPerSecond()
+    }
 
     public init(maxSampleAgeMs: Int64 = 1_500, minimumBrewMs: Int64 = 7_000) {
         self.maxSampleAgeMs = maxSampleAgeMs
@@ -60,7 +70,8 @@ public final class ExtractionPolicy {
         id: UInt64,
         targetHundredthsGram: Int,
         compensationHundredthsGram: Int,
-        nowMs: Int64
+        nowMs: Int64,
+        predictiveStop: PredictiveStopConfiguration = .disabled
     ) throws {
         guard (0...600_000).contains(targetHundredthsGram) else {
             throw SessionError.invalidArgument("targetHundredthsGram out of range 0...600000")
@@ -78,12 +89,15 @@ public final class ExtractionPolicy {
         started = nowMs
         target = targetHundredthsGram
         compensation = compensationHundredthsGram
+        self.predictiveStop = predictiveStop
+        rateCalculator = VolumetricRateCalculator(windowMs: predictiveStop.windowMs)
         baseline = nil
         tareAt = 0
         lastWeightAt = nil
         machineElapsedSeconds = nil
         machineElapsedAtMs = nil
         stopIssued = false
+        lastStopTriggerSnapshot = nil
     }
 
     public func observeMachineElapsed(id: UInt64, seconds: Int, receivedAtMs: Int64) {
@@ -102,6 +116,8 @@ public final class ExtractionPolicy {
         baseline = baselineHundredthsGram
         tareAt = atMs
         lastWeightAt = atMs
+        // Force-clear sliding regression window on tare confirmation to purge any pre-tare residue.
+        rateCalculator.reset()
     }
 
     public func sample(id: UInt64, reading: WeightReading, nowMs: Int64) -> StopReason? {
@@ -118,7 +134,17 @@ public final class ExtractionPolicy {
         if let lastWeightAt, reading.receivedAtMs <= lastWeightAt { return nil }
         lastWeightAt = reading.receivedAtMs
 
-        let net = Int64(reading.hundredthsGram) - Int64(baseline) + Int64(compensation)
+        let rawNet = Int64(reading.hundredthsGram) - Int64(baseline)
+        rateCalculator.record(
+            timestampMs: reading.receivedAtMs,
+            netHundredthsGram: Int(clamping: rawNet)
+        )
+        let currentRate = rateCalculator.rateHundredthsGramPerSecond()
+        let predictedAdded = predictiveStop.predictedAddedHundredthsGram(
+            rateHundredthsGramPerSecond: currentRate
+        )
+        let lead: Int64 = predictiveStop.enabled ? Int64(predictedAdded) : Int64(compensation)
+        let net = rawNet + lead
         // Prefer fresh machine time; fall back to monotonic wall time if telemetry is stale.
         let freshMachineSeconds: Int?
         if let secs = machineElapsedSeconds,
@@ -135,7 +161,19 @@ public final class ExtractionPolicy {
         } else {
             elapsedEnough = (nowMs - started) >= minimumBrewMs
         }
-        return (elapsedEnough && net >= Int64(target)) ? issue(.targetWeight) : nil
+        if elapsedEnough && net >= Int64(target) {
+            lastStopTriggerSnapshot = PredictiveStopTriggerSnapshot(
+                triggeredAtMs: reading.receivedAtMs,
+                targetHundredthsGram: target,
+                netAtTriggerHundredthsGram: Int(clamping: rawNet),
+                rateHundredthsGramPerSecond: currentRate,
+                predictedAddedHundredthsGram: predictiveStop.enabled ? predictedAdded : 0,
+                effectiveLagMs: predictiveStop.effectiveLagMs,
+                usedPredictiveMode: predictiveStop.enabled
+            )
+            return issue(.targetWeight)
+        }
+        return nil
     }
 
     public func checkHealth(id: UInt64, nowMs: Int64) -> StopReason? {
@@ -158,6 +196,7 @@ public final class ExtractionPolicy {
     public func end(id: UInt64) {
         if shot == id {
             shot = nil
+            rateCalculator.reset()
         }
     }
 
@@ -629,6 +668,7 @@ public final class ExtractionController {
         let parameters: StartParameters
         let target: Int
         let compensation: Int
+        let predictiveStop: PredictiveStopConfiguration
         let deadline: Int64
         let beforeDispatch: @HoyiSessionActor () throws -> Bool
     }
@@ -680,6 +720,7 @@ public final class ExtractionController {
 
     public var displayShotSerial: UInt64 { serial }
     public var preparingScale: Bool { pendingStart != nil }
+    public var lastStopTriggerSnapshot: PredictiveStopTriggerSnapshot? { policy.lastStopTriggerSnapshot }
 
     public var displayTareBaseline: DisplayTareBaseline? {
         guard displayStartSucceeded,
@@ -746,6 +787,7 @@ public final class ExtractionController {
         parameters: StartParameters,
         targetHundredthsGram: Int,
         compensationHundredthsGram: Int,
+        predictiveStop: PredictiveStopConfiguration = .disabled,
         suppressAutomaticTare: Bool = false,
         allowThermalLeadStart: Bool = false,
         beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool = { true }
@@ -812,6 +854,7 @@ public final class ExtractionController {
                     parameters: parameters,
                     target: targetHundredthsGram,
                     compensation: compensationHundredthsGram,
+                    predictiveStop: predictiveStop,
                     atMs: sample.receivedAtMs,
                     baseline: sample,
                     beforeDispatch: beforeDispatch,
@@ -822,6 +865,7 @@ public final class ExtractionController {
                     parameters: parameters,
                     target: targetHundredthsGram,
                     compensation: compensationHundredthsGram,
+                    predictiveStop: predictiveStop,
                     deadline: now + 5_000,
                     beforeDispatch: beforeDispatch
                 )
@@ -857,6 +901,7 @@ public final class ExtractionController {
                 parameters: parameters,
                 target: targetHundredthsGram,
                 compensation: compensationHundredthsGram,
+                predictiveStop: predictiveStop,
                 atMs: now,
                 baseline: nil,
                 beforeDispatch: beforeDispatch
@@ -932,6 +977,7 @@ public final class ExtractionController {
                 parameters: preparing.parameters,
                 target: preparing.target,
                 compensation: preparing.compensation,
+                predictiveStop: preparing.predictiveStop,
                 atMs: reading.receivedAtMs,
                 baseline: reading,
                 beforeDispatch: preparing.beforeDispatch
@@ -1078,6 +1124,7 @@ public final class ExtractionController {
         parameters: StartParameters,
         target: Int,
         compensation: Int,
+        predictiveStop: PredictiveStopConfiguration,
         atMs: Int64,
         baseline: WeightReading?,
         beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
@@ -1100,7 +1147,8 @@ public final class ExtractionController {
                 id: id,
                 targetHundredthsGram: target,
                 compensationHundredthsGram: compensation,
-                nowMs: atMs
+                nowMs: atMs,
+                predictiveStop: predictiveStop
             )
             if let baseline {
                 try policy.confirmTare(

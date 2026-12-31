@@ -140,6 +140,13 @@ final class AppShellStore {
     @ObservationIgnored var isApplyingCloudDriveSyncReload: Bool = false
     @ObservationIgnored var cloudDriveObservationArmed: Bool = false
 
+    // M7 Module B: One-Shot Brew Override & Adaptive Predictive Stop state
+    var oneShotBrewOverride: OneShotBrewOverride?
+    var predictiveStopEnabled: Bool = false
+    var adaptiveStopLagStore: AdaptiveStopLagStore?
+    var adaptiveStopLagEntries: [String: AdaptiveStopLagEntry] = [:]
+    var lastAppliedPostStopDripSeq: UInt64 = 0
+
     // Live / mock hardware telemetry projections driving shell status, Home, Extraction & locks
     private(set) var shotState: ExtractionState = .idle
     private(set) var manualShotActive: Bool = false
@@ -464,7 +471,7 @@ final class AppShellStore {
         let blocking = primaryBlockingAlarm
         let alarmShort = blocking.map { language == .chinese ? $0.localizedMessage : $0.message }
         let studio = latestSettings?.studioMode ?? false
-        let targetTemp = preheatTargetC ?? activeCurveTemperatureC ?? latestSettings?.brewTemperatureC
+        let targetTemp = preheatTargetC ?? effectiveActiveCurveTemperatureC ?? latestSettings?.brewTemperatureC
         let preheatUnknown = unknownWriteKind == .preheat
         let genericUnknown = (unknownWriteKind != nil && unknownWriteKind != .preheat) || liveShotRecoveryPending
         let resolvedUnknownDetail: String? = unknownWriteDetail ?? (isTareUnknownActive
@@ -1364,6 +1371,14 @@ final class AppShellStore {
             statusBannerMessage = startBlockReason ?? strings("island_unknown_pop_title")
             return
         }
+        if let fwCapWarning = OneShotBrewOverride.preheatCapWarning(
+            requestedTemperatureC: targetC,
+            studioMode: latestSettings?.studioMode ?? false,
+            firmwareInteger: latestSettings?.firmwareInteger
+        ) {
+            statusBannerMessage = fwCapWarning
+            return
+        }
         if runtimeMode == .mock, let mock = mockRuntime {
             let snapshot = await mock.sample(now: Self.monotonicNowMs())
             guard ownsMockRuntime(mock) else { return }
@@ -1490,7 +1505,7 @@ final class AppShellStore {
         guard coffeeState == .ready,
               sleepRaw != 1,
               latestSettings?.studioMode == true,
-              let targetC = activeCurveTemperatureC,
+              let targetC = effectiveActiveCurveTemperatureC,
               machineHomeReadings.isFresh,
               let corrected = correctedTempHundredthsC,
               !BrewTemperaturePolicy.isAtTarget(correctedHundredthsC: corrected, targetC: targetC) else {
@@ -1513,16 +1528,7 @@ final class AppShellStore {
     }
 
     var activeCurveHasTargetWeight: Bool {
-        if let factory = activeCurveItem?.factoryCurve ?? activeCurve {
-            return factory.weightTenthsGram > 0
-        }
-        if let custom = activeCurveItem?.customDocument {
-            return custom.targetHundredthsGram > 0
-        }
-        if let seq = activeCurveItem?.sequenceDocument {
-            return seq.targetHundredthsGram > 0
-        }
-        return false
+        effectiveActiveCurveTargetHundredthsGram > 0
     }
 
     var startBlockReason: String? {
@@ -1595,9 +1601,14 @@ final class AppShellStore {
             await startSequencePour(sequence)
             return
         }
-        guard let profile = await resolveActiveCurveProfile(slot: 7) else {
+        guard let extractionPlan = await resolveEffectiveExtractionPlan(slot: 7) else {
             statusBannerMessage = strings("home_curve_missing")
             return
+        }
+        let profile = extractionPlan.profile
+        let predictiveStop = extractionPlan.predictiveStop
+        if let relaxNotice = extractionPlan.overrideResult?.notices.first {
+            statusBannerMessage = relaxNotice
         }
         let curve = item
 
@@ -1781,7 +1792,7 @@ final class AppShellStore {
                 await refreshLiveSnapshot()
                 return
             }
-            let err = await bridge.startExtraction(profile: profile)
+            let err = await bridge.startExtraction(profile: profile, predictiveStop: predictiveStop)
             guard ownsLiveBridge(bridge) else {
                 await bridge.authorizeCustomStart(curveId: nil, pressureParameters: [], curveParameters: [])
                 if let history, let createdShotId {
@@ -2007,6 +2018,9 @@ final class AppShellStore {
         activeShotStartMonotonicMs = nil
         activeShotObservedRunning = false
         beverageWeightEstimator.reset()
+        if !capturedIsPassive {
+            clearOneShotOverride()
+        }
         await refreshHistory()
         if let persistedEntry = historyEntries.first(where: { $0.id == shotId }) {
             selectedHistoryId = shotId
@@ -3527,6 +3541,11 @@ final class AppShellStore {
                 statusBannerMessage = msg
             }
         }
+
+        handleCompletedPostStopDripIfNeeded(
+            observation: snap.completedPostStopDripObservation,
+            seq: snap.completedPostStopDripSeq
+        )
 
         forwardCurrentDeviceTelemetryToLanIfActive()
         syncIslandState()
