@@ -164,7 +164,11 @@ final class AppAiCoordinator {
     private let diagnostics: AiDiagnosticRecorder
     private let dataSource: any AiReadOnlyDataSource
     private let transport: AiSafeTransport?
+    private var aiAnalysisReportStore: AiAnalysisReportStore?
+    private let resolveReportMetadata: @MainActor (String?) -> (curveId: String?, curveName: String?, beanName: String?)
     private let onShotReviewLedgerDidChange: @MainActor () async -> Void
+    private let onAiAnalysisReportDidChange: @MainActor () async -> Void
+    private let onAiSessionDidChange: @MainActor () async -> Void
     private let loadShotRecordForReview: @MainActor (String) async -> (entry: ShotHistoryEntry, points: [ShotPoint])?
     private let localeIsZhProvider: @MainActor () -> Bool
 
@@ -374,10 +378,14 @@ final class AppAiCoordinator {
         preferencesStore: PreferencesStore,
         liveCredentialVault: (any CredentialVault)?,
         shotReviewAttemptsStore: ShotReviewAttemptsStore?,
+        aiAnalysisReportStore: AiAnalysisReportStore? = nil,
         mockStores: AiMockSandboxStores?,
         traceStore: TraceStore?,
         dataSource: any AiReadOnlyDataSource,
+        resolveReportMetadata: @escaping @MainActor (String?) -> (curveId: String?, curveName: String?, beanName: String?) = { _ in (nil, nil, nil) },
         onShotReviewLedgerDidChange: @escaping @MainActor () async -> Void,
+        onAiAnalysisReportDidChange: @escaping @MainActor () async -> Void = {},
+        onAiSessionDidChange: @escaping @MainActor () async -> Void = {},
         loadShotRecordForReview: @escaping @MainActor (String) async -> (entry: ShotHistoryEntry, points: [ShotPoint])?,
         localeIsZh: @escaping @MainActor () -> Bool
     ) {
@@ -385,7 +393,11 @@ final class AppAiCoordinator {
         self.sandbox = sandbox
         self.preferencesStore = preferencesStore
         self.dataSource = dataSource
+        self.aiAnalysisReportStore = aiAnalysisReportStore
+        self.resolveReportMetadata = resolveReportMetadata
         self.onShotReviewLedgerDidChange = onShotReviewLedgerDidChange
+        self.onAiAnalysisReportDidChange = onAiAnalysisReportDidChange
+        self.onAiSessionDidChange = onAiSessionDidChange
         self.loadShotRecordForReview = loadShotRecordForReview
         self.localeIsZhProvider = localeIsZh
 
@@ -626,8 +638,13 @@ final class AppAiCoordinator {
     func reloadAfterBackupRestore(
         retainedShotIds: Set<String>,
         shotReviewAttemptsStore: ShotReviewAttemptsStore?,
+        aiAnalysisReportStore: AiAnalysisReportStore? = nil,
         mockStores: AiMockSandboxStores?
     ) async {
+        if let aiAnalysisReportStore {
+            self.aiAnalysisReportStore = aiAnalysisReportStore
+        }
+        await self.aiAnalysisReportStore?.reloadFromDisk()
         // Rebind freshly instantiated post-restore stores so actor identity (`===`) matches AppShellStore.
         if isMockMode {
             if let mockStores {
@@ -1287,6 +1304,13 @@ final class AppAiCoordinator {
                 await self.refreshDraftAttachments()
                 await self.refreshUsageSnapshot()
                 self.recomputeEstimatedContextTokens(from: outcome.session)
+                await self.persistAnalysisReportIfEligible(
+                    assistantMessage: outcome.assistantMessage,
+                    userPrompt: trimmed,
+                    shotId: effectiveShotId,
+                    modelId: outcome.modelId
+                )
+                await self.onAiSessionDidChange()
                 self.isStreaming = false
                 self.sessionGeneration &+= 1
             } catch {
@@ -2220,6 +2244,12 @@ final class AppAiCoordinator {
                 await self.refreshPendingProposalMirror()
                 await self.clearDraftAttachments()
                 await self.refreshUsageSnapshot()
+                await self.persistAnalysisReportIfEligible(
+                    assistantMessage: assistantRow,
+                    userPrompt: trimmed,
+                    shotId: contextShotId,
+                    modelId: profile.modelId
+                )
                 self.streamPreview.phase = .completed
                 self.isStreaming = false
                 self.sessionGeneration &+= 1
@@ -2529,6 +2559,47 @@ final class AppAiCoordinator {
                     status: .pending
                 )
             )
+        }
+    }
+
+    private func persistAnalysisReportIfEligible(
+        assistantMessage: AiTranscriptMessage,
+        userPrompt: String,
+        shotId: String?,
+        modelId: String
+    ) async {
+        guard let reportStore = aiAnalysisReportStore else { return }
+        guard AiAnalysisReport.shouldPersistAssistantReply(
+            text: assistantMessage.text,
+            shotId: shotId,
+            toolCallCount: assistantMessage.toolCallCount
+        ) else {
+            return
+        }
+
+        let meta = resolveReportMetadata(shotId)
+        let title = AiAnalysisReport.deriveTitle(
+            fromMarkdown: assistantMessage.text,
+            shotCurveName: meta.curveName,
+            beanName: meta.beanName,
+            userPrompt: userPrompt,
+            localeIsZh: localeIsZhProvider()
+        )
+        let report = AiAnalysisReport(
+            id: AiAnalysisReport.reportId(forMessageId: assistantMessage.id),
+            shotId: shotId,
+            title: title,
+            markdownBody: assistantMessage.text,
+            curveId: meta.curveId,
+            curveName: meta.curveName,
+            beanName: meta.beanName,
+            modelId: modelId,
+            createdAtMs: assistantMessage.createdAtMs,
+            updatedAtMs: assistantMessage.createdAtMs,
+            isPinned: false
+        )
+        if (try? await reportStore.upsert(report)) != nil {
+            await onAiAnalysisReportDidChange()
         }
     }
 

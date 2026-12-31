@@ -437,6 +437,7 @@ public actor PortableAiSessionSync: CloudDriveAiSyncBridge {
         guard sandbox.mode == .live else {
             throw CloudDriveSyncError.mockSandboxForbidden
         }
+        try sandbox.prepareDirectories()
 
         var decodedDocs: [PortableAiSyncDocument] = []
         decodedDocs.reserveCapacity(devicePayloads.count)

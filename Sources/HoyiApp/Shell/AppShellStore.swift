@@ -80,6 +80,7 @@ final class AppShellStore {
     var brewJournalStore: BrewJournalStore?
     var defaultBeanPreferenceStore: DefaultBeanPreferenceStore?
     var shotReviewAttemptsStore: ShotReviewAttemptsStore?
+    var aiAnalysisReportStore: AiAnalysisReportStore?
     var beanBalances: [BatchBalance] = []
     var beanInventoryEvents: [InventoryEvent] = []
     var beanMetadataSnapshot = BeanMetadataSnapshot()
@@ -107,6 +108,7 @@ final class AppShellStore {
     var beanInventoryCupSummary: BeanCupEstimate.InventoryCupSummary?
     var beanShotOriginLookup: [String: BeanLedgerReasonFormatter.ShotOrigin] = [:]
     var shotReviewAttempts: [String: ShotReviewResult] = [:]
+    var aiAnalysisReports: [AiAnalysisReport] = []
 
     // M5a Chart series visibility (`chart_series`) & toggleable `#378` pure-display smoothing (`chart_display`)
     private(set) var chartSeriesSelection: ChartSeriesSelection.State = .default

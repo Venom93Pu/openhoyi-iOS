@@ -181,6 +181,20 @@ final class AppBackupEngineTests: XCTestCase {
             to: sourceSandbox.filesDirectory.appendingPathComponent("ai_automatic_shot_review_attempts_v1.json")
         ))
 
+        // 12. Standalone AI analysis reports (ai_analysis_reports_v1.json)
+        let reportStore = AiAnalysisReportStore(sandbox: sourceSandbox, clock: { 1_733_800_150_000 })
+        _ = try await reportStore.upsert(AiAnalysisReport(
+            id: "rep-roundtrip-1",
+            shotId: "shot-roundtrip-1",
+            title: "晨间花香单杯分析",
+            markdownBody: "前段建压平稳，尾段流速自然收拢。",
+            curveId: draftCurve.id,
+            curveName: draftCurve.name,
+            beanName: "☕️ 耶加雪菲 🌺",
+            modelId: "deepseek-flash",
+            createdAtMs: 1_733_800_150_000
+        ))
+
         // Shot history + sample files (raw, beverage, compensation)
         let shotStore = try ShotHistoryStore(sandbox: sourceSandbox, nowMs: { 1_733_800_300_000 })
         let shotId = try await shotStore.begin(curveId: "manual", atMs: 1_733_800_100_000, slot: 6)
@@ -504,9 +518,9 @@ final class AppBackupEngineTests: XCTestCase {
 
     // MARK: - Review Focus #5: Validation & Rejection Matrix
 
-    func testSpecWhitelistMatchesExact11CoreFilesAnd23Preferences() {
-        XCTAssertEqual(AppBackupSpec.coreFiles.count, 11)
-        XCTAssertEqual(Set(AppBackupSpec.coreFiles).count, 11)
+    func testSpecWhitelistMatchesExact12CoreFilesAnd23Preferences() {
+        XCTAssertEqual(AppBackupSpec.coreFiles.count, 12)
+        XCTAssertEqual(Set(AppBackupSpec.coreFiles).count, 12)
         XCTAssertEqual(AppBackupSpec.corePreferences.count, 4)
         XCTAssertEqual(AppBackupSpec.appPreferences.count, 19)
         XCTAssertEqual(AppBackupSpec.allPreferences.count, 23)
@@ -523,6 +537,7 @@ final class AppBackupEngineTests: XCTestCase {
         XCTAssertFalse(AppBackupSpec.isAllowedArchivePath("files/pending_shot.json"))
         XCTAssertFalse(AppBackupSpec.isAllowedArchivePath("manifest.json"))
         XCTAssertTrue(AppBackupSpec.isAllowedArchivePath("files/ai_automatic_shot_review_attempts_v1.json"))
+        XCTAssertTrue(AppBackupSpec.isAllowedArchivePath("files/ai_analysis_reports_v1.json"))
         XCTAssertTrue(AppBackupSpec.isAllowedArchivePath("files/bean_sync_links_v1.json"))
         XCTAssertTrue(AppBackupSpec.isAllowedArchivePath("files/legacy_history.json"))
         XCTAssertTrue(AppBackupSpec.isAllowedArchivePath("files/legacy_curves.json"))

@@ -557,6 +557,73 @@ final class CloudDriveSyncTests: XCTestCase {
         let mergedCurve = try await CustomCurveStore(sandbox: sandboxB).find(id: peerCurveId)
         XCTAssertEqual(mergedCurve?.name, "云端按需下载曲线")
     }
+
+    // MARK: - 7. Async FileProvider-Friendly Folder Probe (Writable Pass, Symlink/File/Read-Only Rejection, Bookmark)
+
+    func testAsyncFolderProbeAcceptsWritableDirectoryRejectsSymlinkAndNonDirectoryAndCreatesBookmark() async throws {
+        // 1. Writable real directory passes async probe and cleans up temporary probe file
+        let writableDir = try makeTempDir("probe-writable")
+        try await CloudDriveFolderAccess.probeFolderReadWriteAsync(at: writableDir)
+        let remainingAfterProbe = try FileManager.default.contentsOfDirectory(atPath: writableDir.path)
+        XCTAssertTrue(remainingAfterProbe.isEmpty, "Temporary probe file must be removed after probe")
+
+        // Full async folder authorization returns valid bookmark & displayName
+        let authorized = try await CloudDriveFolderAccess.authorizeFolderAsync(url: writableDir)
+        XCTAssertFalse(authorized.bookmarkData.isEmpty)
+        XCTAssertEqual(authorized.displayName, writableDir.lastPathComponent)
+        let resolved = try CloudDriveFolderAccess.resolveBookmark(authorized.bookmarkData)
+        XCTAssertEqual(resolved.url.resolvingSymlinksInPath().path, writableDir.resolvingSymlinksInPath().path)
+
+        // 2. Symlink pointing to writable directory MUST be rejected
+        let symlinkParent = try makeTempDir("probe-symlink-parent")
+        let symlinkURL = symlinkParent.appendingPathComponent("alias-folder")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: writableDir)
+        do {
+            try await CloudDriveFolderAccess.probeFolderReadWriteAsync(at: symlinkURL)
+            XCTFail("Expected symlink directory to be rejected by async probe")
+        } catch let error as CloudDriveSyncError {
+            if case .symlinkDetected = error {
+                // expected
+            } else {
+                XCTFail("Expected symlinkDetected, got \(error)")
+            }
+            let msgZh = CloudDriveFolderAccess.userFacingFolderErrorMessage(for: error, localeIsZh: true)
+            XCTAssertTrue(msgZh.contains("真实文件夹"))
+            XCTAssertFalse(msgZh.contains(symlinkURL.path))
+        }
+
+        // 3. Regular file (not a directory) MUST be rejected
+        let regularFile = writableDir.appendingPathComponent("not-a-dir.txt")
+        try Data("hello".utf8).write(to: regularFile)
+        do {
+            try await CloudDriveFolderAccess.probeFolderReadWriteAsync(at: regularFile)
+            XCTFail("Expected regular file to be rejected as notADirectory")
+        } catch let error as CloudDriveSyncError {
+            if case .notADirectory = error {
+                // expected
+            } else {
+                XCTFail("Expected notADirectory, got \(error)")
+            }
+        }
+
+        // 4. Read-only directory fails with permission error and non-sensitive error code summary
+        let readOnlyDir = try makeTempDir("probe-readonly")
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: readOnlyDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: readOnlyDir.path)
+        }
+        do {
+            try await CloudDriveFolderAccess.probeFolderReadWriteAsync(at: readOnlyDir)
+            XCTFail("Expected read-only directory to fail write probe")
+        } catch {
+            XCTAssertTrue(CloudDriveFolderAccess.isPermissionError(error))
+            let codeSummary = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+            XCTAssertFalse(codeSummary.isEmpty)
+            let userMessage = CloudDriveFolderAccess.userFacingFolderErrorMessage(for: error, localeIsZh: true)
+            XCTAssertTrue(userMessage.contains(codeSummary))
+            XCTAssertFalse(userMessage.contains(readOnlyDir.path))
+        }
+    }
 }
 
 private final class MockUbiquitousDriver: CloudDriveUbiquitousDriver, @unchecked Sendable {

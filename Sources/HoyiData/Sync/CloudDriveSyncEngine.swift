@@ -19,14 +19,18 @@ public struct LiveCloudDriveUbiquitousDriver: CloudDriveUbiquitousDriver {
     public init() {}
 
     public func isDownloaded(at logicalURL: URL) -> Bool {
-        var st = stat()
-        guard lstat(logicalURL.path, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG else {
+        var checkURL = logicalURL
+        checkURL.removeAllCachedResourceValues()
+        guard let values = try? checkURL.resourceValues(
+            forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .ubiquitousItemDownloadingStatusKey]
+        ) else {
+            return false
+        }
+        guard values.isSymbolicLink != true, values.isRegularFile == true else {
             return false
         }
         #if canImport(Darwin)
-        if let values = try? logicalURL.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]),
-           let status = values.ubiquitousItemDownloadingStatus {
+        if let status = values.ubiquitousItemDownloadingStatus {
             return status == .current || status == .downloaded
         }
         #endif
@@ -78,6 +82,12 @@ internal enum CloudDriveCoordinatedFS {
     }
 
     static func rejectSymlinkIfPresent(at url: URL) throws {
+        var checkURL = url
+        checkURL.removeAllCachedResourceValues()
+        if let vals = try? checkURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
+           vals.isSymbolicLink == true {
+            throw CloudDriveSyncError.symlinkDetected(url.lastPathComponent)
+        }
         var st = stat()
         if lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
             throw CloudDriveSyncError.symlinkDetected(url.lastPathComponent)
@@ -86,23 +96,24 @@ internal enum CloudDriveCoordinatedFS {
 
     static func ensureDirectory(at url: URL) throws {
         let standardized = url.standardizedFileURL
-        var st = stat()
-        if lstat(standardized.path, &st) == 0 {
-            if (st.st_mode & S_IFMT) == S_IFLNK {
-                throw CloudDriveSyncError.symlinkDetected(standardized.lastPathComponent)
-            }
-            guard (st.st_mode & S_IFMT) == S_IFDIR else {
-                throw CloudDriveSyncError.notADirectory(standardized.lastPathComponent)
-            }
-            return
-        }
-
         var coordinatorError: NSError?
         var fsError: Error?
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(writingItemAt: standardized, options: .forMerging, error: &coordinatorError) { coordinatedURL in
             do {
+                try rejectSymlinkIfPresent(at: standardized)
                 try rejectSymlinkIfPresent(at: coordinatedURL)
+                var checkURL = coordinatedURL
+                checkURL.removeAllCachedResourceValues()
+                if let vals = try? checkURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) {
+                    if vals.isSymbolicLink == true {
+                        throw CloudDriveSyncError.symlinkDetected(coordinatedURL.lastPathComponent)
+                    }
+                    if vals.isDirectory == true {
+                        return
+                    }
+                    throw CloudDriveSyncError.notADirectory(coordinatedURL.lastPathComponent)
+                }
                 try FileManager.default.createDirectory(
                     at: coordinatedURL,
                     withIntermediateDirectories: true
@@ -117,28 +128,48 @@ internal enum CloudDriveCoordinatedFS {
 
     static func listLogicalEntries(in directoryURL: URL) throws -> [DirectoryEntry] {
         let standardized = directoryURL.standardizedFileURL
-        try rejectSymlinkIfPresent(at: standardized)
-        var st = stat()
-        guard lstat(standardized.path, &st) == 0 else {
-            if errno == ENOENT { return [] }
-            throw CloudDriveSyncError.ioError("lstat failed on \(standardized.lastPathComponent)")
-        }
-        guard (st.st_mode & S_IFMT) == S_IFDIR else {
-            throw CloudDriveSyncError.notADirectory(standardized.lastPathComponent)
-        }
-
         var coordinatorError: NSError?
         var readError: Error?
         var rawNames: [String] = []
+        var missingDir = false
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(readingItemAt: standardized, options: [], error: &coordinatorError) { coordinatedURL in
             do {
-                rawNames = try FileManager.default.contentsOfDirectory(atPath: coordinatedURL.path)
+                try rejectSymlinkIfPresent(at: standardized)
+                try rejectSymlinkIfPresent(at: coordinatedURL)
+                var checkURL = coordinatedURL
+                checkURL.removeAllCachedResourceValues()
+                let vals = try checkURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if vals.isSymbolicLink == true {
+                    throw CloudDriveSyncError.symlinkDetected(coordinatedURL.lastPathComponent)
+                }
+                guard vals.isDirectory == true else {
+                    throw CloudDriveSyncError.notADirectory(coordinatedURL.lastPathComponent)
+                }
+                let childURLs = try FileManager.default.contentsOfDirectory(
+                    at: coordinatedURL,
+                    includingPropertiesForKeys: [.isSymbolicLinkKey]
+                )
+                rawNames = childURLs.map(\.lastPathComponent)
             } catch {
-                readError = error
+                let nsErr = error as NSError
+                let isMissing = (nsErr.domain == NSCocoaErrorDomain && (nsErr.code == NSFileReadNoSuchFileError || nsErr.code == NSFileNoSuchFileError))
+                    || (nsErr.domain == NSPOSIXErrorDomain && Int32(nsErr.code) == ENOENT)
+                if isMissing {
+                    missingDir = true
+                } else {
+                    readError = error
+                }
             }
         }
-        if let coordinatorError { throw mapIOError(coordinatorError) }
+        if let coordinatorError {
+            let nsErr = coordinatorError
+            if nsErr.domain == NSCocoaErrorDomain && (nsErr.code == NSFileReadNoSuchFileError || nsErr.code == NSFileNoSuchFileError) {
+                return []
+            }
+            throw mapIOError(coordinatorError)
+        }
+        if missingDir { return [] }
         if let readError { throw mapIOError(readError) }
 
         var byLogicalName: [String: DirectoryEntry] = [:]
@@ -214,9 +245,32 @@ internal enum CloudDriveCoordinatedFS {
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(readingItemAt: standardized, options: [], error: &coordinatorError) { coordinatedURL in
             do {
-                payload = try readRegularFileNoFollow(at: coordinatedURL, maxBytes: maxBytes)
+                try rejectSymlinkIfPresent(at: standardized)
+                try rejectSymlinkIfPresent(at: coordinatedURL)
+                var checkURL = coordinatedURL
+                checkURL.removeAllCachedResourceValues()
+                let vals = try checkURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                if vals.isSymbolicLink == true {
+                    throw CloudDriveSyncError.symlinkDetected(coordinatedURL.lastPathComponent)
+                }
+                guard vals.isRegularFile == true else {
+                    throw CloudDriveSyncError.corruptedPayload("\(coordinatedURL.lastPathComponent) is not a regular file")
+                }
+                if let size = vals.fileSize, size > maxBytes {
+                    throw CloudDriveSyncError.corruptedPayload("\(coordinatedURL.lastPathComponent) exceeds size limit")
+                }
+                let data = try Data(contentsOf: coordinatedURL)
+                guard data.count <= maxBytes else {
+                    throw CloudDriveSyncError.corruptedPayload("\(coordinatedURL.lastPathComponent) exceeds size limit")
+                }
+                payload = data
             } catch {
-                readError = error
+                let nsErr = error as NSError
+                let isMissing = (nsErr.domain == NSCocoaErrorDomain && (nsErr.code == NSFileReadNoSuchFileError || nsErr.code == NSFileNoSuchFileError))
+                    || (nsErr.domain == NSPOSIXErrorDomain && Int32(nsErr.code) == ENOENT)
+                if !isMissing {
+                    readError = mapIOError(error)
+                }
             }
         }
         if let coordinatorError { throw mapIOError(coordinatorError) }
@@ -227,67 +281,16 @@ internal enum CloudDriveCoordinatedFS {
 
     static func writeCoordinatedAtomic(data: Data, to destinationURL: URL) throws {
         let standardized = destinationURL.standardizedFileURL
-        let parentURL = standardized.deletingLastPathComponent()
-        try rejectSymlinkIfPresent(at: parentURL)
-        try rejectSymlinkIfPresent(at: standardized)
-
         var coordinatorError: NSError?
         var writeError: Error?
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(writingItemAt: standardized, options: .forReplacing, error: &coordinatorError) { coordinatedURL in
-            let fm = FileManager.default
             do {
+                try rejectSymlinkIfPresent(at: standardized.deletingLastPathComponent())
+                try rejectSymlinkIfPresent(at: standardized)
+                try rejectSymlinkIfPresent(at: coordinatedURL.deletingLastPathComponent())
                 try rejectSymlinkIfPresent(at: coordinatedURL)
-                let parent = coordinatedURL.deletingLastPathComponent()
-                let stagingURL = parent.appendingPathComponent(".\(coordinatedURL.lastPathComponent).\(UUID().uuidString).tmp")
-                var stagingCreated = false
-                defer {
-                    if stagingCreated {
-                        _ = unlink(stagingURL.path)
-                    }
-                }
-
-                let fd = open(stagingURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
-                guard fd >= 0 else {
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-                }
-                stagingCreated = true
-
-                var writeSucceeded = true
-                data.withUnsafeBytes { rawBuffer in
-                    guard let base = rawBuffer.baseAddress else { return }
-                    var written = 0
-                    let total = rawBuffer.count
-                    while written < total {
-                        let count = write(fd, base.advanced(by: written), total - written)
-                        if count > 0 {
-                            written += count
-                        } else if count == -1 && errno == EINTR {
-                            continue
-                        } else {
-                            writeSucceeded = false
-                            break
-                        }
-                    }
-                }
-                let synced = writeSucceeded && DurableFileStore.syncDescriptor(fd)
-                let closed = close(fd) == 0
-                guard writeSucceeded && synced && closed else {
-                    throw CloudDriveSyncError.ioError("failed to durably write \(coordinatedURL.lastPathComponent)")
-                }
-
-                if fm.fileExists(atPath: coordinatedURL.path) {
-                    _ = try fm.replaceItemAt(
-                        coordinatedURL,
-                        withItemAt: stagingURL,
-                        backupItemName: nil,
-                        options: []
-                    )
-                    stagingCreated = false
-                } else {
-                    try fm.moveItem(at: stagingURL, to: coordinatedURL)
-                    stagingCreated = false
-                }
+                try data.write(to: coordinatedURL, options: .atomic)
             } catch {
                 writeError = error
             }
@@ -555,6 +558,10 @@ public actor CloudDriveSyncEngine {
             data: try Self.encodePrettyJSON(localSnapshot.beansDoc),
             to: ownDeviceDir.appendingPathComponent(CloudDriveSyncSpec.beansFileName)
         )
+        try CloudDriveCoordinatedFS.writeCoordinatedAtomic(
+            data: try Self.encodePrettyJSON(localSnapshot.aiReportsDoc),
+            to: ownDeviceDir.appendingPathComponent(CloudDriveSyncSpec.aiReportsFileName)
+        )
 
         var ownAiPayload: Data?
         if let aiBridge {
@@ -573,12 +580,13 @@ public actor CloudDriveSyncEngine {
         var validDeviceDirs: [(id: String, url: URL)] = []
         for entry in deviceEntries {
             guard CloudDriveSyncSpec.isValidDeviceId(entry.logicalName) else { continue }
-            var st = stat()
-            if lstat(entry.logicalURL.path, &st) == 0 {
-                if (st.st_mode & S_IFMT) == S_IFLNK {
+            var checkURL = entry.logicalURL
+            checkURL.removeAllCachedResourceValues()
+            if let vals = try? checkURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) {
+                if vals.isSymbolicLink == true {
                     throw CloudDriveSyncError.symlinkDetected(entry.logicalName)
                 }
-                if (st.st_mode & S_IFMT) == S_IFDIR {
+                if vals.isDirectory == true {
                     validDeviceDirs.append((entry.logicalName, entry.logicalURL))
                 }
             }
@@ -594,6 +602,7 @@ public actor CloudDriveSyncEngine {
         var allShotReviewDocs: [SyncedShotReviewsDeviceDocument] = [localSnapshot.shotReviewsDoc]
         var allPrefsDocs: [SyncedPrefsDeviceDocument] = [localSnapshot.prefsDoc]
         var allBeansDocs: [SyncedBeansDeviceDocument] = [localSnapshot.beansDoc]
+        var allAiReportDocs: [SyncedAiReportsDeviceDocument] = [localSnapshot.aiReportsDoc]
         var allAiPayloads: [Data] = ownAiPayload.map { [$0] } ?? []
 
         for (peerId, peerURL) in validDeviceDirs where peerId != deviceId {
@@ -638,6 +647,13 @@ public actor CloudDriveSyncEngine {
             ) {
                 try Self.validateSchemaVersion(doc.schemaVersion)
                 allBeansDocs.append(doc)
+            }
+            if let doc: SyncedAiReportsDeviceDocument = try await readDeviceJSON(
+                at: peerURL.appendingPathComponent(CloudDriveSyncSpec.aiReportsFileName),
+                pendingCounter: &pendingCloudDownloads
+            ) {
+                try Self.validateSchemaVersion(doc.schemaVersion)
+                allAiReportDocs.append(doc)
             }
             if aiBridge != nil {
                 let aiOutcome = try await CloudDriveCoordinatedFS.readCoordinated(
@@ -689,6 +705,7 @@ public actor CloudDriveSyncEngine {
         let mergedSequences = CloudDriveSyncMerge.mergeSequences(allSequencesDocs)
         let mergedJournal = CloudDriveSyncMerge.mergeJournal(allJournalDocs)
         let mergedReviews = CloudDriveSyncMerge.mergeShotReviews(allShotReviewDocs, shotTombstones: allShotTombstones)
+        let mergedAiReports = CloudDriveSyncMerge.mergeAiReports(allAiReportDocs)
         let mergedBeanLedger = CloudDriveSyncMerge.mergeBeanInventory(allBeansDocs.map(\.events))
         let mergedBeanMeta = CloudDriveSyncMerge.mergeBeanMetadata(allBeansDocs)
         let mergedBatchMeta = CloudDriveSyncMerge.mergeBatchMetadata(allBeansDocs)
@@ -729,6 +746,13 @@ public actor CloudDriveSyncEngine {
             mergedReviews,
             retainedShotIds: Set(mergedShots.shards.keys).union(mergedJournal.records.keys),
             localReviews: localSnapshot.localReviewsById
+        ) {
+            localChangesApplied = true
+        }
+        if try await applyMergedAiReports(
+            mergedAiReports,
+            localReports: localSnapshot.localAiReportsById,
+            localTombstones: localSnapshot.localAiReportTombstones
         ) {
             localChangesApplied = true
         }
@@ -776,6 +800,7 @@ public actor CloudDriveSyncEngine {
             mergedSequences: mergedSequences,
             mergedJournal: mergedJournal,
             mergedReviews: mergedReviews,
+            mergedAiReports: mergedAiReports,
             mergedPrefs: mergedPrefs,
             mergedBeanLedger: mergedBeanLedger,
             mergedBeanMeta: mergedBeanMeta,
@@ -800,6 +825,7 @@ public actor CloudDriveSyncEngine {
             wallpaperSynced: wallpaperSynced,
             aiSessionsMerged: aiResult.sessionsMerged,
             aiProfilesMerged: aiResult.profilesMerged,
+            aiReportsMerged: mergedAiReports.records.count,
             peerDeviceCount: peerDeviceCount,
             pendingCloudDownloads: pendingCloudDownloads,
             localChangesApplied: localChangesApplied,
@@ -820,6 +846,8 @@ public actor CloudDriveSyncEngine {
         let localSequencesById: [String: CurveSequenceDocument]
         let localJournalById: [String: BrewJournalEntry]
         let localReviewsById: [String: ShotReviewResult]
+        let localAiReportsById: [String: AiAnalysisReport]
+        let localAiReportTombstones: [String: SyncTombstone]
         let localBeanEvents: [InventoryEvent]
         let localBeanMeta: [String: BeanMetadata]
         let localBatchMeta: [String: BatchMetadata]
@@ -831,6 +859,7 @@ public actor CloudDriveSyncEngine {
         let sequencesDoc: SyncedSequencesDeviceDocument
         let journalDoc: SyncedJournalDeviceDocument
         let shotReviewsDoc: SyncedShotReviewsDeviceDocument
+        let aiReportsDoc: SyncedAiReportsDeviceDocument
         let prefsDoc: SyncedPrefsDeviceDocument
         let beansDoc: SyncedBeansDeviceDocument
     }
@@ -1027,6 +1056,67 @@ public actor CloudDriveSyncEngine {
             tombstones: Array(localState.shotReviewTombstones.values).sorted { $0.id < $1.id }
         )
 
+        // Standalone AI Analysis Reports (`files/ai_analysis_reports_v1.json` <-> `devices/<deviceId>/ai_reports.json`)
+        let aiReportStore = AiAnalysisReportStore(sandbox: sandbox, clock: self.nowMs)
+        let localAiReports = await aiReportStore.allReports()
+        let localAiReportsById = Dictionary(uniqueKeysWithValues: localAiReports.map { ($0.id, $0) })
+        let storeTombstones = await aiReportStore.allTombstones()
+        for tomb in storeTombstones {
+            let normalizedTomb = SyncTombstone(
+                id: tomb.id,
+                deletedAtMs: tomb.deletedAtMs,
+                deletedByDeviceId: tomb.deletedByDeviceId == "local" ? deviceId : tomb.deletedByDeviceId
+            )
+            if let existing = localState.aiReportTombstones[tomb.id] {
+                if normalizedTomb.deletedAtMs > existing.deletedAtMs {
+                    localState.aiReportTombstones[tomb.id] = normalizedTomb
+                }
+            } else {
+                localState.aiReportTombstones[tomb.id] = normalizedTomb
+            }
+        }
+        var aiReportRecords: [SyncedAiReportRecord] = []
+        for report in localAiReports {
+            let hash = try Self.hashCodable(report)
+            let tracked = trackLocalItem(
+                id: report.id,
+                contentHash: hash,
+                tracked: &localState.aiReports,
+                tombstones: &localState.aiReportTombstones,
+                nowMs: max(nowMs, report.updatedAtMs)
+            )
+            let syncedReport = AiAnalysisReport(
+                id: report.id,
+                shotId: report.shotId,
+                title: report.title,
+                markdownBody: report.markdownBody,
+                curveId: report.curveId,
+                curveName: report.curveName,
+                beanName: report.beanName,
+                modelId: report.modelId,
+                createdAtMs: report.createdAtMs,
+                updatedAtMs: max(report.updatedAtMs, tracked.updatedAtMs),
+                isPinned: report.isPinned
+            )
+            aiReportRecords.append(SyncedAiReportRecord(
+                report: syncedReport,
+                updatedByDeviceId: tracked.updatedByDeviceId
+            ))
+        }
+        emitLocalTombstones(
+            activeIds: Set(localAiReportsById.keys),
+            tracked: &localState.aiReports,
+            tombstones: &localState.aiReportTombstones,
+            nowMs: nowMs
+        )
+        let localAiReportTombstones = localState.aiReportTombstones
+        let aiReportsDoc = SyncedAiReportsDeviceDocument(
+            deviceId: deviceId,
+            updatedAtMs: nowMs,
+            records: aiReportRecords.sorted { $0.id < $1.id },
+            tombstones: Array(localState.aiReportTombstones.values).sorted { $0.id < $1.id }
+        )
+
         // Preferences (strictly 22 allowlisted groups, filtered by `syncAppearanceAndWallpaper`)
         let prefStore = PreferencesStore(sandbox: sandbox)
         var localPrefsByGroup: [String: [String: PreferenceValue]] = [:]
@@ -1170,6 +1260,8 @@ public actor CloudDriveSyncEngine {
             localSequencesById: localSequencesById,
             localJournalById: localJournalById,
             localReviewsById: localReviewsById,
+            localAiReportsById: localAiReportsById,
+            localAiReportTombstones: localAiReportTombstones,
             localBeanEvents: localBeanEvents,
             localBeanMeta: localBeanMeta,
             localBatchMeta: localBatchMeta,
@@ -1180,6 +1272,7 @@ public actor CloudDriveSyncEngine {
             sequencesDoc: sequencesDoc,
             journalDoc: journalDoc,
             shotReviewsDoc: shotReviewsDoc,
+            aiReportsDoc: aiReportsDoc,
             prefsDoc: prefsDoc,
             beansDoc: beansDoc
         )
@@ -1450,6 +1543,37 @@ public actor CloudDriveSyncEngine {
         return true
     }
 
+    private func applyMergedAiReports(
+        _ merged: MergedLWWResult<SyncedAiReportRecord>,
+        localReports: [String: AiAnalysisReport],
+        localTombstones: [String: SyncTombstone]
+    ) async throws -> Bool {
+        var targetReportsById: [String: AiAnalysisReport] = [:]
+        for (id, rec) in merged.records {
+            if let clean = try? AiAnalysisReportStore.sanitize(rec.report) {
+                targetReportsById[id] = clean
+            }
+        }
+        let targetTombstones = merged.tombstones
+        guard targetReportsById != localReports || targetTombstones != localTombstones else {
+            return false
+        }
+
+        let targetURL = sandbox.filesDirectory.appendingPathComponent(AiAnalysisReportStore.fileName)
+        try CloudDriveCoordinatedFS.rejectSymlinkIfPresent(at: targetURL)
+
+        let store = AiAnalysisReportStore(sandbox: sandbox, clock: self.nowMs)
+        do {
+            try await store.replaceFromSync(
+                reports: Array(targetReportsById.values),
+                tombstones: Array(targetTombstones.values)
+            )
+        } catch {
+            throw CloudDriveSyncError.ioError("failed to persist merged AI analysis reports: \(error)")
+        }
+        return true
+    }
+
     private func applyMergedBeans(
         mergedLedger: MergedBeanInventoryResult,
         mergedBeanMeta: [String: BeanMetadata],
@@ -1668,6 +1792,7 @@ public actor CloudDriveSyncEngine {
         mergedSequences: MergedLWWResult<SyncedSequenceRecord>,
         mergedJournal: MergedLWWResult<SyncedJournalRecord>,
         mergedReviews: MergedLWWResult<SyncedShotReviewRecord>,
+        mergedAiReports: MergedLWWResult<SyncedAiReportRecord>,
         mergedPrefs: MergedPreferencesResult,
         mergedBeanLedger: MergedBeanInventoryResult,
         mergedBeanMeta: [String: BeanMetadata],
@@ -1718,6 +1843,16 @@ public actor CloudDriveSyncEngine {
             )
         }
         next.shotReviewTombstones = mergedReviews.tombstones
+
+        for (id, rec) in mergedAiReports.records {
+            let hash = (try? Self.hashCodable(rec.report)) ?? rec.id
+            next.aiReports[id] = CloudDriveSyncLocalState.TrackedItem(
+                contentHash: hash,
+                updatedAtMs: rec.updatedAtMs,
+                updatedByDeviceId: rec.updatedByDeviceId
+            )
+        }
+        next.aiReportTombstones = mergedAiReports.tombstones
 
         // Preserve untracked appearance/wallpaper state if appearance sync is currently off.
         if !syncAppearanceAndWallpaper {
@@ -1788,19 +1923,24 @@ public actor CloudDriveSyncEngine {
     }
 
     private func validateSyncRootDirectory(at rootURL: URL) throws {
-        var st = stat()
-        guard lstat(rootURL.path, &st) == 0 else {
-            let err = errno
-            if err == EACCES || err == EPERM || err == EROFS {
-                throw CloudDriveSyncError.permissionLost("sync root inaccessible")
+        var coordinatorError: NSError?
+        var validationError: Error?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: rootURL, options: [], error: &coordinatorError) { coordinatedURL in
+            do {
+                try CloudDriveFolderAccess.validateDirectoryAndNotSymlink(
+                    originalURL: rootURL,
+                    coordinatedURL: coordinatedURL
+                )
+            } catch {
+                validationError = error
             }
-            throw CloudDriveSyncError.ioError("sync root unavailable: errno \(err)")
         }
-        if (st.st_mode & S_IFMT) == S_IFLNK {
-            throw CloudDriveSyncError.symlinkDetected(rootURL.lastPathComponent)
+        if let coordinatorError {
+            throw CloudDriveCoordinatedFS.mapIOError(coordinatorError)
         }
-        guard (st.st_mode & S_IFMT) == S_IFDIR else {
-            throw CloudDriveSyncError.notADirectory(rootURL.lastPathComponent)
+        if let validationError {
+            throw CloudDriveCoordinatedFS.mapIOError(validationError)
         }
     }
 

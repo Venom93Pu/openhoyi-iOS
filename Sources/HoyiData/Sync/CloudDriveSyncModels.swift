@@ -29,6 +29,7 @@ public enum CloudDriveSyncSpec {
     public static let prefsFileName = "prefs.json"
     public static let beansFileName = "beans.json"
     public static let aiSessionsFileName = "ai_sessions.json"
+    public static let aiReportsFileName = "ai_reports.json"
 
     public static let localSyncStateDirectoryName = "sync-state"
     public static let localSyncStateFileName = "cloud_sync_local_state_v1.json"
@@ -188,6 +189,7 @@ public struct CloudDriveSyncSummary: Codable, Equatable, Sendable {
     public var wallpaperSynced: Bool
     public var aiSessionsMerged: Int
     public var aiProfilesMerged: Int
+    public var aiReportsMerged: Int
     public var peerDeviceCount: Int
     public var pendingCloudDownloads: Int
     public var localChangesApplied: Bool
@@ -207,6 +209,7 @@ public struct CloudDriveSyncSummary: Codable, Equatable, Sendable {
         wallpaperSynced: Bool = false,
         aiSessionsMerged: Int = 0,
         aiProfilesMerged: Int = 0,
+        aiReportsMerged: Int = 0,
         peerDeviceCount: Int = 0,
         pendingCloudDownloads: Int = 0,
         localChangesApplied: Bool = false,
@@ -225,10 +228,35 @@ public struct CloudDriveSyncSummary: Codable, Equatable, Sendable {
         self.wallpaperSynced = wallpaperSynced
         self.aiSessionsMerged = max(0, aiSessionsMerged)
         self.aiProfilesMerged = max(0, aiProfilesMerged)
+        self.aiReportsMerged = max(0, aiReportsMerged)
         self.peerDeviceCount = max(0, peerDeviceCount)
         self.pendingCloudDownloads = max(0, pendingCloudDownloads)
         self.localChangesApplied = localChangesApplied
         self.syncedAtMs = max(0, syncedAtMs)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            shotsUploaded: try c.decodeIfPresent(Int.self, forKey: .shotsUploaded) ?? 0,
+            shotsDownloaded: try c.decodeIfPresent(Int.self, forKey: .shotsDownloaded) ?? 0,
+            shotsDeleted: try c.decodeIfPresent(Int.self, forKey: .shotsDeleted) ?? 0,
+            curvesMerged: try c.decodeIfPresent(Int.self, forKey: .curvesMerged) ?? 0,
+            sequencesMerged: try c.decodeIfPresent(Int.self, forKey: .sequencesMerged) ?? 0,
+            journalMerged: try c.decodeIfPresent(Int.self, forKey: .journalMerged) ?? 0,
+            shotReviewsMerged: try c.decodeIfPresent(Int.self, forKey: .shotReviewsMerged) ?? 0,
+            beanEventsMerged: try c.decodeIfPresent(Int.self, forKey: .beanEventsMerged) ?? 0,
+            beanMetadataMerged: try c.decodeIfPresent(Int.self, forKey: .beanMetadataMerged) ?? 0,
+            preferenceGroupsMerged: try c.decodeIfPresent(Int.self, forKey: .preferenceGroupsMerged) ?? 0,
+            wallpaperSynced: try c.decodeIfPresent(Bool.self, forKey: .wallpaperSynced) ?? false,
+            aiSessionsMerged: try c.decodeIfPresent(Int.self, forKey: .aiSessionsMerged) ?? 0,
+            aiProfilesMerged: try c.decodeIfPresent(Int.self, forKey: .aiProfilesMerged) ?? 0,
+            aiReportsMerged: try c.decodeIfPresent(Int.self, forKey: .aiReportsMerged) ?? 0,
+            peerDeviceCount: try c.decodeIfPresent(Int.self, forKey: .peerDeviceCount) ?? 0,
+            pendingCloudDownloads: try c.decodeIfPresent(Int.self, forKey: .pendingCloudDownloads) ?? 0,
+            localChangesApplied: try c.decodeIfPresent(Bool.self, forKey: .localChangesApplied) ?? false,
+            syncedAtMs: try c.decodeIfPresent(Int64.self, forKey: .syncedAtMs) ?? 0
+        )
     }
 }
 
@@ -1076,6 +1104,43 @@ public struct SyncedBeansDeviceDocument: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Per-Device AI Analysis Reports (`devices/<deviceId>/ai_reports.json`)
+
+public struct SyncedAiReportRecord: Codable, Equatable, Sendable {
+    public let report: AiAnalysisReport
+    public let updatedByDeviceId: String
+
+    public var id: String { report.id }
+    public var updatedAtMs: Int64 { report.updatedAtMs }
+
+    public init(report: AiAnalysisReport, updatedByDeviceId: String) {
+        self.report = report
+        self.updatedByDeviceId = updatedByDeviceId
+    }
+}
+
+public struct SyncedAiReportsDeviceDocument: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let deviceId: String
+    public let updatedAtMs: Int64
+    public let records: [SyncedAiReportRecord]
+    public let tombstones: [SyncTombstone]
+
+    public init(
+        schemaVersion: Int = CloudDriveSyncSpec.schemaVersion,
+        deviceId: String,
+        updatedAtMs: Int64,
+        records: [SyncedAiReportRecord],
+        tombstones: [SyncTombstone] = []
+    ) {
+        self.schemaVersion = schemaVersion
+        self.deviceId = deviceId
+        self.updatedAtMs = max(0, updatedAtMs)
+        self.records = records
+        self.tombstones = tombstones
+    }
+}
+
 // MARK: - Dependency-Inverted Bridge for HoyiAI Portable Session Sync
 
 public struct CloudDriveAiSyncImportResult: Equatable, Sendable {
@@ -1135,6 +1200,9 @@ public struct CloudDriveSyncLocalState: Codable, Equatable, Sendable {
     public var shotReviews: [String: TrackedItem]
     public var shotReviewTombstones: [String: SyncTombstone]
 
+    public var aiReports: [String: TrackedItem]
+    public var aiReportTombstones: [String: SyncTombstone]
+
     public var preferences: [String: TrackedItem]
     public var beanMetadata: [String: TrackedItem]
     public var batchMetadata: [String: TrackedItem]
@@ -1155,6 +1223,8 @@ public struct CloudDriveSyncLocalState: Codable, Equatable, Sendable {
         journalTombstones: [String: SyncTombstone] = [:],
         shotReviews: [String: TrackedItem] = [:],
         shotReviewTombstones: [String: SyncTombstone] = [:],
+        aiReports: [String: TrackedItem] = [:],
+        aiReportTombstones: [String: SyncTombstone] = [:],
         preferences: [String: TrackedItem] = [:],
         beanMetadata: [String: TrackedItem] = [:],
         batchMetadata: [String: TrackedItem] = [:],
@@ -1171,9 +1241,34 @@ public struct CloudDriveSyncLocalState: Codable, Equatable, Sendable {
         self.journalTombstones = journalTombstones
         self.shotReviews = shotReviews
         self.shotReviewTombstones = shotReviewTombstones
+        self.aiReports = aiReports
+        self.aiReportTombstones = aiReportTombstones
         self.preferences = preferences
         self.beanMetadata = beanMetadata
         self.batchMetadata = batchMetadata
         self.rawBeanEventsById = rawBeanEventsById
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            schemaVersion: try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? CloudDriveSyncSpec.schemaVersion,
+            knownShotIds: try c.decodeIfPresent(Set<String>.self, forKey: .knownShotIds) ?? [],
+            shotTombstones: try c.decodeIfPresent([String: SyncTombstone].self, forKey: .shotTombstones) ?? [:],
+            curves: try c.decodeIfPresent([String: TrackedItem].self, forKey: .curves) ?? [:],
+            curveTombstones: try c.decodeIfPresent([String: SyncTombstone].self, forKey: .curveTombstones) ?? [:],
+            sequences: try c.decodeIfPresent([String: TrackedItem].self, forKey: .sequences) ?? [:],
+            sequenceTombstones: try c.decodeIfPresent([String: SyncTombstone].self, forKey: .sequenceTombstones) ?? [:],
+            journal: try c.decodeIfPresent([String: TrackedItem].self, forKey: .journal) ?? [:],
+            journalTombstones: try c.decodeIfPresent([String: SyncTombstone].self, forKey: .journalTombstones) ?? [:],
+            shotReviews: try c.decodeIfPresent([String: TrackedItem].self, forKey: .shotReviews) ?? [:],
+            shotReviewTombstones: try c.decodeIfPresent([String: SyncTombstone].self, forKey: .shotReviewTombstones) ?? [:],
+            aiReports: try c.decodeIfPresent([String: TrackedItem].self, forKey: .aiReports) ?? [:],
+            aiReportTombstones: try c.decodeIfPresent([String: SyncTombstone].self, forKey: .aiReportTombstones) ?? [:],
+            preferences: try c.decodeIfPresent([String: TrackedItem].self, forKey: .preferences) ?? [:],
+            beanMetadata: try c.decodeIfPresent([String: TrackedItem].self, forKey: .beanMetadata) ?? [:],
+            batchMetadata: try c.decodeIfPresent([String: TrackedItem].self, forKey: .batchMetadata) ?? [:],
+            rawBeanEventsById: try c.decodeIfPresent([String: SyncedBeanEventRecord].self, forKey: .rawBeanEventsById) ?? [:]
+        )
     }
 }

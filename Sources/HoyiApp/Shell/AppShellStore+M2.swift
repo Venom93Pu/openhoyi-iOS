@@ -95,6 +95,7 @@ extension AppShellStore {
         brewJournalStore = nil
         defaultBeanPreferenceStore = nil
         shotReviewAttemptsStore = nil
+        aiAnalysisReportStore = nil
         beanSyncLinkStore = nil
         beanBalances = []
         beanInventoryEvents = []
@@ -123,6 +124,7 @@ extension AppShellStore {
         beanInventoryCupSummary = nil
         beanShotOriginLookup = [:]
         shotReviewAttempts = [:]
+        aiAnalysisReports = []
 
         appBackupEngine = nil
         pageBackgroundConfig = PageBackgroundConfig()
@@ -174,6 +176,7 @@ extension AppShellStore {
         beanPreparationStore = try? BeanPreparationStore(sandbox: targetSandbox)
         defaultBeanPreferenceStore = DefaultBeanPreferenceStore(preferences: preferencesStore)
         shotReviewAttemptsStore = ShotReviewAttemptsStore(sandbox: targetSandbox)
+        aiAnalysisReportStore = AiAnalysisReportStore(sandbox: targetSandbox)
         beanSyncLinkStore = try? BeanSyncLinkStore(sandbox: targetSandbox)
 
         let historyForTiming = shotHistoryStore
@@ -204,6 +207,7 @@ extension AppShellStore {
         await reloadBrewOverridePreferences()
         await refreshCurveLibrarySnapshots()
         await refreshBeanAndJournalSnapshots()
+        await refreshAiAnalysisReports()
         await refreshEcoCareSnapshots()
     }
 
@@ -1382,6 +1386,55 @@ extension AppShellStore {
         shotReviewAttempts[shotId]
     }
 
+    // MARK: - Standalone Persistent AI Analysis Reports (`files/ai_analysis_reports_v1.json`)
+
+    func refreshAiAnalysisReports() async {
+        guard let reportStore = aiAnalysisReportStore else {
+            aiAnalysisReports = []
+            return
+        }
+        aiAnalysisReports = await reportStore.allReports()
+    }
+
+    func aiAnalysisReports(forShotId shotId: String) -> [AiAnalysisReport] {
+        aiAnalysisReports.filter { $0.shotId == shotId }
+    }
+
+    @discardableResult
+    func saveAiAnalysisReport(_ report: AiAnalysisReport) async -> AiAnalysisReport? {
+        guard let reportStore = aiAnalysisReportStore else { return nil }
+        let saved = try? await reportStore.upsert(report)
+        await refreshAiAnalysisReports()
+        notifyCloudDriveLocalChange(reason: "ai_report_saved")
+        return saved
+    }
+
+    @discardableResult
+    func deleteAiAnalysisReport(id: String) async -> Bool {
+        guard let reportStore = aiAnalysisReportStore else { return false }
+        let deviceId = cloudDriveSyncCoordinator.settings.deviceId
+        let deleted = (try? await reportStore.delete(id: id, deletedByDeviceId: deviceId)) ?? false
+        await refreshAiAnalysisReports()
+        if deleted {
+            notifyCloudDriveLocalChange(reason: "ai_report_deleted")
+        }
+        return deleted
+    }
+
+    @discardableResult
+    func toggleAiAnalysisReportPinned(id: String) async -> AiAnalysisReport? {
+        guard let reportStore = aiAnalysisReportStore,
+              let current = aiAnalysisReports.first(where: { $0.id == id }) else {
+            return nil
+        }
+        let updated = try? await reportStore.setPinned(id: id, isPinned: !current.isPinned)
+        await refreshAiAnalysisReports()
+        if updated != nil {
+            notifyCloudDriveLocalChange(reason: "ai_report_pinned")
+        }
+        return updated
+    }
+
     @discardableResult
     func addBeanBatch(
         eventId: String = UUID().uuidString.lowercased(),
@@ -1899,6 +1952,7 @@ extension AppShellStore {
         try? await beanSyncLinkStore?.reloadFromDisk()
         await defaultBeanPreferenceStore?.reloadAfterExternalChange()
         await shotReviewAttemptsStore?.reloadFromDisk()
+        await aiAnalysisReportStore?.reloadFromDisk()
         await reloadPreferencesFromExtension()
         await reloadM2PreferencesAndSnapshots()
         await refreshHistory()
