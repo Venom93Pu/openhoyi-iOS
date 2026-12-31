@@ -23,6 +23,7 @@ struct AiWorkbenchView: View {
     @State private var isSidebarExpanded: Bool = false
     @State private var didInitializeSidebarState: Bool = false
     @State private var isShowingNarrowContextSheet: Bool = false
+    @State private var reportSharePayload: AiReportShareSheetPayload? = nil
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -206,6 +207,14 @@ struct AiWorkbenchView: View {
                 }
             }
         }
+        .sheet(item: $reportSharePayload) { payload in
+            AiReportShareWorkbenchView(
+                store: store,
+                payload: payload,
+                onDismiss: { reportSharePayload = nil }
+            )
+            .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
+        }
         .task(id: request.id) {
             if request.initialSection != .chat {
                 try? await Task.sleep(for: .milliseconds(320))
@@ -233,7 +242,23 @@ struct AiWorkbenchView: View {
             viewModel: viewModel,
             photoWallpaper: false,
             maxReadingWidth: 760,
-            onOpenProviderManager: { viewModel.isShowingProviderManager = true }
+            onOpenProviderManager: { viewModel.isShowingProviderManager = true },
+            onShareAssistantMessage: { message in
+                let boundShotId = viewModel.contextShotId ?? store.selectedHistoryId
+                let fallbackTitle = strings.bi("HOYI.AI 咖啡分析报告", "HOYI.AI Coffee Analysis Report")
+                let suggestedTitle = AiReportMarkdownParser.suggestReportTitle(
+                    from: message.text,
+                    fallback: fallbackTitle
+                )
+                reportSharePayload = AiReportShareSheetPayload(
+                    id: message.id,
+                    title: suggestedTitle,
+                    markdownBody: message.text,
+                    createdAtMs: message.createdAtMs,
+                    modelName: store.resolvedActiveAiModelLabel(coordinator: coordinator) ?? viewModel.activeDisplayModelTitle,
+                    initialShotId: boundShotId
+                )
+            }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {

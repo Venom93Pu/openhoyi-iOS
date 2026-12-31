@@ -1970,6 +1970,7 @@ extension AppShellStore {
             "show_notes": .bool(options.showNotes),
             "show_signature": .bool(options.showSignature),
             "include_recipe_qr": .bool(options.includeRecipeQr),
+            "include_ai_report": .bool(options.includeAiReport),
             "show_pressure": .bool(options.showPressure),
             "show_water_flow": .bool(options.showWaterFlow),
             "show_scale_flow": .bool(options.showScaleFlow),
@@ -1984,6 +1985,7 @@ extension AppShellStore {
         if case .bool(let v) = entries["show_notes"] { result.showNotes = v }
         if case .bool(let v) = entries["show_signature"] { result.showSignature = v }
         if case .bool(let v) = entries["include_recipe_qr"] { result.includeRecipeQr = v }
+        if case .bool(let v) = entries["include_ai_report"] { result.includeAiReport = v }
         if case .bool(let v) = entries["show_pressure"] { result.showPressure = v }
         if case .bool(let v) = entries["show_water_flow"] { result.showWaterFlow = v }
         if case .bool(let v) = entries["show_scale_flow"] { result.showScaleFlow = v }

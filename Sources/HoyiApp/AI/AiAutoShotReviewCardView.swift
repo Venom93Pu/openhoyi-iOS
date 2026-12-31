@@ -19,10 +19,24 @@ struct AiAutoShotReviewCardView: View {
     let activeProfileName: String?
     let isMockMode: Bool
     var photoWallpaper: Bool = false
+    var hasShareableReport: Bool = false
     let onOpenDeepAnalysis: () -> Void
+    var onShareReport: (() -> Void)? = nil
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+
+    private var canShareReport: Bool {
+        guard onShareReport != nil else { return false }
+        if hasShareableReport { return true }
+        if let result = reviewResult,
+           result.status == .ready,
+           let text = result.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !text.isEmpty {
+            return true
+        }
+        return false
+    }
 
     private var sourcePillText: String {
         if isMockMode {
@@ -54,18 +68,39 @@ struct AiAutoShotReviewCardView: View {
 
             statusContentBody
 
-            Button(action: onOpenDeepAnalysis) {
-                HStack(spacing: 6) {
-                    Image(systemName: "bubble.left.and.text.bubble.right")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text(strings.bi("用 HOYI.AI 分析本杯", "Analyze This Shot with AI"))
-                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+            HStack(spacing: 10) {
+                Button(action: onOpenDeepAnalysis) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bubble.left.and.text.bubble.right")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(strings.bi("用 HOYI.AI 分析本杯", "Analyze This Shot with AI"))
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget()
                 }
-                .frame(maxWidth: .infinity)
-                .hoyiTouchTarget()
+                .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
+                .accessibilityIdentifier("history_ai_deep_analysis_button")
+
+                if canShareReport, let onShareReport {
+                    Button(action: onShareReport) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(strings.bi("分享报告", "Share"))
+                                .hoyiTypography(.action, weightOverride: 550, singleLine: true)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityIdentifier("history_ai_share_report_button")
+                }
             }
-            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
-            .accessibilityIdentifier("history_ai_deep_analysis_button")
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

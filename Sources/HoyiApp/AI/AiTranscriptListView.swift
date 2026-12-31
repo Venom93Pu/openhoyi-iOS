@@ -26,6 +26,7 @@ struct AiTranscriptListView: View {
     var photoWallpaper: Bool = false
     var maxReadingWidth: CGFloat = 760
     let onOpenProviderManager: () -> Void
+    var onShareAssistantMessage: ((AiTranscriptMessage) -> Void)? = nil
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -199,7 +200,8 @@ struct AiTranscriptListView: View {
                 message: message,
                 onRequestOpenExternalURL: { url in
                     viewModel.requestOpenExternalURL(url)
-                }
+                },
+                onShareLongImage: onShareAssistantMessage
             )
         case .compactionNotice:
             AiCompactionNoticeRow(text: message.text)

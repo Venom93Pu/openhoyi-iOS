@@ -75,6 +75,7 @@ struct AiUserMessageRow: View {
 struct AiAssistantMessageRow: View {
     let message: AiTranscriptMessage
     let onRequestOpenExternalURL: (URL) -> Void
+    let onShareLongImage: ((AiTranscriptMessage) -> Void)?
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -85,10 +86,12 @@ struct AiAssistantMessageRow: View {
 
     init(
         message: AiTranscriptMessage,
-        onRequestOpenExternalURL: @escaping (URL) -> Void
+        onRequestOpenExternalURL: @escaping (URL) -> Void,
+        onShareLongImage: ((AiTranscriptMessage) -> Void)? = nil
     ) {
         self.message = message
         self.onRequestOpenExternalURL = onRequestOpenExternalURL
+        self.onShareLongImage = onShareLongImage
     }
 
     var body: some View {
@@ -236,6 +239,27 @@ struct AiAssistantMessageRow: View {
                 .hoyiTouchTarget()
             }
             .buttonStyle(.hoyiChrome())
+
+            if let onShareLongImage,
+               !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    hapticTick &+= 1
+                    onShareLongImage(message)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 12, weight: .medium))
+                        Text(strings.bi("分享长图", "Share Image"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    }
+                    .foregroundStyle(theme.pressure)
+                    .padding(.horizontal, 10)
+                    .hoyiTouchTarget()
+                }
+                .buttonStyle(.hoyiChrome())
+                .accessibilityIdentifier("ai_message_share_long_image_button")
+                .accessibilityLabel(strings.bi("分享本条分析报告长图", "Share analysis report as long image"))
+            }
 
             Spacer(minLength: 8)
 

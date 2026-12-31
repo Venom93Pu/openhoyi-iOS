@@ -91,6 +91,9 @@ public struct ShotShareRenderInput: Equatable, Sendable {
     public let shopSignature: String?
     public let qrPayload: String?
     public let language: AppLanguage
+    public let aiReportTitle: String?
+    public let aiReportMarkdown: String?
+    public let aiReportModelLabel: String?
 
     public init(
         curveName: String,
@@ -112,7 +115,10 @@ public struct ShotShareRenderInput: Equatable, Sendable {
         rating: Int? = nil,
         shopSignature: String? = nil,
         qrPayload: String? = nil,
-        language: AppLanguage = .chinese
+        language: AppLanguage = .chinese,
+        aiReportTitle: String? = nil,
+        aiReportMarkdown: String? = nil,
+        aiReportModelLabel: String? = nil
     ) {
         self.curveName = curveName
         self.dateText = dateText
@@ -134,6 +140,9 @@ public struct ShotShareRenderInput: Equatable, Sendable {
         self.shopSignature = shopSignature
         self.qrPayload = qrPayload
         self.language = language
+        self.aiReportTitle = aiReportTitle
+        self.aiReportMarkdown = aiReportMarkdown
+        self.aiReportModelLabel = aiReportModelLabel
     }
 }
 
@@ -184,10 +193,10 @@ public struct CurveShareRenderInput: Equatable, Sendable {
 /// Completely decoupled from thermal receipt printing canvases and app brand palettes.
 enum PosterCardRenderer {
     static let canvasWidth: CGFloat = 1080
-    private static let padX: CGFloat = 56
-    private static let topPad: CGFloat = 56
-    private static let cardGap: CGFloat = 28
-    private static let innerWidth: CGFloat = canvasWidth - padX * 2
+    static let padX: CGFloat = 56
+    static let topPad: CGFloat = 56
+    static let cardGap: CGFloat = 28
+    static let innerWidth: CGFloat = canvasWidth - padX * 2
     private static let maxSegmentGapMs: Int64 = 4_000
     private static let validTempRangeC: ClosedRange<Double> = 40.0...120.0
     private static let posix = Locale(identifier: "en_US_POSIX")
@@ -208,6 +217,7 @@ enum PosterCardRenderer {
         let scaleSegments: [[PlotPoint]]
         let scaleUsesFlowRate: Bool
         let tempSegments: [[PlotPoint]]
+        let leverSegments: [[PlotPoint]]
         let maxTimeSec: Double
         let timeTickStepSec: Int
         let leftAxisMax: Double
@@ -218,6 +228,7 @@ enum PosterCardRenderer {
         var hasAnySamples: Bool {
             !pressureSegments.isEmpty || !waterFlowSegments.isEmpty
                 || !scaleSegments.isEmpty || !tempSegments.isEmpty
+                || !leverSegments.isEmpty
         }
     }
 
@@ -315,7 +326,30 @@ enum PosterCardRenderer {
 
         var cursor = topPad + headerHeight + cardGap + kpiHeight + cardGap + chartCardHeight + cardGap
         if noteCardHeight > 0 { cursor += noteCardHeight + cardGap }
-        let totalHeight = max(1080, ceil(cursor + 12 + footerHeight))
+
+        let preparedAiSection: AiReportPosterRenderer.PreparedReportSection? = {
+            guard options.includeAiReport, let rawAiMarkdown = nonBlank(input.aiReportMarkdown) else {
+                return nil
+            }
+            let remainingForReport = CGFloat(AiReportPosterLayoutLimits.maxCanvasHeightPx) - cursor - 12 - footerHeight - cardGap
+            guard remainingForReport >= 200 else { return nil }
+            let sectionTitle = nonBlank(input.aiReportTitle) ?? (isZh ? "AI 分析报告" : "AI Analysis Report")
+            return AiReportPosterRenderer.prepareReportSection(
+                title: sectionTitle,
+                modelLabel: nonBlank(input.aiReportModelLabel),
+                markdownBody: rawAiMarkdown,
+                cardWidth: innerWidth,
+                maxCardHeight: remainingForReport,
+                palette: palette,
+                language: input.language
+            )
+        }()
+
+        if let preparedAiSection {
+            cursor += preparedAiSection.cardHeight + cardGap
+        }
+
+        let totalHeight = CGFloat(AiReportPosterLayoutLimits.clampCanvasHeight(Double(cursor + 12 + footerHeight)))
 
         let renderer = makeRenderer(width: canvasWidth, height: totalHeight)
         return renderer.image { rendererCtx in
@@ -437,6 +471,17 @@ enum PosterCardRenderer {
                     )
                 }
                 y += noteCardHeight + cardGap
+            }
+
+            if let preparedAiSection {
+                AiReportPosterRenderer.drawReportSection(
+                    ctx: ctx,
+                    origin: CGPoint(x: padX, y: y),
+                    section: preparedAiSection,
+                    palette: palette,
+                    language: input.language
+                )
+                y += preparedAiSection.cardHeight + cardGap
             }
 
             let footerRect = CGRect(x: 0, y: totalHeight - footerHeight, width: canvasWidth, height: footerHeight)
@@ -733,6 +778,34 @@ enum PosterCardRenderer {
 
     // MARK: - Chart Data & Drawing
 
+    /// Shared helper allowing `AiReportPosterRenderer` to embed the exact same Porcelain/Obsidian
+    /// multi-channel extraction curve card (including optional left-lever opening) without code duplication.
+    @MainActor
+    static func drawEmbeddedShotChartCard(
+        ctx: CGContext,
+        card: CGRect,
+        samples: [ShotPoint],
+        options: ShotShareOptions = ShotShareOptions(),
+        palette: ShareCardPalette,
+        language: AppLanguage
+    ) {
+        let data = buildShotChartData(samples: samples)
+        drawSurfaceCard(ctx: ctx, rect: card, radius: 28, palette: palette)
+        drawShotChart(
+            ctx: ctx,
+            card: card,
+            data: data,
+            options: options,
+            palette: palette,
+            language: language
+        )
+    }
+
+    static func buildShotKpiItems(input: ShotShareRenderInput) -> [PosterKpiItem] {
+        let chartData = buildShotChartData(samples: input.samples)
+        return buildShotKpiCells(input: input, peakPoint: chartData.peakPressure)
+    }
+
     private static func buildShotChartData(samples: [ShotPoint]) -> ShotChartData {
         let valid = samples.filter { $0.elapsedMs >= 0 }.sorted { $0.elapsedMs < $1.elapsedMs }
         let hasScaleFlow = valid.contains { $0.scaleFlowHundredths != nil }
@@ -741,6 +814,7 @@ enum PosterCardRenderer {
         var waterSegs: [[PlotPoint]] = []
         var scaleSegs: [[PlotPoint]] = []
         var tempSegs: [[PlotPoint]] = []
+        var leverSegs: [[PlotPoint]] = []
 
         func append(_ value: Double?, atMs ms: Int64, lastMs: inout Int64?, into segments: inout [[PlotPoint]]) {
             guard let value, value.isFinite else {
@@ -760,6 +834,7 @@ enum PosterCardRenderer {
         var lastW: Int64?
         var lastS: Int64?
         var lastT: Int64?
+        var lastL: Int64?
         var peakP: PlotPoint?
         var maxSec: Double = 0
         var maxLeftVal: Double = 4
@@ -798,6 +873,14 @@ enum PosterCardRenderer {
                 minTemp = min(minTemp, temp)
                 maxTemp = max(maxTemp, temp)
             }
+
+            let leverVal: Double? = {
+                guard sample.brewing != false, let pct = sample.leverOpeningPercent, (0...100).contains(pct) else {
+                    return nil
+                }
+                return Double(pct)
+            }()
+            append(leverVal, atMs: sample.elapsedMs, lastMs: &lastL, into: &leverSegs)
         }
 
         let timeAxisMax = max(10.0, ceil(maxSec / 5.0) * 5.0)
@@ -822,6 +905,7 @@ enum PosterCardRenderer {
             scaleSegments: scaleSegs,
             scaleUsesFlowRate: hasScaleFlow,
             tempSegments: tempSegs,
+            leverSegments: leverSegs,
             maxTimeSec: timeAxisMax,
             timeTickStepSec: tickStep,
             leftAxisMax: roundedLeftMax,
@@ -857,6 +941,9 @@ enum PosterCardRenderer {
         }
         if options.showTemperature && !data.tempSegments.isEmpty {
             legendItems.append((isZh ? "温度 °C" : "Temp °C", palette.temperature))
+        }
+        if !data.leverSegments.isEmpty {
+            legendItems.append((isZh ? "拉杆 %" : "Lever %", palette.ink))
         }
 
         let legendFont = posterFont(size: 23, weight: 400, language: language)
@@ -902,6 +989,9 @@ enum PosterCardRenderer {
         func yTemp(_ val: Double) -> CGFloat {
             let span = max(10.0, data.tempHigh - data.tempLow)
             return plotBottom - CGFloat(min(1, max(0, (val - data.tempLow) / span))) * plotH
+        }
+        func yLever(_ val: Double) -> CGFloat {
+            plotBottom - CGFloat(min(1, max(0, val / 100.0))) * plotH
         }
 
         let axisFont = posterFont(size: 21, weight: 400, language: .english, monospacedDigits: true)
@@ -997,6 +1087,9 @@ enum PosterCardRenderer {
             }
         }
 
+        if !data.leverSegments.isEmpty {
+            drawSeriesSegments(ctx: ctx, segments: data.leverSegments, color: palette.ink, lineWidth: 3.4, dashed: false, xFor: xFor, yFor: yLever)
+        }
         if options.showTemperature && !data.tempSegments.isEmpty {
             drawSeriesSegments(ctx: ctx, segments: data.tempSegments, color: palette.temperature, lineWidth: 4.2, dashed: true, xFor: xFor, yFor: yTemp)
             if let lastTemp = data.tempSegments.last?.last {
@@ -1190,14 +1283,14 @@ enum PosterCardRenderer {
 
     // MARK: - Shared Poster Primitives
 
-    private static func makeRenderer(width: CGFloat, height: CGFloat) -> UIGraphicsImageRenderer {
+    static func makeRenderer(width: CGFloat, height: CGFloat) -> UIGraphicsImageRenderer {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
         format.opaque = true
         return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
     }
 
-    private static func drawCardFrame(ctx: CGContext, width: CGFloat, height: CGFloat, palette: ShareCardPalette) {
+    static func drawCardFrame(ctx: CGContext, width: CGFloat, height: CGFloat, palette: ShareCardPalette) {
         let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let colors = [cgColor(palette.bgTop), cgColor(palette.bgBottom)] as CFArray
         if let gradient = CGGradient(colorsSpace: space, colors: colors, locations: [0, 1]) {
@@ -1208,7 +1301,16 @@ enum PosterCardRenderer {
         }
     }
 
-    private static func drawSurfaceCard(ctx: CGContext, rect: CGRect, radius: CGFloat, palette: ShareCardPalette) {
+    static func drawTopAccentStrip(ctx: CGContext, width: CGFloat, palette: ShareCardPalette) {
+        let colors = [palette.pressure, palette.coffeeFlow, palette.temperature, palette.waterFlow]
+        let segmentW = width / CGFloat(colors.count)
+        for (idx, hex) in colors.enumerated() {
+            ctx.setFillColor(cgColor(hex))
+            ctx.fill(CGRect(x: CGFloat(idx) * segmentW, y: 0, width: ceil(segmentW), height: 6))
+        }
+    }
+
+    static func drawSurfaceCard(ctx: CGContext, rect: CGRect, radius: CGFloat, palette: ShareCardPalette) {
         drawRoundedRect(
             ctx: ctx,
             rect: rect,
@@ -1219,7 +1321,7 @@ enum PosterCardRenderer {
         )
     }
 
-    private static func drawRoundedRect(
+    static func drawRoundedRect(
         ctx: CGContext,
         rect: CGRect,
         radius: CGFloat,
@@ -1240,7 +1342,7 @@ enum PosterCardRenderer {
     }
 
     @MainActor
-    private static func drawPill(
+    static func drawPill(
         ctx: CGContext,
         text: String,
         rightX: CGFloat,
@@ -1263,7 +1365,7 @@ enum PosterCardRenderer {
     }
 
     @MainActor
-    private static func drawKpiRow(
+    static func drawKpiRow(
         ctx: CGContext,
         left: CGFloat,
         top: CGFloat,
@@ -1345,7 +1447,7 @@ enum PosterCardRenderer {
     }
 
     @MainActor
-    private static func drawBrandFooter(
+    static func drawBrandFooter(
         ctx: CGContext,
         rect: CGRect,
         palette: ShareCardPalette,
@@ -1506,7 +1608,7 @@ enum PosterCardRenderer {
     }
 
     @MainActor
-    private static func posterFont(
+    static func posterFont(
         size: CGFloat,
         weight: Int,
         language: AppLanguage,
@@ -1522,30 +1624,30 @@ enum PosterCardRenderer {
         return UIFont(descriptor: descriptor, size: size)
     }
 
-    private static func uiColor(_ hex: HoyiColorHex, alpha: CGFloat = 1.0) -> UIColor {
+    static func uiColor(_ hex: HoyiColorHex, alpha: CGFloat = 1.0) -> UIColor {
         UIColor(red: hex.red, green: hex.green, blue: hex.blue, alpha: alpha)
     }
 
-    private static func cgColor(_ hex: HoyiColorHex) -> CGColor {
+    static func cgColor(_ hex: HoyiColorHex) -> CGColor {
         uiColor(hex).cgColor
     }
 
-    private static func nonBlank(_ value: String?) -> String? {
+    static func nonBlank(_ value: String?) -> String? {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func trimmedSignature(_ value: String?) -> String? {
+    static func trimmedSignature(_ value: String?) -> String? {
         guard let value = nonBlank(value) else { return nil }
         return String(value.prefix(ShotShareRenderInput.maxShopSignatureLength))
     }
 
-    private static func textWidth(_ text: String, font: UIFont) -> CGFloat {
+    static func textWidth(_ text: String, font: UIFont) -> CGFloat {
         (text as NSString).size(withAttributes: [.font: font]).width
     }
 
-    private static func measuredTextHeight(
+    static func measuredTextHeight(
         _ text: String,
         font: UIFont,
         maxWidth: CGFloat,
@@ -1565,7 +1667,7 @@ enum PosterCardRenderer {
         return min(ceil(rect.height), ceil(capped))
     }
 
-    private static func drawSingleLineText(
+    static func drawSingleLineText(
         _ text: String,
         at origin: CGPoint,
         maxWidth: CGFloat,
@@ -1583,7 +1685,7 @@ enum PosterCardRenderer {
         )
     }
 
-    private static func drawWrappedText(
+    static func drawWrappedText(
         _ text: String,
         in rect: CGRect,
         font: UIFont,
@@ -1604,7 +1706,7 @@ enum PosterCardRenderer {
         )
     }
 
-    private static func drawCenteredText(_ text: String, in rect: CGRect, font: UIFont, color: UIColor) {
+    static func drawCenteredText(_ text: String, in rect: CGRect, font: UIFont, color: UIColor) {
         let size = (text as NSString).size(withAttributes: [.font: font])
         let origin = CGPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2)
         (text as NSString).draw(at: origin, withAttributes: [.font: font, .foregroundColor: color])
