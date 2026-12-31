@@ -44,9 +44,9 @@ public struct AiStreamPreview: Equatable, Sendable, CustomStringConvertible {
     public var answerText: String
     public var toolSteps: [AiToolStepPreview]
     public var toolCallsUsed: Int
-    public var maxToolCalls: Int
+    public var maxToolCalls: Int?
     public var webSearchesUsed: Int
-    public var maxWebSearches: Int
+    public var maxWebSearches: Int?
     public var modelRequestsUsed: Int
     public var retryAttempt: Int?
     public var estimatedContextTokens: Int
@@ -60,9 +60,9 @@ public struct AiStreamPreview: Equatable, Sendable, CustomStringConvertible {
         answerText: String = "",
         toolSteps: [AiToolStepPreview] = [],
         toolCallsUsed: Int = 0,
-        maxToolCalls: Int = AiChatPolicy.maxToolCallsPerTurn,
+        maxToolCalls: Int? = nil,
         webSearchesUsed: Int = 0,
-        maxWebSearches: Int = AiChatPolicy.maxWebSearchesPerTurn,
+        maxWebSearches: Int? = nil,
         modelRequestsUsed: Int = 0,
         retryAttempt: Int? = nil,
         estimatedContextTokens: Int = 0,
@@ -107,7 +107,8 @@ public struct AiStreamPreview: Equatable, Sendable, CustomStringConvertible {
     }
 
     public var description: String {
-        "AiStreamPreview(phase=\(phase.rawValue), reasoningChars=\(reasoningText.count), answerChars=\(answerText.count), tools=\(toolCallsUsed)/\(maxToolCalls), requests=\(modelRequestsUsed))"
+        let toolsDesc = maxToolCalls.map { "\(toolCallsUsed)/\($0)" } ?? "\(toolCallsUsed)"
+        return "AiStreamPreview(phase=\(phase.rawValue), reasoningChars=\(reasoningText.count), answerChars=\(answerText.count), tools=\(toolsDesc), requests=\(modelRequestsUsed))"
     }
 
     private static func prefixUTF16(_ value: String, maxUnits: Int) -> String {

@@ -404,7 +404,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
               let beanId = parseNullableString(args["beanId"]),
               let beanQuery = parseNullableString(args["beanQuery"]),
               let offset = parseOptionalInt(args["offset"], default: 0),
-              let limit = parseOptionalInt(args["limit"], default: 10),
+              let limit = parseOptionalInt(args["limit"], default: DomainReadOnlyQuery.extractionHistoryDefaultLimit),
               let sinceMs = parseNullableInt64(args["sinceMs"]),
               let updatedSinceMs = parseNullableInt64(args["updatedSinceMs"]) else {
             return makeResult(call: call, json: DomainReadOnlyQuery.invalidArgumentsJSON(), isError: true)
@@ -432,6 +432,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             beanQuery: beanQuery,
             offset: offset,
             limit: limit,
+            maxLimit: DomainReadOnlyQuery.extractionHistoryMaxLimit,
             beanDisplayNames: displayNames,
             curveDisplayNames: curveNames,
             physicsDiagnosticsByShotId: physicsByShotId,
@@ -515,7 +516,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                     || notes.beanName?.localizedCaseInsensitiveContains(query) == true)
         }
         let clampedOffset = min(max(offset, 0), 500)
-        let clampedLimit = min(max(limit, 1), 50)
+        let clampedLimit = min(max(limit, 1), DomainReadOnlyQuery.extractionHistoryMaxLimit)
         let pageEntries = Array(matching.dropFirst(clampedOffset).prefix(clampedLimit))
         guard !pageEntries.isEmpty else { return [:] }
 
@@ -1039,7 +1040,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .extractionHistory:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "List saved extraction observations, tasting notes, and smoothed `physicsDiagnostics` summaries (authoritative status, stopReason, curveId, curveName, slot, slotLabel, duration, finalWeightGrams, bean/grind/taste notes, plus `firstDripSeconds`, `meanPuckResistance`, `resistanceSlopePerSec`, `transientChannelSpikeCount`, `machinePlusPuckRetentionMl`, `steadyStateTempDriftC`), optionally filtered by curve, bean, or timestamps.",
+                description: "List saved extraction observations, tasting notes, and smoothed `physicsDiagnostics` summaries (authoritative status, stopReason, curveId, curveName, slot, slotLabel, duration, finalWeightGrams, bean/grind/taste notes, plus `firstDripSeconds`, `meanPuckResistance`, `resistanceSlopePerSec`, `transientChannelSpikeCount`, `machinePlusPuckRetentionMl`, `steadyStateTempDriftC`), optionally filtered by curve, bean, or timestamps. Returns up to 200 items per call (default limit=50, max 200; omit limit or pass 50..200 to avoid small-page loops).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1048,7 +1049,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                     "beanId": {"type": "string"},
                     "beanQuery": {"type": "string"},
                     "offset": {"type": "integer", "description": "Pagination offset (default 0)."},
-                    "limit": {"type": "integer", "description": "Page size (1..50, default 10)."},
+                    "limit": {"type": "integer", "description": "Page size (1..200, default 50; omit or pass 50..200 to fetch broad history in fewer calls)."},
                     "sinceMs": {"type": "integer"},
                     "updatedSinceMs": {"type": "integer"}
                   }
@@ -1180,7 +1181,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .webSearch:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Search public web information via DeepSeek Official web search (up to 4 calls per turn; public HTTP/HTTPS links only).",
+                description: "Search public web information via DeepSeek Official web search (public HTTP/HTTPS links only).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",

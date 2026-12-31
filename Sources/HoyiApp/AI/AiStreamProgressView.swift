@@ -34,10 +34,6 @@ struct AiStreamProgressView: View {
         self.isActive = isActive
     }
 
-    private var toolDenominator: Int {
-        max(availableToolCount, preview.toolCallsUsed)
-    }
-
     private var hasExpandableDetails: Bool {
         !preview.reasoningText.isEmpty
             || !preview.toolSteps.isEmpty
@@ -283,21 +279,39 @@ struct AiStreamProgressView: View {
 
         if preview.toolCallsUsed > 0 || !preview.toolSteps.isEmpty {
             let count = max(preview.toolCallsUsed, preview.toolSteps.count)
-            parts.append(
-                strings.bi(
-                    "只读工具 \(count)/\(toolDenominator)",
-                    "Read-only tools \(count)/\(toolDenominator)"
+            if let maxTools = preview.maxToolCalls, maxTools > 0 {
+                parts.append(
+                    strings.bi(
+                        "只读工具 \(count)/\(maxTools)",
+                        "Read-only tools \(count)/\(maxTools)"
+                    )
                 )
-            )
+            } else {
+                parts.append(
+                    strings.bi(
+                        "已查阅 \(count) 次数据",
+                        "Read-only tools \(count)"
+                    )
+                )
+            }
         }
 
         if preview.webSearchesUsed > 0 {
-            parts.append(
-                strings.bi(
-                    "联网参考 \(preview.webSearchesUsed)/\(max(1, preview.maxWebSearches))",
-                    "Web search \(preview.webSearchesUsed)/\(max(1, preview.maxWebSearches))"
+            if let maxWeb = preview.maxWebSearches, maxWeb > 0 {
+                parts.append(
+                    strings.bi(
+                        "联网参考 \(preview.webSearchesUsed)/\(maxWeb)",
+                        "Web search \(preview.webSearchesUsed)/\(maxWeb)"
+                    )
                 )
-            )
+            } else {
+                parts.append(
+                    strings.bi(
+                        "联网参考 \(preview.webSearchesUsed) 次",
+                        "Web searches \(preview.webSearchesUsed)"
+                    )
+                )
+            }
         }
 
         guard !parts.isEmpty else { return nil }

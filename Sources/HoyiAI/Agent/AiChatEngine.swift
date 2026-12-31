@@ -87,8 +87,8 @@ public enum AiSessionState: Equatable, Sendable {
 ///   with zero silent fallback or `GET /models` probes)
 /// - `AiSessionStore.hasTurnHeadroom` & fail-closed locked-session guard
 /// - Lossless 200k compaction with atomic checkpoint persistence (`.compactFailed` preserves 100% history)
-/// - Bounded multi-step tool loop (`<= 16` tools, `<= 4` searches, `<= 50` model requests / `104` steps,
-///   `<= 16 MiB` tool bytes, `<= 120s` wall timeout)
+/// - Multi-step tool loop (unlimited by default via `AiRequestBudgetConfiguration.unlimited`, with
+///   180s per-request read timeout and optional explicit bounds when configured)
 /// - Atomic profile/model switching cancelling pending proposals first and incrementing ONLY `revision`
 ///   (preserving every profile's `credentialEpoch` and encrypted session slots)
 /// - Instant `cancelActiveTurn()` cancellation
@@ -164,7 +164,7 @@ public actor AiChatEngine {
         toolExecutor: any AiToolExecutor,
         proposalCoordinators: AiProposalSessionCoordinators = AiProposalSessionCoordinators(),
         diagnostics: AiDiagnosticRecorder = AiDiagnosticRecorder(),
-        budgetConfiguration: AiRequestBudgetConfiguration = AiRequestBudgetConfiguration(),
+        budgetConfiguration: AiRequestBudgetConfiguration = .unlimited,
         compactionTimeoutSeconds: TimeInterval = AiChatPolicy.compactionTimeoutSeconds,
         adapterProvider: (@Sendable (AiProviderProtocol) -> any AiProviderWireAdapter)? = nil,
         nowSeconds: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -474,11 +474,12 @@ public actor AiChatEngine {
         var turnWebSearchesUsed: Int64 = 0
         var toolBudgetExhausted = (await budget.remainingToolCalls()) == 0
 
-        // 5. Bounded multi-step tool loop with graceful final synthesis pass when tool budget is reached.
+        // 5. Multi-step tool loop (unlimited by default; graceful final synthesis pass when an explicit tool budget is reached).
         while true {
             try checkNotCancelled()
             try await budget.consumeModelRequest()
             let remainingTimeout = try await budget.remainingWallTimeoutSeconds()
+            let requestTimeoutSeconds = remainingTimeout ?? AiChatPolicy.readTimeoutSeconds
 
             let budgetSnap = await budget.snapshot()
             currentPreview.modelRequestsUsed = budgetSnap.modelRequestsUsed
@@ -498,7 +499,7 @@ public actor AiChatEngine {
                 thinkingEnabled: input.thinkingEnabled && capabilities.supportsReasoningEffort,
                 reasoningEffort: input.reasoningEffort,
                 maxTokens: AiChatPolicy.defaultChatMaxTokens,
-                timeoutSeconds: remainingTimeout,
+                timeoutSeconds: requestTimeoutSeconds,
                 maxResponseBytes: AiChatPolicy.maxResponseBytes,
                 allowPreWriteRetry: true,
                 expectJSONObject: false
@@ -624,7 +625,10 @@ public actor AiChatEngine {
                         }
                     )
 
-                    let result = await toolExecutor.execute(call: call, context: toolContext)
+                    let toolExecutorRef = self.toolExecutor
+                    let result = try await Self.runCancellable(gate: cancelGate) {
+                        await toolExecutorRef.execute(call: call, context: toolContext)
+                    }
                     try checkNotCancelled()
                     diagnostics.record(
                         .toolExecuted,

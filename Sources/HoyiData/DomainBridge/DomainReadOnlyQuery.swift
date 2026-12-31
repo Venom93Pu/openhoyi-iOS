@@ -91,6 +91,9 @@ public extension CustomCurveDocument {
 
 public enum DomainReadOnlyQuery {
     public static let maxOutputChars = 6_000
+    public static let extractionHistoryDefaultLimit = 50
+    public static let extractionHistoryMaxLimit = 200
+    public static let maxExtractionHistoryOutputChars = 256_000
     public static let maxBeanDetailChars = 12_000
     public static let maxSequenceDocumentChars = 24_000
     public static let maxCurveDocumentBytes = 8_192
@@ -748,8 +751,8 @@ public enum DomainReadOnlyQuery {
         beanId: String? = nil,
         beanQuery: String? = nil,
         offset: Int = 0,
-        limit: Int = 10,
-        maxLimit: Int = 50,
+        limit: Int = extractionHistoryDefaultLimit,
+        maxLimit: Int = extractionHistoryMaxLimit,
         beanDisplayNames: [String: String] = [:],
         curveDisplayNames: [String: String] = [:],
         physicsDiagnosticsByShotId: [String: ShotPhysicsSummary] = [:],
@@ -822,8 +825,8 @@ public enum DomainReadOnlyQuery {
             rows: matching,
             requestedOffset: offset,
             requestedLimit: limit,
-            maxLimit: max(1, min(maxLimit, 50)),
-            maxChars: maxOutputChars,
+            maxLimit: max(1, min(maxLimit, extractionHistoryMaxLimit)),
+            maxChars: maxExtractionHistoryOutputChars,
             capturedAtEpochMs: capturedAtEpochMs
         ) { entry in
             let obs = entry.observation
@@ -1302,12 +1305,32 @@ public enum DomainReadOnlyQuery {
             return serializeObject(root)
         }
 
-        var encoded = build()
-        while encoded.utf16.count > maxChars && !selected.isEmpty {
-            selected.removeLast()
-            encoded = build()
+        let encoded = build()
+        if encoded.utf16.count <= maxChars || selected.isEmpty {
+            return encoded
         }
-        return encoded
+
+        // Binary-search the largest whole-item count fitting within maxChars.
+        let allSelected = selected
+        var low = 0
+        var high = allSelected.count
+        var best = ""
+        while low < high {
+            let mid = (low + high + 1) / 2
+            selected = Array(allSelected.prefix(mid))
+            let candidate = build()
+            if candidate.utf16.count <= maxChars {
+                best = candidate
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        if !best.isEmpty {
+            return best
+        }
+        selected = []
+        return build()
     }
 
     static func serializeObject(_ object: [String: Any]) -> String {

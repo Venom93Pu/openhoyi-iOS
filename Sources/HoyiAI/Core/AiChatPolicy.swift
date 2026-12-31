@@ -8,7 +8,8 @@ public enum AiChatPolicy {
     public static let maxTranscriptRows = 20_000
     public static let maxTranscriptChars = 4_000_000
 
-    // Tool & turn loop bounds
+    // Reference tool & turn loop bounds (for explicit bounded budgets and per-response parser guards;
+    // default `AiRequestBudgetConfiguration.unlimited` places no per-turn caps).
     public static let maxToolCallsPerTurn = 32
     public static let maxWebSearchesPerTurn = 4
     public static let maxModelRequestsPerTurn = 50
@@ -25,7 +26,7 @@ public enum AiChatPolicy {
 
     // Timeouts
     public static let connectTimeoutSeconds: TimeInterval = 15
-    public static let readTimeoutSeconds: TimeInterval = 60
+    public static let readTimeoutSeconds: TimeInterval = 180
     public static let turnWallTimeoutSeconds: TimeInterval = 240
     public static let compactionTimeoutSeconds: TimeInterval = 60
     public static let shotReviewTimeoutSeconds: TimeInterval = 45

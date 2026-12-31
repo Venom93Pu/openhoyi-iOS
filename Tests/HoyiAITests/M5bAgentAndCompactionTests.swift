@@ -743,7 +743,7 @@ struct M5bAgentAndCompactionTests {
 
     @Test("chatEngineEnforces16ToolLimit50RequestLimit16MiBBytes120sTimeoutLengthPartialAndCancelActiveTurn")
     func chatEngineEnforces16ToolLimit50RequestLimit16MiBBytes120sTimeoutLengthPartialAndCancelActiveTurn() async throws {
-        // A. Hard 16 tool call limit -> .toolLimit
+        // A. Explicit bounded tool call limit -> .toolLimit
         do {
             let fx = try makeFixture(prefix: "m5b-lim-tools")
             defer { try? FileManager.default.removeItem(at: fx.base) }
@@ -764,6 +764,9 @@ struct M5bAgentAndCompactionTests {
                 usageStore: fx.usageStore,
                 transport: fx.transport,
                 toolExecutor: toolExec,
+                budgetConfiguration: AiRequestBudgetConfiguration(
+                    maxToolCalls: AiChatPolicy.maxToolCallsPerTurn
+                ),
                 adapterProvider: { _ in adapter }
             )
             await #expect(throws: AiFailure(kind: .toolLimit)) {
@@ -805,7 +808,7 @@ struct M5bAgentAndCompactionTests {
             #expect(reqCounter.get() == AiChatPolicy.maxModelRequestsPerTurn)
         }
 
-        // C. Hard 16 MiB cumulative tool bytes -> .requestLimit
+        // C. Explicit 16 MiB cumulative tool bytes -> .requestLimit
         do {
             let fx = try makeFixture(prefix: "m5b-lim-bytes")
             defer { try? FileManager.default.removeItem(at: fx.base) }
@@ -834,6 +837,9 @@ struct M5bAgentAndCompactionTests {
                 usageStore: fx.usageStore,
                 transport: fx.transport,
                 toolExecutor: toolExec,
+                budgetConfiguration: AiRequestBudgetConfiguration(
+                    maxCumulativeToolBytes: AiChatPolicy.maxCumulativeToolBytes
+                ),
                 adapterProvider: { _ in adapter }
             )
             await #expect(throws: AiFailure(kind: .requestLimit)) {
@@ -841,7 +847,7 @@ struct M5bAgentAndCompactionTests {
             }
         }
 
-        // D. Hard turn wall timeout -> .timeout (deterministic injected clock!)
+        // D. Explicit turn wall timeout -> .timeout (deterministic injected clock!)
         do {
             let fx = try makeFixture(prefix: "m5b-lim-timeout")
             defer { try? FileManager.default.removeItem(at: fx.base) }
@@ -862,6 +868,9 @@ struct M5bAgentAndCompactionTests {
                 usageStore: fx.usageStore,
                 transport: fx.transport,
                 toolExecutor: FakeToolExecutor(),
+                budgetConfiguration: AiRequestBudgetConfiguration(
+                    wallTimeoutSeconds: AiChatPolicy.turnWallTimeoutSeconds
+                ),
                 adapterProvider: { _ in adapter },
                 nowSeconds: { clock.get() }
             )
@@ -1300,6 +1309,7 @@ struct M5bAgentAndCompactionTests {
         #expect(sampleDecl?.parametersJSONSchema.contains("500") == true)
         #expect(AiChatPolicy.maxToolCallsPerTurn == 32)
         #expect(AiChatPolicy.turnWallTimeoutSeconds == 240)
-        #expect(AiChatPolicy.readTimeoutSeconds == 60)
+        #expect(AiChatPolicy.readTimeoutSeconds == 180)
+        #expect(AiRequestBudgetConfiguration() == .unlimited)
     }
 }
