@@ -14,6 +14,7 @@ struct AiReportShareSheetPayload: Identifiable, Equatable {
     let modelName: String?
     let initialShotId: String?
     let associatedReports: [AiAssociatedReportItem]
+    let initialSelectedReportId: String?
 
     init(
         id: String = UUID().uuidString.lowercased(),
@@ -22,7 +23,8 @@ struct AiReportShareSheetPayload: Identifiable, Equatable {
         createdAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000),
         modelName: String? = nil,
         initialShotId: String? = nil,
-        associatedReports: [AiAssociatedReportItem] = []
+        associatedReports: [AiAssociatedReportItem] = [],
+        initialSelectedReportId: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -31,6 +33,7 @@ struct AiReportShareSheetPayload: Identifiable, Equatable {
         self.modelName = modelName
         self.initialShotId = initialShotId
         self.associatedReports = associatedReports
+        self.initialSelectedReportId = initialSelectedReportId
     }
 }
 
@@ -86,6 +89,7 @@ struct AiReportShareWorkbenchView: View {
         modelName: String? = nil,
         initialShotId: String? = nil,
         associatedReports: [AiAssociatedReportItem] = [],
+        initialSelectedReportId: String? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.store = store
@@ -118,7 +122,14 @@ struct AiReportShareWorkbenchView: View {
         }
         _options = State(initialValue: defaultOptions)
         _selectedShotId = State(initialValue: resolvedShotId)
-        _selectedReportId = State(initialValue: associatedReports.first?.id)
+        let resolvedInitialReportId: String? = {
+            if let initialSelectedReportId,
+               associatedReports.contains(where: { $0.id == initialSelectedReportId }) {
+                return initialSelectedReportId
+            }
+            return associatedReports.first?.id
+        }()
+        _selectedReportId = State(initialValue: resolvedInitialReportId)
 
         let defaultSig = store.todayMenuSnapshot.sharedShopSignature
             ?? store.todayMenuSnapshot.customBarSignature
@@ -141,6 +152,7 @@ struct AiReportShareWorkbenchView: View {
             modelName: payload.modelName,
             initialShotId: payload.initialShotId,
             associatedReports: payload.associatedReports,
+            initialSelectedReportId: payload.initialSelectedReportId,
             onDismiss: onDismiss
         )
     }

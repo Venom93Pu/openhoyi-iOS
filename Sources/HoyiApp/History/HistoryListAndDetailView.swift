@@ -22,7 +22,7 @@ struct HistoryListAndDetailView: View {
     @State private var showingCleanupEmptyDialog: Bool = false
     @State private var showingComparison: Bool = false
     @State private var showingShareWorkbench: Bool = false
-    @State private var showingAiReportShare: Bool = false
+    @State private var aiReportSharePayload: AiReportShareSheetPayload? = nil
     @State private var showPhysicsOverlayOnMainChart: Bool = false
     @State private var filterCriteria = ShotHistoryFilterCriteria()
 
@@ -152,22 +152,12 @@ struct HistoryListAndDetailView: View {
                 )
             }
         }
-        .sheet(isPresented: $showingAiReportShare) {
-            if let entry = selectedEntry {
-                let reports = store.associatedAiReports(forShotId: entry.id)
-                let primary = reports.first
-                let fallbackTitle = strings.bi("AI 单杯分析报告", "AI Shot Analysis Report")
-                AiReportShareWorkbenchView(
-                    store: store,
-                    title: primary?.title ?? fallbackTitle,
-                    markdownBody: primary?.markdownBody ?? "",
-                    createdAtMs: primary?.createdAtMs ?? entry.startedAtMs,
-                    modelName: primary?.modelLabel ?? store.resolvedActiveAiModelLabel(),
-                    initialShotId: entry.id,
-                    associatedReports: reports,
-                    onDismiss: { showingAiReportShare = false }
-                )
-            }
+        .sheet(item: $aiReportSharePayload) { payload in
+            AiReportShareWorkbenchView(
+                store: store,
+                payload: payload,
+                onDismiss: { aiReportSharePayload = nil }
+            )
         }
         .confirmationDialog(
             strings("history_revert_bean_title"),
@@ -714,6 +704,7 @@ struct HistoryListAndDetailView: View {
                     HoyiHairlineDivider()
 
                     let associatedReports = store.associatedAiReports(forShotId: entry.id)
+                    let savedReports = store.aiAnalysisReports(forShotId: entry.id)
                     AiAutoShotReviewCardView(
                         shotId: entry.id,
                         reviewResult: store.shotReviewResult(for: entry.id),
@@ -725,10 +716,19 @@ struct HistoryListAndDetailView: View {
                             store.openAiDeepAnalysis(forShotId: entry.id)
                         },
                         onShareReport: {
-                            showingAiReportShare = true
+                            presentAiReportShare(for: entry, reports: associatedReports, preferredReportId: nil)
                         }
                     )
                     .hoyiTypeBoundary()
+
+                    if !savedReports.isEmpty {
+                        savedAiReportsCard(
+                            for: entry,
+                            savedReports: savedReports,
+                            associatedReports: associatedReports
+                        )
+                        .hoyiTypeBoundary()
+                    }
 
                     inlineBrewJournalCard(for: entry).hoyiTypeBoundary()
 
@@ -772,6 +772,113 @@ struct HistoryListAndDetailView: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    // MARK: - Saved / Synced AI Analysis Reports (Keyless Peer Readable & Shareable)
+
+    private func presentAiReportShare(
+        for entry: ShotHistoryEntry,
+        reports: [AiAssociatedReportItem],
+        preferredReportId: String?
+    ) {
+        let primary = preferredReportId.flatMap { id in reports.first(where: { $0.id == id }) } ?? reports.first
+        let fallbackTitle = strings.bi("AI 单杯分析报告", "AI Shot Analysis Report")
+        aiReportSharePayload = AiReportShareSheetPayload(
+            id: primary?.id ?? "shot-report-\(entry.id)",
+            title: primary?.title ?? fallbackTitle,
+            markdownBody: primary?.markdownBody ?? "",
+            createdAtMs: primary?.createdAtMs ?? entry.startedAtMs,
+            modelName: primary?.modelLabel ?? store.resolvedActiveAiModelLabel(),
+            initialShotId: entry.id,
+            associatedReports: reports,
+            initialSelectedReportId: primary?.id
+        )
+    }
+
+    private func savedAiReportsCard(
+        for entry: ShotHistoryEntry,
+        savedReports: [AiAnalysisReport],
+        associatedReports: [AiAssociatedReportItem]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.pressure)
+                Text(strings.bi("已保存的 AI 分析报告", "Saved AI Analysis Reports"))
+                    .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.ink)
+                Spacer(minLength: 4)
+                Text(verbatim: "\(savedReports.count)")
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
+            }
+
+            VStack(spacing: 8) {
+                ForEach(savedReports.prefix(5)) { report in
+                    let preview = AiReportMarkdownParser.plainText(from: report.markdownBody)
+                    let modelLabel = store.friendlyAiModelLabel(for: report.modelId)
+                    let dateText = formatSavedReportDate(report.updatedAtMs)
+                    Button {
+                        selectionHapticTrigger &+= 1
+                        presentAiReportShare(
+                            for: entry,
+                            reports: associatedReports,
+                            preferredReportId: report.id
+                        )
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(report.title)
+                                    .hoyiTypography(.auxiliary, weightOverride: 700)
+                                    .foregroundStyle(theme.ink)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(strings.bi("阅读与分享", "Read & Share"))
+                                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                    .foregroundStyle(theme.primary)
+                            }
+                            if !preview.isEmpty {
+                                Text(preview)
+                                    .hoyiTypography(.caption)
+                                    .foregroundStyle(theme.muted)
+                                    .lineLimit(3)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            HStack(spacing: 8) {
+                                Text(verbatim: dateText)
+                                    .hoyiTypography(.navBottomLabel, singleLine: true)
+                                    .foregroundStyle(theme.muted)
+                                    .monospacedDigit()
+                                if let modelLabel, !modelLabel.isEmpty {
+                                    Text(verbatim: "· \(modelLabel)")
+                                        .hoyiTypography(.navBottomLabel, singleLine: true)
+                                        .foregroundStyle(theme.muted)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                        .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+                    }
+                    .buttonStyle(.hoyiChrome(scaleOnPress: false))
+                    .accessibilityIdentifier("history_saved_ai_report_\(report.id)")
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+    }
+
+    private func formatSavedReportDate(_ epochMs: Int64) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: Date(timeIntervalSince1970: Double(max(0, epochMs)) / 1_000.0))
     }
 
     // MARK: - Inline BrewJournal Tasting Review

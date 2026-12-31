@@ -7,39 +7,60 @@ import HoyiProtocol
 // MARK: - AI Report Share & Cross-Branch Associated Reports Bridge
 
 extension AppShellStore {
-    /// Resolves all AI reviews and analysis reports associated with `shotId`.
-    ///
-    /// Cross-branch integration note for `m7c-integrator`:
-    /// Pass persisted `AiAnalysisReportStore` reports via `persistedReports` (or append them here
-    /// once `AiAnalysisReportStore` is merged) so both `ShotShareWorkbenchView` and
-    /// `AiReportShareWorkbenchView` immediately display synced multi-device reports alongside
-    /// local automatic shot reviews and active HOYI.AI session outputs.
+    /// Resolves all AI reviews and analysis reports associated with `shotId`, seamlessly uniting:
+    /// 1. Standalone persisted & iCloud-synced `AiAnalysisReportStore` records (readable even with zero API keys),
+    /// 2. Optional externally injected `persistedReports`,
+    /// 3. Active HOYI.AI session assistant replies scoped to this exact shot (deduplicated against saved reports),
+    /// 4. Automatic 3-line shot review persisted by `ShotReviewAttemptsStore`.
     func associatedAiReports(
         forShotId shotId: String,
         persistedReports: [AiAssociatedReportItem] = []
     ) -> [AiAssociatedReportItem] {
         var collected: [AiAssociatedReportItem] = []
         var seenIds = Set<String>()
+        var seenBodies = Set<String>()
 
         func appendUnique(_ item: AiAssociatedReportItem) {
             let trimmedBody = item.markdownBody.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedBody.isEmpty, !seenIds.contains(item.id) else { return }
+            guard !trimmedBody.isEmpty,
+                  !seenIds.contains(item.id),
+                  !seenBodies.contains(trimmedBody) else {
+                return
+            }
             seenIds.insert(item.id)
+            seenBodies.insert(trimmedBody)
             collected.append(item)
         }
 
-        // 1. Persisted AI analysis reports (bridge hook for AiAnalysisReportStore)
+        // 1. Standalone persisted & iCloud-synced AI analysis reports from `AiAnalysisReportStore`
+        for report in aiAnalysisReports(forShotId: shotId) {
+            appendUnique(
+                AiAssociatedReportItem(
+                    id: report.id,
+                    shotId: report.shotId,
+                    title: report.title,
+                    markdownBody: report.markdownBody,
+                    modelLabel: friendlyAiModelLabel(for: report.modelId),
+                    createdAtMs: report.updatedAtMs,
+                    source: .analysisReport
+                )
+            )
+        }
+
+        // 2. Caller-provided persisted reports (override/supplement hook)
         for item in persistedReports where item.shotId == shotId {
             appendUnique(item)
         }
 
-        // 2. Active HOYI.AI session assistant replies when scoped to this exact shot
+        // 3. Active HOYI.AI session assistant replies when scoped to this exact shot
         if let coordinator = aiCoordinator, coordinator.activeContextShotId == shotId {
             let modelLabel = resolvedActiveAiModelLabel(coordinator: coordinator)
             let fallbackTitle = language == .chinese ? "HOYI.AI 深度分析" : "HOYI.AI Deep Analysis"
             for msg in coordinator.transcript.reversed() where msg.role == .assistant {
                 let body = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !body.isEmpty else { continue }
+                let savedReportId = AiAnalysisReport.reportId(forMessageId: msg.id)
+                if seenIds.contains(savedReportId) { continue }
                 let title = AiReportMarkdownParser.suggestReportTitle(from: body, fallback: fallbackTitle)
                 appendUnique(
                     AiAssociatedReportItem(
@@ -55,7 +76,7 @@ extension AppShellStore {
             }
         }
 
-        // 3. Automatic single-shot review from ShotReviewAttemptsStore
+        // 4. Automatic single-shot review from ShotReviewAttemptsStore
         if let review = shotReviewResult(for: shotId),
            review.status == .ready,
            let rawText = review.text?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -91,6 +112,18 @@ extension AppShellStore {
             }
             return lhs.id < rhs.id
         }
+    }
+
+    /// Formats a stored model identifier into a concise user-facing label.
+    func friendlyAiModelLabel(for rawModelId: String?) -> String? {
+        guard let trimmed = rawModelId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        if let curated = AiDeepSeekModel.fromWire(trimmed) {
+            return curated.displayName
+        }
+        return trimmed
     }
 
     /// Friendly display label for the currently active HOYI.AI model.
