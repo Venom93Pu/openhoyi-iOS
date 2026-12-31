@@ -27,6 +27,11 @@ struct LiveExtractionCanvasChart: View {
     var height: CGFloat = 260
     var photoWallpaper: Bool = false
     var focusedFlowMetric: LiveChartMetric? = nil
+    var ghostTrack: GhostShotTrack? = nil
+    var ghostEnabled: Bool = false
+    var onToggleGhost: (() -> Void)? = nil
+    var onOpenGhostPicker: (() -> Void)? = nil
+    var physicsOverlay: ShotPhysicsOverlayProjection? = nil
     var onCycleDualFlowFocus: (() -> Void)? = nil
     var onToggleMetric: (LiveChartMetric) -> Void
 
@@ -123,6 +128,11 @@ struct LiveExtractionCanvasChart: View {
                 flowMode: flowMode,
                 focusedScaleMetric: resolvedFocusedMetric,
                 focusedFlowMetric: activeDualFlowFocus,
+                ghostEnabled: ghostEnabled,
+                hasGhostControl: isLiveMode && onToggleGhost != nil,
+                ghostHasTrack: ghostTrack != nil && !(ghostTrack?.isEmpty ?? true),
+                onToggleGhost: onToggleGhost,
+                onOpenGhostPicker: onOpenGhostPicker,
                 onSelectFocusedScaleMetric: { metric in
                     focusedMetric = metric
                     hapticTrigger &+= 1
@@ -142,6 +152,14 @@ struct LiveExtractionCanvasChart: View {
             )
             .hoyiTypeBoundary()
 
+            if isLiveMode && ghostEnabled, let onOpenGhostPicker {
+                GhostTrackStatusStrip(
+                    ghostTrack: ghostTrack,
+                    onOpenPicker: onOpenGhostPicker
+                )
+                .hoyiTypeBoundary()
+            }
+
             ZStack(alignment: .topLeading) {
                 LiveMultiCurveCanvasPlot(
                     model: prepared,
@@ -152,6 +170,8 @@ struct LiveExtractionCanvasChart: View {
                     axisColumns: axisColumns,
                     suppressDualFlowFill: suppressDualFlowFill,
                     targetWaterFlowMlPerSecond: targetWaterFlowMlPerSecond,
+                    ghostTrack: (isLiveMode && ghostEnabled) ? ghostTrack : nil,
+                    physicsOverlay: !isLiveMode ? physicsOverlay : nil,
                     chartTokens: chartTokens,
                     appearance: theme.appearance,
                     mutedColor: theme.muted
@@ -645,6 +665,11 @@ private struct ChartHeaderControlsView: View {
     let flowMode: SharedFlowAxis.Mode
     let focusedScaleMetric: LiveChartMetric
     let focusedFlowMetric: LiveChartMetric?
+    let ghostEnabled: Bool
+    let hasGhostControl: Bool
+    let ghostHasTrack: Bool
+    let onToggleGhost: (() -> Void)?
+    let onOpenGhostPicker: (() -> Void)?
     let onSelectFocusedScaleMetric: (LiveChartMetric) -> Void
     let onTapDualFlowFocus: () -> Void
     let onOpenSelector: () -> Void
@@ -690,6 +715,28 @@ private struct ChartHeaderControlsView: View {
                         }
                     }
                 }
+            }
+
+            if hasGhostControl, let onToggleGhost {
+                Button(action: onToggleGhost) {
+                    HStack(spacing: 4) {
+                        Image(systemName: ghostEnabled ? "square.stack.3d.down.right.fill" : "square.stack.3d.down.right")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(strings.bi("Ghost", "Ghost"))
+                            .hoyiTypography(.caption, weightOverride: ghostEnabled ? 700 : 550, singleLine: true)
+                    }
+                    .foregroundStyle(ghostEnabled ? theme.onPrimary : theme.ink)
+                    .padding(.horizontal, 9)
+                    .frame(height: 32)
+                    .background(Capsule(style: .continuous).fill(ghostEnabled ? theme.primary : theme.innerCellFill))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(ghostEnabled ? Color.clear : theme.cardBorderStroke, lineWidth: 0.5)
+                    )
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiChrome)
+                .accessibilityIdentifier("chart_ghost_toggle_button")
             }
 
             Button(action: onOpenSelector) {
@@ -780,6 +827,60 @@ private struct ChartHeaderControlsView: View {
     }
 }
 
+/// Compact display-only status bar for the active live Ghost reference track (1 MB stack-safe).
+private struct GhostTrackStatusStrip: View {
+    let ghostTrack: GhostShotTrack?
+    let onOpenPicker: () -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    var body: some View {
+        Button(action: onOpenPicker) {
+            HStack(spacing: 6) {
+                Image(systemName: ghostTrack?.isPinned == true ? "pin.fill" : "sparkles")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.primary)
+
+                if let track = ghostTrack, !track.isEmpty {
+                    let durationStr = String(format: "%.1fs", track.durationSeconds)
+                    let suffix = track.subtitle.map { " · \($0)" } ?? ""
+                    Text(verbatim: "Ghost · \(track.title) (\(durationStr))\(suffix)")
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                } else {
+                    Text(strings.bi(
+                        "Ghost 已开启 · 暂无匹配的 5★ 历史杯，点击手动钉选",
+                        "Ghost ON · No matching 5★ shot yet; tap to pin a benchmark"
+                    ))
+                    .hoyiTypography(.caption, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(theme.muted)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                    .fill(theme.innerCellFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                    .strokeBorder(theme.cardBorderStroke, lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chart_ghost_status_strip_button")
+    }
+}
+
 // MARK: - 60fps Canvas Plot Renderer
 
 private struct LiveMultiCurveCanvasPlot: View {
@@ -791,6 +892,8 @@ private struct LiveMultiCurveCanvasPlot: View {
     let axisColumns: SharedFlowAxis.AxisColumns
     let suppressDualFlowFill: Bool
     let targetWaterFlowMlPerSecond: Double?
+    let ghostTrack: GhostShotTrack?
+    let physicsOverlay: ShotPhysicsOverlayProjection?
     let chartTokens: ChartThemeTokens
     let appearance: AppAppearance
     let mutedColor: Color
@@ -919,6 +1022,37 @@ private struct LiveMultiCurveCanvasPlot: View {
                 return model.renderedSeries
             }()
 
+            // Pass 0: Semi-transparent dashed Ghost reference tracks (elapsedSeconds-aligned, zero BLE interaction)
+            if let ghostTrack, !ghostTrack.isEmpty {
+                let visibleMetricSet = Set(metricsToDraw.map(\.metric))
+                let ghostMetrics: [LiveChartMetric] = GhostShotTrack.supportedMetrics.filter { metric in
+                    if axisMode == .focusedScale {
+                        return metric == focusedScaleMetric
+                    }
+                    return visibleMetricSet.contains(metric)
+                }
+                for metric in ghostMetrics {
+                    let segments = ghostTrack.segments(for: metric)
+                    guard !segments.isEmpty else { continue }
+                    let range = metric.isFlowMetric
+                        ? SharedFlowAxis.fixedAxis.range
+                        : FixedChartAxes.axis(for: metric).range
+                    let color = ChartThemeTokens.liveMetricColor(for: metric, appearance: appearance).color
+                        .opacity(GhostShotProjection.ghostStrokeOpacity)
+                    Self.drawDashedGhostSegments(
+                        segments: segments,
+                        range: range,
+                        color: color,
+                        lineWidth: CGFloat(GhostShotProjection.ghostLineWidth),
+                        dash: GhostShotProjection.ghostDashPattern.map { CGFloat($0) },
+                        in: &context,
+                        plot: plot,
+                        timeStartMs: model.timeStartMs,
+                        timeEndMs: model.timeEndMs
+                    )
+                }
+            }
+
             // Pass 1: Area fills (pressure always gets soft area fill; flow gets fill only when not suppressed)
             for item in metricsToDraw where !item.segments.isEmpty {
                 let shouldFill: Bool
@@ -995,6 +1129,98 @@ private struct LiveMultiCurveCanvasPlot: View {
                     timeStartMs: model.timeStartMs,
                     timeEndMs: model.timeEndMs,
                     drawTerminalHalo: true
+                )
+            }
+
+            // Pass 4: Optional historical physics overlay (puck resistance R + transient channeling spike markers)
+            if let physicsOverlay, physicsOverlay.hasDiagnosticCurves {
+                let resistanceColor: Color = appearance.dark
+                    ? Color(red: 0.69, green: 0.56, blue: 0.98).opacity(0.85)
+                    : Color(red: 0.44, green: 0.27, blue: 0.80).opacity(0.82)
+                Self.drawDashedGhostSegments(
+                    segments: physicsOverlay.resistanceSegments,
+                    range: physicsOverlay.resistanceRange,
+                    color: resistanceColor,
+                    lineWidth: 1.8,
+                    dash: [5, 3],
+                    in: &context,
+                    plot: plot,
+                    timeStartMs: model.timeStartMs,
+                    timeEndMs: model.timeEndMs
+                )
+                let spikeColor = Color(red: 0.85, green: 0.25, blue: 0.24)
+                for spike in physicsOverlay.spikeMarkers {
+                    guard spike.elapsedMs >= model.timeStartMs && spike.elapsedMs <= model.timeEndMs else { continue }
+                    let x = CGFloat(ChartScrubMath.xForTime(
+                        spike.elapsedMs,
+                        plotLeft: Double(plot.minX),
+                        plotRight: Double(plot.maxX),
+                        timeStartMs: model.timeStartMs,
+                        timeEndMs: model.timeEndMs
+                    ))
+                    var markerLine = Path()
+                    markerLine.move(to: CGPoint(x: x, y: plot.minY))
+                    markerLine.addLine(to: CGPoint(x: x, y: plot.maxY))
+                    context.stroke(
+                        markerLine,
+                        with: .color(spikeColor.opacity(0.35)),
+                        style: StrokeStyle(lineWidth: 1.0, dash: [3, 3])
+                    )
+                    if let r = spike.resistanceBarPerMlS {
+                        let clampedR = min(max(r, physicsOverlay.resistanceRange.low), physicsOverlay.resistanceRange.high)
+                        let y = CGFloat(ChartScrubMath.yForValue(
+                            clampedR,
+                            range: physicsOverlay.resistanceRange,
+                            plotTop: Double(plot.minY),
+                            plotBottom: Double(plot.maxY)
+                        ))
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: x - 4, y: y - 4, width: 8, height: 8)),
+                            with: .color(spikeColor)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private nonisolated static func drawDashedGhostSegments(
+        segments: [[ChartValue]],
+        range: ChartRange,
+        color: Color,
+        lineWidth: CGFloat,
+        dash: [CGFloat],
+        in context: inout GraphicsContext,
+        plot: CGRect,
+        timeStartMs: Int64,
+        timeEndMs: Int64
+    ) {
+        let clipRect = plot
+        context.drawLayer { layer in
+            layer.clip(to: Path(clipRect))
+            for segment in segments where segment.count >= 2 {
+                let pts = mappedPoints(
+                    segment: segment,
+                    range: range,
+                    plot: plot,
+                    timeStartMs: timeStartMs,
+                    timeEndMs: timeEndMs
+                )
+                let cubics = MonotoneCubicSpline.cubics(points: pts)
+                guard let first = cubics.first else { continue }
+                var path = Path()
+                path.move(to: CGPoint(x: first.start.x, y: first.start.y))
+                for cubic in cubics {
+                    path.addCurve(
+                        to: CGPoint(x: cubic.end.x, y: cubic.end.y),
+                        control1: CGPoint(x: cubic.control1.x, y: cubic.control1.y),
+                        control2: CGPoint(x: cubic.control2.x, y: cubic.control2.y)
+                    )
+                }
+                layer.stroke(
+                    path,
+                    with: .color(color),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round, dash: dash)
                 )
             }
         }

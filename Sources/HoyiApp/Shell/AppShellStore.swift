@@ -112,6 +112,11 @@ final class AppShellStore {
     private(set) var chartSeriesSelection: ChartSeriesSelection.State = .default
     private(set) var chartAdaptiveSmoothingEnabled: Bool = FixedChartAxes.defaultAdaptiveSmoothing
 
+    // M7 Ghost reference shot overlay state (see AppShellStore+GhostShot.swift)
+    var ghostReferenceEnabled: Bool = false
+    var pinnedGhostShotId: String? = nil
+    var activeGhostTrack: GhostShotTrack? = nil
+
     // M2 Media, Preferences, Audio Hook & Backup state (Task 11)
     // Concrete media/audio/backup-folder coordinators bind to these hooks without Task 8 referencing sibling files.
     var appBackupEngine: AppBackupEngine?
@@ -2128,6 +2133,7 @@ final class AppShellStore {
             journalEntries: Array(brewJournalEntries.values)
         )
         await refreshShotReviewAttempts()
+        await refreshActiveGhostTrack()
     }
 
     func loadHistorySamples(id: String) async -> [ShotPoint] {
@@ -3092,6 +3098,7 @@ final class AppShellStore {
         } else {
             chartAdaptiveSmoothingEnabled = FixedChartAxes.defaultAdaptiveSmoothing
         }
+        await loadGhostPreferences()
         if let loadedDevices = try? await preferencesStore.readRememberedDevices() {
             rememberedDevices = loadedDevices
             refreshSavedPasswordPresence(for: loadedDevices.coffeeAddress)
