@@ -102,6 +102,7 @@ public struct ShotShareOptions: Equatable, Sendable {
     public var showNotes: Bool
     public var showSignature: Bool
     public var includeRecipeQr: Bool
+    public var includeAiReport: Bool
     public var showPressure: Bool
     public var showWaterFlow: Bool
     public var showScaleFlow: Bool
@@ -113,6 +114,7 @@ public struct ShotShareOptions: Equatable, Sendable {
         showNotes: Bool = true,
         showSignature: Bool = true,
         includeRecipeQr: Bool = true,
+        includeAiReport: Bool = false,
         showPressure: Bool = true,
         showWaterFlow: Bool = true,
         showScaleFlow: Bool = true,
@@ -123,6 +125,7 @@ public struct ShotShareOptions: Equatable, Sendable {
         self.showNotes = showNotes
         self.showSignature = showSignature
         self.includeRecipeQr = includeRecipeQr
+        self.includeAiReport = includeAiReport
         self.showPressure = showPressure
         self.showWaterFlow = showWaterFlow
         self.showScaleFlow = showScaleFlow
@@ -158,6 +161,8 @@ public struct ShotNoteShareModel: Equatable, Sendable {
     public let grindSetting: String?
     public let beanFlavor: String?
     public let tastingNote: String?
+    public let aiReportTitle: String?
+    public let aiReportText: String?
 
     public init(
         curveTitle: String,
@@ -170,7 +175,9 @@ public struct ShotNoteShareModel: Equatable, Sendable {
         durationSeconds: String? = nil,
         grindSetting: String? = nil,
         beanFlavor: String? = nil,
-        tastingNote: String? = nil
+        tastingNote: String? = nil,
+        aiReportTitle: String? = nil,
+        aiReportText: String? = nil
     ) {
         self.curveTitle = curveTitle
         self.beanName = beanName
@@ -183,6 +190,8 @@ public struct ShotNoteShareModel: Equatable, Sendable {
         self.grindSetting = grindSetting
         self.beanFlavor = beanFlavor
         self.tastingNote = tastingNote
+        self.aiReportTitle = aiReportTitle
+        self.aiReportText = aiReportText
     }
 }
 
@@ -247,6 +256,15 @@ public enum ShotShareTextFormatter {
         }
         if options.showNotes, let note = nonBlank(model.tastingNote) {
             lines.append(note)
+        }
+        if options.includeAiReport, let rawReport = nonBlank(model.aiReportText) {
+            let cleanBody = AiReportMarkdownParser.plainText(from: rawReport)
+            if !cleanBody.isEmpty {
+                let heading = nonBlank(model.aiReportTitle) ?? "AI 分析报告"
+                lines.append("")
+                lines.append("【\(heading)】")
+                lines.append(cleanBody)
+            }
         }
         return lines.joined(separator: "\n")
     }

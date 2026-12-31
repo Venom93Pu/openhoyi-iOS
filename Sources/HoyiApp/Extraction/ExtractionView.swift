@@ -1396,6 +1396,8 @@ private struct ExtractionAiCompletionReviewSheet: View {
     let photoWallpaper: Bool
     let onDismiss: () -> Void
 
+    @State private var showingReportShare: Bool = false
+
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
@@ -1406,18 +1408,23 @@ private struct ExtractionAiCompletionReviewSheet: View {
                     if let ticket = store.aiCompletionReviewTicket {
                         let result = store.aiCompletionReviewResult
                             ?? store.shotReviewResult(for: ticket.completionShotId)
+                        let associatedReports = store.associatedAiReports(forShotId: ticket.completionShotId)
                         AiAutoShotReviewCardView(
                             shotId: ticket.completionShotId,
                             reviewResult: result,
                             activeProfileName: store.aiCoordinator?.effectiveShotReviewProfile.name,
                             isMockMode: store.isAiMockMode,
                             photoWallpaper: photoWallpaper,
+                            hasShareableReport: !associatedReports.isEmpty,
                             onOpenDeepAnalysis: {
                                 let shotId = ticket.completionShotId
                                 onDismiss()
                                 Task {
                                     await store.openAiFromCompletionReview(shotId: shotId)
                                 }
+                            },
+                            onShareReport: {
+                                showingReportShare = true
                             }
                         )
                         .hoyiTypeBoundary()
@@ -1465,6 +1472,27 @@ private struct ExtractionAiCompletionReviewSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(strings.bi("关闭", "Close"), action: onDismiss)
                         .hoyiTouchTarget()
+                }
+            }
+            .sheet(isPresented: $showingReportShare) {
+                if let ticket = store.aiCompletionReviewTicket {
+                    let reports = store.associatedAiReports(forShotId: ticket.completionShotId)
+                    let primary = reports.first
+                    let fallbackText = (store.aiCompletionReviewResult ?? store.shotReviewResult(for: ticket.completionShotId))?.text ?? ""
+                    let body = primary?.markdownBody ?? AiReportMarkdownParser.formatAutoShotReviewMarkdown(
+                        rawText: fallbackText,
+                        language: store.language
+                    )
+                    AiReportShareWorkbenchView(
+                        store: store,
+                        title: primary?.title ?? strings.bi("AI 自动单杯点评", "AI Auto Shot Review"),
+                        markdownBody: body,
+                        createdAtMs: primary?.createdAtMs ?? Int64(Date().timeIntervalSince1970 * 1_000),
+                        modelName: primary?.modelLabel ?? store.aiCoordinator?.effectiveShotReviewProfile.name,
+                        initialShotId: ticket.completionShotId,
+                        associatedReports: reports,
+                        onDismiss: { showingReportShare = false }
+                    )
                 }
             }
         }

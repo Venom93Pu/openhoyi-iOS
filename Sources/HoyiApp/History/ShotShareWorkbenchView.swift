@@ -37,6 +37,8 @@ struct ShotShareWorkbenchView: View {
     let store: AppShellStore
     let entry: ShotHistoryEntry
     let initialSamples: [ShotPoint]
+    let aiReportText: String?
+    let associatedReports: [AiAssociatedReportItem]?
     var onDismiss: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -45,6 +47,7 @@ struct ShotShareWorkbenchView: View {
 
     @State private var samples: [ShotPoint]
     @State private var options: ShotShareOptions
+    @State private var selectedAiReportId: String?
     @State private var shopSignature: String
     @State private var lastSavedShopSignature: String
     @State private var didEditShopSignature: Bool = false
@@ -63,11 +66,15 @@ struct ShotShareWorkbenchView: View {
         store: AppShellStore,
         entry: ShotHistoryEntry,
         initialSamples: [ShotPoint],
+        aiReportText: String? = nil,
+        associatedReports: [AiAssociatedReportItem]? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.store = store
         self.entry = entry
         self.initialSamples = initialSamples
+        self.aiReportText = aiReportText
+        self.associatedReports = associatedReports
         self.onDismiss = onDismiss
         _samples = State(initialValue: initialSamples)
         _options = State(initialValue: store.shotShareOptions)
@@ -81,10 +88,6 @@ struct ShotShareWorkbenchView: View {
 
     private var isPhotoWallpaper: Bool {
         store.pageBackgroundConfig.isPhoto
-    }
-
-    private var journalEntry: BrewJournalEntry? {
-        store.brewJournalEntries[entry.id]
     }
 
     private var curveItem: CurveLibraryItem? {
@@ -108,15 +111,37 @@ struct ShotShareWorkbenchView: View {
         "openhoyi-shot-\(dateSlug)"
     }
 
-    private var dateDisplayText: String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter.string(from: Date(timeIntervalSince1970: Double(entry.startedAtMs) / 1_000.0))
+    private var availableAiReports: [AiAssociatedReportItem] {
+        var items = associatedReports ?? store.associatedAiReports(forShotId: entry.id)
+        if let rawText = aiReportText?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawText.isEmpty,
+           !items.contains(where: { $0.markdownBody.trimmingCharacters(in: .whitespacesAndNewlines) == rawText }) {
+            let fallbackTitle = store.language == .chinese ? "AI 分析报告" : "AI Analysis Report"
+            let injected = AiAssociatedReportItem(
+                id: "injected-ai-report-\(entry.id)",
+                shotId: entry.id,
+                title: AiReportMarkdownParser.suggestReportTitle(from: rawText, fallback: fallbackTitle),
+                markdownBody: rawText,
+                modelLabel: store.resolvedActiveAiModelLabel(),
+                createdAtMs: entry.startedAtMs,
+                source: .analysisReport
+            )
+            items.insert(injected, at: 0)
+        }
+        return items
+    }
+
+    private var selectedAiReport: AiAssociatedReportItem? {
+        let items = availableAiReports
+        guard !items.isEmpty else { return nil }
+        if let id = selectedAiReportId, let match = items.first(where: { $0.id == id }) {
+            return match
+        }
+        return items.first
     }
 
     private var renderKey: String {
-        "\(entry.id)|\(samples.count)|\(store.chartAdaptiveSmoothingEnabled)|\(options.theme.rawValue)|\(options.showBeanFlavor)|\(options.showNotes)|\(options.showSignature)|\(options.includeRecipeQr)|\(options.showPressure)|\(options.showWaterFlow)|\(options.showScaleFlow)|\(options.showTemperature)|\(shopSignature)|\(store.language.rawValue)"
+        "\(entry.id)|\(samples.count)|\(store.chartAdaptiveSmoothingEnabled)|\(options.theme.rawValue)|\(options.showBeanFlavor)|\(options.showNotes)|\(options.showSignature)|\(options.includeRecipeQr)|\(options.includeAiReport)|\(selectedAiReport?.id ?? "none")|\(options.showPressure)|\(options.showWaterFlow)|\(options.showScaleFlow)|\(options.showTemperature)|\(shopSignature)|\(store.language.rawValue)"
     }
 
     var body: some View {
@@ -173,9 +198,12 @@ struct ShotShareWorkbenchView: View {
                         didEditShopSignature = false
                     }
                 }
-                renderPosterOffscreen()
+                await renderPosterOffscreenAsync()
             }
             .onDisappear {
+                if let url = renderedPngURL {
+                    try? FileManager.default.removeItem(at: url)
+                }
                 if didEditShopSignature && shopSignature != lastSavedShopSignature {
                     let pendingSignature = shopSignature
                     let targetStore = store
@@ -377,7 +405,7 @@ struct ShotShareWorkbenchView: View {
                         .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.muted)
                     Spacer()
-                    Text("\(shopSignature.count)/\(ShotShareRenderInput.maxShopSignatureLength)")
+                    Text(verbatim: "\(shopSignature.count)/\(ShotShareRenderInput.maxShopSignatureLength)")
                         .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .monospacedDigit()
@@ -403,18 +431,79 @@ struct ShotShareWorkbenchView: View {
                 .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                 .foregroundStyle(theme.muted)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
-                optionChip(title: strings("shot_share_chip_flavor"), isOn: options.showBeanFlavor) {
-                    var next = options; next.showBeanFlavor.toggle(); persistOptions(next)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    optionChip(title: strings("shot_share_chip_flavor"), isOn: options.showBeanFlavor) {
+                        var next = options; next.showBeanFlavor.toggle(); persistOptions(next)
+                    }
+                    optionChip(title: strings("shot_share_chip_review"), isOn: options.showNotes) {
+                        var next = options; next.showNotes.toggle(); persistOptions(next)
+                    }
                 }
-                optionChip(title: strings("shot_share_chip_review"), isOn: options.showNotes) {
-                    var next = options; next.showNotes.toggle(); persistOptions(next)
+                HStack(spacing: 8) {
+                    optionChip(title: strings("shot_share_chip_signature"), isOn: options.showSignature) {
+                        var next = options; next.showSignature.toggle(); persistOptions(next)
+                    }
+                    optionChip(title: strings("shot_share_chip_recipe_qr"), isOn: options.includeRecipeQr) {
+                        var next = options; next.includeRecipeQr.toggle(); persistOptions(next)
+                    }
                 }
-                optionChip(title: strings("shot_share_chip_signature"), isOn: options.showSignature) {
-                    var next = options; next.showSignature.toggle(); persistOptions(next)
-                }
-                optionChip(title: strings("shot_share_chip_recipe_qr"), isOn: options.includeRecipeQr) {
-                    var next = options; next.includeRecipeQr.toggle(); persistOptions(next)
+
+                if !availableAiReports.isEmpty {
+                    optionChip(
+                        title: strings.bi("附带 AI 分析报告", "Include AI Report"),
+                        isOn: options.includeAiReport,
+                        accessibilityId: "shot_share_include_ai_report_toggle"
+                    ) {
+                        var next = options; next.includeAiReport.toggle(); persistOptions(next)
+                    }
+
+                    if options.includeAiReport {
+                        if availableAiReports.count > 1 {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(strings.bi("选择要拼接到长图底部的报告", "Select AI Report to Append"))
+                                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                    .foregroundStyle(theme.muted)
+
+                                ForEach(availableAiReports) { item in
+                                    let isSelected = selectedAiReport?.id == item.id
+                                    Button {
+                                        selectedAiReportId = item.id
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundStyle(isSelected ? theme.primary : theme.muted)
+                                            Text(item.title)
+                                                .hoyiTypography(.caption, weightOverride: isSelected ? 700 : 500)
+                                                .foregroundStyle(theme.ink)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
+                                            Text(item.source == .autoShotReview
+                                                ? strings.bi("自动点评", "Auto Review")
+                                                : strings.bi("深度分析", "In-Depth"))
+                                                .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                                                .foregroundStyle(theme.muted)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                        .hoyiSurface(isSelected ? .selectedCard : .innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+                                    }
+                                    .buttonStyle(.hoyiChrome(scaleOnPress: false))
+                                }
+                            }
+                            .padding(.top, 2)
+                        } else if let onlyReport = selectedAiReport {
+                            Text(strings.bi(
+                                "将附带：\(onlyReport.title)",
+                                "Includes: \(onlyReport.title)"
+                            ))
+                            .hoyiTypography(.caption)
+                            .foregroundStyle(theme.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+                        }
+                    }
                 }
             }
         }
@@ -427,25 +516,35 @@ struct ShotShareWorkbenchView: View {
             contentPadding: 12,
             spacing: 10
         ) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
-                optionChip(title: strings("shot_share_curve_pressure"), isOn: options.showPressure) {
-                    var next = options; next.showPressure.toggle(); persistOptions(next)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    optionChip(title: strings("shot_share_curve_pressure"), isOn: options.showPressure) {
+                        var next = options; next.showPressure.toggle(); persistOptions(next)
+                    }
+                    optionChip(title: strings("shot_share_curve_water"), isOn: options.showWaterFlow) {
+                        var next = options; next.showWaterFlow.toggle(); persistOptions(next)
+                    }
                 }
-                optionChip(title: strings("shot_share_curve_water"), isOn: options.showWaterFlow) {
-                    var next = options; next.showWaterFlow.toggle(); persistOptions(next)
-                }
-                optionChip(title: strings("shot_share_curve_flow"), isOn: options.showScaleFlow) {
-                    var next = options; next.showScaleFlow.toggle(); persistOptions(next)
-                }
-                optionChip(title: strings("shot_share_curve_temp"), isOn: options.showTemperature) {
-                    var next = options; next.showTemperature.toggle(); persistOptions(next)
+                HStack(spacing: 8) {
+                    optionChip(title: strings("shot_share_curve_flow"), isOn: options.showScaleFlow) {
+                        var next = options; next.showScaleFlow.toggle(); persistOptions(next)
+                    }
+                    optionChip(title: strings("shot_share_curve_temp"), isOn: options.showTemperature) {
+                        var next = options; next.showTemperature.toggle(); persistOptions(next)
+                    }
                 }
             }
         }
     }
 
-    private func optionChip(title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    @ViewBuilder
+    private func optionChip(
+        title: String,
+        isOn: Bool,
+        accessibilityId: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        let button = Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 15, weight: .medium))
@@ -462,6 +561,12 @@ struct ShotShareWorkbenchView: View {
         .buttonStyle(isOn
             ? .hoyiTinted(shape: .rounded(theme.innerCellRadius))
             : .hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+
+        if let accessibilityId {
+            button.accessibilityIdentifier(accessibilityId)
+        } else {
+            button
+        }
     }
 
     private func feedbackBanner(message: String, isError: Bool) -> some View {
@@ -569,106 +674,28 @@ struct ShotShareWorkbenchView: View {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    private nonisolated static func smoothedPosterSamples(
-        _ rawSamples: [ShotPoint],
-        using smoother: any ChartDisplaySmoothingPolicy
-    ) -> [ShotPoint] {
-        guard smoother.isEnabled, rawSamples.count >= 3 else { return rawSamples }
-        let sorted = rawSamples.filter { $0.elapsedMs >= 0 }.sorted { $0.elapsedMs < $1.elapsedMs }
-        guard sorted.count >= 3 else { return rawSamples }
-
-        let validTempRangeC: ClosedRange<Double> = 40.0...120.0
-        let maxGapMs: Int64 = LiveChartProjection.maxGapMs
-
-        func smoothChannel(
-            metric: LiveChartMetric,
-            extract: (ShotPoint) -> Double?
-        ) -> [Int: Double] {
-            var smoothedByIndex: [Int: Double] = [:]
-            var segIndices: [Int] = []
-            var segValues: [ChartValue] = []
-            var prevMs: Int64?
-
-            func flush() {
-                defer {
-                    segIndices.removeAll(keepingCapacity: true)
-                    segValues.removeAll(keepingCapacity: true)
-                }
-                guard !segValues.isEmpty else { return }
-                let smoothed = smoother.smoothStaticSegment(segValues, metric: metric, decimate: false)
-                guard smoothed.count == segIndices.count else { return }
-                for (offset, idx) in segIndices.enumerated() {
-                    smoothedByIndex[idx] = smoothed[offset].value
-                }
-            }
-
-            for (idx, pt) in sorted.enumerated() {
-                guard let val = extract(pt), val.isFinite else {
-                    flush()
-                    prevMs = nil
-                    continue
-                }
-                if let prior = prevMs, pt.elapsedMs - prior > maxGapMs {
-                    flush()
-                }
-                segIndices.append(idx)
-                segValues.append(ChartValue(elapsedMs: pt.elapsedMs, value: val))
-                prevMs = pt.elapsedMs
-            }
-            flush()
-            return smoothedByIndex
-        }
-
-        let pressureMap = smoothChannel(metric: .pressure) { $0.chartPressureBar.flatMap { $0 >= 0 ? $0 : nil } }
-        let waterFlowMap = smoothChannel(metric: .waterFlow) { $0.chartWaterFlowMlPerSecond }
-        let scaleFlowMap = smoothChannel(metric: .flow) { $0.scaleFlowHundredths.map { Double($0) / 100.0 } }
-        let weightMap = smoothChannel(metric: .weight) { $0.weightHundredthsGram.map { Double($0) / 100.0 } }
-        let tempMap = smoothChannel(metric: .temperature) {
-            let t = $0.displayTemperatureC
-            return validTempRangeC.contains(t) ? t : nil
-        }
-
-        return sorted.enumerated().map { idx, pt in
-            let pTenths = pressureMap[idx].map { max(0, Int(($0 * 10.0).rounded())) } ?? pt.pressureTenthsBar
-            let wfTenths = waterFlowMap[idx].map { max(0, Int(($0 * 10.0).rounded())) } ?? pt.machineFlowTenthsMlPerSecond
-            let sfHundredths = scaleFlowMap[idx].map { Int(($0 * 100.0).rounded()) } ?? pt.scaleFlowHundredths
-            let wHundredths = weightMap[idx].map { Int(($0 * 100.0).rounded()) } ?? pt.weightHundredthsGram
-            let smoothedTemp = tempMap[idx]
-            let tempHundredths = smoothedTemp.map { Int(($0 * 100.0).rounded()) } ?? pt.temperatureHundredthsC
-            // When temperature was smoothed from `displayTemperatureC`, pass `nil` compensation so
-            // `PosterCardRenderer` does not double-apply temperature compensation.
-            let compensation = smoothedTemp != nil ? nil : pt.brewCompensationTenthsC
-
-            return ShotPoint(
-                elapsedMs: pt.elapsedMs,
-                pressureTenthsBar: pTenths,
-                machineFlowTenthsMlPerSecond: wfTenths,
-                waterTenthsMl: pt.waterTenthsMl,
-                temperatureHundredthsC: tempHundredths,
-                weightHundredthsGram: wHundredths,
-                scaleFlowHundredths: sfHundredths,
-                brewing: pt.brewing,
-                statusBits: pt.statusBits,
-                beverageHundredthsGram: pt.beverageHundredthsGram,
-                beverageSource: pt.beverageSource,
-                beverageSegmentId: pt.beverageSegmentId,
-                brewCompensationTenthsC: compensation,
-                leverOpeningPercent: pt.leverOpeningPercent
-            )
-        }
-    }
-
-    private func renderPosterOffscreen() {
+    private func renderPosterOffscreenAsync() async {
         let input = buildRenderInput()
-        let image = PosterCardRenderer.renderShotShare(input: input, options: options)
+        let currentOptions = options
+        await Task.yield()
+        guard !Task.isCancelled else { return }
+
+        let image = PosterCardRenderer.renderShotShare(input: input, options: currentOptions)
+        guard !Task.isCancelled else { return }
         renderedImage = image
+
+        let png: Data? = await Task.detached(priority: .userInitiated) {
+            PosterCardRenderer.pngData(for: image)
+        }.value
+        guard !Task.isCancelled else { return }
+
         let previousURL = renderedPngURL
-        if let png = PosterCardRenderer.pngData(for: image) {
+        if let png {
             renderGeneration &+= 1
             let safeShotPrefix = String(entry.id.filter { $0.isLetter || $0.isNumber || $0 == "-" }.prefix(8))
             let shotToken = safeShotPrefix.isEmpty ? "shot" : safeShotPrefix
             let nonce = String(UUID().uuidString.prefix(6)).lowercased()
-            let fileName = "openhoyi-shot-poster-\(dateSlug)-\(shotToken)-\(options.theme.rawValue)-\(renderGeneration)-\(nonce).png"
+            let fileName = "openhoyi-shot-poster-\(dateSlug)-\(shotToken)-\(currentOptions.theme.rawValue)-\(renderGeneration)-\(nonce).png"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
             do {
                 try png.write(to: url, options: .atomic)
@@ -685,65 +712,14 @@ struct ShotShareWorkbenchView: View {
     }
 
     private func buildRenderInput() -> ShotShareRenderInput {
-        let summary = ComparisonDifferences.summarize(status: entry.status, points: samples)
-        let notes = journalEntry?.notes
-        let beanMeta = notes?.beanId.flatMap { store.beanMetadataSnapshot.beans[$0] }
-        let doseText = notes?.doseMg.map { "\(BeanQuantity.formatGrams($0)) g" }
-        let yieldText = entry.weightHundredthsGram.map { String(format: "%.1f g", Double($0) / 100.0) }
-        let ratioText: String? = {
-            guard let doseMg = notes?.doseMg, doseMg > 0, let weightH = entry.weightHundredthsGram, weightH > 0 else {
-                return nil
-            }
-            let ratio = (Double(weightH) / 100.0) / (Double(doseMg) / 1_000.0)
-            return String(format: "1:%.1f", ratio)
-        }()
-        let durationText = entry.elapsedMs.map { String(format: "%.1f s", Double($0) / 1_000.0) }
-        let peakPressureText: String? = {
-            guard case .value(let tenths) = summary[.pressure] else { return nil }
-            return String(format: "%.1f bar", Double(tenths) / 10.0)
-        }()
-        let waterText: String? = {
-            guard case .value(let tenths) = summary[.water] else { return nil }
-            return String(format: "%.1f ml", Double(tenths) / 10.0)
-        }()
-        let temperatureText: String? = {
-            guard case .value(let tenths) = summary[.temperature] else { return nil }
-            return String(format: "%.1f °C", Double(tenths) / 10.0)
-        }()
-
-        let qrPayload: String? = {
-            if let doc = curveItem?.customDocument {
-                return try? CurveShareCodec.encodeShareUrl(doc)
-            }
-            if let seq = curveItem?.sequenceDocument {
-                return try? CurveShareCodec.encodeShareUrl(seq)
-            }
-            return nil
-        }()
-
-        let posterSamples = Self.smoothedPosterSamples(samples, using: store.chartDisplaySmoother)
-
-        return ShotShareRenderInput(
-            curveName: curveName,
-            dateText: dateDisplayText,
-            status: entry.status == .unknown ? strings.bi("结果未确认", "Unconfirmed") : nil,
-            doseText: doseText,
-            yieldText: yieldText,
-            ratioText: ratioText,
-            durationText: durationText,
-            peakPressureText: peakPressureText,
-            waterText: waterText,
-            temperatureText: temperatureText,
-            samples: posterSamples,
-            beanName: notes?.beanName,
-            roaster: beanMeta?.roaster.isEmpty == false ? beanMeta?.roaster : nil,
-            flavorNotes: beanMeta?.flavorNotes.isEmpty == false ? beanMeta?.flavorNotes : nil,
-            tastingNote: notes?.taste.isEmpty == false ? notes?.taste : nil,
-            grindSetting: notes?.grind.isEmpty == false ? notes?.grind : nil,
-            rating: notes?.rating,
-            shopSignature: shopSignature.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : shopSignature,
-            qrPayload: qrPayload,
-            language: store.language
+        let attachedReport = options.includeAiReport ? selectedAiReport : nil
+        return store.buildShotShareRenderInput(
+            for: entry,
+            samples: samples,
+            shopSignature: shopSignature,
+            aiReportTitle: attachedReport?.title,
+            aiReportMarkdown: attachedReport?.markdownBody,
+            aiReportModelLabel: attachedReport?.modelLabel
         )
     }
 
@@ -760,7 +736,9 @@ struct ShotShareWorkbenchView: View {
             durationSeconds: input.durationText,
             grindSetting: input.grindSetting,
             beanFlavor: input.flavorNotes,
-            tastingNote: input.tastingNote
+            tastingNote: input.tastingNote,
+            aiReportTitle: input.aiReportTitle,
+            aiReportText: input.aiReportMarkdown
         )
     }
 }

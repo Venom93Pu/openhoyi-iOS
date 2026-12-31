@@ -22,6 +22,7 @@ struct HistoryListAndDetailView: View {
     @State private var showingCleanupEmptyDialog: Bool = false
     @State private var showingComparison: Bool = false
     @State private var showingShareWorkbench: Bool = false
+    @State private var showingAiReportShare: Bool = false
     @State private var showPhysicsOverlayOnMainChart: Bool = false
     @State private var filterCriteria = ShotHistoryFilterCriteria()
 
@@ -146,7 +147,25 @@ struct HistoryListAndDetailView: View {
                 ShotShareWorkbenchView(
                     store: store,
                     entry: entry,
-                    initialSamples: loadedShotId == entry.id ? loadedSamples : []
+                    initialSamples: loadedShotId == entry.id ? loadedSamples : [],
+                    associatedReports: store.associatedAiReports(forShotId: entry.id)
+                )
+            }
+        }
+        .sheet(isPresented: $showingAiReportShare) {
+            if let entry = selectedEntry {
+                let reports = store.associatedAiReports(forShotId: entry.id)
+                let primary = reports.first
+                let fallbackTitle = strings.bi("AI 单杯分析报告", "AI Shot Analysis Report")
+                AiReportShareWorkbenchView(
+                    store: store,
+                    title: primary?.title ?? fallbackTitle,
+                    markdownBody: primary?.markdownBody ?? "",
+                    createdAtMs: primary?.createdAtMs ?? entry.startedAtMs,
+                    modelName: primary?.modelLabel ?? store.resolvedActiveAiModelLabel(),
+                    initialShotId: entry.id,
+                    associatedReports: reports,
+                    onDismiss: { showingAiReportShare = false }
                 )
             }
         }
@@ -694,14 +713,19 @@ struct HistoryListAndDetailView: View {
 
                     HoyiHairlineDivider()
 
+                    let associatedReports = store.associatedAiReports(forShotId: entry.id)
                     AiAutoShotReviewCardView(
                         shotId: entry.id,
                         reviewResult: store.shotReviewResult(for: entry.id),
                         activeProfileName: store.aiCoordinator?.effectiveShotReviewProfile.name,
                         isMockMode: store.isAiMockMode,
                         photoWallpaper: isPhotoWallpaper,
+                        hasShareableReport: !associatedReports.isEmpty,
                         onOpenDeepAnalysis: {
                             store.openAiDeepAnalysis(forShotId: entry.id)
+                        },
+                        onShareReport: {
+                            showingAiReportShare = true
                         }
                     )
                     .hoyiTypeBoundary()
