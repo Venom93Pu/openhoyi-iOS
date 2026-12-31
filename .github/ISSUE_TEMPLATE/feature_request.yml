@@ -1,0 +1,46 @@
+name: 功能建议 / Feature Request
+description: 提出新功能想法、设备适配或体验优化建议 / Suggest a new feature, device support, or UX improvement
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎分享你在日常冲煮中的真实需求或改进想法！
+        Share your real-world brewing workflow ideas or usability improvements.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景或痛点 / Brewing Scenario or Problem
+      description: 描述你当前在冲煮、调曲线、管豆子或复盘时遇到的不便
+      placeholder: 例如：在 iPad 横屏复盘两杯浅烘豆时，希望能快速……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的体验或方案 / Proposed Experience
+      description: 你希望这个功能如何工作？
+    validations:
+      required: true
+
+  - type: dropdown
+    id: device_context
+    attributes:
+      label: 主要使用设备 / Primary Device
+      options:
+        - iPad（横屏桌面中控 / Landscape Console）
+        - iPhone（竖屏随手操作 / Portrait）
+        - iPad + iPhone 双端协同 / Both
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: 补充参考 / Additional Context
+      description: 如有参考截图、电子秤协议资料或替代思路，欢迎一并贴在这里
+    validations:
+      required: false

@@ -23,6 +23,7 @@ jobs:
       - name: Checkout repository (full history)
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || '' }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -81,6 +82,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Check static website JS syntax
+        run: |
+          node --check website/app.js
+          node --check website/curve/curve.js
 
       - name: Validate OpenSpec active & archived specs
         run: |
