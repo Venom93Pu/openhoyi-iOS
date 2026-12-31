@@ -513,7 +513,13 @@ public actor OpenMcpToolRegistry {
             let sinceMs = try optInt64(args, "sinceMs")
             let updatedSinceMs = try optInt64(args, "updatedSinceMs")
             let offset = try optInt(args, "offset", default: 0)
-            let limit = max(1, min(try optInt(args, "limit", default: 10), 50))
+            let limit = max(
+                1,
+                min(
+                    try optInt(args, "limit", default: DomainReadOnlyQuery.extractionHistoryDefaultLimit),
+                    DomainReadOnlyQuery.extractionHistoryMaxLimit
+                )
+            )
             let journalEntries = await brewJournal.entries()
             let historyEntries = await shotHistory.entries()
             let entries = BrewJournalStore.mergedWithShotHistory(
@@ -554,7 +560,7 @@ public actor OpenMcpToolRegistry {
                 beanQuery: beanQuery,
                 offset: offset,
                 limit: limit,
-                maxLimit: 50,
+                maxLimit: DomainReadOnlyQuery.extractionHistoryMaxLimit,
                 beanDisplayNames: displayNames,
                 curveDisplayNames: curveNames,
                 physicsDiagnosticsByShotId: physicsByShotId,
@@ -1786,7 +1792,11 @@ public actor OpenMcpToolRegistry {
                     "sinceMs": McpSchema.integer("Optional lower bound Unix epoch ms for shot start time", minimum: 0),
                     "updatedSinceMs": McpSchema.integer("Optional lower bound Unix epoch ms for shot completion or review note update", minimum: 0),
                     "offset": McpSchema.integer("Page offset (0..500)", minimum: 0, maximum: 500),
-                    "limit": McpSchema.integer("Items per page (1..50, default 10)", minimum: 1, maximum: 50),
+                    "limit": McpSchema.integer(
+                        "Items per page (1..200, default 50)",
+                        minimum: 1,
+                        maximum: Int64(DomainReadOnlyQuery.extractionHistoryMaxLimit)
+                    ),
                 ]),
                 annotations: readAnn
             ),
@@ -2103,7 +2113,7 @@ public actor OpenMcpToolRegistry {
                     || notes.beanName?.localizedCaseInsensitiveContains(query) == true)
         }
         let clampedOffset = min(max(offset, 0), 500)
-        let clampedLimit = min(max(limit, 1), 50)
+        let clampedLimit = min(max(limit, 1), DomainReadOnlyQuery.extractionHistoryMaxLimit)
         let pageEntries = Array(matching.dropFirst(clampedOffset).prefix(clampedLimit))
         guard !pageEntries.isEmpty else { return [:] }
 

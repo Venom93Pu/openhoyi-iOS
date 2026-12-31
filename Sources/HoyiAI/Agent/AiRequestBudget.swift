@@ -1,29 +1,35 @@
 import Foundation
 
-/// Configurable hard bounds for a single multi-step `AiChatEngine` turn.
-/// Defaults match exact `AiChatPolicy` production constants.
+/// Configurable bounds for a single multi-step `AiChatEngine` turn.
+///
+/// By default (`AiRequestBudgetConfiguration.unlimited` / `AiRequestBudgetConfiguration()`), all
+/// six resource limits are `nil` (unbounded), allowing long-running deep-analysis turns to finish
+/// naturally unless cancelled by the user or compacted by the 200k context window guard.
+/// Passing explicit non-nil values enables strict per-dimension enforcement.
 public struct AiRequestBudgetConfiguration: Equatable, Sendable {
-    public let maxToolCalls: Int
-    public let maxWebSearches: Int
-    public let maxModelRequests: Int
-    public let maxLoopSteps: Int
-    public let maxCumulativeToolBytes: Int
-    public let wallTimeoutSeconds: TimeInterval
+    public static let unlimited = AiRequestBudgetConfiguration()
+
+    public let maxToolCalls: Int?
+    public let maxWebSearches: Int?
+    public let maxModelRequests: Int?
+    public let maxLoopSteps: Int?
+    public let maxCumulativeToolBytes: Int?
+    public let wallTimeoutSeconds: TimeInterval?
 
     public init(
-        maxToolCalls: Int = AiChatPolicy.maxToolCallsPerTurn,
-        maxWebSearches: Int = AiChatPolicy.maxWebSearchesPerTurn,
-        maxModelRequests: Int = AiChatPolicy.maxModelRequestsPerTurn,
-        maxLoopSteps: Int = AiChatPolicy.maxLoopStepsPerTurn,
-        maxCumulativeToolBytes: Int = AiChatPolicy.maxCumulativeToolBytes,
-        wallTimeoutSeconds: TimeInterval = AiChatPolicy.turnWallTimeoutSeconds
+        maxToolCalls: Int? = nil,
+        maxWebSearches: Int? = nil,
+        maxModelRequests: Int? = nil,
+        maxLoopSteps: Int? = nil,
+        maxCumulativeToolBytes: Int? = nil,
+        wallTimeoutSeconds: TimeInterval? = nil
     ) {
-        self.maxToolCalls = max(0, maxToolCalls)
-        self.maxWebSearches = max(0, maxWebSearches)
-        self.maxModelRequests = max(1, maxModelRequests)
-        self.maxLoopSteps = max(1, maxLoopSteps)
-        self.maxCumulativeToolBytes = max(1_024, maxCumulativeToolBytes)
-        self.wallTimeoutSeconds = max(0.01, wallTimeoutSeconds)
+        self.maxToolCalls = maxToolCalls.map { max(0, $0) }
+        self.maxWebSearches = maxWebSearches.map { max(0, $0) }
+        self.maxModelRequests = maxModelRequests.map { max(1, $0) }
+        self.maxLoopSteps = maxLoopSteps.map { max(1, $0) }
+        self.maxCumulativeToolBytes = maxCumulativeToolBytes.map { max(1_024, $0) }
+        self.wallTimeoutSeconds = wallTimeoutSeconds.map { max(0.01, $0) }
     }
 }
 
@@ -34,7 +40,7 @@ public struct AiRequestBudgetSnapshot: Equatable, Sendable {
     public let webSearchesUsed: Int
     public let loopStepsUsed: Int
     public let cumulativeToolBytes: Int
-    public let remainingWallSeconds: TimeInterval
+    public let remainingWallSeconds: TimeInterval?
 
     public init(
         modelRequestsUsed: Int,
@@ -42,7 +48,7 @@ public struct AiRequestBudgetSnapshot: Equatable, Sendable {
         webSearchesUsed: Int,
         loopStepsUsed: Int,
         cumulativeToolBytes: Int,
-        remainingWallSeconds: TimeInterval
+        remainingWallSeconds: TimeInterval?
     ) {
         self.modelRequestsUsed = modelRequestsUsed
         self.toolCallsUsed = toolCallsUsed
@@ -53,17 +59,19 @@ public struct AiRequestBudgetSnapshot: Equatable, Sendable {
     }
 }
 
-/// Per-turn actor enforcing exact hard resource caps:
-/// - `<= 32` tool calls (soft finalization with `tools: []`; hard `.toolLimit` if provider ignores empty tools)
-/// - `<= 4` DeepSeek web searches (recoverable `false` -> `search_budget_exhausted`)
-/// - `<= 50` model requests / `<= 104` loop steps (`.requestLimit`)
-/// - `<= 16 MiB` cumulative tool output bytes (`.requestLimit`)
-/// - `<= 240s` total turn wall-clock timeout (`.timeout`)
+/// Per-turn actor tracking turn resource telemetry and enforcing optional caps when configured:
+/// - `maxToolCalls`: soft finalization with `tools: []`; hard `.toolLimit` if provider ignores empty tools
+/// - `maxWebSearches`: recoverable `false` -> `search_budget_exhausted`
+/// - `maxModelRequests` / `maxLoopSteps`: `.requestLimit`
+/// - `maxCumulativeToolBytes`: `.requestLimit`
+/// - `wallTimeoutSeconds`: `.timeout`
+///
+/// With the default `.unlimited` configuration, every cap is `nil` and no artificial turn truncation occurs.
 public actor AiRequestBudget {
     public let configuration: AiRequestBudgetConfiguration
 
     private let nowSeconds: @Sendable () -> TimeInterval
-    private let deadlineSeconds: TimeInterval
+    private let deadlineSeconds: TimeInterval?
 
     private var modelRequestsUsed: Int = 0
     private var toolCallsUsed: Int = 0
@@ -72,17 +80,18 @@ public actor AiRequestBudget {
     private var cumulativeToolBytes: Int = 0
 
     public init(
-        configuration: AiRequestBudgetConfiguration = AiRequestBudgetConfiguration(),
+        configuration: AiRequestBudgetConfiguration = .unlimited,
         nowSeconds: @escaping @Sendable () -> TimeInterval = {
             ProcessInfo.processInfo.systemUptime
         }
     ) {
         self.configuration = configuration
         self.nowSeconds = nowSeconds
-        self.deadlineSeconds = nowSeconds() + configuration.wallTimeoutSeconds
+        self.deadlineSeconds = configuration.wallTimeoutSeconds.map { nowSeconds() + $0 }
     }
 
-    public func remainingWallTimeoutSeconds() throws -> TimeInterval {
+    public func remainingWallTimeoutSeconds() throws -> TimeInterval? {
+        guard let deadlineSeconds else { return nil }
         let remaining = deadlineSeconds - nowSeconds()
         guard remaining > 0 else {
             throw AiFailure(kind: .timeout)
@@ -92,8 +101,12 @@ public actor AiRequestBudget {
 
     public func consumeModelRequest() throws {
         _ = try remainingWallTimeoutSeconds()
-        guard modelRequestsUsed < configuration.maxModelRequests,
-              loopStepsUsed < configuration.maxLoopSteps else {
+        if let maxModelRequests = configuration.maxModelRequests,
+           modelRequestsUsed >= maxModelRequests {
+            throw AiFailure(kind: .requestLimit)
+        }
+        if let maxLoopSteps = configuration.maxLoopSteps,
+           loopStepsUsed >= maxLoopSteps {
             throw AiFailure(kind: .requestLimit)
         }
         modelRequestsUsed += 1
@@ -106,15 +119,17 @@ public actor AiRequestBudget {
         }
     }
 
-    /// Consumes one tool call slot if under `configuration.maxToolCalls`.
+    /// Consumes one tool call slot if under `configuration.maxToolCalls` (or unbounded when `nil`).
     /// Returns `false` instead of throwing `.toolLimit` so `AiChatEngine` can issue a final
     /// `tools: []` synthesis pass without discarding evidence already gathered in the turn.
     public func tryConsumeToolCall() throws -> Bool {
         _ = try remainingWallTimeoutSeconds()
-        guard toolCallsUsed < configuration.maxToolCalls else {
+        if let maxToolCalls = configuration.maxToolCalls,
+           toolCallsUsed >= maxToolCalls {
             return false
         }
-        guard loopStepsUsed < configuration.maxLoopSteps else {
+        if let maxLoopSteps = configuration.maxLoopSteps,
+           loopStepsUsed >= maxLoopSteps {
             throw AiFailure(kind: .requestLimit)
         }
         toolCallsUsed += 1
@@ -122,14 +137,16 @@ public actor AiRequestBudget {
         return true
     }
 
-    public func remainingToolCalls() -> Int {
-        max(0, configuration.maxToolCalls - toolCallsUsed)
+    public func remainingToolCalls() -> Int? {
+        guard let maxToolCalls = configuration.maxToolCalls else { return nil }
+        return max(0, maxToolCalls - toolCallsUsed)
     }
 
-    /// Consumes one DeepSeek web search slot if under cap (`<= 4`).
+    /// Consumes one DeepSeek web search slot if under `configuration.maxWebSearches` (or unbounded when `nil`).
     /// Returns `false` instead of throwing so the tool emits a recoverable `search_budget_exhausted`.
     public func tryConsumeWebSearch() -> Bool {
-        guard webSearchesUsed < configuration.maxWebSearches else {
+        if let maxWebSearches = configuration.maxWebSearches,
+           webSearchesUsed >= maxWebSearches {
             return false
         }
         webSearchesUsed += 1
@@ -139,11 +156,14 @@ public actor AiRequestBudget {
     public func recordToolOutputBytes(_ byteCount: Int) throws {
         _ = try remainingWallTimeoutSeconds()
         let added = max(0, byteCount)
-        if added > configuration.maxCumulativeToolBytes - cumulativeToolBytes {
-            cumulativeToolBytes = configuration.maxCumulativeToolBytes + 1
-            throw AiFailure(kind: .requestLimit)
+        if let maxCumulativeToolBytes = configuration.maxCumulativeToolBytes {
+            if added > maxCumulativeToolBytes - cumulativeToolBytes {
+                cumulativeToolBytes = maxCumulativeToolBytes + 1
+                throw AiFailure(kind: .requestLimit)
+            }
         }
-        cumulativeToolBytes += added
+        let (next, overflow) = cumulativeToolBytes.addingReportingOverflow(added)
+        cumulativeToolBytes = overflow ? Int.max : next
     }
 
     public func snapshot() -> AiRequestBudgetSnapshot {
@@ -153,7 +173,7 @@ public actor AiRequestBudget {
             webSearchesUsed: webSearchesUsed,
             loopStepsUsed: loopStepsUsed,
             cumulativeToolBytes: cumulativeToolBytes,
-            remainingWallSeconds: max(0, deadlineSeconds - nowSeconds())
+            remainingWallSeconds: deadlineSeconds.map { max(0, $0 - nowSeconds()) }
         )
     }
 }
