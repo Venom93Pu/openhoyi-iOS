@@ -252,8 +252,8 @@
     f1_desc: 'You do not need a paid Apple Developer membership. Pick one shared folder in iCloud Drive on both iPad and iPhone, and your beans, custom curves, shot history, and preferences stay quietly in sync.',
     f1_g1_t: 'Conflict-Free Device Folders',
     f1_g1: 'Each device saves its own incremental updates cleanly so one device never overwrites another.',
-    f1_g2_t: 'Private Re-Encrypted AI Threads',
-    f1_g2: 'Keeps sync light by omitting bulky raw images and re-encrypting chats under each device key.',
+    f1_g2_t: 'AI Chats & Reports Synced',
+    f1_g2: 'Syncs text-only chats and standalone AI analysis reports so peer devices can read and share reports even without an API key.',
     f1_g3_t: 'Never Double-Deducts Beans',
     f1_g3: 'Deduplicates every shot across devices so your remaining bean weight always stays accurate.',
     f1_g4_t: 'Pauses While Brewing, Keys Stay Local',
@@ -280,8 +280,8 @@
     f4_toggle_off: 'Raw Readings · Enable Smoothing',
     f4_note: 'Smoothing is display-only to keep lines easy to read—it never alters raw recordings, auto-stop, or bean tracking, and never fakes scale readings.',
     f5_tag: 'HOYI.AI · Advisory Only · Never Controls Machine',
-    f5_title: 'Four AI Providers to Choose From—Reads Curves, Bags & Shots',
-    f5_desc: 'Connect DeepSeek, OpenAI (including local Ollama on your home Wi-Fi), Claude, or Gemini. It reads your shot curves, puck checks, and bean bag notes, supports free offline PDF/photo reading, and writes crisp 3-line shot recaps—with zero hardware control and zero silent edits.',
+    f5_title: 'Four AI Providers With Unbounded Deep Analysis & HD Long-Image Export',
+    f5_desc: 'Connect DeepSeek, OpenAI (including local Ollama on your home Wi-Fi), Claude, or Gemini without artificial step or time cutoffs. Export any analysis as a crisp 1080px long poster with optional shot curve, bean notes, and puck summary—or append it to your shot share card. Strictly advisory with zero hardware control.',
     f5_p1: 'Direct official endpoints, optional web search, and explicit confirmation before cloud image OCR',
     f5_p2: 'Automatically supports latest models and works with free local Ollama on your LAN',
     f5_p3: 'Native streaming replies with clean tables and readable dial-in advice',
@@ -321,7 +321,7 @@
     tool_sidestore: 'SideStore (Recommended)',
     tool_xcode: 'Xcode Source Build',
     ss_1_t: 'Download the Unsigned IPA & Check SHA-256',
-    ss_1_d: 'Download OpenHOYI-v0.7.1-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
+    ss_1_d: 'Download OpenHOYI-v0.7.2-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
     ss_2_t: 'Tap "+" in SideStore to Install',
     ss_2_d: 'Open SideStore (with its local loopback VPN enabled) and pick the IPA. It uses only 1 free slot and installs in seconds.',
     ss_3_t: 'Trust Your Certificate & Enable Developer Mode',
@@ -329,11 +329,11 @@
     as_1_t: 'Run AltServer on Your Computer (Same Wi-Fi)',
     as_1_d: 'Start AltServer on macOS or Windows and keep your iPad/iPhone on the same Wi-Fi network (or connected via USB).',
     as_2_t: 'Import the IPA into AltStore',
-    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.7.1-unsigned.ipa.',
+    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.7.2-unsigned.ipa.',
     as_3_t: 'Refresh Every 7 Days Without Losing Data',
     as_3_d: 'Tap Refresh over Wi-Fi before the 7-day certificate expires—no uninstall needed.',
     sl_1_t: 'Connect via USB & Drop the IPA',
-    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.7.1-unsigned.ipa.',
+    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.7.2-unsigned.ipa.',
     sl_2_t: 'Sign with Your Personal Apple ID',
     sl_2_d: 'Keep standard install mode with no extra injections and click Start.',
     sl_3_t: 'Always Renew In-Place—Never Uninstall First',
@@ -350,7 +350,7 @@
     renew_3: 'Try offline before pairing: explore the curve studio, beans, and AI advisor in built-in demo mode without touching real machine data.',
     compat_title: 'Device Support & Honest Testing Progress',
     compat_lede: 'We clearly separate what is thoroughly verified in software from what benefits from ongoing real-machine testing.',
-    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.7.1)',
+    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.7.2)',
     bnd_ok_1: 'Hundreds of automated checks pass across machine communication, safety alarm blocking, 12 Bluetooth scales, Android-compatible backups, iCloud Drive sync, predictive stop-by-weight, puck diagnostics, guided curves, and HOYI.AI flows.',
     bnd_ok_2: 'Verified across both iPad landscape and iPhone portrait/landscape simulators covering daily brewing, curve editing, shot review, and AI workflows with clean spacing and tap targets.',
     bnd_ok_3: 'Passed real-device crash-safety and open-source privacy checks—no personal data bundled, and no paid Apple Developer entitlements required.',
@@ -786,7 +786,7 @@
   });
 
   // =========================================================================
-  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.7.1)
+  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.7.2)
   // =========================================================================
   function hydrateLatestRelease() {
     if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
@@ -821,7 +821,7 @@
         }
       })
       .catch(() => {
-        // Repo may be private or network offline — static v0.7.1 fallback remains active and valid.
+        // Repo may be private or network offline — static v0.7.2 fallback remains active and valid.
       })
       .finally(() => clearTimeout(timer));
   }

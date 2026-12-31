@@ -6,7 +6,7 @@ Define zero-entitlement iCloud Drive folder incremental sync across iPad and iPh
 ## Requirements
 
 ### Requirement: Zero-Entitlement iCloud Drive Folder Authorization and Safe Coordination
-The app SHALL sync through a user-authorized iCloud Drive folder using `UIDocumentPickerViewController` (`.folder`), local-only Security-Scoped Bookmarks, and `NSFileCoordinator` without adding any iCloud or CloudKit Entitlements. Sync I/O MUST reject symlinks and path traversal, and SHALL request on-demand download for `.icloud` placeholder files with bounded timeout and graceful fallback.
+The app SHALL authorize folders via native SwiftUI `.fileImporter(.folder)` with subfolder guidance, local Security-Scoped Bookmarks (`.minimalBookmark` with `[]` fallback), and zero iCloud entitlements. `selectFolder(url:)` MUST run off `@MainActor`, calling `NSFileCoordinator` before Foundation directory/symlink checks and atomic probe writes, auto-enabling sync on first bind, surfacing clear non-sensitive errors, and handling `.icloud` downloads safely.
 
 #### Scenario: Zero-entitlement authorized folder handles `.icloud` placeholders safely
 - **WHEN** a user authorizes an iCloud Drive folder on a self-signed universal build and a peer device's file appears as an unmaterialized `.icloud` placeholder
@@ -14,7 +14,11 @@ The app SHALL sync through a user-authorized iCloud Drive folder using `UIDocume
 
 #### Scenario: Symlink or permission loss halts sync safely
 - **WHEN** a sync path resolves to a symlink or the Security-Scoped Bookmark loses access permission
-- **THEN** the sync engine MUST abort access immediately, MUST NOT follow the symlink, and SHALL surface a re-authorization recovery entry in settings
+- **THEN** the sync engine MUST abort access immediately, MUST NOT follow the symlink, and SHALL surface a clear non-sensitive error with a re-authorization recovery entry in settings
+
+#### Scenario: Async FileProvider folder probe succeeds without blocking main actor
+- **WHEN** a user picks a writable iCloud Drive subfolder via native `.fileImporter(.folder)` on iPad or iPhone (including iPhone 18 Pro Max)
+- **THEN** `CloudDriveSyncCoordinator` SHALL run `NSFileCoordinator` before Foundation resource checks and atomic probe writes off `@MainActor`, persist the bookmark, auto-enable sync, and trigger initial sync (live FileProvider verified on device)
 
 ### Requirement: Per-Device Conflict-Free Directory Layout and Deterministic Plaintext Merge
 Sync MUST use plaintext JSON (`schemaVersion = 1`) with no passphrase encryption. Devices SHALL write mutable files only under `devices/<deviceId>/`, immutable shots under `shots/<shotId>.*`, and wallpapers under `assets/bg-<sha256>.jpg`. Merging SHALL combine all device folders via `updatedAtMs` LWW + `SyncTombstone`, bean ledger deduplication (`>= 0g` floor), and `AppBackupSpec.allPreferences` gated by `syncAppearanceAndWallpaper`.
@@ -28,11 +32,15 @@ Sync MUST use plaintext JSON (`schemaVersion = 1`) with no passphrase encryption
 - **THEN** functional preferences SHALL sync across devices while local appearance and wallpaper groups MUST remain device-local and unchanged
 
 ### Requirement: Portable Sanitized AI Session Re-Encryption Sync
-`PortableAiSessionSync` SHALL export decrypted readable AI sessions (text turns, tool summaries, structured proposals) plus non-sensitive `provider_profiles_v1.json`, and MUST strip all images, screenshots, PDF binaries, API keys, and `credentialEpoch`. Peer devices SHALL merge and re-encrypt sessions into `AiSessionStore` using local `AiKeyStore` master key and `credentialEpoch` while keeping fail-closed protection.
+`PortableAiSessionSync` SHALL export decrypted readable AI sessions (text turns, tool summaries, structured proposals) plus non-sensitive `provider_profiles_v1.json`, and MUST strip all images, screenshots, PDF binaries, API keys, and `credentialEpoch`. Peer devices SHALL merge and persist synced `ai_sessions.json` (re-encrypted with local `AiKeyStore` master key when available) and `ai_reports.json` even without local API keys configured.
 
 #### Scenario: Cross-device AI session sync strips media and re-encrypts with peer local key
 - **WHEN** Device A exports an AI session containing text turns, a structured curve proposal, and attached screenshot/PDF items, and Device B imports it
 - **THEN** the synced `ai_sessions.json` MUST contain zero image/PDF binaries and zero API keys or `credentialEpoch`, and Device B SHALL re-encrypt the merged session using Device B's local `AiKeyStore` master key and `credentialEpoch`
+
+#### Scenario: Keyless peer imports synced AI sessions and reports for offline reading
+- **WHEN** Device A syncs AI sessions and reports while Device B has zero AI API keys configured
+- **THEN** Device B SHALL persist both `ai_sessions.json` and `ai_reports.json` without rejecting import due to missing API keys, enabling offline reading and long-image sharing
 
 ### Requirement: Strict Security Exclusions, Active-Shot Pause, and Mock Isolation
 Sync MUST exclude BLE passwords, AI API keys, `credentialEpoch`, BeanShelf HMAC, Open MCP tokens, Visualizer credentials, `"devices"` BLE UUIDs, bookmark data, and `mock-sandbox/`. Auto-sync (launch, foreground, post-shot, 4s debounce) MUST pause when `isShotActiveOrUnsettled` is true or in `.mock` mode. `CloudDriveSyncSettingsSection` SHALL maintain `>= 48x48pt` targets and `.hoyiTypeBoundary()`.

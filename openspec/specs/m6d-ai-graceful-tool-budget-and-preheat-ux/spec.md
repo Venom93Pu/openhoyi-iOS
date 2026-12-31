@@ -6,22 +6,30 @@
 ## Requirements
 
 ### Requirement: Graceful Tool-Budget Finalization Without Discarding Evidence
-`AiChatEngine` SHALL raise the per-turn tool-call budget to 32 (with 240s wall timeout and 60s read timeout) and MUST NOT discard gathered evidence when the budget is reached; it SHALL return recoverable `tool_budget_reached` results for any overflow calls, disable tools (`tools: []`) for one final synthesis request, and throw `AiFailure(kind: .toolLimit)` only if a provider still returns tool calls with tools disabled.
+`AiRequestBudgetConfiguration` SHALL default all 6 limits (`maxToolCalls`, `maxWebSearches`, `maxModelRequests`, `maxLoopSteps`, `maxCumulativeToolBytes`, `wallTimeoutSeconds`) to `nil` (unlimited) with `180s` stream read timeout while keeping user cancellation and 200k compaction. When explicit finite limits are passed, `AiChatEngine` MUST still emit `tool_budget_reached` for overflow calls, run one `tools: []` synthesis pass, and throw `.toolLimit` only if ignored.
 
 #### Scenario: Reaching tool budget triggers final synthesis answer with tools disabled
-- **WHEN** a model exhausts `maxToolCalls` during a multi-step tool loop and responds with a final `.stop` answer once `tools` is empty
-- **THEN** `AiChatEngine` SHALL execute at most `maxToolCalls` tool invocations, emit protocol-valid `tool_budget_reached` outputs for any overflow calls in that batch, issue one final synthesis request with `tools: []`, and commit the final answer cleanly without throwing `.toolLimit`
+- **WHEN** a caller supplies a finite `maxToolCalls` budget, the model exhausts it during a multi-step tool loop, and then responds with `.stop` once `tools` is empty
+- **THEN** `AiChatEngine` SHALL execute at most `maxToolCalls` tool invocations, emit protocol-valid `tool_budget_reached` outputs for overflow calls, issue one final synthesis request with `tools: []`, and commit the final answer without throwing `.toolLimit`
 
 #### Scenario: Misbehaving provider ignoring empty tools still trips hard tool-limit fuse
-- **WHEN** a provider still returns `.toolCalls` even after `tools: []` is sent on the final synthesis pass
+- **WHEN** a finite budget triggers final synthesis with `tools: []` and a provider still returns `.toolCalls`
 - **THEN** `AiChatEngine` MUST execute zero additional tools and SHALL throw `AiFailure(kind: .toolLimit)`
 
+#### Scenario: Default unlimited configuration completes deep analysis without artificial cutoff
+- **WHEN** `AiChatEngine` runs with default `AiRequestBudgetConfiguration.unlimited` across `>100` tool calls (including `web_search`, large payloads, and `>600s` simulated wall time) without user cancellation
+- **THEN** `AiChatEngine` SHALL NOT trigger `tool_budget_reached`, `.toolLimit`, `.requestLimit`, or wall `.timeout`, while user cancellation MUST still abort immediately (live network long-reasoning verified on device)
+
 ### Requirement: Clear Pagination Schema Guidance and Sanitized Tool Diagnostics
-`AiToolRegistry` SHALL document `extraction_samples` pagination bounds (`limit` `1..500`, default `500`) to prevent small-page tool loops, and `AiDiagnosticRecorder` SHALL record closed-set non-sensitive `ai.tool_executed` and `ai.tool_budget_finalizing` events containing only enum tool names and boolean/numeric metadata.
+`AiToolRegistry` and `DomainReadOnlyQuery` SHALL enforce matching pagination limits for `extraction_history` (`limit` `1..200`, default `50`) and `extraction_samples` (`limit` `1..500`, default `500`), aligned 1:1 with `AiPromptTemplates` to prevent small-page tool loops. `AiDiagnosticRecorder` MUST record only closed-set non-sensitive `ai.tool_executed` and `ai.tool_budget_finalizing` events with enum tool names and boolean/numeric metadata.
 
 #### Scenario: Tool diagnostics omit prompts and user payloads
 - **WHEN** `AiChatEngine` executes local tools or enters tool-budget finalization
 - **THEN** trace diagnostics SHALL record only closed-set `AiToolName` raw values, step counts, and boolean error flags without prompts, notes, or provider payloads
+
+#### Scenario: History pagination schema matches runtime query defaults and maximum
+- **WHEN** a model queries `extraction_history` without an explicit `limit` or requests up to `200` records
+- **THEN** `DomainReadOnlyQuery` SHALL default to `50` records and cap at `200`, matching `AiToolRegistry` schema and `AiPromptTemplates` guidance
 
 ### Requirement: Separate Thermal Preheat Waiting From In-Flight Write Readback
 `LiveRuntimeBridge` SHALL exclude normal thermal preheat waiting (`BrewPreparation.State.waitingTemp`) from `machineWritePendingBusy` and extraction-start write-in-flight blocks while MUST preserving in-flight write blocking for `.writing`/`.cancelling`, Studio temperature mismatch gating, genuine `.brewWait` unknown/orphan recovery blocks, and remote Open MCP sleep exclusion.

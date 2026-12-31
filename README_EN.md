@@ -6,7 +6,7 @@
 
 **A native SwiftUI control center for HOYI espresso machines on iPad &amp; iPhone**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.7.1-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Release-v0.7.2-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-step-free-self-signing-install)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#build-from-source)
@@ -101,13 +101,14 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 - **Compare against your best shot in real time**: Pin or auto-match a 5-star shot from the same bean or curve as a subtle dashed reference overlay on the live extraction chart.
 - **Clear post-shot diagnostics**: Scrub horizontally across any saved shot to inspect exact recorded pressure, input flow, output flow, temperature, and beverage weight. Expand Puck Diagnostics to review resistance trends, conductance shifts, channeling spikes, and first-drip timing.
 
-### HOYI.AI Brewing Advisor &amp; Curve Handoffs
-- **Four native AI protocols**: Connect directly to **DeepSeek, OpenAI-compatible endpoints (including local Ollama), Anthropic Claude, or Google Gemini**. Get optional 3-line shot summaries, or share bean bag photos and brewing notes PDFs in chat.
+### HOYI.AI Brewing Advisor, HD Long Posters &amp; Curve Handoffs
+- **Four native AI protocols with unbounded deep analysis**: Connect directly to **DeepSeek, OpenAI-compatible endpoints (including local Ollama), Anthropic Claude, or Google Gemini**. Default step and duration caps are removed so complex multi-shot dial-in reviews finish naturally (with instant manual stop anytime). Optional 3-line shot recaps and bean bag photo / PDF discussion are built in.
+- **Export AI reports as HD long images &amp; combine with shot curves**: Turn any AI analysis into a crisp 1080px Porcelain or Obsidian long poster with optional 6+1 extraction curve, bean notes, puck summary, and bar signature—or toggle **Include AI Report** right inside the Shot Share poster workbench. Save to Photos, share via iOS Share Sheet, or copy clean text in one tap.
 - **Three-way curve collaboration**: Ask AI to draft a starting curve for your active bean from inside the editor, fine-tune an AI curve proposal with the wizard or tap-to-edit chart, or send a work-in-progress draft to AI for feedback.
 - **Strict human-in-the-loop safety**: HOYI.AI never silently overwrites saved recipes and never controls the coffee machine—every proposal requires your review and manual save.
 
 ### Automatic iPad &amp; iPhone Sync on a Free Apple ID
-- **Point both devices to one iCloud Drive folder**: No paid Apple Developer membership needed. Choose the same iCloud Drive folder on your iPad and iPhone to sync shot history, curves, beans, wallpapers, and text-only AI chats incrementally without conflicting writes or double bean deductions.
+- **Point both devices to one iCloud Drive folder**: No paid Apple Developer membership needed. Open your chosen iCloud Drive subfolder in the native Files picker and sync activates automatically—keeping shot history, curves, beans, wallpapers, text-only AI chats, and **saved AI analysis reports** in sync. Peer devices can read and share synced AI reports even without an API key configured.
 - **Secrets stay local**: Machine passwords, AI keys, LAN pairing secrets, and tokens stay strictly in each device's local Keychain and are never written to the sync folder. Full ZIP export/import also stays compatible with Android OpenHOYI backups.
 
 ### Bean Cellar &amp; Open Ecosystem
@@ -121,7 +122,7 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 One Universal installer covers both **iPad and iPhone** and uses just **1 free Apple ID App ID**—no jailbreak and no paid Apple Developer account required.
 
 1. **Download the unsigned IPA**
-   Grab the latest `OpenHOYI-v0.7.1-unsigned.ipa` from [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) (and optionally verify it with `SHA256SUMS.txt` on the same page).
+   Grab the latest `OpenHOYI-v0.7.2-unsigned.ipa` from [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) (and optionally verify it with `SHA256SUMS.txt` on the same page).
 2. **Install with your preferred sideloading tool**
    - **SideStore (recommended, computer-free refresh)**: Open SideStore on your iPad/iPhone, tap `+`, and choose the downloaded IPA.
    - **AltStore**: Run AltServer on macOS/Windows over the same Wi-Fi (or USB) and import the IPA in AltStore.
@@ -186,27 +187,27 @@ All core logic, safety guards, and iPad/iPhone UI flows have been verified throu
 Please stay beside the machine during your first real runs and report any hardware quirks via [GitHub Issues](https://github.com/Venom93Pu/openhoyi-iOS/issues).
 
 <details>
-<summary><strong>Developer Verification &amp; Release Audit Details (v0.7.1)</strong></summary>
+<summary><strong>Developer Verification &amp; Release Audit Details (v0.7.2)</strong></summary>
 
-#### Automated Gates &amp; Audits (`v0.7.1`)
+#### Automated Gates &amp; Audits (`v0.7.2`)
 
 | Check | Result |
 |---|---|
-| SwiftPM unit tests (8 test targets) | **571 / 571 PASS** (39 XCTest + 532 Swift Testing across 73 suites: protocol codec, safety state machines, 12 scale adapters, backup round-trip, history reconciliation, predictive stop, puck physics, curve semantic compiler/extractor, 4-protocol HOYI.AI, and loopback BeanShelf/Open MCP tests) |
-| Dual-simulator sharded Mock XCUITests (iPad Pro 11" + iPhone 18 Pro Max) | 9-suite baseline all passing on both devices; `v0.7.1` targeted regression (`M2CurvesAndSequencesUITests`, `M5bAiWorkbenchUITests`) **2 / 2 PASS** on both devices |
-| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `106,168` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 9,227` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
-| OpenSpec strict validation &amp; `Info.plist` | Active **21 / 21 PASS** &amp; Archived **18 / 18 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK`; zero `.entitlements` added |
+| SwiftPM unit tests (8 test targets) | **589 / 589 PASS** (43 XCTest + 546 Swift Testing across 75 suites: protocol codec, safety state machines, 12 scale adapters, backup round-trip, history reconciliation, predictive stop, puck physics, curve semantic wizard, unbounded HOYI.AI turns &amp; history pagination, async folder probe, standalone AI report sync &amp; keyless peer readability, HD long-poster Markdown formatting &amp; height bounds, and loopback BeanShelf/Open MCP tests) |
+| Dual-simulator sharded Mock XCUITests (iPad Pro 11" + iPhone 18 Pro Max) | 9-suite baseline all passing on both devices; `v0.7.2` targeted regression (`M2SettingsAndBackupUITests`, `M2BeansAndHistoryUITests`, `M5bAiWorkbenchUITests`) **3 / 3 PASS** on both devices (iPad 207s / iPhone 212s) |
+| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `108,991` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 9,227` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
+| OpenSpec strict validation &amp; `Info.plist` | Active **23 / 23 PASS** &amp; Archived **19 / 19 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK`; zero `.entitlements` added |
 | Public safety &amp; privacy audit (`scripts/audit_public_safety.py`) | **0 findings** |
-| `v0.7.1` unsigned IPA SHA-256 | `cb737049d788f7efa04547e56b69708c3550ab478b1201f32705cc434fe74d71` |
+| `v0.7.2` unsigned IPA SHA-256 | `58f34392b397fd67d896ef7c486f0d6a1a56faff234bf7988c31b41016713bbc` |
 
 #### Pending Physical Hardware &amp; Live Network Acceptance
 
 - Physical HOYI machine (`1.1.3`–`1.1.6`) runs across all 4 semantic curve styles, single-shot overrides, predictive stop-by-weight &amp; drip-lag learning, passive physical left-lever observation, mid-shot BLE frame resynchronization, descaling safety gates, and 20-second boiler thermal stability.
 - Physical Bluetooth scale tare confirmation, scale switch/reconnect beverage-weight segmentation, and low-battery alerts.
-- Cross-device physical iPad / iPhone iCloud Drive sync, placeholder file downloads, and long-term bookmark refresh.
+- Cross-device physical iPad / iPhone native iCloud Drive folder picking, FileProvider coordinated read/write probes, live AI report &amp; session sync, keyless peer reading, and Photos add-only permission prompts.
 - On-device MetricKit crash/exit payload delivery, Siri / Shortcuts / Action Button execution (including live machine sleep safety gates), Taptic feedback, and live alarm auto-dismissal on the bar standby screen.
 - On-device Local Network permission prompts, cross-device Bonjour discovery for BeanShelf / Open MCP, and background drain/resume lifecycle.
-- Live paid multi-provider HOYI.AI conversations, AI curve drafting &amp; review round-trips, DeepSeek OCR consent flow, and live Visualizer.coffee uploads.
+- Live paid multi-provider HOYI.AI long-reasoning conversations (unbounded tool calls), AI curve drafting &amp; review round-trips, DeepSeek OCR consent flow, and live Visualizer.coffee uploads.
 
 </details>
 
