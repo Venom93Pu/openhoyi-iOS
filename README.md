@@ -6,13 +6,13 @@
 
 **面向 iPad 吧台与 iPhone 的原生 HOYI 咖啡机中控应用**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.7.1-111111?style=flat-square)](https://github.com/PuGuanyu/openhoyi-iOS/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Release-v0.7.1-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-步免费自签安装)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#源码编译)
 [![Universal](https://img.shields.io/badge/Universal-iPad%20%2B%20iPhone-B87333?style=flat-square)](#3-步免费自签安装)
 
-**简体中文** | [English](README_EN.md) · [项目官网](https://puguanyu.github.io/openhoyi-iOS/) · [下载最新版 IPA](https://github.com/PuGuanyu/openhoyi-iOS/releases/latest) · [安全说明](SECURITY.md) · [参与贡献](CONTRIBUTING.md)
+**简体中文** | [English](README_EN.md) · [项目官网](https://venom93pu.github.io/openhoyi-iOS/) · [下载最新版 IPA](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) · [安全说明](SECURITY.md) · [参与贡献](CONTRIBUTING.md)
 
 </div>
 
@@ -121,7 +121,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 一个安装包同时支持 **iPad 和 iPhone**，使用个人免费 Apple ID 自签仅占 **1 个名额**，无需越狱，也无需付费开发者账号。
 
 1. **下载未签名安装包**
-   前往 [GitHub Releases](https://github.com/PuGuanyu/openhoyi-iOS/releases/latest) 下载最新的 `OpenHOYI-v0.7.1-unsigned.ipa`（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
+   前往 [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) 下载最新的 `OpenHOYI-v0.7.1-unsigned.ipa`（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
 2. **使用任意自签工具安装**
    - **SideStore（推荐，日常免连电脑）**：在 iPad / iPhone 上打开 SideStore，点左上角「+」选中刚下载的 IPA 即可签名安装。
    - **AltStore**：电脑启动 AltServer 并连在同一 Wi-Fi（或 USB），在设备端用 AltStore 导入 IPA 安装。
@@ -143,7 +143,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 - **环境要求**：macOS、Xcode 16+（Swift 6.0 / iOS 17+ SDK）、[XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）
 
 ```bash
-git clone https://github.com/PuGuanyu/openhoyi-iOS.git
+git clone https://github.com/Venom93Pu/openhoyi-iOS.git
 cd openhoyi-iOS
 cp Config/LocalSigning.xcconfig.example Config/LocalSigning.xcconfig
 # 在 Config/LocalSigning.xcconfig 中填入你的个人 DEVELOPMENT_TEAM 与 PRODUCT_BUNDLE_IDENTIFIER
@@ -185,7 +185,7 @@ open OpenHOYI.xcodeproj
 - 跨真实 iPad / iPhone 的 iCloud 云盘长期增量同步、真实局域网 BeanShelf / Open MCP 跨机发现与连接；
 - 真机 Siri / 快捷指令实测、真机震动反馈、以及使用真实付费 API Key 联网与 HOYI.AI 对话和 Visualizer.coffee 线上直传；
 
-以上真机与实网场景均建议你在初次使用时留在咖啡机旁逐步确认，发现问题欢迎提交 [Issue](https://github.com/PuGuanyu/openhoyi-iOS/issues)。
+以上真机与实网场景均建议你在初次使用时留在咖啡机旁逐步确认，发现问题欢迎提交 [Issue](https://github.com/Venom93Pu/openhoyi-iOS/issues)。
 
 <details>
 <summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.7.1）</strong></summary>

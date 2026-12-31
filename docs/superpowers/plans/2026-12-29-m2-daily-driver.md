@@ -15,7 +15,7 @@
 ## Global Constraints
 
 - **Upstream boundary:** `../openhoyi` is read-only; NEVER commit, branch, or push to `boolean93/openhoyi`.
-- **Public safety & privacy:** Personal GitHub identity only (`PuGuanyu <PuGuanyu@users.noreply.github.com>`); zero company assets, internal URLs, local absolute paths, or signing credentials in code, tests, docs, or commits; run `python3 scripts/audit_public_safety.py` (0 findings) before every push.
+- **Public safety & privacy:** Personal GitHub identity only (`Venom93Pu <6291759+Venom93Pu@users.noreply.github.com>`); zero company assets, internal URLs, local absolute paths, or signing credentials in code, tests, docs, or commits; run `python3 scripts/audit_public_safety.py` (0 findings) before every push.
 - **OpenSpec SDD gate:** Every feature/schema/config change stays aligned with `openspec/changes/m2-daily-driver/` and passes `openspec validate --all --strict --no-interactive` with 0 errors and 0 warnings.
 - **Single-target Universal self-signing:** Keep 1 Application Target (`HoyiApp`, `TARGETED_DEVICE_FAMILY: "1,2"` for iPad + iPhone 18 Pro Max `440×956pt` / `956×440pt`); no App Extensions, no CloudKit, no third-party RUM/analytics, no Classic BT SPP / TCP 9100 printing.
 - **Hardware safety invariants (zero regression from M1):** Firmware `1.1.3`–`1.1.6` whitelist; `0xBFFF` blocking alarm mask; never treat GATT write callback as execution; no auto-retry on `UNKNOWN` writes/extractions; `F_FULLFSYNC` marker-first barriers; `live/` vs `mock-sandbox/` physical isolation; real-hardware BLE custom-curve/sequence paths explicitly marked pending physical HOYI verification.

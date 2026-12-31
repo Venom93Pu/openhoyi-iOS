@@ -17,10 +17,10 @@
 
 - **严禁提交任何公司相关资产、代码与信息到 GitHub**：
   - 本仓库为纯个人开源/自用项目，严禁将任何雇主/公司内部代码、内部文档、内部域名/内网地址、内部工具配置、工号、公司花名、公司邮箱或其他非公开工作信息写入代码、注释、文档、提交说明或提交历史。
-  - **强制仓库级个人 Git 身份**：必须在本仓库本地配置个人 GitHub 身份（如 `git config user.name "PuGuanyu"` 与 `git config user.email "PuGuanyu@users.noreply.github.com"`），严禁沿用全局 `~/.gitconfig` 中的公司花名或公司邮箱提交。
+  - **强制仓库级个人 Git 身份**：必须在本仓库本地配置个人 GitHub 身份（如 `git config user.name "Venom93Pu"` 与 `git config user.email "6291759+Venom93Pu@users.noreply.github.com"`），严禁沿用全局 `~/.gitconfig` 中的公司花名或公司邮箱提交。
   - **禁止提交本机绝对路径与本地工具目录**：代码、测试、文档与 OpenSpec 中严禁硬编码本机用户目录绝对路径（如 macOS/Linux/Windows 用户主目录路径）、本地 AI 工具隐藏配置目录或临时会话目录；外部路径统一改用相对路径或环境变量（如 `OPENHOYI_UPSTREAM`）。
   - **推送前强制安全审计**：每次向 GitHub 推送前，必须运行 `python3 scripts/audit_public_safety.py`，确认当前工作树、全量提交历史（含作者/提交者邮箱、提交说明与历史对象）均无公司邮箱/内部域名/本机绝对路径/密钥或签名团队泄露（0 命中），方可 `git push`。
-- **绝不向外部上游提交或推送**：本地上游参考仓（默认 `../openhoyi` 或 `OPENHOYI_UPSTREAM`，对应 `boolean93/openhoyi`）严格只读，本仓库严禁配置指向 `boolean93/openhoyi` 的 push 远端，仅推送到个人 GitHub 仓库（`PuGuanyu/openhoyi-iOS`）。
+- **绝不向外部上游提交或推送**：本地上游参考仓（默认 `../openhoyi` 或 `OPENHOYI_UPSTREAM`，对应 `boolean93/openhoyi`）严格只读，本仓库严禁配置指向 `boolean93/openhoyi` 的 push 远端，仅推送到个人 GitHub 仓库（`Venom93Pu/openhoyi-iOS`）。
 - **零个人敏感信息入库**：Apple 个人 `DEVELOPMENT_TEAM`、`PRODUCT_BUNDLE_IDENTIFIER` 仅存于被 `.gitignore` 排除的 `Config/LocalSigning.xcconfig`（仓内只提交 `.example`）；咖啡机密码、DeepSeek API Key、BeanShelf HMAC 令牌、Open MCP Token 严禁入库、入日志或入备份 ZIP。
 - **不接第三方埋点**：个人自用版本严禁引入第三方统计/RUM/TDEM 上报 SDK。
 

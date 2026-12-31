@@ -43,8 +43,8 @@ openspec archive <change-name> --yes
 # If a new spec was created under openspec/specs/<cap>/spec.md, replace its `TBD` Purpose first!
 openspec validate --all --strict --no-interactive
 openspec validate --archived --strict --no-interactive
-git config user.name "PuGuanyu"
-git config user.email "PuGuanyu@users.noreply.github.com"
+git config user.name "Venom93Pu"
+git config user.email "6291759+Venom93Pu@users.noreply.github.com"
 ```
 
 ## 4. Release `arm64` Build, Stack-Depth Audit & Unsigned Universal IPA
@@ -69,15 +69,15 @@ cp -R "$APP_PATH" "$STAGE_DIR/Payload/OpenHOYI.app"
 
 ## 5. Mandatory Full Public Safety Audit & GitHub Release
 
-Before any `git push` to `origin` (`PuGuanyu/openhoyi-iOS`), run the **full** (non-`--fast`) audit:
+Before any `git push` to `origin` (`Venom93Pu/openhoyi-iOS`), run the **full** (non-`--fast`) audit:
 
 ```bash
 python3 scripts/audit_public_safety.py   # Must exit 0 with 0 findings
-git remote -v                            # Confirm push target is PuGuanyu/openhoyi-iOS only
+git remote -v                            # Confirm push target is Venom93Pu/openhoyi-iOS only
 git push origin main
 gh release create <tag> build/OpenHOYI-<Tag>-unsigned.ipa build/SHA256SUMS.txt \
-  --repo PuGuanyu/openhoyi-iOS --title "<Title>" --notes "<Notes>"
-gh release view <tag> --repo PuGuanyu/openhoyi-iOS --json url,tagName,assets \
+  --repo Venom93Pu/openhoyi-iOS --title "<Title>" --notes "<Notes>"
+gh release view <tag> --repo Venom93Pu/openhoyi-iOS --json url,tagName,assets \
   --jq '{url, tagName, assets: [.assets[] | {name, size, digest}]}'
 ```
 

@@ -29,8 +29,8 @@ jobs:
 
       - name: Configure ephemeral personal git identity for safety audit
         run: |
-          git config --local user.name "PuGuanyu"
-          git config --local user.email "PuGuanyu@users.noreply.github.com"
+          git config --local user.name "Venom93Pu"
+          git config --local user.email "6291759+Venom93Pu@users.noreply.github.com"
 
       - name: Run full public safety audit
         run: python3 scripts/audit_public_safety.py

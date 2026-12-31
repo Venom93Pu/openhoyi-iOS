@@ -6,13 +6,13 @@
 
 **A native SwiftUI control center for HOYI espresso machines on iPad &amp; iPhone**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.7.1-111111?style=flat-square)](https://github.com/PuGuanyu/openhoyi-iOS/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Release-v0.7.1-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-step-free-self-signing-install)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#build-from-source)
 [![Universal](https://img.shields.io/badge/Universal-iPad%20%2B%20iPhone-B87333?style=flat-square)](#3-step-free-self-signing-install)
 
-[简体中文](README.md) | **English** · [Website](https://puguanyu.github.io/openhoyi-iOS/) · [Download Latest IPA](https://github.com/PuGuanyu/openhoyi-iOS/releases/latest) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[简体中文](README.md) | **English** · [Website](https://venom93pu.github.io/openhoyi-iOS/) · [Download Latest IPA](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -121,7 +121,7 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 One Universal installer covers both **iPad and iPhone** and uses just **1 free Apple ID App ID**—no jailbreak and no paid Apple Developer account required.
 
 1. **Download the unsigned IPA**
-   Grab the latest `OpenHOYI-v0.7.1-unsigned.ipa` from [GitHub Releases](https://github.com/PuGuanyu/openhoyi-iOS/releases/latest) (and optionally verify it with `SHA256SUMS.txt` on the same page).
+   Grab the latest `OpenHOYI-v0.7.1-unsigned.ipa` from [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) (and optionally verify it with `SHA256SUMS.txt` on the same page).
 2. **Install with your preferred sideloading tool**
    - **SideStore (recommended, computer-free refresh)**: Open SideStore on your iPad/iPhone, tap `+`, and choose the downloaded IPA.
    - **AltStore**: Run AltServer on macOS/Windows over the same Wi-Fi (or USB) and import the IPA in AltStore.
@@ -141,7 +141,7 @@ One Universal installer covers both **iPad and iPhone** and uses just **1 free A
 - **Requirements**: macOS, Xcode 16+ (Swift 6.0 / iOS 17+ SDK), [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 
 ```bash
-git clone https://github.com/PuGuanyu/openhoyi-iOS.git
+git clone https://github.com/Venom93Pu/openhoyi-iOS.git
 cd openhoyi-iOS
 cp Config/LocalSigning.xcconfig.example Config/LocalSigning.xcconfig
 # Fill in your personal DEVELOPMENT_TEAM and PRODUCT_BUNDLE_IDENTIFIER in Config/LocalSigning.xcconfig
@@ -183,7 +183,7 @@ All core logic, safety guards, and iPad/iPhone UI flows have been verified throu
 - Long-term iCloud Drive folder sync across physical iPads/iPhones, plus local-network Bonjour discovery for BeanShelf and Open MCP;
 - On-device Siri / Shortcuts invocation, Taptic Engine feedback, paid live AI provider calls, and direct Visualizer.coffee uploads;
 
-Please stay beside the machine during your first real runs and report any hardware quirks via [GitHub Issues](https://github.com/PuGuanyu/openhoyi-iOS/issues).
+Please stay beside the machine during your first real runs and report any hardware quirks via [GitHub Issues](https://github.com/Venom93Pu/openhoyi-iOS/issues).
 
 <details>
 <summary><strong>Developer Verification &amp; Release Audit Details (v0.7.1)</strong></summary>

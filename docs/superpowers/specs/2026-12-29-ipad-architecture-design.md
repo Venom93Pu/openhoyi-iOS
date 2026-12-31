@@ -2,7 +2,7 @@
 
 > **文档状态**：已过独立构建者评审，待最终批准（批准后进入实施计划，建仓时同步落入新私有仓 `docs/design/ipad-architecture-design.md`）  
 > **参考上游基线**：`../openhoyi`（`develop` 分支，只读参考，**严禁向 `boolean93/openhoyi` 提交或推送**）  
-> **目标仓库**：独立新建个人私有仓库（远端为个人 GitHub 仓库 `PuGuanyu/openhoyi-iOS`）
+> **目标仓库**：独立新建个人私有仓库（远端为个人 GitHub 仓库 `Venom93Pu/openhoyi-iOS`）
 
 ---
 

@@ -717,9 +717,9 @@
       const key = el.dataset.i18n;
       if (currentLang === 'en' && I18N_EN[key] !== undefined) {
         if (key === 'footer_ack') {
-          el.innerHTML = 'Independent personal open-source client licensed under <a href="https://github.com/PuGuanyu/openhoyi-iOS/blob/main/LICENSE" rel="noopener">GPL-2.0</a>. Not affiliated with or endorsed by HOYI; provided AS-IS with zero third-party tracking. Deep thanks to upstream Android open-source project <a href="https://github.com/boolean93/openhoyi" rel="noopener">boolean93/openhoyi</a> (GPL-2.0) and its community.';
+          el.innerHTML = 'Independent personal open-source client licensed under <a href="https://github.com/Venom93Pu/openhoyi-iOS/blob/main/LICENSE" rel="noopener">GPL-2.0</a>. Not affiliated with or endorsed by HOYI; provided AS-IS with zero third-party tracking. Deep thanks to upstream Android open-source project <a href="https://github.com/boolean93/openhoyi" rel="noopener">boolean93/openhoyi</a> (GPL-2.0) and its community.';
         } else if (key === 'bnd_ok_4') {
-          el.innerHTML = 'Want the full engineering test suite numbers and technical audit log? Expand the developer details at the bottom of the <a href="https://github.com/PuGuanyu/openhoyi-iOS#readme" rel="noopener">GitHub README</a>.';
+          el.innerHTML = 'Want the full engineering test suite numbers and technical audit log? Expand the developer details at the bottom of the <a href="https://github.com/Venom93Pu/openhoyi-iOS#readme" rel="noopener">GitHub README</a>.';
         } else {
           el.textContent = I18N_EN[key];
         }
@@ -792,7 +792,7 @@
     if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
-    fetch('https://api.github.com/repos/PuGuanyu/openhoyi-iOS/releases/latest', {
+    fetch('https://api.github.com/repos/Venom93Pu/openhoyi-iOS/releases/latest', {
       signal: ctrl.signal,
       headers: { Accept: 'application/vnd.github+json' },
     })
@@ -802,12 +802,12 @@
         const assets = Array.isArray(rel.assets) ? rel.assets : [];
         const ipa = assets.find((a) => a && typeof a.name === 'string' && a.name.endsWith('.ipa') &&
           typeof a.browser_download_url === 'string' &&
-          a.browser_download_url.startsWith('https://github.com/PuGuanyu/openhoyi-iOS/releases/download/'));
+          a.browser_download_url.startsWith('https://github.com/Venom93Pu/openhoyi-iOS/releases/download/'));
         const tagEl = document.getElementById('rel-tag');
         const dlBtn = document.getElementById('rel-download-btn');
         if (tagEl) tagEl.textContent = rel.tag_name;
         if (dlBtn) {
-          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/PuGuanyu/openhoyi-iOS/releases/latest');
+          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/latest');
         }
         if (ipa && Number.isFinite(ipa.size) && ipa.size > 0) {
           latestIpaSizeMb = (ipa.size / (1024 * 1024)).toFixed(1);

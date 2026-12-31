@@ -28,8 +28,8 @@
 
 如果你发现了潜在的安全漏洞、凭证泄露风险或硬件控制安全缺陷：
 
-- **私密上报（推荐）**：请通过 [GitHub Security Advisories](https://github.com/PuGuanyu/openhoyi-iOS/security/advisories/new) 私下提交报告，避免在公开 Issue 中披露可被利用的细节。
-- **一般非敏感问题**：如仅为常规功能异常或使用疑问，请使用 [GitHub Issues](https://github.com/PuGuanyu/openhoyi-iOS/issues) 反馈。
+- **私密上报（推荐）**：请通过 [GitHub Security Advisories](https://github.com/Venom93Pu/openhoyi-iOS/security/advisories/new) 私下提交报告，避免在公开 Issue 中披露可被利用的细节。
+- **一般非敏感问题**：如仅为常规功能异常或使用疑问，请使用 [GitHub Issues](https://github.com/Venom93Pu/openhoyi-iOS/issues) 反馈。
 - **建议附带的信息**：App 版本号、iOS / iPadOS 版本、HOYI 固件版本、复现步骤以及脱敏后的日志（提交前请务必确认已移除任何真实的 API Key、访问令牌或咖啡机密码）。
 
 ---
@@ -58,6 +58,6 @@ Espresso machines operate under **high temperature and high pressure**. Before c
 
 If you discover a security vulnerability, credential exposure, or hardware-safety bug:
 
-- **Private disclosure (preferred)**: Report it privately via [GitHub Security Advisories](https://github.com/PuGuanyu/openhoyi-iOS/security/advisories/new). Please do not post exploit details or sensitive tokens in public Issues.
-- **Non-sensitive bugs & feedback**: Open a standard [GitHub Issue](https://github.com/PuGuanyu/openhoyi-iOS/issues).
+- **Private disclosure (preferred)**: Report it privately via [GitHub Security Advisories](https://github.com/Venom93Pu/openhoyi-iOS/security/advisories/new). Please do not post exploit details or sensitive tokens in public Issues.
+- **Non-sensitive bugs & feedback**: Open a standard [GitHub Issue](https://github.com/Venom93Pu/openhoyi-iOS/issues).
 - **Helpful details to include**: App version, iOS/iPadOS version, HOYI firmware version, clear reproduction steps, and redacted logs (always double-check that no API keys, tokens, or machine passwords are included).
