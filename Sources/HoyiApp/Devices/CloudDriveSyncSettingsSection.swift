@@ -1,6 +1,7 @@
 import HoyiData
 import HoyiPresentation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Independent zero-entitlement iCloud Drive incremental sync section rendered in `AppSettingsM1View`.
 ///
@@ -18,6 +19,7 @@ struct CloudDriveSyncSettingsSection: View {
     @Environment(\.hoyiStrings) private var strings
 
     @State private var showFolderPicker: Bool = false
+    @State private var isSelectingFolder: Bool = false
     @State private var folderPickerError: String?
     @State private var syncNotice: String?
     @State private var hapticTick: Int = 0
@@ -82,29 +84,48 @@ struct CloudDriveSyncSettingsSection: View {
         }
         .hoyiHaptic(.selection, trigger: hapticTick)
         .hoyiTypeBoundary()
-        .sheet(isPresented: $showFolderPicker) {
-            BackupFolderPickerSheet(
-                onPick: { url in
-                    showFolderPicker = false
+        .fileImporter(
+            isPresented: $showFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                isSelectingFolder = true
+                folderPickerError = nil
+                syncNotice = nil
+                Task { @MainActor in
+                    defer { isSelectingFolder = false }
                     do {
-                        let label = try store.selectCloudDriveSyncFolder(url: url)
+                        let label = try await store.selectCloudDriveSyncFolder(url: url)
                         folderPickerError = nil
-                        syncNotice = strings.bi(
-                            "已授权同步目录：\(label)",
-                            "Sync folder authorized: \(label)"
-                        )
+                        syncNotice = coordinator.settings.enabled
+                            ? strings.bi(
+                                "已启用同步目录：\(label)，正在同步…",
+                                "Sync folder enabled: \(label). Syncing…"
+                            )
+                            : strings.bi(
+                                "已授权同步目录：\(label)",
+                                "Sync folder authorized: \(label)"
+                            )
                         hapticTick &+= 1
                     } catch {
-                        folderPickerError = strings.bi(
-                            "无法读写所选目录，请在 iCloud Drive 中选择可写文件夹。",
-                            "Unable to read or write the selected folder. Choose a writable folder in iCloud Drive."
+                        folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
+                            for: error,
+                            localeIsZh: store.language == .chinese
                         )
                     }
-                },
-                onCancel: {
-                    showFolderPicker = false
                 }
-            )
+            case .failure(let error):
+                let nsError = error as NSError
+                if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
+                    folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
+                        for: error,
+                        localeIsZh: store.language == .chinese
+                    )
+                }
+            }
         }
     }
 
@@ -165,19 +186,27 @@ struct CloudDriveSyncSettingsSection: View {
                     hapticTick &+= 1
                     showFolderPicker = true
                 } label: {
-                    Text(
-                        coordinator.folderDisplayName == nil
-                            ? strings.bi("选择 iCloud 目录", "Choose Folder")
-                            : strings.bi("更换目录", "Change Folder")
-                    )
-                    .hoyiTypography(.action, weightOverride: 500, singleLine: true)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    HStack(spacing: 6) {
+                        if isSelectingFolder {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(
+                            isSelectingFolder
+                                ? strings.bi("正在检查目录…", "Checking Folder…")
+                                : (coordinator.folderDisplayName == nil
+                                    ? strings.bi("选择 iCloud 目录", "Choose Folder")
+                                    : strings.bi("更换目录", "Change Folder"))
+                        )
+                        .hoyiTypography(.action, weightOverride: 500, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    }
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }
                 .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
-                .disabled(isMockMode || coordinator.isSyncing)
+                .disabled(isMockMode || coordinator.isSyncing || isSelectingFolder)
                 .accessibilityIdentifier("settings_cloud_sync_select_folder_button")
 
                 if coordinator.folderDisplayName != nil || coordinator.isPermissionLost {
@@ -193,10 +222,17 @@ struct CloudDriveSyncSettingsSection: View {
                             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                     }
                     .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
-                    .disabled(coordinator.isSyncing)
+                    .disabled(coordinator.isSyncing || isSelectingFolder)
                     .accessibilityIdentifier("settings_cloud_sync_clear_folder_button")
                 }
             }
+
+            HoyiInlineFooterNote(
+                text: strings.bi(
+                    "请在文件选择器中进入 iCloud 云盘内的目标子文件夹（或点右上角新建），再点右上角“打开”",
+                    "In the file picker, open your target subfolder inside iCloud Drive (or create one at the top right), then tap \"Open\"."
+                )
+            )
         }
     }
 
@@ -266,8 +302,8 @@ struct CloudDriveSyncSettingsSection: View {
             if let summary = coordinator.settings.lastSummary {
                 let curveTotal = summary.curvesMerged + summary.sequencesMerged
                 let statsLine = strings.bi(
-                    "杯数 +\(summary.shotsUploaded)/↓\(summary.shotsDownloaded) · 曲线 \(curveTotal) · 日志 \(summary.journalMerged) · 豆账本 \(summary.beanEventsMerged) · AI 会话 \(summary.aiSessionsMerged) · 对端设备 \(summary.peerDeviceCount)",
-                    "Shots +\(summary.shotsUploaded)/↓\(summary.shotsDownloaded) · Curves \(curveTotal) · Journal \(summary.journalMerged) · Beans \(summary.beanEventsMerged) · AI \(summary.aiSessionsMerged) · Peers \(summary.peerDeviceCount)"
+                    "杯数 +\(summary.shotsUploaded)/↓\(summary.shotsDownloaded) · 曲线 \(curveTotal) · 日志 \(summary.journalMerged) · 豆账本 \(summary.beanEventsMerged) · AI 报告 \(summary.aiReportsMerged) · AI 会话 \(summary.aiSessionsMerged) · 对端设备 \(summary.peerDeviceCount)",
+                    "Shots +\(summary.shotsUploaded)/↓\(summary.shotsDownloaded) · Curves \(curveTotal) · Journal \(summary.journalMerged) · Beans \(summary.beanEventsMerged) · Reports \(summary.aiReportsMerged) · AI \(summary.aiSessionsMerged) · Peers \(summary.peerDeviceCount)"
                 )
                 Text(verbatim: statsLine)
                     .hoyiTypography(.caption)

@@ -343,4 +343,118 @@ struct PortableAiSessionSyncTests {
             _ = try await mockSync.exportLocalPortablePayload(deviceId: "dev-mock", nowMs: baseNowMs)
         }
     }
+
+    // MARK: - 4. Peer Device With ZERO API Keys Imports Synced AI Sessions & Reports Cleanly
+
+    @Test("peerDeviceWithoutAnyApiKeyImportsSyncedAiSessionsAndReportsForViewing")
+    func peerDeviceWithoutAnyApiKeyImportsSyncedAiSessionsAndReportsForViewing() async throws {
+        let cloudRoot = try makeTempDir(prefix: "cloud-keyless-peer")
+        let devA = try makeLiveDevice(label: "keyed-a")
+        let devB = try makeLiveDevice(label: "keyless-b")
+        defer {
+            try? FileManager.default.removeItem(at: cloudRoot)
+            try? FileManager.default.removeItem(at: devA.base)
+            try? FileManager.default.removeItem(at: devB.base)
+        }
+
+        // Device A has API key configured, a custom provider profile, an encrypted session, and a saved AI report.
+        let secretKeyA = "sk-device-a-only-secret-key-24681357"
+        let pid = AiProviderPresetCatalog.builtInDeepSeekProfileId
+        let mid = AiDeepSeekModel.v4Pro.rawValue
+        _ = try devA.keyStore.save(apiKey: secretKeyA, forProfileId: pid)
+        _ = try await devA.profileStore.setActiveModel(profileId: pid, modelId: mid)
+
+        let snapA = AiChatSessionSnapshot(
+            profileId: pid,
+            modelId: mid,
+            protocolHistory: try AiProtocolHistory(messages: [
+                AiCanonicalMessage(role: .user, text: "帮我分析这杯浅烘 SOE 的萃取"),
+                AiCanonicalMessage(role: .assistant, text: "## 单杯分析\n前段建压柔和，中段流量略快，建议调细半格研磨度。"),
+            ]),
+            transcript: [
+                AiTranscriptMessage(id: "m1", role: .user, text: "帮我分析这杯浅烘 SOE 的萃取", createdAtMs: baseNowMs + 100),
+                AiTranscriptMessage(
+                    id: "m2",
+                    role: .assistant,
+                    text: "## 单杯分析\n前段建压柔和，中段流量略快，建议调细半格研磨度。",
+                    createdAtMs: baseNowMs + 200,
+                    toolCallCount: 2
+                ),
+            ],
+            updatedAtMs: baseNowMs + 200
+        )
+        try await devA.sessionStore.save(
+            payload: try snapA.encodedData(),
+            forProfileId: pid,
+            modelId: mid
+        )
+
+        let reportStoreA = AiAnalysisReportStore(sandbox: devA.sandbox, clock: { self.baseNowMs + 300 })
+        _ = try await reportStoreA.upsert(AiAnalysisReport(
+            id: AiAnalysisReport.reportId(forMessageId: "m2"),
+            shotId: "shot-soe-42",
+            title: "浅烘 SOE 单杯分析",
+            markdownBody: "## 单杯分析\n前段建压柔和，中段流量略快，建议调细半格研磨度。",
+            curveId: "factory-v3-001",
+            curveName: "浅烘变压",
+            beanName: "巴拿马瑰夏",
+            modelId: mid,
+            createdAtMs: baseNowMs + 200,
+            updatedAtMs: baseNowMs + 200
+        ))
+
+        // Device B strictly has ZERO API keys and an empty Keychain/vault!
+        #expect(devB.keyStore.hasApiKey(forProfileId: pid) == false)
+
+        let bridgeA = PortableAiSessionSync(
+            sandbox: devA.sandbox,
+            sessionStore: devA.sessionStore,
+            profileStore: devA.profileStore
+        )
+        let bridgeB = PortableAiSessionSync(
+            sandbox: devB.sandbox,
+            sessionStore: devB.sessionStore,
+            profileStore: devB.profileStore
+        )
+
+        let summaryA = try await CloudDriveSyncEngine(
+            sandbox: devA.sandbox,
+            deviceId: "dev-a",
+            aiBridge: bridgeA,
+            nowMs: { self.baseNowMs + 1_000 }
+        ).synchronize(syncRootURL: cloudRoot, syncAppearanceAndWallpaper: false)
+        #expect(summaryA.aiSessionsMerged == 1)
+        #expect(summaryA.aiReportsMerged == 1)
+
+        // Device B syncs WITHOUT configuring any API key
+        let summaryB = try await CloudDriveSyncEngine(
+            sandbox: devB.sandbox,
+            deviceId: "dev-b",
+            aiBridge: bridgeB,
+            nowMs: { self.baseNowMs + 2_000 }
+        ).synchronize(syncRootURL: cloudRoot, syncAppearanceAndWallpaper: false)
+        #expect(summaryB.aiSessionsMerged == 1)
+        #expect(summaryB.aiReportsMerged == 1)
+        #expect(summaryB.localChangesApplied == true)
+
+        // Device B still has ZERO API keys, yet BOTH the synced AI session AND AI report are 100% readable!
+        #expect(devB.keyStore.hasApiKey(forProfileId: pid) == false)
+
+        let activeProfileB = await devB.profileStore.activeProfile()
+        #expect(activeProfileB.modelId == mid)
+
+        let loadB = try await devB.sessionStore.load(forProfileId: pid, modelId: mid)
+        guard case .loaded(let plaintextB) = loadB else {
+            Issue.record("Keyless peer device MUST still decrypt & view synced ai_sessions.json, got \(loadB)")
+            return
+        }
+        let decodedB = try AiChatSessionSnapshot.decode(from: plaintextB)
+        #expect(decodedB.transcript.count == 2)
+        #expect(decodedB.transcript[1].text.contains("前段建压柔和"))
+
+        let reportsOnB = await AiAnalysisReportStore(sandbox: devB.sandbox).reports(forShotId: "shot-soe-42")
+        #expect(reportsOnB.count == 1)
+        #expect(reportsOnB.first?.title == "浅烘 SOE 单杯分析")
+        #expect(reportsOnB.first?.beanName == "巴拿马瑰夏")
+    }
 }

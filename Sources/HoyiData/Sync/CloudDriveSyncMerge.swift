@@ -400,6 +400,50 @@ public enum CloudDriveSyncMerge {
         }
     }
 
+    // MARK: - Persistent AI Analysis Reports (`devices/<deviceId>/ai_reports.json`)
+
+    /// Deterministically merges standalone AI analysis reports across devices by `report.id` + `updatedAtMs`
+    /// with soft-delete tombstone propagation and defense-in-depth scrubbing.
+    public static func mergeAiReports(
+        _ documents: [SyncedAiReportsDeviceDocument]
+    ) -> MergedLWWResult<SyncedAiReportRecord> {
+        let validRecords: [SyncedAiReportRecord] = documents.flatMap(\.records).compactMap { rec in
+            guard let sanitized = try? AiAnalysisReportStore.sanitize(rec.report) else {
+                return nil
+            }
+            return SyncedAiReportRecord(
+                report: sanitized,
+                updatedByDeviceId: rec.updatedByDeviceId
+            )
+        }
+        let allTombstones = documents.flatMap(\.tombstones).filter {
+            AiAnalysisReportStore.isValidReportId($0.id)
+        }
+
+        let merged = mergeLWW(
+            records: validRecords,
+            tombstones: allTombstones,
+            id: \.id,
+            updatedAtMs: \.updatedAtMs,
+            updatedByDeviceId: \.updatedByDeviceId,
+            contentFingerprint: { rec in
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                let payload = (try? encoder.encode(rec.report)) ?? Data(rec.id.utf8)
+                return CloudDriveSyncSpec.sha256Hex(payload)
+            }
+        )
+
+        guard merged.records.count > AiAnalysisReportStore.maxReports else {
+            return merged
+        }
+        let keptIds = Set(
+            AiAnalysisReportStore.enforceReportCap(merged.records.values.map(\.report)).map(\.id)
+        )
+        let boundedRecords = merged.records.filter { keptIds.contains($0.key) }
+        return MergedLWWResult(records: boundedRecords, tombstones: merged.tombstones)
+    }
+
     // MARK: - Bean Inventory Ledger Deduplication + `>= 0g` Floor
 
     /// Deduplicates bean ledger events across all devices by `eventId`, replays `.add` batches first,

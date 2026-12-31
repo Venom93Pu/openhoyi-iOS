@@ -1,9 +1,6 @@
 import Foundation
 import HoyiData
 import Observation
-import SwiftUI
-import UIKit
-import UniformTypeIdentifiers
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -24,48 +21,6 @@ enum AutoBackupRunResult: Equatable, Sendable {
     case permissionLost(String)
     case succeeded(fileName: String, prunedCount: Int, manifest: AppBackupManifest)
     case failed(String)
-}
-
-/// System folder picker sheet wrapping `UIDocumentPickerViewController` with `.folder` and `asCopy: false`.
-struct BackupFolderPickerSheet: UIViewControllerRepresentable {
-    let onPick: (URL) -> Void
-    let onCancel: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick, onCancel: onCancel)
-    }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        picker.allowsMultipleSelection = false
-        picker.shouldShowFileExtensions = true
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        private let onPick: (URL) -> Void
-        private let onCancel: () -> Void
-
-        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
-            self.onPick = onPick
-            self.onCancel = onCancel
-        }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            guard let url = urls.first else {
-                onCancel()
-                return
-            }
-            onPick(url)
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            onCancel()
-        }
-    }
 }
 
 /// Off-main-actor filesystem, bookmark, `NSFileCoordinator`, and streaming copy helpers.
@@ -96,19 +51,15 @@ private enum BackupFolderIO {
         }
 
         do {
-            try probeFolderReadWrite(at: resolved.url)
+            try CloudDriveFolderAccess.probeFolderReadWrite(at: resolved.url)
             var refreshedBookmark: Data?
             if resolved.isStale {
-                refreshedBookmark = try? resolved.url.bookmarkData(
-                    options: .minimalBookmark,
-                    includingResourceValuesForKeys: nil,
-                    relativeTo: nil
-                )
+                refreshedBookmark = try? CloudDriveFolderAccess.createBookmark(for: resolved.url)
             }
             let label = resolved.url.lastPathComponent.isEmpty ? nil : resolved.url.lastPathComponent
             return .accessible(label: label, refreshedBookmark: refreshedBookmark)
         } catch {
-            let message = String(describing: error)
+            let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
             return isPermissionError(error) ? .permissionLost(message) : .transientFailure(message)
         }
     }
@@ -134,19 +85,15 @@ private enum BackupFolderIO {
 
         var refreshedBookmark: Data?
         if resolved.isStale {
-            refreshedBookmark = try? resolved.url.bookmarkData(
-                options: .minimalBookmark,
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
+            refreshedBookmark = try? CloudDriveFolderAccess.createBookmark(for: resolved.url)
         }
 
         do {
-            try probeFolderReadWrite(at: resolved.url)
+            try CloudDriveFolderAccess.probeFolderReadWrite(at: resolved.url)
             let destinationURL = resolved.url.appendingPathComponent(fileName)
             try coordinatedAtomicCopy(from: tempZipURL, to: destinationURL)
         } catch {
-            let message = String(describing: error)
+            let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
             return isPermissionError(error) ? .permissionLost(message) : .failed(message)
         }
 
@@ -168,56 +115,7 @@ private enum BackupFolderIO {
     }
 
     static func resolveBookmark(_ data: Data) throws -> (url: URL, isStale: Bool) {
-        var isStale = false
-        let url = try URL(
-            resolvingBookmarkData: data,
-            options: [],
-            relativeTo: nil,
-            bookmarkDataIsStale: &isStale
-        )
-        return (url, isStale)
-    }
-
-    static func probeFolderReadWrite(at folderURL: URL) throws {
-        var st = stat()
-        if lstat(folderURL.path, &st) == 0 {
-            if (st.st_mode & S_IFMT) == S_IFLNK {
-                throw BackupFolderError.symlinkDetected
-            }
-            guard (st.st_mode & S_IFMT) == S_IFDIR else {
-                throw BackupFolderError.notADirectory
-            }
-        } else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-
-        var coordinatorError: NSError?
-        var probeError: Error?
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        coordinator.coordinate(writingItemAt: folderURL, options: .forMerging, error: &coordinatorError) { coordinatedURL in
-            do {
-                _ = try FileManager.default.contentsOfDirectory(atPath: coordinatedURL.path)
-                let probeURL = coordinatedURL.appendingPathComponent(".openhoyi-probe-\(UUID().uuidString)")
-                let fd = open(probeURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
-                guard fd >= 0 else {
-                    let err = errno
-                    if err == EACCES || err == EPERM || err == EROFS || err == ENOENT || err == ENOTDIR || err == ELOOP {
-                        throw BackupFolderError.notWritable
-                    }
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
-                }
-                _ = close(fd)
-                _ = unlink(probeURL.path)
-            } catch {
-                probeError = error
-            }
-        }
-        if let coordinatorError {
-            throw coordinatorError
-        }
-        if let probeError {
-            throw probeError
-        }
+        try CloudDriveFolderAccess.resolveBookmark(data)
     }
 
     /// Stream-copies `sourceURL` into a sibling staging file and atomically replaces `destinationURL`
@@ -275,33 +173,7 @@ private enum BackupFolderIO {
         if error is BackupFolderError {
             return true
         }
-        let nsError = error as NSError
-        if nsError.domain == NSCocoaErrorDomain {
-            switch nsError.code {
-            case NSFileNoSuchFileError,
-                 NSFileReadNoSuchFileError,
-                 NSFileReadNoPermissionError,
-                 NSFileReadInvalidFileNameError,
-                 NSFileWriteNoPermissionError,
-                 NSFileWriteInvalidFileNameError,
-                 NSFileWriteVolumeReadOnlyError:
-                return true
-            default:
-                break
-            }
-        }
-        if nsError.domain == NSPOSIXErrorDomain {
-            switch Int32(nsError.code) {
-            case EPERM, EACCES, ENOENT, ENOTDIR, EROFS, ELOOP:
-                return true
-            default:
-                break
-            }
-        }
-        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
-            return isPermissionError(underlying)
-        }
-        return false
+        return CloudDriveFolderAccess.isPermissionError(error)
     }
 }
 
@@ -349,30 +221,12 @@ final class BackupFolderCoordinator {
     }
 
     @discardableResult
-    func selectFolder(url: URL) throws -> String {
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessing { url.stopAccessingSecurityScopedResource() }
-        }
-
-        try BackupFolderIO.probeFolderReadWrite(at: url)
-
-        let bookmark: Data
-        do {
-            bookmark = try url.bookmarkData(
-                options: .minimalBookmark,
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-        } catch {
-            throw BackupFolderError.bookmarkCreationFailed
-        }
-
-        let displayName = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
-        userDefaults.set(bookmark, forKey: bookmarkKey)
-        scheduleState.markAuthorized(folderLabel: displayName, bookmarkData: nil)
+    func selectFolder(url: URL) async throws -> String {
+        let authorized = try await CloudDriveFolderAccess.authorizeFolderAsync(url: url)
+        userDefaults.set(authorized.bookmarkData, forKey: bookmarkKey)
+        scheduleState.markAuthorized(folderLabel: authorized.displayName, bookmarkData: nil)
         persistScheduleState()
-        return displayName
+        return authorized.displayName
     }
 
     func refreshAccessStatus(nowMs: Int64) async -> Bool {

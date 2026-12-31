@@ -104,6 +104,7 @@ struct AppSettingsM1View: View {
     @State private var pendingRestorePayload: StagedRestorePayload?
     @State private var stagedRestoreTempDir: URL?
     @State private var showFolderPicker: Bool = false
+    @State private var isSelectingBackupFolder: Bool = false
     @State private var folderPickerExpectedMode: AppRuntimeMode?
     @State private var folderPickerExpectedGeneration: UInt64?
     @State private var folderPickerError: String?
@@ -328,39 +329,6 @@ struct AppSettingsM1View: View {
             clearPendingRestore()
         }) { payload in
             restoreConfirmationSheet(payload: payload)
-        }
-        .sheet(isPresented: $showFolderPicker, onDismiss: {
-            folderPickerExpectedMode = nil
-            folderPickerExpectedGeneration = nil
-        }) {
-            BackupFolderPickerSheet(
-                onPick: { url in
-                    let expectedMode = folderPickerExpectedMode
-                    let expectedGeneration = folderPickerExpectedGeneration
-                    folderPickerExpectedMode = nil
-                    folderPickerExpectedGeneration = nil
-                    showFolderPicker = false
-                    guard let expectedMode,
-                          let expectedGeneration,
-                          store.runtimeMode == expectedMode,
-                          modeGeneration == expectedGeneration else {
-                        return
-                    }
-                    do {
-                        let label = try backupCoordinator.selectFolder(url: url)
-                        folderPickerError = nil
-                        backupNotice = strings.format("backup_auto_folder_selected", label)
-                        softImpactHapticTick &+= 1
-                    } catch {
-                        folderPickerError = strings("backup_auto_folder_denied")
-                    }
-                },
-                onCancel: {
-                    folderPickerExpectedMode = nil
-                    folderPickerExpectedGeneration = nil
-                    showFolderPicker = false
-                }
-            )
         }
     }
 
@@ -1068,7 +1036,8 @@ struct AppSettingsM1View: View {
 
             HoyiHairlineDivider()
 
-            // External 5-copy Auto-Backup sub-group
+            // External 5-copy Auto-Backup sub-group (carries its own `.fileImporter` to avoid
+            // colliding with the root-level ZIP restore `.fileImporter`).
             VStack(alignment: .leading, spacing: 10) {
                 HoyiGroupedRow(
                     title: strings("backup_auto_folder_label"),
@@ -1083,12 +1052,25 @@ struct AppSettingsM1View: View {
                         softImpactHapticTick &+= 1
                         openFolderPicker()
                     } label: {
-                        Text(backupCoordinator.folderDisplayName == nil ? strings("backup_auto_folder_choose") : strings("backup_auto_folder_change"))
+                        HStack(spacing: 6) {
+                            if isSelectingBackupFolder {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                            Text(
+                                isSelectingBackupFolder
+                                    ? strings.bi("正在检查目录…", "Checking Folder…")
+                                    : (backupCoordinator.folderDisplayName == nil
+                                        ? strings("backup_auto_folder_choose")
+                                        : strings("backup_auto_folder_change"))
+                            )
                             .hoyiTypography(.action, weightOverride: 500, singleLine: true)
-                            .frame(maxWidth: .infinity)
-                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                     }
                     .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                    .disabled(isSelectingBackupFolder || backupCoordinator.isRunningBackup)
                     .accessibilityIdentifier("settings_backup_select_folder_button")
 
                     if backupCoordinator.folderDisplayName != nil || backupCoordinator.isPermissionLost {
@@ -1103,10 +1085,18 @@ struct AppSettingsM1View: View {
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                         }
                         .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                        .disabled(isSelectingBackupFolder || backupCoordinator.isRunningBackup)
                         .accessibilityIdentifier("settings_backup_clear_folder_button")
                     }
                 }
                 .hoyiTypeBoundary()
+
+                HoyiInlineFooterNote(
+                    text: strings.bi(
+                        "请在文件选择器中进入目标子文件夹（或点右上角新建），再点右上角“打开”",
+                        "In the file picker, open your target subfolder (or create one at the top right), then tap \"Open\"."
+                    )
+                )
 
                 HoyiHairlineDivider(insetLeading: 36)
 
@@ -1161,6 +1151,58 @@ struct AppSettingsM1View: View {
                 .accessibilityIdentifier("settings_backup_run_auto_now_button")
 
                 autoBackupStatusText
+            }
+            .fileImporter(
+                isPresented: $showFolderPicker,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                let expectedMode = folderPickerExpectedMode
+                let expectedGeneration = folderPickerExpectedGeneration
+                folderPickerExpectedMode = nil
+                folderPickerExpectedGeneration = nil
+                guard let expectedMode,
+                      let expectedGeneration,
+                      store.runtimeMode == expectedMode,
+                      modeGeneration == expectedGeneration else {
+                    return
+                }
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    isSelectingBackupFolder = true
+                    folderPickerError = nil
+                    Task { @MainActor in
+                        defer { isSelectingBackupFolder = false }
+                        do {
+                            let label = try await backupCoordinator.selectFolder(url: url)
+                            guard store.runtimeMode == expectedMode,
+                                  modeGeneration == expectedGeneration else {
+                                return
+                            }
+                            folderPickerError = nil
+                            backupNotice = strings.format("backup_auto_folder_selected", label)
+                            softImpactHapticTick &+= 1
+                        } catch {
+                            guard store.runtimeMode == expectedMode,
+                                  modeGeneration == expectedGeneration else {
+                                return
+                            }
+                            folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
+                                for: error,
+                                localeIsZh: store.language == .chinese
+                            )
+                        }
+                    }
+                case .failure(let error):
+                    let nsError = error as NSError
+                    if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
+                        folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
+                            for: error,
+                            localeIsZh: store.language == .chinese
+                        )
+                    }
+                }
             }
 
             if let pruneWarning = backupCoordinator.lastPruneWarning, !pruneWarning.isEmpty {

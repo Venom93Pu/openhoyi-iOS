@@ -255,13 +255,32 @@ extension AppShellStore {
             preferencesStore: preferencesStore,
             liveCredentialVault: targetMode == .live ? credentialVault : nil,
             shotReviewAttemptsStore: shotReviewAttemptsStore,
+            aiAnalysisReportStore: aiAnalysisReportStore,
             mockStores: mockStores,
             traceStore: traceStore,
             dataSource: dataSource,
+            resolveReportMetadata: { [weak self] shotId in
+                guard let self, let shotId else { return (nil, nil, nil) }
+                let entry = self.historyEntries.first(where: { $0.id == shotId })
+                let journal = self.brewJournalEntries[shotId]
+                let curveId = entry?.curveId ?? journal?.observation.curveId
+                let curveName = curveId.flatMap { self.resolveCurveDisplayName(for: $0) }
+                let beanName = journal?.notes.beanName
+                return (curveId: curveId, curveName: curveName, beanName: beanName)
+            },
             onShotReviewLedgerDidChange: { [weak self] in
                 guard let self else { return }
                 await self.refreshShotReviewAttempts()
                 self.aiCoordinator?.syncCompletionReviewResult(from: self.shotReviewAttempts)
+            },
+            onAiAnalysisReportDidChange: { [weak self] in
+                guard let self else { return }
+                await self.refreshAiAnalysisReports()
+                self.notifyCloudDriveLocalChange(reason: "ai_report_saved")
+            },
+            onAiSessionDidChange: { [weak self] in
+                guard let self else { return }
+                self.notifyCloudDriveLocalChange(reason: "ai_session_updated")
             },
             loadShotRecordForReview: { [weak self] shotId in
                 guard let self,
@@ -316,6 +335,7 @@ extension AppShellStore {
             await coordinator.reloadAfterBackupRestore(
                 retainedShotIds: retainedIds,
                 shotReviewAttemptsStore: shotReviewAttemptsStore,
+                aiAnalysisReportStore: aiAnalysisReportStore,
                 mockStores: mockStores
             )
             coordinator.syncCompletionReviewResult(from: shotReviewAttempts)

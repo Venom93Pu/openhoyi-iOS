@@ -271,6 +271,7 @@ public enum AppBackupSpec {
         "legacy_history.json",
         "legacy_curves.json",
         "ai_automatic_shot_review_attempts_v1.json",
+        "ai_analysis_reports_v1.json",
     ]
 
     public static let corePreferences: [String] = [

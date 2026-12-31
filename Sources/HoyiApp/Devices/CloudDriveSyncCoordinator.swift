@@ -2,9 +2,6 @@ import Foundation
 import HoyiAI
 import HoyiData
 import Observation
-#if canImport(Darwin)
-import Darwin
-#endif
 
 enum CloudDriveSyncRunResult: Equatable, Sendable {
     case pausedMock
@@ -46,20 +43,16 @@ private enum CloudDriveFolderIO {
         }
 
         do {
-            try probeFolderReadWrite(at: resolved.url)
+            try CloudDriveFolderAccess.probeFolderReadWrite(at: resolved.url)
             var refreshedBookmark: Data?
             if resolved.isStale {
-                refreshedBookmark = try? resolved.url.bookmarkData(
-                    options: .minimalBookmark,
-                    includingResourceValuesForKeys: nil,
-                    relativeTo: nil
-                )
+                refreshedBookmark = try? CloudDriveFolderAccess.createBookmark(for: resolved.url)
             }
             let label = resolved.url.lastPathComponent.isEmpty ? nil : resolved.url.lastPathComponent
             return .accessible(label: label, refreshedBookmark: refreshedBookmark)
         } catch {
-            let message = String(describing: error)
-            return isPermissionError(error) ? .permissionLost(message) : .transientFailure(message)
+            let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+            return CloudDriveFolderAccess.isPermissionError(error) ? .permissionLost(message) : .transientFailure(message)
         }
     }
 
@@ -85,18 +78,14 @@ private enum CloudDriveFolderIO {
 
         var refreshedBookmark: Data?
         if resolved.isStale {
-            refreshedBookmark = try? resolved.url.bookmarkData(
-                options: .minimalBookmark,
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
+            refreshedBookmark = try? CloudDriveFolderAccess.createBookmark(for: resolved.url)
         }
 
         do {
-            try probeFolderReadWrite(at: resolved.url)
+            try CloudDriveFolderAccess.probeFolderReadWrite(at: resolved.url)
         } catch {
-            let message = String(describing: error)
-            return isPermissionError(error) ? .permissionLost(message) : .failed(message)
+            let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+            return CloudDriveFolderAccess.isPermissionError(error) ? .permissionLost(message) : .failed(message)
         }
 
         let engine = CloudDriveSyncEngine(
@@ -119,96 +108,13 @@ private enum CloudDriveFolderIO {
         } catch CloudDriveSyncError.extractionActive {
             return .pausedBrewing
         } catch {
-            let message = String(describing: error)
-            return isPermissionError(error) ? .permissionLost(message) : .failed(message)
+            let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+            return CloudDriveFolderAccess.isPermissionError(error) ? .permissionLost(message) : .failed(message)
         }
     }
 
     static func resolveBookmark(_ data: Data) throws -> (url: URL, isStale: Bool) {
-        var isStale = false
-        let url = try URL(
-            resolvingBookmarkData: data,
-            options: [],
-            relativeTo: nil,
-            bookmarkDataIsStale: &isStale
-        )
-        return (url, isStale)
-    }
-
-    static func probeFolderReadWrite(at folderURL: URL) throws {
-        var st = stat()
-        if lstat(folderURL.path, &st) == 0 {
-            if (st.st_mode & S_IFMT) == S_IFLNK {
-                throw CloudDriveSyncError.symlinkDetected(folderURL.lastPathComponent)
-            }
-            guard (st.st_mode & S_IFMT) == S_IFDIR else {
-                throw CloudDriveSyncError.notADirectory(folderURL.lastPathComponent)
-            }
-        } else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-
-        var coordinatorError: NSError?
-        var probeError: Error?
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        coordinator.coordinate(writingItemAt: folderURL, options: .forMerging, error: &coordinatorError) { coordinatedURL in
-            do {
-                _ = try FileManager.default.contentsOfDirectory(atPath: coordinatedURL.path)
-                let probeURL = coordinatedURL.appendingPathComponent(".openhoyi-sync-probe-\(UUID().uuidString)")
-                let fd = open(probeURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
-                guard fd >= 0 else {
-                    let err = errno
-                    if err == EACCES || err == EPERM || err == EROFS || err == ENOENT || err == ENOTDIR || err == ELOOP {
-                        throw CloudDriveSyncError.permissionLost("sync folder not writable (errno \(err))")
-                    }
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
-                }
-                _ = close(fd)
-                _ = unlink(probeURL.path)
-            } catch {
-                probeError = error
-            }
-        }
-        if let coordinatorError { throw coordinatorError }
-        if let probeError { throw probeError }
-    }
-
-    static func isPermissionError(_ error: Error) -> Bool {
-        if let syncErr = error as? CloudDriveSyncError {
-            switch syncErr {
-            case .permissionLost, .symlinkDetected, .notADirectory:
-                return true
-            default:
-                return false
-            }
-        }
-        let nsError = error as NSError
-        if nsError.domain == NSCocoaErrorDomain {
-            switch nsError.code {
-            case NSFileNoSuchFileError,
-                 NSFileReadNoSuchFileError,
-                 NSFileReadNoPermissionError,
-                 NSFileReadInvalidFileNameError,
-                 NSFileWriteNoPermissionError,
-                 NSFileWriteInvalidFileNameError,
-                 NSFileWriteVolumeReadOnlyError:
-                return true
-            default:
-                break
-            }
-        }
-        if nsError.domain == NSPOSIXErrorDomain {
-            switch Int32(nsError.code) {
-            case EPERM, EACCES, ENOENT, ENOTDIR, EROFS, ELOOP:
-                return true
-            default:
-                break
-            }
-        }
-        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
-            return isPermissionError(underlying)
-        }
-        return false
+        try CloudDriveFolderAccess.resolveBookmark(data)
     }
 }
 
@@ -276,30 +182,18 @@ final class CloudDriveSyncCoordinator {
     // MARK: - Folder Authorization & Settings
 
     @discardableResult
-    func selectFolder(url: URL) throws -> String {
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessing { url.stopAccessingSecurityScopedResource() }
+    func selectFolder(url: URL) async throws -> String {
+        let hadExistingFolder = (userDefaults.data(forKey: bookmarkKey)?.isEmpty == false)
+            && settings.folderLabel != nil
+        let authorized = try await CloudDriveFolderAccess.authorizeFolderAsync(url: url)
+
+        userDefaults.set(authorized.bookmarkData, forKey: bookmarkKey)
+        settings.markAuthorized(folderLabel: authorized.displayName)
+        if !hadExistingFolder {
+            settings.enabled = true
         }
-
-        try CloudDriveFolderIO.probeFolderReadWrite(at: url)
-
-        let bookmark: Data
-        do {
-            bookmark = try url.bookmarkData(
-                options: .minimalBookmark,
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-        } catch {
-            throw CloudDriveSyncError.permissionLost("failed to create security-scoped bookmark")
-        }
-
-        let displayName = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
-        userDefaults.set(bookmark, forKey: bookmarkKey)
-        settings.markAuthorized(folderLabel: displayName)
         persistSettings()
-        return displayName
+        return authorized.displayName
     }
 
     func clearFolder() {

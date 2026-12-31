@@ -100,8 +100,8 @@ extension AppShellStore {
     // MARK: - User Actions from Settings UI
 
     @discardableResult
-    func selectCloudDriveSyncFolder(url: URL) throws -> String {
-        let label = try cloudDriveSyncCoordinator.selectFolder(url: url)
+    func selectCloudDriveSyncFolder(url: URL) async throws -> String {
+        let label = try await cloudDriveSyncCoordinator.selectFolder(url: url)
         if runtimeMode == .live && cloudDriveSyncCoordinator.settings.enabled {
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -208,6 +208,7 @@ extension AppShellStore {
         await instantiateM2Stores(sandbox: sandbox)
         await defaultBeanPreferenceStore?.reloadAfterExternalChange()
         await shotReviewAttemptsStore?.reloadFromDisk()
+        await aiAnalysisReportStore?.reloadFromDisk()
         await reloadPreferencesFromExtension()
         await reloadM2PreferencesAndSnapshots()
         await refreshHistory()
@@ -216,6 +217,7 @@ extension AppShellStore {
             await ai.reloadAfterBackupRestore(
                 retainedShotIds: Set(historyEntries.map(\.id)),
                 shotReviewAttemptsStore: shotReviewAttemptsStore,
+                aiAnalysisReportStore: aiAnalysisReportStore,
                 mockStores: nil
             )
             ai.syncCompletionReviewResult(from: shotReviewAttempts)
@@ -244,6 +246,7 @@ extension AppShellStore {
             _ = self.beanMetadataSnapshot
             _ = self.brewJournalEntries
             _ = self.shotReviewAttempts
+            _ = self.aiAnalysisReports
             _ = self.pageBackgroundConfig
             _ = self.appearance
             _ = self.fontSize
