@@ -132,6 +132,7 @@ extension AppShellStore {
         lastBackupManifest = nil
         isBackupOperationInFlight = false
         resetBrewOverrideStateForSandboxSwitch()
+        resetEcoCareSnapshotsForSandboxSwitch()
     }
 
     func instantiateM2Stores(sandbox targetSandbox: StorageSandbox) async {
@@ -190,6 +191,7 @@ extension AppShellStore {
             shotHistoryStore: shotHistoryStore
         )
         await instantiateBrewOverrideStores(sandbox: targetSandbox)
+        await instantiateEcoCareStores(sandbox: targetSandbox)
     }
 
     func reloadM2PreferencesAndSnapshots() async {
@@ -202,6 +204,7 @@ extension AppShellStore {
         await reloadBrewOverridePreferences()
         await refreshCurveLibrarySnapshots()
         await refreshBeanAndJournalSnapshots()
+        await refreshEcoCareSnapshots()
     }
 
     private func reloadM2MediaPreferences() async {

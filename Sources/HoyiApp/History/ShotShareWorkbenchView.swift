@@ -53,6 +53,7 @@ struct ShotShareWorkbenchView: View {
     @State private var renderGeneration: Int = 0
     @State private var csvDocument: ShotCsvFileDocument?
     @State private var showingCsvExporter: Bool = false
+    @State private var showingVisualizerSheet: Bool = false
     @State private var showingFullPreview: Bool = false
     @State private var feedbackMessage: String?
     @State private var feedbackIsError: Bool = false
@@ -186,6 +187,13 @@ struct ShotShareWorkbenchView: View {
             .sheet(isPresented: $showingFullPreview) {
                 fullPreviewSheet
             }
+            .sheet(isPresented: $showingVisualizerSheet) {
+                VisualizerUploadSheet(
+                    store: store,
+                    entry: entry,
+                    samples: samples
+                )
+            }
             .fileExporter(
                 isPresented: $showingCsvExporter,
                 document: csvDocument,
@@ -317,6 +325,25 @@ struct ShotShareWorkbenchView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
+
+            Button {
+                showingVisualizerSheet = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "icloud.and.arrow.up")
+                        .font(.system(size: 14, weight: .medium))
+                    Text(strings.bi("Visualizer.coffee / Shot JSON", "Visualizer.coffee / Shot JSON"))
+                        .hoyiTypography(.action, weightOverride: 550)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+            .disabled(samples.isEmpty)
+            .accessibilityIdentifier("shot_share_visualizer_button")
         }
     }
 

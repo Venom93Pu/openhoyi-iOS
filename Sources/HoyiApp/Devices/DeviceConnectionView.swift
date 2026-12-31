@@ -82,6 +82,10 @@ struct DeviceConnectionView: View {
                                         store: store,
                                         photoWallpaper: isPhotoWallpaper
                                     )
+                                    MaintenanceOverviewCardView(
+                                        store: store,
+                                        photoWallpaper: isPhotoWallpaper
+                                    )
                                 }
                                 .frame(maxWidth: .infinity)
 
@@ -109,6 +113,10 @@ struct DeviceConnectionView: View {
                                     }
                                 )
                                 DeviceScaleConnectionCardView(
+                                    store: store,
+                                    photoWallpaper: isPhotoWallpaper
+                                )
+                                MaintenanceOverviewCardView(
                                     store: store,
                                     photoWallpaper: isPhotoWallpaper
                                 )
@@ -516,6 +524,13 @@ struct DeviceCoffeeConnectionCardView: View {
                 DeviceConnectionStateChip(ready: store.coffeeState == .ready)
             }
 
+            if store.coffeeState == .ready, store.boilerStabilityAssessment.status != .unavailable {
+                BoilerStabilityBadgeView(
+                    assessment: store.boilerStabilityAssessment,
+                    compact: false
+                )
+            }
+
             if store.runtimeMode == .live {
                 HoyiHairlineDivider(insetLeading: 36)
 
@@ -782,14 +797,35 @@ struct DeviceScaleConnectionCardView: View {
                 }
                 Spacer(minLength: 8)
                 if let battery = store.latestScaleBatteryPercent {
-                    Label(strings.format("scale_battery_value", battery), systemImage: "battery.75")
-                        .hoyiNumericReadout(.auxiliary, weightOverride: 500, rounded: false)
-                        .foregroundStyle(theme.ink)
+                    let lowBattery = ScaleBatteryPolicy.isLowBattery(battery)
+                    Label(strings.format("scale_battery_value", battery), systemImage: lowBattery ? "battery.25" : "battery.75")
+                        .hoyiNumericReadout(.auxiliary, weightOverride: lowBattery ? 700 : 500, rounded: false)
+                        .foregroundStyle(lowBattery ? theme.alarm : theme.ink)
                 } else {
                     Text(strings("scale_battery_unavailable"))
                         .hoyiTypography(.caption)
                         .foregroundStyle(theme.muted)
                 }
+            }
+
+            if store.isScaleLowBattery, let battery = store.latestScaleBatteryPercent {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "battery.25")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(theme.alarm)
+                        .padding(.top, 2)
+                    Text(verbatim: strings.bi(
+                        "蓝牙秤电量偏低（\(battery)% ≤ 20%），请尽快充电以避免萃取途中掉线。",
+                        "Scale battery low (\(battery)% <= 20%). Charge soon to avoid mid-shot disconnect."
+                    ))
+                    .hoyiTypography(.caption, weightOverride: 550)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius)
+                .accessibilityIdentifier("device_scale_low_battery_banner")
             }
 
             if store.isReadOnlySoftwareTareScale {
