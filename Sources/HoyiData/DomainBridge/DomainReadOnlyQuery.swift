@@ -752,6 +752,7 @@ public enum DomainReadOnlyQuery {
         maxLimit: Int = 50,
         beanDisplayNames: [String: String] = [:],
         curveDisplayNames: [String: String] = [:],
+        physicsDiagnosticsByShotId: [String: ShotPhysicsSummary] = [:],
         sinceMs: Int64? = nil,
         updatedSinceMs: Int64? = nil,
         selectedHistoryId: String? = nil,
@@ -880,8 +881,51 @@ public enum DomainReadOnlyQuery {
                 "rating": notes.rating ?? NSNull(),
                 "notesUpdatedAtMs": notes.notesUpdatedAtMs ?? NSNull(),
                 "hasReviewNotes": hasNotes,
+                ShotPhysicsSummary.JSONKey.physicsDiagnostics: physicsDiagnosticsByShotId[obs.id].map(physicsDiagnosticsObject) ?? NSNull(),
             ]
         }
+    }
+
+    /// Canonical 1:1 JSON projection for `ShotPhysicsSummary` shared across HOYI.AI (`extraction_history` /
+    /// `extraction_samples`) and Open MCP (`list_extraction_history` / `get_extraction_samples`).
+    public static func physicsDiagnosticsObject(_ summary: ShotPhysicsSummary) -> [String: Any] {
+        func rounded(_ value: Double?, decimals: Int) -> Any {
+            guard let value, value.isFinite else { return NSNull() }
+            let scale = pow(10.0, Double(decimals))
+            let roundedValue = (value * scale).rounded() / scale
+            return NSNumber(value: roundedValue == -0.0 ? 0.0 : roundedValue)
+        }
+
+        let transitions: [[String: Any]] = summary.estimatedStageTransitions.map { item in
+            [
+                "stageIndex": item.stageIndex,
+                "controlMode": item.controlMode,
+                "targetValue": rounded(item.targetValue, decimals: 1),
+                "thresholdWaterMl": rounded(item.thresholdWaterMl, decimals: 1),
+                "startSeconds": rounded(item.startSeconds, decimals: 2),
+                "endSeconds": rounded(item.endSeconds, decimals: 2),
+                "meanPressureBar": rounded(item.meanPressureBar, decimals: 2),
+                "meanWaterFlowMlPerSec": rounded(item.meanWaterFlowMlPerSec, decimals: 2),
+                "meanTemperatureC": rounded(item.meanTemperatureC, decimals: 2),
+                "sampleCount": item.sampleCount,
+                "estimationBasis": item.estimationBasis,
+            ]
+        }
+
+        return [
+            ShotPhysicsSummary.JSONKey.firstDripSeconds: rounded(summary.firstDripSeconds, decimals: 2),
+            ShotPhysicsSummary.JSONKey.machinePlusPuckRetentionMl: rounded(summary.machinePlusPuckRetentionMl, decimals: 1),
+            ShotPhysicsSummary.JSONKey.meanPuckResistance: rounded(summary.meanPuckResistance, decimals: 2),
+            ShotPhysicsSummary.JSONKey.resistanceSlopePerSec: rounded(summary.resistanceSlopePerSec, decimals: 4),
+            ShotPhysicsSummary.JSONKey.transientChannelSpikeCount: summary.transientChannelSpikeCount,
+            ShotPhysicsSummary.JSONKey.peakChannelSpikeSeconds: rounded(summary.peakChannelSpikeSeconds, decimals: 2),
+            ShotPhysicsSummary.JSONKey.steadyStateTempMeanC: rounded(summary.steadyStateTempMeanC, decimals: 2),
+            ShotPhysicsSummary.JSONKey.steadyStateTempDriftC: rounded(summary.steadyStateTempDriftC, decimals: 2),
+            ShotPhysicsSummary.JSONKey.estimatedStageTransitions: transitions,
+            ShotPhysicsSummary.JSONKey.hasScaleNetBeverageEvidence: summary.hasScaleNetBeverageEvidence,
+            ShotPhysicsSummary.JSONKey.effectiveSampleCount: summary.effectiveSampleCount,
+            ShotPhysicsSummary.JSONKey.caveat: summary.caveat,
+        ]
     }
 
     // MARK: - Current Status & Machine Context

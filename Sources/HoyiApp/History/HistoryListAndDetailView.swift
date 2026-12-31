@@ -22,6 +22,7 @@ struct HistoryListAndDetailView: View {
     @State private var showingCleanupEmptyDialog: Bool = false
     @State private var showingComparison: Bool = false
     @State private var showingShareWorkbench: Bool = false
+    @State private var showPhysicsOverlayOnMainChart: Bool = false
     @State private var filterCriteria = ShotHistoryFilterCriteria()
 
     // Inline BrewJournal review editor state (never mutated in View.body)
@@ -484,6 +485,15 @@ struct HistoryListAndDetailView: View {
             let rawCode = entry.status == .ended ? "ENDED_OBSERVED" : entry.status.rawValue
             let currentSamples = loadedShotId == entry.id ? loadedSamples : []
             let hasLeverOpening = currentSamples.contains { $0.leverOpeningPercent != nil }
+            let physicsAnalysis = ShotPhysicsDiagnostics.analyze(
+                points: currentSamples,
+                curve: store.physicsCurveReference(for: entry.curveId)
+            )
+            let physicsCardModel = ShotPhysicsSummaryCardModel.build(
+                analysis: physicsAnalysis,
+                localeIsZh: store.language == .chinese
+            )
+            let isPinnedAsGhost = store.pinnedGhostShotId == entry.id
 
             ScrollView {
                 VStack(alignment: .leading, spacing: decision.compactLandscapeExtraction ? 12 : 16) {
@@ -561,6 +571,7 @@ struct HistoryListAndDetailView: View {
                         isLiveMode: false,
                         height: decision.compactLandscapeExtraction ? 182 : 240,
                         photoWallpaper: isPhotoWallpaper,
+                        physicsOverlay: showPhysicsOverlayOnMainChart ? physicsCardModel.overlay : nil,
                         onToggleMetric: { metric in
                             Task { await store.toggleChartSeriesMetric(metric) }
                         }
@@ -645,6 +656,49 @@ struct HistoryListAndDetailView: View {
                             .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
                             .accessibilityIdentifier("history_share_button")
                         }
+                    }
+
+                    if !currentSamples.isEmpty {
+                        HStack(spacing: 8) {
+                            Button {
+                                selectionHapticTrigger &+= 1
+                                Task {
+                                    if isPinnedAsGhost {
+                                        await store.unpinGhostShot()
+                                    } else {
+                                        await store.pinGhostShot(id: entry.id)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: isPinnedAsGhost ? "pin.fill" : "pin")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text(strings.bi(
+                                        isPinnedAsGhost ? "已钉选为 Ghost 标杆（点击取消）" : "钉选为实时 Ghost 参考标杆",
+                                        isPinnedAsGhost ? "Pinned as Ghost Benchmark (Tap to Unpin)" : "Pin as Live Ghost Benchmark"
+                                    ))
+                                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            }
+                            .buttonStyle(
+                                isPinnedAsGhost
+                                    ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                                    : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+                            )
+                            .accessibilityIdentifier("history_pin_ghost_button")
+                        }
+
+                        ShotPhysicsDiagnosticsCardView(
+                            model: physicsCardModel,
+                            photoWallpaper: isPhotoWallpaper,
+                            overlayOnMainChart: $showPhysicsOverlayOnMainChart,
+                            compactLandscape: decision.compactLandscapeExtraction
+                        )
+                        .hoyiTypeBoundary()
                     }
 
                     HoyiHairlineDivider()

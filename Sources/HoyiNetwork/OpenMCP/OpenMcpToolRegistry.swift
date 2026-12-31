@@ -526,12 +526,27 @@ public actor OpenMcpToolRegistry {
             for curve in factoryCatalog.curves {
                 curveNames[curve.id] = curve.name
             }
-            for custom in await customCurves.list() {
+            let allCustomDocs = await customCurves.list()
+            var customById: [String: CustomCurveDocument] = [:]
+            for custom in allCustomDocs {
                 curveNames[custom.id] = custom.name
+                customById[custom.id] = custom
             }
             for seq in await curveSequences.list() + CurveSequenceCatalog.allPresets where curveNames[seq.id] == nil {
                 curveNames[seq.id] = seq.name
             }
+            let physicsByShotId = await computePhysicsDiagnosticsMap(
+                entries: entries,
+                curveId: curveId,
+                beanId: beanId,
+                beanQuery: beanQuery,
+                beanDisplayNames: displayNames,
+                sinceMs: sinceMs,
+                updatedSinceMs: updatedSinceMs,
+                offset: offset,
+                limit: limit,
+                customById: customById
+            )
             let json = DomainReadOnlyQuery.extractionHistory(
                 entries: entries,
                 curveId: curveId,
@@ -542,6 +557,7 @@ public actor OpenMcpToolRegistry {
                 maxLimit: 50,
                 beanDisplayNames: displayNames,
                 curveDisplayNames: curveNames,
+                physicsDiagnosticsByShotId: physicsByShotId,
                 sinceMs: sinceMs,
                 updatedSinceMs: updatedSinceMs,
                 capturedAtEpochMs: clock()
@@ -554,19 +570,19 @@ public actor OpenMcpToolRegistry {
             let limit = try optInt(args, "limit", default: ExtractionSamplesProjection.maxLimit)
             let journal = self.brewJournal
             let history = self.shotHistory
+            let mergedObservations = BrewJournalStore.mergedWithShotHistory(
+                journalEntries: await journal.entries(),
+                historyEntries: await history.entries()
+            ).map(\.observation)
+            let matchedCurveId = mergedObservations.first(where: { $0.id == shotId })?.curveId
+            let curveRef = await resolvePhysicsCurveReference(curveId: matchedCurveId)
             let json = await ExtractionSamplesProjection.readAsync(
                 shotId: shotId,
                 offset: offset,
                 limit: limit,
-                observations: {
-                    let journalEntries = await journal.entries()
-                    let historyEntries = await history.entries()
-                    return BrewJournalStore.mergedWithShotHistory(
-                        journalEntries: journalEntries,
-                        historyEntries: historyEntries
-                    ).map(\.observation)
-                },
-                loadSamples: { id in try await history.loadSamples(id: id) }
+                observations: { mergedObservations },
+                loadSamples: { id in try await history.loadSamples(id: id) },
+                curve: curveRef
             )
             return McpToolResult(contentText: json)
 
@@ -1760,7 +1776,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "list_extraction_history",
                 title: "List Extraction History",
-                description: "Read bounded recent extraction summaries (authoritative status, stopReason, curveId, curveName, slot, slotLabel, duration, finalWeightGrams, review notes, rating, linked bean, and exact shotId selectors) with optional curveId/beanId/beanQuery/sinceMs/updatedSinceMs filters.",
+                description: "Read bounded recent extraction summaries (authoritative status, stopReason, curveId, curveName, slot, slotLabel, duration, finalWeightGrams, review notes, rating, linked bean, smoothed physicsDiagnostics summary, and exact shotId selectors) with optional curveId/beanId/beanQuery/sinceMs/updatedSinceMs filters.",
                 requiredScope: .read,
                 isMutating: false,
                 inputSchema: McpSchema.object(properties: [
@@ -1777,7 +1793,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "get_extraction_samples",
                 title: "Get Saved Extraction Samples",
-                description: "Read saved historical in-shot (0x80) time-series samples for one exact shotId as fixed 12-column columns+rows arrays. Check list_extraction_history for authoritative completion status, stopReason, curveId, and slotLabel.",
+                description: "Read saved historical in-shot (0x80) time-series samples for one exact shotId as fixed 12-column columns+rows arrays plus smoothed physicsDiagnostics summary. Check list_extraction_history for authoritative completion status, stopReason, curveId, and slotLabel.",
                 requiredScope: .read,
                 isMutating: false,
                 inputSchema: McpSchema.object(required: ["shotId"], properties: [
@@ -2035,5 +2051,81 @@ public actor OpenMcpToolRegistry {
                 annotations: powerAnn
             ),
         ]
+    }
+
+    // MARK: - Shared Physics Diagnostics Resolution (Read-Only)
+
+    private func resolvePhysicsCurveReference(
+        curveId: String?,
+        customById: [String: CustomCurveDocument]? = nil
+    ) async -> ShotPhysicsCurveReference? {
+        guard let curveId, !curveId.isEmpty else { return nil }
+        if let factory = factoryCatalog.curve(id: curveId) {
+            return ShotPhysicsCurveReference(factoryCurve: factory)
+        }
+        if let cachedCustom = customById?[curveId] {
+            return ShotPhysicsCurveReference(customDocument: cachedCustom)
+        }
+        if let custom = await customCurves.find(id: curveId) {
+            return ShotPhysicsCurveReference(customDocument: custom)
+        }
+        return nil
+    }
+
+    private func computePhysicsDiagnosticsMap(
+        entries: [BrewJournalEntry],
+        curveId: String?,
+        beanId: String?,
+        beanQuery: String?,
+        beanDisplayNames: [String: String],
+        sinceMs: Int64?,
+        updatedSinceMs: Int64?,
+        offset: Int,
+        limit: Int,
+        customById: [String: CustomCurveDocument]
+    ) async -> [String: ShotPhysicsSummary] {
+        let query = beanQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let matching = entries.filter { entry in
+            let obs = entry.observation
+            let notes = entry.notes
+            let effectiveName = notes.beanId.flatMap { id in
+                let d = beanDisplayNames[id]
+                return (d?.isEmpty == false) ? d : nil
+            } ?? notes.beanName
+            let obsTs = obs.endedAtMs ?? obs.startedAtMs
+            let effectiveUpdatedTs = max(obsTs, notes.notesUpdatedAtMs ?? 0)
+            return (curveId == nil || obs.curveId == curveId)
+                && (beanId == nil || notes.beanId == beanId)
+                && (sinceMs == nil || obs.startedAtMs >= sinceMs!)
+                && (updatedSinceMs == nil || effectiveUpdatedTs >= updatedSinceMs!)
+                && (query.isEmpty
+                    || effectiveName?.localizedCaseInsensitiveContains(query) == true
+                    || notes.beanName?.localizedCaseInsensitiveContains(query) == true)
+        }
+        let clampedOffset = min(max(offset, 0), 500)
+        let clampedLimit = min(max(limit, 1), 50)
+        let pageEntries = Array(matching.dropFirst(clampedOffset).prefix(clampedLimit))
+        guard !pageEntries.isEmpty else { return [:] }
+
+        var curveCache: [String: ShotPhysicsCurveReference?] = [:]
+        var result: [String: ShotPhysicsSummary] = [:]
+        for entry in pageEntries {
+            let shotId = entry.observation.id
+            guard let samples = try? await shotHistory.loadSamples(id: shotId),
+                  !samples.isEmpty else {
+                continue
+            }
+            let cId = entry.observation.curveId
+            let curveRef: ShotPhysicsCurveReference?
+            if let cached = curveCache[cId] {
+                curveRef = cached
+            } else {
+                let resolved = await resolvePhysicsCurveReference(curveId: cId, customById: customById)
+                curveCache[cId] = resolved
+                curveRef = resolved
+            }
+            result[shotId] = ShotPhysicsDiagnostics.analyze(points: samples, curve: curveRef).summary
+        }
+        return result
     }
 }

@@ -40,7 +40,8 @@ public enum ExtractionSamplesProjection {
         observations: () throws -> [BrewJournalObservation],
         loadSamples: (String) throws -> [ShotPoint],
         selectedHistoryId: String? = nil,
-        authorizedShotId: String? = nil
+        authorizedShotId: String? = nil,
+        curve: ShotPhysicsCurveReference? = nil
     ) -> String {
         guard isValidShotId(shotId),
               (0...maxPoints).contains(offset),
@@ -59,7 +60,7 @@ public enum ExtractionSamplesProjection {
             let points = try loadSamples(shotId)
             return points.isEmpty
                 ? statusJSON("samples_unavailable")
-                : page(shotId: shotId, points: points, offset: offset, limit: limit)
+                : page(shotId: shotId, points: points, offset: offset, limit: limit, curve: curve)
         } catch {
             return statusJSON("unavailable")
         }
@@ -72,7 +73,8 @@ public enum ExtractionSamplesProjection {
         observations: () async throws -> [BrewJournalObservation],
         loadSamples: (String) async throws -> [ShotPoint],
         selectedHistoryId: String? = nil,
-        authorizedShotId: String? = nil
+        authorizedShotId: String? = nil,
+        curve: ShotPhysicsCurveReference? = nil
     ) async -> String {
         guard isValidShotId(shotId),
               (0...maxPoints).contains(offset),
@@ -94,7 +96,7 @@ public enum ExtractionSamplesProjection {
             let points = try await loadSamples(shotId)
             return points.isEmpty
                 ? statusJSON("samples_unavailable")
-                : page(shotId: shotId, points: points, offset: offset, limit: limit)
+                : page(shotId: shotId, points: points, offset: offset, limit: limit, curve: curve)
         } catch {
             return statusJSON("unavailable")
         }
@@ -104,11 +106,14 @@ public enum ExtractionSamplesProjection {
         shotId: String,
         points: [ShotPoint],
         offset: Int,
-        limit: Int
+        limit: Int,
+        curve: ShotPhysicsCurveReference? = nil
     ) -> String {
         let clampedOffset = min(max(offset, 0), points.count)
         let clampedLimit = min(max(limit, 1), maxLimit)
         var selected = points.dropFirst(clampedOffset).prefix(clampedLimit).map(rowArray)
+        let physicsSummary = ShotPhysicsDiagnostics.analyze(points: points, curve: curve).summary
+        let physicsObject = DomainReadOnlyQuery.physicsDiagnosticsObject(physicsSummary)
 
         func build() -> String {
             let end = clampedOffset + selected.count
@@ -121,6 +126,7 @@ public enum ExtractionSamplesProjection {
                 "timeBasis": "elapsedMs is monotonic offset from sample-series start, not machine extraction timer",
                 "sampling": "Stored observations only; recorder may thin at 2000 points. No interpolation or reconstruction.",
                 "scaleEvidence": "scaleWeightGrams is raw scale weight, not necessarily this cup net weight. beverageWeightGrams carries source and segment; do not connect across beverageSegmentId.",
+                ShotPhysicsSummary.JSONKey.physicsDiagnostics: physicsObject,
                 "columns": columns,
                 "rows": selected,
                 "offset": clampedOffset,

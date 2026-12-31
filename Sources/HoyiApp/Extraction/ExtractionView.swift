@@ -25,6 +25,7 @@ struct ExtractionView: View {
     @State private var showMockDebugPanel: Bool = false
     @State private var showReconnectSheet: Bool = false
     @State private var showCompletionReviewSheet: Bool = false
+    @State private var showGhostPicker: Bool = false
     @State private var focusedFlowMetric: LiveChartMetric? = nil
     @State private var softHapticTrigger: Int = 0
     @State private var mediumHapticTrigger: Int = 0
@@ -187,7 +188,7 @@ struct ExtractionView: View {
                     )
                     .hoyiTypeBoundary()
 
-                    // 60fps Canvas 6+1 curve chart (shared right flow axis, monochrome lever + 180ms pill, #378 smoother)
+                    // 60fps Canvas 6+1 curve chart (shared right flow axis, monochrome lever + 180ms pill, #378 smoother, M7 Ghost overlay)
                     LiveExtractionCanvasChart(
                         points: store.liveShotPoints,
                         axisMode: decision.fullWidthChartAxisMode,
@@ -200,6 +201,16 @@ struct ExtractionView: View {
                         height: resolvedChartHeight,
                         photoWallpaper: isPhotoWallpaper,
                         focusedFlowMetric: focusedFlowMetric,
+                        ghostTrack: store.activeGhostTrack,
+                        ghostEnabled: store.ghostReferenceEnabled,
+                        onToggleGhost: {
+                            softHapticTrigger &+= 1
+                            Task { await store.toggleGhostReference() }
+                        },
+                        onOpenGhostPicker: {
+                            softHapticTrigger &+= 1
+                            showGhostPicker = true
+                        },
                         onCycleDualFlowFocus: {
                             softHapticTrigger &+= 1
                             focusedFlowMetric = SharedFlowAxis.nextDualFocus(focusedFlowMetric)
@@ -302,6 +313,15 @@ struct ExtractionView: View {
                 photoWallpaper: isPhotoWallpaper,
                 onDismiss: { showCompletionReviewSheet = false }
             )
+        }
+        .sheet(isPresented: $showGhostPicker) {
+            GhostShotPickerSheet(
+                store: store,
+                photoWallpaper: isPhotoWallpaper
+            )
+        }
+        .task(id: "\(store.ghostReferenceEnabled)|\(store.pinnedGhostShotId ?? "")|\(store.ghostTargetCurveId ?? "")|\(store.ghostDefaultBeanId ?? "")|\(store.historyEntries.count)") {
+            await store.refreshActiveGhostTrack()
         }
     }
 
