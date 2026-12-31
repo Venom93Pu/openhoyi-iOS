@@ -6,7 +6,7 @@
 
 **A native SwiftUI control center for HOYI espresso machines on iPad &amp; iPhone**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.7.3-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Release-v0.7.4-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-step-free-self-signing-install)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#build-from-source)
@@ -122,7 +122,7 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 One Universal installer covers both **iPad and iPhone** and uses just **1 free Apple ID App ID**—no jailbreak and no paid Apple Developer account required.
 
 1. **Download the unsigned IPA**
-   Grab the latest `OpenHOYI-v0.7.3-unsigned.ipa` from [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) (and optionally verify it with `SHA256SUMS.txt` on the same page).
+   Grab the latest `OpenHOYI-v0.7.4-unsigned.ipa` from [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) (and optionally verify it with `SHA256SUMS.txt` on the same page).
 2. **Install with your preferred sideloading tool**
    - **SideStore (recommended, computer-free refresh)**: Open SideStore on your iPad/iPhone, tap `+`, and choose the downloaded IPA.
    - **AltStore**: Run AltServer on macOS/Windows over the same Wi-Fi (or USB) and import the IPA in AltStore.
@@ -187,18 +187,18 @@ All core logic, safety guards, and iPad/iPhone UI flows have been verified throu
 Please stay beside the machine during your first real runs and report any hardware quirks via [GitHub Issues](https://github.com/Venom93Pu/openhoyi-iOS/issues).
 
 <details>
-<summary><strong>Developer Verification &amp; Release Audit Details (v0.7.3)</strong></summary>
+<summary><strong>Developer Verification &amp; Release Audit Details (v0.7.4)</strong></summary>
 
-#### Automated Gates &amp; Audits (`v0.7.3`)
+#### Automated Gates &amp; Audits (`v0.7.4`)
 
 | Check | Result |
 |---|---|
-| SwiftPM unit tests (8 test targets) | **592 / 592 PASS** (46 XCTest + 546 Swift Testing across 75 suites: protocol codec, safety state machines, 12 scale adapters, backup round-trip, history reconciliation, predictive stop, puck physics, curve semantic wizard, unbounded HOYI.AI turns &amp; history pagination, security-scope ownership, non-atomic probe write &amp; `.tmp` fallback, 10s coordinator timeout cancellation &amp; error copy, standalone AI report sync &amp; keyless peer readability, HD long-poster Markdown formatting &amp; height bounds, and loopback BeanShelf/Open MCP tests) |
-| Dual-simulator sharded Mock XCUITests (iPad Pro 11" + iPhone 18 Pro Max) | 9-suite baseline all passing on both devices; `v0.7.3` targeted regression (`M2SettingsAndBackupUITests`, including native system folder picker presentation &amp; cancel-callback recovery) **2 / 2 PASS** on both devices (iPad 91.3s / iPhone 119.7s) |
-| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `109,171` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 9,227` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
-| OpenSpec strict validation &amp; `Info.plist` | Active **23 / 23 PASS** &amp; Archived **20 / 20 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK`; zero `.entitlements` added |
+| SwiftPM unit tests (8 test targets) | **594 / 594 PASS** (48 XCTest + 546 Swift Testing across 75 suites: protocol codec, safety state machines, 12 scale adapters, backup round-trip, history reconciliation, predictive stop, puck physics, curve semantic wizard, unbounded HOYI.AI turns &amp; history pagination, security-scope ownership, non-atomic probe write &amp; `.tmp` fallback, 10s coordinator timeout cancellation, drag-and-drop temp-copy rejection &amp; app-documents live/mock isolation, standalone AI report sync &amp; keyless peer readability, HD long-poster Markdown formatting &amp; height bounds, and loopback BeanShelf/Open MCP tests) |
+| Dual-simulator sharded Mock XCUITests (iPad Pro 11" + iPhone 18 Pro Max) | 9-suite baseline all passing on both devices; `v0.7.4` targeted regression (`M2SettingsAndBackupUITests`, including full-screen native folder picker cancel-callback recovery, one-tap app-documents auto-backup, and real enabled "Open" tap selection) **3 / 3 PASS** on both devices (iPad 128.5s / iPhone 140.1s) |
+| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `109,405` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 9,227` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
+| OpenSpec strict validation &amp; `Info.plist` | Active **23 / 23 PASS** &amp; Archived **21 / 21 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK`; zero `.entitlements` added |
 | Public safety &amp; privacy audit (`scripts/audit_public_safety.py`) | **0 findings** |
-| `v0.7.3` unsigned IPA SHA-256 | `71608e8b394b38c095f119e45da9474e36348681f44da376343fdcdb14688716` |
+| `v0.7.4` unsigned IPA SHA-256 | `077707fd5fc2f7e795f10ab8b4845cc201a1f3e2d0a25bb17ee154e774f8d062` |
 
 #### Pending Physical Hardware &amp; Live Network Acceptance
 

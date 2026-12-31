@@ -81,10 +81,18 @@ struct CloudDriveSyncSettingsSection: View {
             }
         }
         .hoyiHaptic(.selection, trigger: hapticTick)
+        .hoyiFolderDropTarget(
+            isEnabled: !isMockMode && !coordinator.isSyncing && !isSelectingFolder,
+            cornerRadius: theme.cardRadius,
+            dropPromptZh: "松开以设为 iCloud 同步目录",
+            dropPromptEn: "Drop to set as iCloud Sync folder"
+        ) { outcome in
+            handleFolderPickOutcome(outcome, source: .drop, expectedMode: store.runtimeMode)
+        }
         .hoyiTypeBoundary()
     }
 
-    // MARK: - Folder Selection via Standalone UIKit Presenter
+    // MARK: - Folder Selection via Standalone UIKit Presenter & iPadOS Drag-and-Drop
 
     private func openSyncFolderPicker() {
         guard !isMockMode, !coordinator.isSyncing, !isSelectingFolder else { return }
@@ -93,76 +101,97 @@ struct CloudDriveSyncSettingsSection: View {
         syncNotice = nil
 
         SystemFolderPickerPresenter.shared.presentFolderPicker { outcome in
-            guard store.runtimeMode == expectedMode, store.runtimeMode == .live else {
-                if case .picked(let selection) = outcome {
+            handleFolderPickOutcome(outcome, source: .picker, expectedMode: expectedMode)
+        }
+    }
+
+    private func handleFolderPickOutcome(
+        _ outcome: FolderPickOutcome,
+        source: FolderPickSource,
+        expectedMode: AppRuntimeMode
+    ) {
+        guard store.runtimeMode == expectedMode, store.runtimeMode == .live else {
+            if case .picked(let selection) = outcome {
+                selection.release()
+            }
+            store.recordFolderPickDiagnostic(
+                target: "icloud_sync",
+                outcome: "stale_mode_discarded",
+                source: source.rawValue
+            )
+            return
+        }
+
+        switch outcome {
+        case .picked(let selection):
+            isSelectingFolder = true
+            folderPickerError = nil
+            syncNotice = nil
+            Task { @MainActor in
+                defer {
                     selection.release()
+                    isSelectingFolder = false
                 }
-                store.recordFolderPickDiagnostic(target: "icloud_sync", outcome: "stale_mode_discarded")
-                return
+                do {
+                    let label = try await store.selectCloudDriveSyncFolder(
+                        url: selection.url,
+                        alreadyAccessingSecurityScope: true
+                    )
+                    guard store.runtimeMode == expectedMode, store.runtimeMode == .live else {
+                        return
+                    }
+                    folderPickerError = nil
+                    syncNotice = coordinator.settings.enabled
+                        ? strings.bi(
+                            "已启用同步目录：\(label)，正在同步…",
+                            "Sync folder enabled: \(label). Syncing…"
+                        )
+                        : strings.bi(
+                            "已授权同步目录：\(label)",
+                            "Sync folder authorized: \(label)"
+                        )
+                    hapticTick &+= 1
+                    store.recordFolderPickDiagnostic(
+                        target: "icloud_sync",
+                        outcome: "authorized",
+                        source: source.rawValue,
+                        detail: source == .drop ? "in_place" : "did_pick",
+                        securityScopeAccessed: selection.accessed
+                    )
+                } catch {
+                    let code = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+                    store.recordFolderPickDiagnostic(
+                        target: "icloud_sync",
+                        outcome: "authorize_failed",
+                        source: source.rawValue,
+                        errorCode: code,
+                        securityScopeAccessed: selection.accessed
+                    )
+                    guard store.runtimeMode == expectedMode else { return }
+                    folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
+                        for: error,
+                        localeIsZh: store.language == .chinese
+                    )
+                }
             }
 
-            switch outcome {
-            case .picked(let selection):
-                isSelectingFolder = true
-                folderPickerError = nil
-                syncNotice = nil
-                Task { @MainActor in
-                    defer {
-                        selection.release()
-                        isSelectingFolder = false
-                    }
-                    do {
-                        let label = try await store.selectCloudDriveSyncFolder(
-                            url: selection.url,
-                            alreadyAccessingSecurityScope: true
-                        )
-                        guard store.runtimeMode == expectedMode, store.runtimeMode == .live else {
-                            return
-                        }
-                        folderPickerError = nil
-                        syncNotice = coordinator.settings.enabled
-                            ? strings.bi(
-                                "已启用同步目录：\(label)，正在同步…",
-                                "Sync folder enabled: \(label). Syncing…"
-                            )
-                            : strings.bi(
-                                "已授权同步目录：\(label)",
-                                "Sync folder authorized: \(label)"
-                            )
-                        hapticTick &+= 1
-                        store.recordFolderPickDiagnostic(
-                            target: "icloud_sync",
-                            outcome: "authorized",
-                            securityScopeAccessed: selection.accessed
-                        )
-                    } catch {
-                        let code = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
-                        store.recordFolderPickDiagnostic(
-                            target: "icloud_sync",
-                            outcome: "authorize_failed",
-                            errorCode: code,
-                            securityScopeAccessed: selection.accessed
-                        )
-                        guard store.runtimeMode == expectedMode else { return }
-                        folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
-                            for: error,
-                            localeIsZh: store.language == .chinese
-                        )
-                    }
-                }
+        case .cancelled:
+            store.recordFolderPickDiagnostic(
+                target: "icloud_sync",
+                outcome: "cancelled",
+                source: source.rawValue,
+                detail: "was_cancelled"
+            )
+            syncNotice = strings.bi("已取消选择目录。", "Folder selection cancelled.")
 
-            case .cancelled:
-                store.recordFolderPickDiagnostic(target: "icloud_sync", outcome: "cancelled")
-                syncNotice = strings.bi("已取消选择目录。", "Folder selection cancelled.")
-
-            case .failed(let pickerError):
-                store.recordFolderPickDiagnostic(
-                    target: "icloud_sync",
-                    outcome: "picker_failed",
-                    errorCode: pickerError.diagnosticCode
-                )
-                folderPickerError = pickerError.userFacingMessage(localeIsZh: store.language == .chinese)
-            }
+        case .failed(let pickerError):
+            store.recordFolderPickDiagnostic(
+                target: "icloud_sync",
+                outcome: "picker_failed",
+                source: source.rawValue,
+                errorCode: pickerError.diagnosticCode
+            )
+            folderPickerError = pickerError.userFacingMessage(localeIsZh: store.language == .chinese)
         }
     }
 
@@ -267,8 +296,8 @@ struct CloudDriveSyncSettingsSection: View {
 
             HoyiInlineFooterNote(
                 text: strings.bi(
-                    "请在文件选择器中进入 iCloud 云盘内的目标子文件夹（或点右上角新建），再点右上角“打开”",
-                    "In the file picker, open your target subfolder inside iCloud Drive (or create one at the top right), then tap \"Open\"."
+                    "请在文件选择器中进入 iCloud 云盘内的目标子文件夹，再点右上角“打开”；在 iPad 上也可直接分屏从“文件”App 拖入该文件夹到此卡片。",
+                    "In the file picker, open your target subfolder inside iCloud Drive and tap \"Open\". On iPad, you can also drag a folder from Apple's Files app directly onto this card."
                 )
             )
         }

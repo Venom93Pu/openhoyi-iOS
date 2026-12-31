@@ -143,12 +143,18 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
         )
         attachQAScreenshot("\(landscapePrefix)_09b_backup_system_folder_picker")
 
-        // Dismiss the system folder picker via Cancel (falling back to sheet swipe-down if needed).
-        if cancelBtn.exists && cancelBtn.isHittable {
+        // Dismiss the system folder picker via Cancel / close button (works for both .fullScreen and sheet).
+        let dismissCandidates = app.buttons.matching(
+            NSPredicate(format: "label IN {'Cancel', '取消', 'Close', '关闭'} OR identifier IN {'Cancel', 'DOC.cancel', 'Close'}")
+        )
+        let closeBtn = dismissCandidates.firstMatch
+        if closeBtn.exists && closeBtn.isHittable {
+            closeBtn.tap()
+        } else if cancelBtn.exists && cancelBtn.isHittable {
             cancelBtn.tap()
         } else {
             let navCancel = app.navigationBars.buttons.matching(
-                NSPredicate(format: "label IN {'Cancel', '取消'}")
+                NSPredicate(format: "label IN {'Cancel', '取消', 'Close', '关闭'}")
             ).firstMatch
             if navCancel.exists && navCancel.isHittable {
                 navCancel.tap()
@@ -162,7 +168,7 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
 
         // Settings must recover cleanly and receive the UIKit delegate callback with zero error.
         let recovered = waitUntil(timeout: 8.0) {
-            !cancelBtn.exists && selectFolderBtn.exists && selectFolderBtn.isHittable
+            !openBtn.exists && selectFolderBtn.exists && selectFolderBtn.isHittable
         }
         XCTAssertTrue(recovered, "Settings view must become interactive again after closing the folder picker")
         XCTAssertTrue(selectFolderBtn.isEnabled, "Select Folder button must remain enabled after dismissal")
@@ -179,5 +185,97 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
             NSPredicate(format: "label CONTAINS '暂时无法打开' OR label CONTAINS 'Could not open' OR label CONTAINS '未获取到'")
         ).firstMatch
         XCTAssertFalse(errorBanner.exists, "Dismissing the system folder picker must not trigger an error banner")
+    }
+
+    func testM2AutoBackupAppDocumentsOneTapAndRealPickerOpen() throws {
+        setOrientation(.landscapeLeft)
+        launchApp()
+        tapNav("settings")
+
+        // 1. One-tap App Documents auto-backup folder works without needing the system folder picker.
+        let useAppFolderBtn = button("settings_backup_use_app_folder_button")
+        XCTAssertTrue(
+            scrollInRightPaneToElement(useAppFolderBtn, maxSwipes: 8) || scrollToElement(useAppFolderBtn, maxSwipes: 8),
+            "Expected one-tap Use App Folder button in Auto-Backup settings"
+        )
+        XCTAssertTrue(useAppFolderBtn.isEnabled)
+        useAppFolderBtn.tap()
+
+        let runAutoNowBtn = button("settings_backup_run_auto_now_button")
+        XCTAssertTrue(
+            waitUntil(timeout: 6.0) { runAutoNowBtn.exists && runAutoNowBtn.isEnabled },
+            "One-tap app folder authorization must immediately enable Run Auto-Backup Now"
+        )
+
+        let clearBtn = button("settings_backup_clear_folder_button")
+        XCTAssertTrue(waitForElement(clearBtn, timeout: 4.0), "Clear button must appear after authorizing app folder")
+
+        // Run an actual auto-backup into the mock-isolated app folder and verify completion without error.
+        if !runAutoNowBtn.isHittable {
+            _ = scrollInRightPaneToElement(runAutoNowBtn, maxSwipes: 4) || scrollToElement(runAutoNowBtn, maxSwipes: 4)
+        }
+        runAutoNowBtn.tap()
+        let backupSuccessOrIdle = waitUntil(timeout: 12.0) {
+            runAutoNowBtn.exists && runAutoNowBtn.isEnabled
+        }
+        XCTAssertTrue(backupSuccessOrIdle, "Auto-backup run into app-documents folder must finish cleanly")
+
+        // Clear and verify clean reset.
+        if !clearBtn.isHittable {
+            _ = scrollInRightPaneToElement(clearBtn, maxSwipes: 4) || scrollToElement(clearBtn, maxSwipes: 4)
+        }
+        clearBtn.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 5.0) { useAppFolderBtn.exists && !runAutoNowBtn.isEnabled },
+            "Clearing auto-backup folder must disable Run Auto-Backup Now and restore Use App Folder"
+        )
+
+        // 2. Real folder picker selection when a local simulator directory is present (e.g. HoyiTestSync).
+        let selectFolderBtn = button("settings_backup_select_folder_button")
+        XCTAssertTrue(scrollInRightPaneToElement(selectFolderBtn, maxSwipes: 4) || scrollToElement(selectFolderBtn, maxSwipes: 4))
+        selectFolderBtn.tap()
+
+        let openBtn = app.buttons.matching(
+            NSPredicate(format: "label IN {'Open', '打开'} OR identifier == 'DOCPicker.actionButton'")
+        ).firstMatch
+        XCTAssertTrue(waitUntil(timeout: 10.0) { openBtn.exists }, "Full-screen folder picker Open button must appear")
+
+        let localLocation = app.cells.matching(
+            NSPredicate(
+                format: "identifier IN {'DOC.sidebar.item.我的iPad', 'DOC.sidebar.item.On My iPad', 'DOC.sidebar.item.我的iPhone', 'DOC.sidebar.item.On My iPhone'} OR label CONTAINS '我的iPad' OR label CONTAINS 'On My iPad' OR label CONTAINS '我的iPhone' OR label CONTAINS 'On My iPhone'"
+            )
+        ).firstMatch
+        if localLocation.waitForExistence(timeout: 3.0) && localLocation.isHittable {
+            localLocation.tap()
+            settle(1.0)
+        }
+
+        let targetFolder = app.cells.matching(
+            NSPredicate(format: "label CONTAINS 'HoyiTestSync' OR label CONTAINS 'OpenHOYI'")
+        ).firstMatch
+        if targetFolder.waitForExistence(timeout: 3.0) && targetFolder.isHittable {
+            targetFolder.tap()
+            settle(1.0)
+            if waitUntil(timeout: 4.0, condition: { openBtn.exists && openBtn.isEnabled }) {
+                openBtn.tap()
+                XCTAssertTrue(
+                    waitUntil(timeout: 8.0) { !openBtn.exists && runAutoNowBtn.exists && runAutoNowBtn.isEnabled },
+                    "Tapping enabled Open inside a real folder must deliver didPickDocumentsAt and authorize auto-backup"
+                )
+                return
+            }
+        }
+
+        // Clean fallback dismissal on fresh simulators without pre-seeded local folders.
+        let dismissBtn = app.buttons.matching(
+            NSPredicate(format: "label IN {'Cancel', '取消', 'Close', '关闭'} OR identifier IN {'Cancel', 'DOC.cancel', 'Close'}")
+        ).firstMatch
+        if dismissBtn.exists && dismissBtn.isHittable {
+            dismissBtn.tap()
+        }
+        XCTAssertTrue(
+            waitUntil(timeout: 6.0) { !openBtn.exists && selectFolderBtn.exists && selectFolderBtn.isHittable },
+            "Picker must dismiss cleanly back to Settings"
+        )
     }
 }

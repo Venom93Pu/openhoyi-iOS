@@ -6,7 +6,7 @@
 
 **面向 iPad 吧台与 iPhone 的原生 HOYI 咖啡机中控应用**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.7.3-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Release-v0.7.4-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-步免费自签安装)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#源码编译)
@@ -122,7 +122,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 一个安装包同时支持 **iPad 和 iPhone**，使用个人免费 Apple ID 自签仅占 **1 个名额**，无需越狱，也无需付费开发者账号。
 
 1. **下载未签名安装包**
-   前往 [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) 下载最新的 `OpenHOYI-v0.7.3-unsigned.ipa`（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
+   前往 [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) 下载最新的 `OpenHOYI-v0.7.4-unsigned.ipa`（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
 2. **使用任意自签工具安装**
    - **SideStore（推荐，日常免连电脑）**：在 iPad / iPhone 上打开 SideStore，点左上角「+」选中刚下载的 IPA 即可签名安装。
    - **AltStore**：电脑启动 AltServer 并连在同一 Wi-Fi（或 USB），在设备端用 AltStore 导入 IPA 安装。
@@ -189,18 +189,18 @@ open OpenHOYI.xcodeproj
 以上真机与实网场景均建议你在初次使用时留在咖啡机旁逐步确认，发现问题欢迎提交 [Issue](https://github.com/Venom93Pu/openhoyi-iOS/issues)。
 
 <details>
-<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.7.3）</strong></summary>
+<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.7.4）</strong></summary>
 
-#### 自动测试与发布门禁实测（`v0.7.3`）
+#### 自动测试与发布门禁实测（`v0.7.4`）
 
 | 门禁项目 | 实测结果 |
 |---|---|
-| SwiftPM 全量单元测试（8 个 Target） | **592 / 592 PASS**（46 XCTest + 546 Swift Testing，75 suites；覆盖协议编解码、安全状态机、12 类秤适配器、备份往返、历史净化对账、预测停机、粉饼物理诊断、语义向导、HOYI.AI 无上限深度分析与历史分页、目录安全作用域保持、非原子写与非点文件回退探针、10 秒协调超时取消与文案映射、AI 分析报告独立持久化与无 Key 对端同步、长图 Markdown 排版与尺寸上限安全、局域网 BeanShelf 与 Open MCP 环回测试） |
-| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" + iPhone 18 Pro Max） | 9 类分片全量基线双端全通过；`v0.7.3` 定向复验 `M2SettingsAndBackupUITests`（含原生系统文件选择器弹出与取消回传回归）双端 **2 / 2 PASS**（iPad 91.3s / iPhone 119.7s） |
-| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`109,171` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 9,227`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
-| OpenSpec 严格校验 & `Info.plist` | Active **23 / 23 PASS** & Archived **20 / 20 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`；零 `.entitlements` 新增 |
+| SwiftPM 全量单元测试（8 个 Target） | **594 / 594 PASS**（48 XCTest + 546 Swift Testing，75 suites；覆盖协议编解码、安全状态机、12 类秤适配器、备份往返、历史净化对账、预测停机、粉饼物理诊断、语义向导、HOYI.AI 无上限深度分析与历史分页、目录安全作用域保持、非原子写与非点文件回退探针、10 秒协调超时取消、拖放临时副本拦截与应用文稿目录 Mock/Live 隔离、AI 分析报告独立持久化与无 Key 对端同步、长图 Markdown 排版与尺寸上限安全、局域网 BeanShelf 与 Open MCP 环回测试） |
+| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" + iPhone 18 Pro Max） | 9 类分片全量基线双端全通过；`v0.7.4` 定向复验 `M2SettingsAndBackupUITests`（含全屏系统文件选择器取消回传、一键文稿目录自动备份及进入真实目录点击「打开」回归）双端 **3 / 3 PASS**（iPad 128.5s / iPhone 140.1s） |
+| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`109,405` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 9,227`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
+| OpenSpec 严格校验 & `Info.plist` | Active **23 / 23 PASS** & Archived **21 / 21 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`；零 `.entitlements` 新增 |
 | 公开仓隐私与安全审计（`scripts/audit_public_safety.py`） | **0 findings**（零公司信息、零密钥、零本机绝对路径） |
-| `v0.7.3` 未签名 IPA SHA-256 | `71608e8b394b38c095f119e45da9474e36348681f44da376343fdcdb14688716` |
+| `v0.7.4` 未签名 IPA SHA-256 | `077707fd5fc2f7e795f10ab8b4845cc201a1f3e2d0a25bb17ee154e774f8d062` |
 
 #### 待真机硬件与实网验收明细
 

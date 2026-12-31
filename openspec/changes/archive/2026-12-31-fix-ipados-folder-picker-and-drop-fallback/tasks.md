@@ -1,0 +1,8 @@
+# Tasks: Fix iPadOS Folder Picker & Add Drag-and-Drop / App-Folder Fallbacks (`v0.7.4`)
+
+- [x] 1. Create OpenSpec change `fix-ipados-folder-picker-and-drop-fallback` and validate strict spec format
+- [x] 2. Update `SystemFolderPickerPresenter.swift`: remove `UIAdaptivePresentationControllerDelegate` / `presentationController?.delegate` hijack, use `.fullScreen` presentation, add `HoyiFolderDropTargetModifier` (in-place folder drag-and-drop with temp-copy rejection and synchronous security-scope acquisition), and add closed-set `FolderPickSource` / diagnostic codes
+- [x] 3. Update `BackupFolderCoordinator.swift`, `AppShellStore+CloudDriveSync.swift`, `CloudDriveSyncSettingsSection.swift`, and `AppSettingsM1View.swift`: add `selectAppDocumentsFolder(sandbox:)` with live `Documents/OpenHOYI-AutoBackups` and mock `mock-sandbox/auto-backups` isolation, attach drag-and-drop targets to both cards, and add human-friendly iPad drag-and-drop guidance
+- [x] 4. Add unit tests for drop temp-copy rejection & app-documents folder path/isolation, and replace debug test in `M2SettingsAndBackupUITests.swift` with real enabled "Open" tap + Cancel + one-tap app-documents auto-backup tests
+- [x] 5. Run `xcodegen generate`, `openspec validate --all --strict --no-interactive`, `swift test`, and dual-simulator `M2SettingsAndBackupUITests` (iPad Pro 11" M5 + iPhone 18 Pro Max)
+- [x] 6. Archive OpenSpec change, build Release `arm64` + audit stack depth (`DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED < 12000`), package `OpenHOYI-v0.7.4-unsigned.ipa`, update README/website to `v0.7.4`, run full `audit_public_safety.py`, push `main`, and publish GitHub Release `v0.7.4`

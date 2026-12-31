@@ -122,13 +122,19 @@ extension AppShellStore {
     func recordFolderPickDiagnostic(
         target: String,
         outcome: String,
+        source: String = "picker",
+        detail: String? = nil,
         errorCode: String? = nil,
         securityScopeAccessed: Bool? = nil
     ) {
         var fields: [String: String] = [
             "target": target,
+            "source": source,
             "outcome": outcome,
         ]
+        if let detail, !detail.isEmpty {
+            fields["detail"] = detail
+        }
         if let errorCode, !errorCode.isEmpty {
             fields["errorCode"] = errorCode
         }

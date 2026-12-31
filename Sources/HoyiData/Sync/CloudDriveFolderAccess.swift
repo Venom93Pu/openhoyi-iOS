@@ -216,6 +216,43 @@ public enum CloudDriveFolderAccess {
         }.value
     }
 
+    /// Returns `true` when `url` points inside the process temporary directory (e.g. a
+    /// non-in-place drag-and-drop copy) so folder authorization never binds a transient `/tmp/` path.
+    public static func isInsideTemporaryDirectory(
+        _ url: URL,
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory
+    ) -> Bool {
+        let candidate = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let tempRoot = temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+        let normalizedRoot = tempRoot.hasSuffix("/") ? String(tempRoot.dropLast()) : tempRoot
+        guard !normalizedRoot.isEmpty else { return false }
+        return candidate == normalizedRoot || candidate.hasPrefix(normalizedRoot + "/")
+    }
+
+    /// Resolves the app-owned auto-backup folder strictly isolated by runtime mode:
+    /// - `.live`: `<Documents>/OpenHOYI-AutoBackups` (visible in Apple Files app under `OpenHOYI`
+    ///   when `UIFileSharingEnabled = true`, strictly outside `StorageSandbox` and resilient to
+    ///   container UUID shifts across re-signing).
+    /// - `.mock`: `<mock-sandbox>/auto-backups` (never touches live `Documents/`).
+    public static func appDocumentsAutoBackupDirectory(
+        mode: AppRuntimeMode,
+        sandbox: StorageSandbox,
+        fileManager: FileManager = .default
+    ) throws -> URL {
+        switch mode {
+        case .live:
+            let docs = try fileManager.url(
+                for: .documentDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+            return docs.appendingPathComponent("OpenHOYI-AutoBackups", isDirectory: true)
+        case .mock:
+            return sandbox.rootDirectory.appendingPathComponent("auto-backups", isDirectory: true)
+        }
+    }
+
     /// Validates that neither `originalURL` nor `coordinatedURL` is a symlink and that the target is a directory.
     /// Must be invoked inside an `NSFileCoordinator` block when targeting FileProvider volumes.
     public static func validateDirectoryAndNotSymlink(

@@ -37,6 +37,59 @@ private enum BackupFolderIO {
         case failed(String)
     }
 
+    static func resolveAndProbeLocalDirectory(at directoryURL: URL) -> ProbeOutcome {
+        do {
+            try FileManager.default.createDirectory(
+                at: directoryURL,
+                withIntermediateDirectories: true,
+                attributes: nil
+            )
+            try CloudDriveFolderAccess.probeFolderReadWrite(at: directoryURL)
+            let label = directoryURL.lastPathComponent.isEmpty ? nil : directoryURL.lastPathComponent
+            return .accessible(label: label, refreshedBookmark: nil)
+        } catch {
+            let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+            return isPermissionError(error) ? .permissionLost(message) : .transientFailure(message)
+        }
+    }
+
+    static func copyAndRotateBackupToDirectory(
+        tempZipURL: URL,
+        fileName: String,
+        directoryURL: URL,
+        engine: AppBackupEngine,
+        retention: Int
+    ) -> WriteOutcome {
+        do {
+            try FileManager.default.createDirectory(
+                at: directoryURL,
+                withIntermediateDirectories: true,
+                attributes: nil
+            )
+            try CloudDriveFolderAccess.probeFolderReadWrite(at: directoryURL)
+            let destinationURL = directoryURL.appendingPathComponent(fileName)
+            try coordinatedAtomicCopy(from: tempZipURL, to: destinationURL)
+        } catch {
+            let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+            return isPermissionError(error) ? .permissionLost(message) : .failed(message)
+        }
+
+        do {
+            let pruned = try engine.pruneAutoBackups(in: directoryURL, retention: retention)
+            return .succeeded(
+                prunedCount: pruned.count,
+                pruneWarning: nil,
+                refreshedBookmark: nil
+            )
+        } catch {
+            return .succeeded(
+                prunedCount: 0,
+                pruneWarning: String(describing: error),
+                refreshedBookmark: nil
+            )
+        }
+    }
+
     static func resolveAndProbe(bookmarkData: Data) -> ProbeOutcome {
         let resolved: (url: URL, isStale: Bool)
         do {
@@ -185,9 +238,12 @@ final class BackupFolderCoordinator {
     let mode: AppRuntimeMode
     private let userDefaults: UserDefaults
     private let bookmarkKey: String
+    private let usesAppDocumentsKey: String
     private let scheduleKey: String
+    private let appDocumentsFolderProvider: @Sendable () throws -> URL
 
     private(set) var scheduleState: AutoBackupScheduleState
+    private(set) var usesAppDocumentsFolder: Bool
     private(set) var isRunningBackup: Bool = false
     private(set) var lastRunResult: AutoBackupRunResult?
     private(set) var lastPruneWarning: String?
@@ -197,6 +253,9 @@ final class BackupFolderCoordinator {
     }
 
     var hasAuthorizedFolder: Bool {
+        if usesAppDocumentsFolder {
+            return scheduleState.lastAutoOutcome != .permissionLost
+        }
         guard let data = userDefaults.data(forKey: bookmarkKey), !data.isEmpty else { return false }
         return scheduleState.lastAutoOutcome != .permissionLost
     }
@@ -205,11 +264,21 @@ final class BackupFolderCoordinator {
         scheduleState.lastAutoOutcome == .permissionLost
     }
 
-    init(mode: AppRuntimeMode, userDefaults: UserDefaults = .standard) {
+    init(
+        mode: AppRuntimeMode,
+        userDefaults: UserDefaults = .standard,
+        appDocumentsFolderProvider: (@Sendable () throws -> URL)? = nil
+    ) {
         self.mode = mode
         self.userDefaults = userDefaults
         self.bookmarkKey = "openhoyi.backup.folderBookmark.\(mode.rawValue)"
+        self.usesAppDocumentsKey = "openhoyi.backup.usesAppDocuments.\(mode.rawValue)"
         self.scheduleKey = "openhoyi.backup.scheduleState.\(mode.rawValue)"
+        self.usesAppDocumentsFolder = userDefaults.bool(forKey: "openhoyi.backup.usesAppDocuments.\(mode.rawValue)")
+        self.appDocumentsFolderProvider = appDocumentsFolderProvider ?? {
+            let sandbox = try StorageSandbox.applicationSupport(mode: mode)
+            return try CloudDriveFolderAccess.appDocumentsAutoBackupDirectory(mode: mode, sandbox: sandbox)
+        }
 
         if let data = userDefaults.data(forKey: scheduleKey),
            var decoded = try? JSONDecoder().decode(AutoBackupScheduleState.self, from: data) {
@@ -229,14 +298,73 @@ final class BackupFolderCoordinator {
             url: url,
             alreadyAccessingSecurityScope: alreadyAccessingSecurityScope
         )
+        usesAppDocumentsFolder = false
+        userDefaults.set(false, forKey: usesAppDocumentsKey)
         userDefaults.set(authorized.bookmarkData, forKey: bookmarkKey)
         scheduleState.markAuthorized(folderLabel: authorized.displayName, bookmarkData: nil)
         persistScheduleState()
         return authorized.displayName
     }
 
+    /// Authorizes the app-owned auto-backup folder (`Documents/OpenHOYI-AutoBackups` in `.live` mode,
+    /// visible in Apple Files under `OpenHOYI`; strictly isolated to `mock-sandbox/auto-backups` in `.mock`).
+    @discardableResult
+    func selectAppDocumentsFolder() async throws -> String {
+        let provider = appDocumentsFolderProvider
+        let targetURL = try await Task.detached(priority: .userInitiated) {
+            let dir = try provider()
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: nil
+            )
+            try CloudDriveFolderAccess.probeFolderReadWrite(at: dir)
+            return dir
+        }.value
+
+        let label = targetURL.lastPathComponent.isEmpty ? "OpenHOYI-AutoBackups" : targetURL.lastPathComponent
+        usesAppDocumentsFolder = true
+        userDefaults.set(true, forKey: usesAppDocumentsKey)
+        userDefaults.removeObject(forKey: bookmarkKey)
+        scheduleState.markAuthorized(folderLabel: label, bookmarkData: nil)
+        persistScheduleState()
+        return label
+    }
+
     func refreshAccessStatus(nowMs: Int64) async -> Bool {
         _ = nowMs
+        if usesAppDocumentsFolder {
+            let provider = appDocumentsFolderProvider
+            let outcome = await Task.detached(priority: .utility) { () -> BackupFolderIO.ProbeOutcome in
+                do {
+                    let dir = try provider()
+                    return BackupFolderIO.resolveAndProbeLocalDirectory(at: dir)
+                } catch {
+                    let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+                    return BackupFolderIO.isPermissionError(error) ? .permissionLost(message) : .transientFailure(message)
+                }
+            }.value
+
+            switch outcome {
+            case .accessible(let label, _):
+                let effectiveLabel = label ?? scheduleState.folderLabel ?? "OpenHOYI-AutoBackups"
+                if scheduleState.lastAutoOutcome == .permissionLost || scheduleState.folderLabel != effectiveLabel {
+                    scheduleState.markAuthorized(folderLabel: effectiveLabel, bookmarkData: nil)
+                    persistScheduleState()
+                }
+                return true
+            case .permissionLost(let message):
+                markPermissionLost(message)
+                return false
+            case .transientFailure(let message):
+                if scheduleState.lastAutoOutcome != .permissionLost {
+                    scheduleState.recordAutoFailure(error: message)
+                    persistScheduleState()
+                }
+                return false
+            }
+        }
+
         guard let bookmark = userDefaults.data(forKey: bookmarkKey), !bookmark.isEmpty else {
             if scheduleState.folderLabel != nil || scheduleState.autoEnabled {
                 markPermissionLost("Backup folder bookmark missing")
@@ -287,6 +415,8 @@ final class BackupFolderCoordinator {
     }
 
     func clearFolder() {
+        usesAppDocumentsFolder = false
+        userDefaults.set(false, forKey: usesAppDocumentsKey)
         userDefaults.removeObject(forKey: bookmarkKey)
         scheduleState.folderBookmarkData = nil
         scheduleState.folderLabel = nil
@@ -320,7 +450,7 @@ final class BackupFolderCoordinator {
             lastRunResult = result
             return result
         }
-        guard userDefaults.data(forKey: bookmarkKey)?.isEmpty == false else {
+        guard usesAppDocumentsFolder || userDefaults.data(forKey: bookmarkKey)?.isEmpty == false else {
             if scheduleState.folderLabel != nil || scheduleState.autoEnabled {
                 let message = "Backup folder bookmark missing"
                 markPermissionLost(message)
@@ -359,7 +489,9 @@ final class BackupFolderCoordinator {
             lastRunResult = result
             return result
         }
-        guard let bookmark = userDefaults.data(forKey: bookmarkKey), !bookmark.isEmpty else {
+        let useLocalAppDocs = usesAppDocumentsFolder
+        let bookmark = userDefaults.data(forKey: bookmarkKey)
+        guard useLocalAppDocs || (bookmark?.isEmpty == false) else {
             if scheduleState.folderLabel != nil || scheduleState.autoEnabled {
                 let message = "Backup folder bookmark missing"
                 markPermissionLost(message)
@@ -375,36 +507,71 @@ final class BackupFolderCoordinator {
         isRunningBackup = true
         defer { isRunningBackup = false }
 
-        // Probe folder access off the main actor first so real permission loss fails fast before archiving.
-        let probeOutcome = await Task.detached(priority: .utility) {
-            BackupFolderIO.resolveAndProbe(bookmarkData: bookmark)
-        }.value
+        var resolvedAppDocsDir: URL?
+        var activeBookmark: Data?
 
-        let activeBookmark: Data
-        switch probeOutcome {
-        case .accessible(let label, let refreshedBookmark):
-            if let refreshedBookmark {
-                userDefaults.set(refreshedBookmark, forKey: bookmarkKey)
-                activeBookmark = refreshedBookmark
-            } else {
-                activeBookmark = bookmark
-            }
-            let effectiveLabel = label ?? scheduleState.folderLabel
-            if scheduleState.lastAutoOutcome == .permissionLost || scheduleState.folderLabel != effectiveLabel {
-                scheduleState.markAuthorized(folderLabel: effectiveLabel, bookmarkData: nil)
+        if useLocalAppDocs {
+            let provider = appDocumentsFolderProvider
+            let probeResult = await Task.detached(priority: .utility) { () -> (URL?, BackupFolderIO.ProbeOutcome) in
+                do {
+                    let dir = try provider()
+                    return (dir, BackupFolderIO.resolveAndProbeLocalDirectory(at: dir))
+                } catch {
+                    let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+                    return (nil, BackupFolderIO.isPermissionError(error) ? .permissionLost(message) : .transientFailure(message))
+                }
+            }.value
+            switch probeResult.1 {
+            case .accessible(let label, _):
+                resolvedAppDocsDir = probeResult.0
+                let effectiveLabel = label ?? scheduleState.folderLabel ?? "OpenHOYI-AutoBackups"
+                if scheduleState.lastAutoOutcome == .permissionLost || scheduleState.folderLabel != effectiveLabel {
+                    scheduleState.markAuthorized(folderLabel: effectiveLabel, bookmarkData: nil)
+                    persistScheduleState()
+                }
+            case .permissionLost(let message):
+                markPermissionLost(message)
+                let result = AutoBackupRunResult.permissionLost(message)
+                lastRunResult = result
+                return result
+            case .transientFailure(let message):
+                scheduleState.recordAutoFailure(error: message)
                 persistScheduleState()
+                let result = AutoBackupRunResult.failed(message)
+                lastRunResult = result
+                return result
             }
-        case .permissionLost(let message):
-            markPermissionLost(message)
-            let result = AutoBackupRunResult.permissionLost(message)
-            lastRunResult = result
-            return result
-        case .transientFailure(let message):
-            scheduleState.recordAutoFailure(error: message)
-            persistScheduleState()
-            let result = AutoBackupRunResult.failed(message)
-            lastRunResult = result
-            return result
+        } else if let bookmark {
+            // Probe folder access off the main actor first so real permission loss fails fast before archiving.
+            let probeOutcome = await Task.detached(priority: .utility) {
+                BackupFolderIO.resolveAndProbe(bookmarkData: bookmark)
+            }.value
+
+            switch probeOutcome {
+            case .accessible(let label, let refreshedBookmark):
+                if let refreshedBookmark {
+                    userDefaults.set(refreshedBookmark, forKey: bookmarkKey)
+                    activeBookmark = refreshedBookmark
+                } else {
+                    activeBookmark = bookmark
+                }
+                let effectiveLabel = label ?? scheduleState.folderLabel
+                if scheduleState.lastAutoOutcome == .permissionLost || scheduleState.folderLabel != effectiveLabel {
+                    scheduleState.markAuthorized(folderLabel: effectiveLabel, bookmarkData: nil)
+                    persistScheduleState()
+                }
+            case .permissionLost(let message):
+                markPermissionLost(message)
+                let result = AutoBackupRunResult.permissionLost(message)
+                lastRunResult = result
+                return result
+            case .transientFailure(let message):
+                scheduleState.recordAutoFailure(error: message)
+                persistScheduleState()
+                let result = AutoBackupRunResult.failed(message)
+                lastRunResult = result
+                return result
+            }
         }
 
         let tempDir = FileManager.default.temporaryDirectory
@@ -430,15 +597,32 @@ final class BackupFolderCoordinator {
             return result
         }
 
-        let writeOutcome = await Task.detached(priority: .utility) {
-            BackupFolderIO.copyAndRotateBackup(
-                tempZipURL: tempZipURL,
-                fileName: fileName,
-                bookmarkData: activeBookmark,
-                engine: engine,
-                retention: AppBackupSpec.autoBackupRetention
-            )
-        }.value
+        let writeOutcome: BackupFolderIO.WriteOutcome
+        if let dir = resolvedAppDocsDir {
+            writeOutcome = await Task.detached(priority: .utility) {
+                BackupFolderIO.copyAndRotateBackupToDirectory(
+                    tempZipURL: tempZipURL,
+                    fileName: fileName,
+                    directoryURL: dir,
+                    engine: engine,
+                    retention: AppBackupSpec.autoBackupRetention
+                )
+            }.value
+        } else if let activeBookmark {
+            writeOutcome = await Task.detached(priority: .utility) {
+                BackupFolderIO.copyAndRotateBackup(
+                    tempZipURL: tempZipURL,
+                    fileName: fileName,
+                    bookmarkData: activeBookmark,
+                    engine: engine,
+                    retention: AppBackupSpec.autoBackupRetention
+                )
+            }.value
+        } else {
+            let result = AutoBackupRunResult.skippedNoFolder
+            lastRunResult = result
+            return result
+        }
 
         switch writeOutcome {
         case .succeeded(let prunedCount, let pruneWarning, let refreshedBookmark):

@@ -761,6 +761,41 @@ final class CloudDriveSyncTests: XCTestCase {
             XCTAssertFalse(enMessage.contains(writableDir.path))
         }
     }
+
+    func testIsInsideTemporaryDirectoryRejectsTempCopiesAndAcceptsRealFolders() throws {
+        let fm = FileManager.default
+        let fakeRoot = fm.temporaryDirectory.appendingPathComponent("hoyi-temp-check-\(UUID().uuidString)", isDirectory: true)
+        let fakeTemp = fakeRoot.appendingPathComponent("tmp", isDirectory: true)
+        let nestedTempCopy = fakeTemp.appendingPathComponent("dropped-copy/Hoyi", isDirectory: true)
+        let realDocs = fakeRoot.appendingPathComponent("Documents/Hoyi", isDirectory: true)
+        try fm.createDirectory(at: nestedTempCopy, withIntermediateDirectories: true)
+        try fm.createDirectory(at: realDocs, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fakeRoot) }
+
+        XCTAssertTrue(CloudDriveFolderAccess.isInsideTemporaryDirectory(fakeTemp, temporaryDirectory: fakeTemp))
+        XCTAssertTrue(CloudDriveFolderAccess.isInsideTemporaryDirectory(nestedTempCopy, temporaryDirectory: fakeTemp))
+        XCTAssertFalse(CloudDriveFolderAccess.isInsideTemporaryDirectory(realDocs, temporaryDirectory: fakeTemp))
+    }
+
+    func testAppDocumentsAutoBackupDirectoryIsolatesLiveAndMock() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hoyi-appdocs-isolation-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let liveSandbox = StorageSandbox(mode: .live, baseDirectory: base)
+        let mockSandbox = StorageSandbox(mode: .mock, baseDirectory: base)
+
+        let liveDir = try CloudDriveFolderAccess.appDocumentsAutoBackupDirectory(mode: .live, sandbox: liveSandbox)
+        let mockDir = try CloudDriveFolderAccess.appDocumentsAutoBackupDirectory(mode: .mock, sandbox: mockSandbox)
+
+        XCTAssertEqual(liveDir.lastPathComponent, "OpenHOYI-AutoBackups")
+        XCTAssertFalse(liveSandbox.contains(liveDir), "Live auto-backup dir must sit outside StorageSandbox to avoid recursive backups")
+
+        XCTAssertEqual(mockDir.lastPathComponent, "auto-backups")
+        XCTAssertTrue(mockSandbox.contains(mockDir), "Mock auto-backup dir must remain strictly inside mock-sandbox/")
+        XCTAssertFalse(liveSandbox.contains(mockDir))
+        XCTAssertNotEqual(liveDir.standardizedFileURL, mockDir.standardizedFileURL)
+    }
 }
 
 private final class ScopeCallCounter: @unchecked Sendable {

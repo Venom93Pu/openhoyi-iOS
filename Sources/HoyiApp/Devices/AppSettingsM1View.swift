@@ -988,7 +988,7 @@ struct AppSettingsM1View: View {
             VStack(alignment: .leading, spacing: 10) {
                 HoyiGroupedRow(
                     title: strings("backup_auto_folder_label"),
-                    subtitle: backupCoordinator.folderDisplayName ?? strings("backup_auto_folder_unset"),
+                    subtitle: autoBackupFolderSubtitle,
                     systemImage: "folder.fill"
                 ) {
                     EmptyView()
@@ -1012,6 +1012,8 @@ struct AppSettingsM1View: View {
                                         : strings("backup_auto_folder_change"))
                             )
                             .hoyiTypography(.action, weightOverride: 500, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         }
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
@@ -1020,15 +1022,32 @@ struct AppSettingsM1View: View {
                     .disabled(isSelectingBackupFolder || backupCoordinator.isRunningBackup)
                     .accessibilityIdentifier("settings_backup_select_folder_button")
 
+                    if !backupCoordinator.usesAppDocumentsFolder {
+                        Button {
+                            softImpactHapticTick &+= 1
+                            useAppDocumentsAutoBackupFolder()
+                        } label: {
+                            Text(strings.bi("使用文稿目录", "Use App Folder"))
+                                .hoyiTypography(.action, weightOverride: 500, singleLine: true)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .padding(.horizontal, 12)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                        .disabled(isSelectingBackupFolder || backupCoordinator.isRunningBackup)
+                        .accessibilityIdentifier("settings_backup_use_app_folder_button")
+                    }
+
                     if backupCoordinator.folderDisplayName != nil || backupCoordinator.isPermissionLost {
                         Button {
                             softImpactHapticTick &+= 1
                             backupCoordinator.clearFolder()
                             folderPickerError = nil
                         } label: {
-                            Text(strings.bi("清除目录", "Clear"))
+                            Text(strings.bi("清除", "Clear"))
                                 .hoyiTypography(.action, weightOverride: 500, singleLine: true)
-                                .padding(.horizontal, 14)
+                                .padding(.horizontal, 12)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                         }
                         .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
@@ -1040,8 +1059,8 @@ struct AppSettingsM1View: View {
 
                 HoyiInlineFooterNote(
                     text: strings.bi(
-                        "请在文件选择器中进入目标子文件夹（或点右上角新建），再点右上角“打开”",
-                        "In the file picker, open your target subfolder (or create one at the top right), then tap \"Open\"."
+                        "可点“选择目录”进入子文件夹后点“打开”，或在 iPad 分屏从“文件”App 直接拖入文件夹；也可一键“使用文稿目录”直接保存在“文件 App › OpenHOYI”。",
+                        "Tap \"Choose Folder\" and tap \"Open\" inside a subfolder, drag a folder from Apple's Files app on iPad, or tap \"Use App Folder\" to save directly in Files › OpenHOYI."
                     )
                 )
 
@@ -1098,6 +1117,19 @@ struct AppSettingsM1View: View {
                 .accessibilityIdentifier("settings_backup_run_auto_now_button")
 
                 autoBackupStatusText
+            }
+            .hoyiFolderDropTarget(
+                isEnabled: !isSelectingBackupFolder && !backupCoordinator.isRunningBackup,
+                cornerRadius: theme.innerCellRadius,
+                dropPromptZh: "松开以设为自动备份目录",
+                dropPromptEn: "Drop to set as Auto-Backup folder"
+            ) { outcome in
+                handleAutoBackupFolderOutcome(
+                    outcome,
+                    source: .drop,
+                    expectedMode: store.runtimeMode,
+                    expectedGeneration: modeGeneration
+                )
             }
 
             if let pruneWarning = backupCoordinator.lastPruneWarning, !pruneWarning.isEmpty {
@@ -1209,6 +1241,64 @@ struct AppSettingsM1View: View {
         backupSummary = try? await engine.summarizeCurrent()
     }
 
+    private var autoBackupFolderSubtitle: String {
+        guard let label = backupCoordinator.folderDisplayName else {
+            return strings("backup_auto_folder_unset")
+        }
+        if backupCoordinator.usesAppDocumentsFolder {
+            return store.runtimeMode == .live
+                ? strings.bi("\(label)（文件 App › OpenHOYI）", "\(label) (Files › OpenHOYI)")
+                : strings.bi("\(label)（模拟沙盒）", "\(label) (Demo Sandbox)")
+        }
+        return label
+    }
+
+    private func useAppDocumentsAutoBackupFolder() {
+        guard !isSelectingBackupFolder, !backupCoordinator.isRunningBackup else { return }
+        let expectedMode = store.runtimeMode
+        let expectedGeneration = modeGeneration
+        isSelectingBackupFolder = true
+        folderPickerError = nil
+        backupErrorMessage = nil
+        backupNotice = nil
+
+        Task { @MainActor in
+            defer { isSelectingBackupFolder = false }
+            do {
+                let label = try await backupCoordinator.selectAppDocumentsFolder()
+                guard store.runtimeMode == expectedMode,
+                      modeGeneration == expectedGeneration else {
+                    return
+                }
+                folderPickerError = nil
+                backupNotice = strings.format("backup_auto_folder_selected", label)
+                softImpactHapticTick &+= 1
+                store.recordFolderPickDiagnostic(
+                    target: "auto_backup",
+                    outcome: "authorized",
+                    source: FolderPickSource.appDocuments.rawValue,
+                    detail: "app_documents"
+                )
+            } catch {
+                let code = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+                store.recordFolderPickDiagnostic(
+                    target: "auto_backup",
+                    outcome: "authorize_failed",
+                    source: FolderPickSource.appDocuments.rawValue,
+                    errorCode: code
+                )
+                guard store.runtimeMode == expectedMode,
+                      modeGeneration == expectedGeneration else {
+                    return
+                }
+                folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
+                    for: error,
+                    localeIsZh: store.language == .chinese
+                )
+            }
+        }
+    }
+
     private func openFolderPicker() {
         guard !isSelectingBackupFolder, !backupCoordinator.isRunningBackup else { return }
         let expectedMode = store.runtimeMode
@@ -1218,73 +1308,100 @@ struct AppSettingsM1View: View {
         backupNotice = nil
 
         SystemFolderPickerPresenter.shared.presentFolderPicker { outcome in
-            guard store.runtimeMode == expectedMode,
-                  modeGeneration == expectedGeneration else {
-                if case .picked(let selection) = outcome {
+            handleAutoBackupFolderOutcome(
+                outcome,
+                source: .picker,
+                expectedMode: expectedMode,
+                expectedGeneration: expectedGeneration
+            )
+        }
+    }
+
+    private func handleAutoBackupFolderOutcome(
+        _ outcome: FolderPickOutcome,
+        source: FolderPickSource,
+        expectedMode: AppRuntimeMode,
+        expectedGeneration: UInt64
+    ) {
+        guard store.runtimeMode == expectedMode,
+              modeGeneration == expectedGeneration else {
+            if case .picked(let selection) = outcome {
+                selection.release()
+            }
+            store.recordFolderPickDiagnostic(
+                target: "auto_backup",
+                outcome: "stale_mode_discarded",
+                source: source.rawValue
+            )
+            return
+        }
+
+        switch outcome {
+        case .picked(let selection):
+            isSelectingBackupFolder = true
+            folderPickerError = nil
+            backupNotice = nil
+            Task { @MainActor in
+                defer {
                     selection.release()
+                    isSelectingBackupFolder = false
                 }
-                store.recordFolderPickDiagnostic(target: "auto_backup", outcome: "stale_mode_discarded")
-                return
+                do {
+                    let label = try await backupCoordinator.selectFolder(
+                        url: selection.url,
+                        alreadyAccessingSecurityScope: true
+                    )
+                    guard store.runtimeMode == expectedMode,
+                          modeGeneration == expectedGeneration else {
+                        return
+                    }
+                    folderPickerError = nil
+                    backupNotice = strings.format("backup_auto_folder_selected", label)
+                    softImpactHapticTick &+= 1
+                    store.recordFolderPickDiagnostic(
+                        target: "auto_backup",
+                        outcome: "authorized",
+                        source: source.rawValue,
+                        detail: source == .drop ? "in_place" : "did_pick",
+                        securityScopeAccessed: selection.accessed
+                    )
+                } catch {
+                    let code = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+                    store.recordFolderPickDiagnostic(
+                        target: "auto_backup",
+                        outcome: "authorize_failed",
+                        source: source.rawValue,
+                        errorCode: code,
+                        securityScopeAccessed: selection.accessed
+                    )
+                    guard store.runtimeMode == expectedMode,
+                          modeGeneration == expectedGeneration else {
+                        return
+                    }
+                    folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
+                        for: error,
+                        localeIsZh: store.language == .chinese
+                    )
+                }
             }
 
-            switch outcome {
-            case .picked(let selection):
-                isSelectingBackupFolder = true
-                folderPickerError = nil
-                backupNotice = nil
-                Task { @MainActor in
-                    defer {
-                        selection.release()
-                        isSelectingBackupFolder = false
-                    }
-                    do {
-                        let label = try await backupCoordinator.selectFolder(
-                            url: selection.url,
-                            alreadyAccessingSecurityScope: true
-                        )
-                        guard store.runtimeMode == expectedMode,
-                              modeGeneration == expectedGeneration else {
-                            return
-                        }
-                        folderPickerError = nil
-                        backupNotice = strings.format("backup_auto_folder_selected", label)
-                        softImpactHapticTick &+= 1
-                        store.recordFolderPickDiagnostic(
-                            target: "auto_backup",
-                            outcome: "authorized",
-                            securityScopeAccessed: selection.accessed
-                        )
-                    } catch {
-                        let code = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
-                        store.recordFolderPickDiagnostic(
-                            target: "auto_backup",
-                            outcome: "authorize_failed",
-                            errorCode: code,
-                            securityScopeAccessed: selection.accessed
-                        )
-                        guard store.runtimeMode == expectedMode,
-                              modeGeneration == expectedGeneration else {
-                            return
-                        }
-                        folderPickerError = CloudDriveFolderAccess.userFacingFolderErrorMessage(
-                            for: error,
-                            localeIsZh: store.language == .chinese
-                        )
-                    }
-                }
+        case .cancelled:
+            store.recordFolderPickDiagnostic(
+                target: "auto_backup",
+                outcome: "cancelled",
+                source: source.rawValue,
+                detail: "was_cancelled"
+            )
+            backupNotice = strings.bi("已取消选择目录。", "Folder selection cancelled.")
 
-            case .cancelled:
-                store.recordFolderPickDiagnostic(target: "auto_backup", outcome: "cancelled")
-                backupNotice = strings.bi("已取消选择目录。", "Folder selection cancelled.")
-
-            case .failed(let pickerError):
-                store.recordFolderPickDiagnostic(
-                    target: "auto_backup",
-                    outcome: "picker_failed",
-                    errorCode: pickerError.diagnosticCode
-                )
-                folderPickerError = pickerError.userFacingMessage(localeIsZh: store.language == .chinese)
-            }
+        case .failed(let pickerError):
+            store.recordFolderPickDiagnostic(
+                target: "auto_backup",
+                outcome: "picker_failed",
+                source: source.rawValue,
+                errorCode: pickerError.diagnosticCode
+            )
+            folderPickerError = pickerError.userFacingMessage(localeIsZh: store.language == .chinese)
         }
     }
 
