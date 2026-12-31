@@ -170,12 +170,12 @@ struct AiProviderManagerView: View {
                 .foregroundStyle(theme.preheatAmber)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
-                Text(strings.bi("Mock 离线四协议演示模式", "Mock Offline Four-Protocol Demo"))
+                Text(strings.bi("模拟沙盒 · 离线演示", "Demo Sandbox · Offline"))
                     .hoyiTypography(.auxiliary, weightOverride: 700)
                     .foregroundStyle(theme.ink)
                 Text(strings.bi(
-                    "当前可自由切换 DeepSeek、OpenAI 兼容、Claude 与 Gemini 演示配置并测试连接；全程 0 外网请求、0 费用，绝不触碰真实钥匙串。",
-                    "Switch freely across DeepSeek, OpenAI-compatible, Claude, and Gemini demo profiles with zero network traffic, zero cost, and zero Live Keychain access."
+                    "可自由切换 DeepSeek、OpenAI 兼容、Claude 与 Gemini 演示配置并测试连接；全程离线演示，不联网、不计费，也不读取正式钥匙串。",
+                    "Try DeepSeek, OpenAI-compatible, Claude, and Gemini demo profiles offline with no network traffic, no charges, and no access to your live Keychain."
                 ))
                 .hoyiTypography(.caption)
                 .foregroundStyle(theme.muted)
@@ -217,10 +217,10 @@ struct AiProviderManagerView: View {
 
     private var savedProfilesSection: some View {
         HoyiGroupedSection(
-            title: strings.bi("已保存的 AI 服务配置 (\(coordinator.profiles.count))", "Saved AI Profiles (\(coordinator.profiles.count))"),
+            title: strings.bi("已保存的服务配置 (\(coordinator.profiles.count))", "Saved AI Profiles (\(coordinator.profiles.count))"),
             footer: strings.bi(
-                "正常切换服务商或模型仅中断在途请求，不会清除已加密对话或自动单杯点评授权；仅当修改/删除某个配置的 API Key 或服务地址时，才单独隔离该配置的旧会话。",
-                "Switching providers or models aborts in-flight requests while preserving encrypted chats and shot-review grants. Only editing or deleting a profile's key or endpoint isolates that profile."
+                "切换服务商或模型不会清除已保存的对话；仅当修改或删除密钥与服务地址时，会隔离该配置的旧会话。",
+                "Switching providers or models keeps saved chats intact. Only editing or deleting a profile's key or URL isolates its older chats."
             ),
             photoWallpaper: photoWallpaper,
             spacing: 12
@@ -283,10 +283,10 @@ struct AiProviderManagerView: View {
 
     private var presetsQuickAddSection: some View {
         HoyiGroupedSection(
-            title: strings.bi("快速添加预设服务商（10 项原生协议预设）", "Quick-Add Provider Presets (10 Native Presets)"),
+            title: strings.bi("快速添加服务商", "Add a Provider Preset"),
             footer: strings.bi(
-                "所有配置均使用纯 Swift 原生协议直连，零第三方 SDK、禁重定向、拒非局域网明文 HTTP 与云元数据地址；API Key 仅存于本机独立钥匙串，永不随备份导出。",
-                "All presets connect via pure native protocols with zero third-party SDKs, no redirects, and strict endpoint checks. Keys stay isolated in device-only Keychain and are never backed up."
+                "直连各家官方接口，不经第三方中转；API 密钥仅保存在本机钥匙串，不随备份导出。",
+                "Connects directly to each provider without relays. API keys stay in your device Keychain and never enter backups."
             ),
             photoWallpaper: photoWallpaper
         ) {
@@ -666,10 +666,10 @@ private struct AiAutoShotReviewSettingsSection: View {
 
     var body: some View {
         HoyiGroupedSection(
-            title: strings.bi("自动单杯点评（默认关闭）", "Automatic 3-Line Shot Review (Off by Default)"),
+            title: strings.bi("自动单杯点评（默认关闭）", "Automatic Shot Review (Off by Default)"),
             footer: strings.bi(
-                "仅在完整确认出杯且采样落盘后触发一次无工具单杯点评，只发送抽稀至 96 点以内的实测曲线（压力、流速、水量、水温与可选秤液重），绝不上传豆名、粉重、研磨度、曲线名或个人笔记；网络异常或中断后不自动重发。",
-                "Runs once after a confirmed completed shot with measured telemetry only (up to 96 thinned points). Never uploads bean names, dose, grind, curve names, or personal notes, and never auto-retries."
+                "每次出杯完成后自动生成一次简短点评，仅发送压力、流速、水量、水温与液重曲线，不上传豆名、粉重、研磨度、曲线名或个人笔记；失败后不会自动重发。",
+                "Runs once after a completed shot using curve data only (pressure, flow, water, temperature, and weight). Never uploads bean names, dose, grind, curve names, or personal notes, and never auto-retries."
             ),
             photoWallpaper: photoWallpaper,
             spacing: 10
@@ -1257,8 +1257,8 @@ struct AiProviderEditorSheet: View {
 
                 HoyiInlineFooterNote(
                     text: strings.bi(
-                        "非 DeepSeek 协议自动使用本机免费离线提取处理 PDF / DOCX / PPTX，且隐藏 DeepSeek 专属联网搜索工具（保留全部 15 个本地只读与提案工具）。",
-                        "Non-DeepSeek profiles use zero-cost on-device offline document extraction and expose the 15 local read-only and draft-proposal tools."
+                        "此协议使用本机离线提取解析 PDF / DOCX / PPTX 文档，免费且不联网。",
+                        "Uses free on-device offline extraction for PDF, DOCX, and PPTX documents."
                     )
                 )
                 .padding(.top, 10)
@@ -1268,10 +1268,10 @@ struct AiProviderEditorSheet: View {
 
     private var apiKeySection: some View {
         HoyiGroupedSection(
-            title: strings.bi("API Key（只写安全输入）", "API Key (Write-Only Secure Input)"),
+            title: strings.bi("API 密钥", "API Key"),
             footer: strings.bi(
-                "出于安全考虑，已保存的密钥永不回显；离开本页或切到后台时输入框将立即清零。修改或清除密钥会轮换该配置的独立密钥纪元，仅隔离该配置旧会话。",
-                "Saved keys are never echoed back. This field clears automatically when leaving or backgrounding the app."
+                "已保存的密钥不会回显，离开页面时输入框会自动清空。修改或清除密钥后，该配置的旧会话将被隔离。",
+                "Saved keys are never shown again and the field clears when you leave. Changing or clearing the key isolates older chats for this profile."
             ),
             photoWallpaper: photoWallpaper
         ) {
@@ -1356,10 +1356,10 @@ struct AiProviderEditorSheet: View {
 
     private var keySectionStatusLabel: String {
         if coordinator.isMockMode {
-            return strings.bi("Mock 离线演示模式：无需真实 API Key（输入内容仅存内存演示仓）", "Mock offline mode: no real key needed (stored in memory only)")
+            return strings.bi("模拟沙盒模式：无需真实 API 密钥", "Demo Sandbox: no real API key needed")
         }
         if hasExistingKey {
-            return strings.bi("本机独立钥匙串已存密钥（不可回显）", "Key stored in isolated device Keychain (write-only)")
+            return strings.bi("已保存在本机钥匙串（不回显）", "Saved in device Keychain")
         }
         if draftProfile.allowsEmptyApiKey {
             return strings.bi("当前允许局域网免密钥直连", "Keyless LAN HTTP enabled")

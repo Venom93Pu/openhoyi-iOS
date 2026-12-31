@@ -707,8 +707,8 @@ struct BeanDefaultAndLedgerCard: View {
     private var defaultSubtitleText: String {
         if isCurrentDefaultBean {
             return strings.bi(
-                "App 与物理拨杆有效出杯自动带入并扣豆，洗冲煮头静默不扣",
-                "Auto-applied on valid App & lever shots; rinses stay silent"
+                "正常萃取完成后自动扣豆，空放冲洗不扣减",
+                "Auto-deducts after valid shots; rinses are ignored"
             )
         }
         if isDisabledBatch {
@@ -783,7 +783,7 @@ struct BeanDefaultAndLedgerCard: View {
                         .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
                         .foregroundStyle(theme.ink)
                     Spacer(minLength: 6)
-                    Text(strings.bi("防洗头校验 · 归因来源", "Rinse-guarded · Source"))
+                    Text(strings.bi("自动过滤冲洗", "Rinses filtered"))
                         .hoyiTypography(.navBottomLabel, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .lineLimit(1)

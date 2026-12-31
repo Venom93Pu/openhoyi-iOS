@@ -1855,18 +1855,18 @@ public final class LiveRuntimeBridge {
 
     private static func gateBlockMessage(_ block: ExtractionStartGate.Block) -> String {
         switch block {
-        case .curveMissing: return "CURVE_MISSING: No extraction curve selected"
-        case .curveUnverified: return "CURVE_UNVERIFIED: Selected curve is not permitted for live control"
-        case .extractionUnsettled: return "EXTRACTION_UNSETTLED: Previous extraction is still settling"
-        case .coffeeNotReady: return "COFFEE_NOT_READY: Coffee machine is not connected and ready"
-        case .downlinkUnresponsive: return "DOWNLINK_UNRESPONSIVE: Machine downlink unresponsive; reconnect required"
-        case .idleNotFresh: return "IDLE_NOT_FRESH: Machine idle telemetry is stale (>1.5s)"
-        case .asleep: return "ASLEEP: Coffee machine is asleep"
-        case .sleepUnknown: return "SLEEP_UNKNOWN: Coffee machine sleep state is unknown"
-        case .scaleNotReady: return "SCALE_NOT_READY: Scale is required for target-weight curve"
-        case .weightNotFresh: return "WEIGHT_NOT_FRESH: Scale weight reading is stale (>1.5s)"
-        case .scaleControlUnverified: return "SCALE_CONTROL_UNVERIFIED: Connected scale is not eligible for target-weight control"
-        case .alarm: return "ALARM: Blocking hardware alarm prevents starting"
+        case .curveMissing: return "未选择萃取曲线 / No extraction curve selected"
+        case .curveUnverified: return "当前曲线暂不支持直接启动 / Selected curve is unavailable for direct start"
+        case .extractionUnsettled: return "上一杯萃取正在收尾，请稍候 / Previous extraction is still settling"
+        case .coffeeNotReady: return "咖啡机未连接或尚未就绪 / Coffee machine is not connected and ready"
+        case .downlinkUnresponsive: return "咖啡机暂无响应，请重连或重启电源 / Machine not responding; reconnect required"
+        case .idleNotFresh: return "设备数据超过 1.5s 未更新，请稍候 / Machine data paused (>1.5s)"
+        case .asleep: return "咖啡机处于休眠状态，请先唤醒 / Coffee machine is asleep"
+        case .sleepUnknown: return "暂未确认咖啡机待机状态，请稍候 / Machine standby state unavailable"
+        case .scaleNotReady: return "此曲线需连接电子秤后启动 / Connect a scale for this target-weight curve"
+        case .weightNotFresh: return "电子秤读数超过 1.5s 未更新，请稍候 / Scale reading paused (>1.5s)"
+        case .scaleControlUnverified: return "当前电子秤不支持按重停机 / Connected scale does not support stop-by-weight"
+        case .alarm: return "咖啡机存在告警，暂不可启动 / Machine alarm prevents starting"
         }
     }
 

@@ -157,7 +157,7 @@ public struct OneShotBrewOverride: Equatable, Hashable, Sendable {
               requestedTemperatureC > fw114StudioPreheatMaxC else {
             return nil
         }
-        return "固件 1.1.4 的 Studio 预热（0x11）上限为 \(fw114StudioPreheatMaxC)°C；目标 \(requestedTemperatureC)°C 超出预热上限，请先调整冲泡锅炉设定温度或降至 ≤\(fw114StudioPreheatMaxC)°C。"
+        return "固件 1.1.4 在 Studio 模式下的预热上限为 \(fw114StudioPreheatMaxC)°C，请调低目标温度或直接设定冲泡锅炉温度。"
     }
 
     /// Pure function applying a one-shot override onto base `StartParameters` (factory or custom).
@@ -255,7 +255,7 @@ public struct OneShotBrewOverride: Equatable, Hashable, Sendable {
                         Double(effectiveTarget) / 100.0
                     )
                     notices.append(
-                        "目标液重 \(targetGramsText) g（估粉吸水约 \(absorptionMl) mL）已自动放宽本次水量上限（\(originalMaxWater)→\(adjusted.maximumWaterMl) mL）及末段配额（\(originalLastStageTenths / 10)→\(adjustedLastStageTenths / 10) mL），防提前撞停。"
+                        "已按目标液重 \(targetGramsText) g 自动放宽本次水量上限（\(originalMaxWater)→\(adjusted.maximumWaterMl) mL），避免提前停水。"
                     )
                 }
             }

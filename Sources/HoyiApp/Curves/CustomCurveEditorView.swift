@@ -275,13 +275,13 @@ struct CustomCurveEditorView: View {
                 if !CustomCurveStartPolicy.permits(profile.parameters) {
                     if mode == .flow {
                         issues.append(strings.bi(
-                            "参数不符合 CustomCurveStartPolicy 槽位 7 限制（2–4 段、流速 1.0–10.0 ml/s、首段压力 0.5–10.0 bar、每段水量 ≤ 999 ml）",
-                            "Parameters violate CustomCurveStartPolicy slot-7 limits (2–4 stages, flow 1.0–10.0 ml/s, stage-1 pressure 0.5–10.0 bar, water <= 999 ml)"
+                            "流量曲线需 2–4 段，流速 1.0–10.0 mL/s，首段压力 0.5–10.0 bar，每段水量 1–999 mL。",
+                            "Flow curves need 2–4 stages, 1.0–10.0 mL/s flow, 0.5–10.0 bar stage-1 pressure, and 1–999 mL per stage."
                         ))
                     } else {
                         issues.append(strings.bi(
-                            "参数不符合 CustomCurveStartPolicy 槽位 7 限制（2–4 段、首段压力 0.5–12.0 bar、后续段 1.0–12.0 bar、每段水量 1–999 ml）",
-                            "Parameters violate CustomCurveStartPolicy slot-7 limits (2–4 stages, stage-1 0.5–12.0 bar, later stages 1.0–12.0 bar, water 1–999 ml)"
+                            "进阶压力曲线需 2–4 段，首段 0.5–12.0 bar，后续段 1.0–12.0 bar，每段水量 1–999 mL。",
+                            "Advanced pressure curves need 2–4 stages (stage 1: 0.5–12.0 bar, later: 1.0–12.0 bar, 1–999 mL each)."
                         ))
                     }
                 }
@@ -289,12 +289,12 @@ struct CustomCurveEditorView: View {
                 issues.append(
                     mode == .flow
                         ? strings.bi(
-                            "当前流量参数未通过 Schema 3 校验，无法在槽位 7 启动（需 2–4 段、流速 1.0–10.0 ml/s、首段压力 0.5–10.0 bar、后续段水量 > 0 且 ≤ 999 ml）",
-                            "Flow parameters fail schema-3 checks for slot 7 (2–4 stages, flow 1.0–10.0 ml/s, stage-1 pressure 0.5–10.0 bar, later stages 1–999 ml)"
+                            "流量曲线参数超出支持范围（需 2–4 段，流速 1.0–10.0 mL/s，首段压力 0.5–10.0 bar，每段水量 1–999 mL）。",
+                            "Flow parameters are out of range (2–4 stages, 1.0–10.0 mL/s flow, 0.5–10.0 bar stage-1 pressure, 1–999 mL each)."
                         )
                         : strings.bi(
-                            "当前压力进阶参数未通过 Schema 3 校验，无法在槽位 7 启动（需 2–4 段、首段 0.5–12.0 bar、后续段 1.0–12.0 bar、每段水量 1–999 ml）",
-                            "Advanced pressure parameters fail schema-3 checks for slot 7 (2–4 stages, stage-1 0.5–12.0 bar, later stages 1.0–12.0 bar, water 1–999 ml)"
+                            "进阶压力参数超出支持范围（需 2–4 段，首段 0.5–12.0 bar，后续段 1.0–12.0 bar，每段水量 1–999 mL）。",
+                            "Advanced pressure parameters are out of range (2–4 stages, stage 1: 0.5–12.0 bar, later: 1.0–12.0 bar, 1–999 mL each)."
                         )
                 )
             }
@@ -302,14 +302,14 @@ struct CustomCurveEditorView: View {
             if let profile = CustomPressureCurveAdapter.profile(doc, scaleConnected: false, slot: 7) {
                 if !CustomPressureStartPolicy.permits(profile.parameters) {
                     issues.append(strings.bi(
-                        "压力参数不符合 CustomPressureStartPolicy 限制",
-                        "Pressure parameters violate CustomPressureStartPolicy limits"
+                        "压力曲线参数超出支持范围，请检查各段压力与水量。",
+                        "Pressure curve parameters are outside supported limits."
                     ))
                 }
             } else {
                 issues.append(strings.bi(
-                    "压力曲线参数校验失败",
-                    "Pressure curve adapter check failed"
+                    "压力曲线参数无效，请检查各段设置。",
+                    "Invalid pressure curve settings."
                 ))
             }
         }
@@ -406,8 +406,8 @@ struct CustomCurveEditorView: View {
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(theme.preheatAmber)
             Text(strings.bi(
-                "此曲线为原始流量格式（flow-raw），仅支持只读预览与分享，不能直接修改保存。",
-                "This curve uses read-only raw flow format (flow-raw). Preview and share are available, but direct editing is disabled."
+                "此流量曲线为只读格式，可预览或分享，暂不支持直接编辑。",
+                "This flow curve is read-only. You can preview or share it, but not edit it."
             ))
             .hoyiTypography(.auxiliary)
             .foregroundStyle(theme.ink)
@@ -552,19 +552,19 @@ struct CustomCurveEditorView: View {
 
     private var modeCard: some View {
         let modeDescription = mode == .flow
-            ? strings.bi("Schema 3 流量模式需 2–4 段，固定使用槽位 7 启动。", "Schema-3 flow curves require 2–4 stages and run on slot 7.")
+            ? strings.bi("支持 2–4 段流速控制与预浸泡。", "Supports 2–4 flow stages with preinfusion.")
             : (mode == .pressureAdvanced
-                ? strings.bi("Schema 3 压力进阶需 2–4 段（首段 0.5–12.0 bar，后续段 1.0–12.0 bar，每段 1–999 ml），支持预浸泡、首段时长与停秤补偿，固定槽位 7。", "Schema-3 pressure requires 2–4 stages (stage 1: 0.5–12.0 bar, later: 1.0–12.0 bar, 1–999 ml each) on slot 7.")
-                : strings.bi("Schema 1/2 纯压力曲线支持 1–4 段，兼容槽位 1–5 与 7。", "Schema-1/2 pressure curves support 1–4 stages on slots 1–5 & 7."))
+                ? strings.bi("支持 2–4 段压力控制、预浸泡、首段时长与停秤补偿。", "Supports 2–4 pressure stages, preinfusion, stage-1 duration, and scale offset.")
+                : strings.bi("支持 1–4 段经典压力控制，可绑定首页快捷位。", "Supports 1–4 classic pressure stages and Home preset slots."))
         return HoyiGroupedSection(
-            title: strings.bi("协议模式", "Control Schema"),
+            title: strings.bi("控制方式", "Control Mode"),
             footer: modeDescription,
             photoWallpaper: isPhotoWallpaper
         ) {
             Picker(strings.bi("模式", "Mode"), selection: $mode) {
-                Text(strings.bi("压力 (v1/v2)", "Pressure (v1/v2)")).tag(EditorMode.pressureLegacy)
-                Text(strings.bi("压力进阶 (v3)", "Pressure (v3)")).tag(EditorMode.pressureAdvanced)
-                Text(strings.bi("流量 (v3)", "Flow (v3)")).tag(EditorMode.flow)
+                Text(strings.bi("经典压力", "Classic Pressure")).tag(EditorMode.pressureLegacy)
+                Text(strings.bi("进阶压力", "Advanced Pressure")).tag(EditorMode.pressureAdvanced)
+                Text(strings.bi("变流控制", "Flow Control")).tag(EditorMode.flow)
             }
             .pickerStyle(.segmented)
             .frame(minHeight: 48)
@@ -713,7 +713,7 @@ struct CustomCurveEditorView: View {
 
                 HoyiHairlineDivider()
                 Toggle(isOn: $pressureLogic) {
-                    Text(strings.bi("压力逻辑标志 (pressureLogic)", "Pressure Logic Flag"))
+                    Text(strings.bi("启用压力跟踪", "Pressure Tracking"))
                         .hoyiTypography(.auxiliary, weightOverride: 500)
                         .foregroundStyle(theme.ink)
                 }

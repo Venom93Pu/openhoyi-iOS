@@ -379,8 +379,8 @@ struct ExtractionView: View {
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(theme.alarm)
             Text(verbatim: strings.bi(
-                "蓝牙秤电量偏低（\(percent)% ≤ 20%），请注意称重断连风险。",
-                "Scale battery low (\(percent)% <= 20%). Charge soon to avoid weight loss."
+                "蓝牙秤电量偏低（\(percent)%），建议尽快充电。",
+                "Scale battery low (\(percent)%). Charge soon."
             ))
             .hoyiTypography(.auxiliary, weightOverride: 550)
             .foregroundStyle(theme.ink)
@@ -395,10 +395,12 @@ struct ExtractionView: View {
     }
 
     private var startConfirmationSummary: String {
-        let modeText = store.runtimeMode == .mock ? "MOCK" : "LIVE"
+        let modeText = store.runtimeMode == .mock
+            ? strings.bi("模拟沙盒", "Demo")
+            : strings.bi("实机模式", "Live")
         let safetyNote = strings.bi(
-            "确认后将立即发送启动指令，请先放置接液杯并确认周边安全。",
-            "Pressing Start sends the brew command immediately. Ensure cup placement and machine clearance."
+            "确认后机器将开始冲煮，请先放好接液杯。",
+            "Brewing starts right away. Place your cup first."
         )
         if let factory = store.activeCurveItem?.factoryCurve ?? store.activeCurve {
             let targetText = factory.weightTenthsGram > 0
@@ -562,7 +564,7 @@ private struct ExtractionHeaderBarView: View {
                     .font(.system(size: 12, weight: .semibold))
                 Text(active
                     ? strings("mock_manual_lever_stop")
-                    : strings.bi("模拟左拨杆 30s", "Sim Left Lever 30s"))
+                    : strings.bi("演示左拨杆", "Demo Left Lever"))
                     .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                     .lineLimit(1)
             }
@@ -589,7 +591,7 @@ private struct ExtractionHeaderBarView: View {
             HStack(spacing: 5) {
                 Image(systemName: "wrench.and.screwdriver")
                     .font(.system(size: 12, weight: .medium))
-                Text(strings.bi("模拟注入", "Mock Inject"))
+                Text(strings.bi("演示工具", "Demo Tools"))
                     .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
             }
             .foregroundStyle(theme.ink)
@@ -1019,7 +1021,7 @@ private struct ExtractionMockFaultControlsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(strings.bi("Mock 故障注入（仅演示沙盒）", "Mock Fault Injection (Sandbox Only)"))
+            Text(strings.bi("模拟状态演示（仅沙盒）", "Demo Scenarios (Sandbox)"))
                 .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.ink)
 
@@ -1029,7 +1031,7 @@ private struct ExtractionMockFaultControlsView: View {
                         onActionHaptic()
                         store.injectMockUnknownOutcome(kind: .generic)
                     } label: {
-                        mockChipLabel(strings.bi("注入 UNKNOWN", "Inject UNKNOWN"))
+                        mockChipLabel(strings.bi("模拟结果未确认", "Simulate Unconfirmed"))
                     }
                     .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                     .accessibilityIdentifier("mock_inject_unknown")
@@ -1040,7 +1042,7 @@ private struct ExtractionMockFaultControlsView: View {
                     } label: {
                         mockChipLabel(store.mockReadOnlyScaleMode
                             ? strings.bi("恢复普通秤", "Restore Normal Scale")
-                            : strings.bi("切换只读软去皮秤", "Read-Only Software Tare"))
+                            : strings.bi("模拟只读电子秤", "Simulate Read-Only Scale"))
                     }
                     .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                     .accessibilityIdentifier("mock_toggle_readonly_scale")
@@ -1051,7 +1053,7 @@ private struct ExtractionMockFaultControlsView: View {
                         onActionHaptic()
                         Task { await store.injectMockAlarm(bits: 0x0400) }
                     } label: {
-                        mockChipLabel(strings.bi("注入 C11 缺水告警", "Inject C11 Tank Alarm"))
+                        mockChipLabel(strings.bi("模拟水箱缺水", "Simulate Tank Empty"))
                     }
                     .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                     .accessibilityIdentifier("mock_inject_c11")
@@ -1060,7 +1062,7 @@ private struct ExtractionMockFaultControlsView: View {
                         onActionHaptic()
                         Task { await store.injectMockAlarm(bits: 0) }
                     } label: {
-                        mockChipLabel(strings.bi("清除模拟告警", "Clear Mock Alarm"))
+                        mockChipLabel(strings.bi("清除告警", "Clear Alarm"))
                     }
                     .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                     .accessibilityIdentifier("mock_clear_alarm")
@@ -1173,8 +1175,8 @@ private struct ExtractionBottomActionDockView: View {
                 .foregroundStyle(theme.ink)
             Text(
                 strings.bi(
-                    "物理左拨杆手动控水中 · 归位物理左拨杆立即关阀 · 仅实时观测与记录",
-                    "Physical left lever active · Return lever to stop · Observe & record only"
+                    "左拨杆手动萃取中 · 归位即可停水 · App 仅实时记录",
+                    "Left lever active · Return lever to stop · Recording live"
                 )
             )
             .hoyiTypography(.auxiliary, weightOverride: 550)

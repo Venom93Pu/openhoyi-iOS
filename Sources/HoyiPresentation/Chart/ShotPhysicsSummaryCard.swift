@@ -374,16 +374,16 @@ public struct ShotPhysicsSummaryCardModel: Equatable, Sendable {
             ),
             ShotPhysicsMetricTileModel(
                 id: "retention_trend",
-                title: localeIsZh ? "管路+粉饼滞留趋势" : "Plumbing + Puck Retention",
+                title: localeIsZh ? "水路与粉饼滞留" : "Plumbing & Puck Retention",
                 valueText: retentionText,
                 footnote: s.machinePlusPuckRetentionMl != nil
-                    ? (localeIsZh ? "max(进水)−终液重" : "max(V_in) − net yield")
+                    ? (localeIsZh ? "总进水 − 终液重" : "Water in − net yield")
                     : scaleAbsenceNote,
                 tone: s.machinePlusPuckRetentionMl != nil ? .neutral : .muted
             ),
             ShotPhysicsMetricTileModel(
                 id: "mean_resistance",
-                title: localeIsZh ? "均粉饼阻力 R" : "Mean Resistance R",
+                title: localeIsZh ? "平均阻力 R" : "Mean Resistance R",
                 valueText: meanRText,
                 footnote: s.meanPuckResistance != nil ? "bar/(mL/s)" : nil,
                 tone: s.meanPuckResistance != nil ? .neutral : .muted
@@ -457,15 +457,15 @@ public struct ShotPhysicsSummaryCardModel: Equatable, Sendable {
         }
 
         let stageTableNotice = localeIsZh
-            ? "注：以下各段起止时刻依据累计进水量与配方水量门槛纯软件反推估算，非机器硬件段切事件。"
-            : "Note: Stage windows are software-estimated from cumulative water volume thresholds, not hardware stage events."
+            ? "各段起止时间依据累计进水量估算，仅供参考。"
+            : "Stage windows are estimated from cumulative water volume for reference."
 
         let methodologyFootnote = localeIsZh
-            ? "基于 0x80（0.1 bar / 0.1 mL/s 步进）居中 Savitzky-Golay 平滑，仅在主萃取有效区（P ≥ 1.5 bar 且进水 ≥ 0.3 mL/s）计算阻力与 dC/dt；滞留趋势包含机内管路与粉饼总滞留。"
-            : "Smoothed via centered Savitzky-Golay on 0x80 0.1-step telemetry inside the effective zone (P ≥ 1.5 bar, Q_in ≥ 0.3 mL/s); retention reflects combined machine-plumbing + puck trend."
+            ? "仅在主萃取有效区（≥ 1.5 bar，进水 ≥ 0.3 mL/s）计算阻力与流速变化；滞留量包含机内管路与粉饼吸水。"
+            : "Calculated during main extraction (≥ 1.5 bar, flow ≥ 0.3 mL/s); retention includes plumbing and puck absorption."
 
         return ShotPhysicsSummaryCardModel(
-            headlineTitle: localeIsZh ? "粉饼物理诊断" : "Puck Physics Diagnostics",
+            headlineTitle: localeIsZh ? "粉饼状态分析" : "Puck Diagnostics",
             channelBadgeText: channelBadgeText,
             channelBadgeTone: channelBadgeTone,
             tiles: tiles,

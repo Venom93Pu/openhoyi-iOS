@@ -537,13 +537,14 @@ private struct DeviceHubNavRowButton: View {
 
 private struct DeviceHubMockPortBadgeView: View {
     @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
 
     var body: some View {
         HStack(spacing: 5) {
             Circle()
                 .fill(theme.preheatAmber)
                 .frame(width: 6, height: 6)
-            Text(verbatim: "MOCK · :\(LanWireIdentity.mockBeanShelfPort) / :\(LanWireIdentity.mockOpenMcpPort)")
+            Text(verbatim: "\(strings.bi("模拟", "Demo")) · :\(LanWireIdentity.mockBeanShelfPort) / :\(LanWireIdentity.mockOpenMcpPort)")
                 .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.ink)
                 .monospacedDigit()

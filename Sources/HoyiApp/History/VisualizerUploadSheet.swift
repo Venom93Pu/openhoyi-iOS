@@ -154,8 +154,8 @@ struct VisualizerUploadSheet: View {
                 .foregroundStyle(theme.preheatAmber)
                 .padding(.top, 1)
             Text(strings.bi(
-                "Mock 沙盒模式：点击直传 Visualizer.coffee 将在本地模拟成功并生成示例链接，不会发起任何外网请求。",
-                "Mock sandbox mode: direct upload simulates success locally without making any outbound network request."
+                "模拟沙盒模式：直传仅在本机演示，不会访问外网。",
+                "Demo Sandbox: uploads are simulated locally with no network request."
             ))
             .hoyiTypography(.auxiliary, weightOverride: 500)
             .foregroundStyle(theme.ink)
@@ -184,7 +184,7 @@ struct VisualizerUploadSheet: View {
     private func uploadSuccessCard(_ result: VisualizerUploadResult) -> some View {
         HoyiGroupedSection(
             title: result.isSimulatedMock
-                ? strings.bi("Mock 本地模拟直传成功", "Mock Simulated Upload Succeeded")
+                ? strings.bi("模拟上传成功", "Simulated Upload Complete")
                 : strings.bi("已上传至 Visualizer.coffee", "Uploaded to Visualizer.coffee"),
             photoWallpaper: isPhotoWallpaper,
             contentPadding: 12,
@@ -257,18 +257,18 @@ struct VisualizerUploadSheet: View {
         }()
 
         return HoyiGroupedSection(
-            title: strings.bi("单杯导出数据摘要", "Shot Payload Summary"),
+            title: strings.bi("导出数据预览", "Shot Summary"),
             photoWallpaper: isPhotoWallpaper,
             contentPadding: 12,
             spacing: 8
         ) {
             summaryRow(label: strings.bi("曲线名称", "Curve"), value: input.curveTitle)
             HoyiHairlineDivider()
-            summaryRow(label: strings.bi("10Hz 遥测采样点", "Telemetry Samples"), value: "\(samples.count)")
+            summaryRow(label: strings.bi("曲线采样点", "Curve Samples"), value: "\(samples.count)")
             HoyiHairlineDivider()
             summaryRow(label: strings.bi("出液重量", "Yield Weight"), value: finalWeightText)
             if hasNet {
-                HoyiInlineFooterNote(text: strings.bi("优先导出已核对的净液重 sidecar 序列", "Using net beverage weight sidecar series"))
+                HoyiInlineFooterNote(text: strings.bi("将优先导出已核对的净液重数据", "Using verified net beverage weight"))
             }
             if let beanName = input.journalNotes?.beanName, !beanName.isEmpty {
                 HoyiHairlineDivider()
@@ -281,7 +281,7 @@ struct VisualizerUploadSheet: View {
             if let rating = input.journalNotes?.rating, let enjoyment {
                 HoyiHairlineDivider()
                 summaryRow(
-                    label: "espresso_enjoyment",
+                    label: strings.bi("评分", "Enjoyment"),
                     value: "\(enjoyment)/100 (\(rating)/5)"
                 )
             }
@@ -306,10 +306,10 @@ struct VisualizerUploadSheet: View {
 
     private var localJsonExportCard: some View {
         HoyiGroupedSection(
-            title: strings.bi("本地导出 Shot JSON", "Local Shot JSON Export"),
+            title: strings.bi("本地导出 Shot JSON", "Export Shot JSON"),
             footer: strings.bi(
-                "生成标准 Visualizer v2 Shot JSON，可离线保存至“文件”或手动导入第三方分析工具。",
-                "Generates standard Visualizer v2 Shot JSON for offline storage or third-party import."
+                "生成 Visualizer 格式的 Shot JSON，可保存至「文件」或导入其他分析工具。",
+                "Creates a Visualizer Shot JSON file for Files or third-party tools."
             ),
             photoWallpaper: isPhotoWallpaper,
             contentPadding: 12,
@@ -335,10 +335,10 @@ struct VisualizerUploadSheet: View {
 
     private var credentialsAndUploadCard: some View {
         HoyiGroupedSection(
-            title: strings.bi("直传 Visualizer.coffee（Basic Auth）", "Direct Upload to Visualizer.coffee"),
+            title: strings.bi("直传 Visualizer.coffee", "Upload to Visualizer.coffee"),
             footer: strings.bi(
-                "账号密码仅存于本机钥匙串（CredentialVault），严格排除在备份 ZIP、日志及同步目录之外。",
-                "Credentials are stored strictly in local Keychain (CredentialVault) and excluded from backup ZIPs, logs, and sync."
+                "账号密码仅保存在本机钥匙串，不会进入备份、日志或云同步。",
+                "Credentials stay in your device Keychain and are excluded from backups, logs, and sync."
             ),
             photoWallpaper: isPhotoWallpaper,
             contentPadding: 12,
@@ -467,7 +467,7 @@ struct VisualizerUploadSheet: View {
             hapticErrorTrigger &+= 1
         } else {
             passwordDraft = ""
-            feedbackMessage = strings.bi("凭证已安全保存至本机钥匙串", "Credentials saved securely in Keychain")
+            feedbackMessage = strings.bi("账号信息已保存", "Credentials saved")
             feedbackIsError = false
             hapticSuccessTrigger &+= 1
         }
@@ -480,7 +480,7 @@ struct VisualizerUploadSheet: View {
             hapticErrorTrigger &+= 1
         } else {
             passwordDraft = ""
-            feedbackMessage = strings.bi("已从本机钥匙串清除 Visualizer 凭证", "Cleared Visualizer credentials from Keychain")
+            feedbackMessage = strings.bi("已清除 Visualizer 账号", "Visualizer credentials cleared")
             feedbackIsError = false
             hapticSuccessTrigger &+= 1
         }
@@ -507,8 +507,8 @@ struct VisualizerUploadSheet: View {
             let result = try await store.uploadShotToVisualizer(entry: entry, samples: samples)
             uploadResult = result
             feedbackMessage = result.isSimulatedMock
-                ? strings.bi("Mock 本地模拟直传成功（未发起外网请求）", "Mock upload simulated locally (zero network traffic)")
-                : strings.bi("上传成功，已获取 Visualizer 分享链接", "Upload complete; Visualizer share link ready")
+                ? strings.bi("模拟上传成功（未联网）", "Simulated upload complete (offline)")
+                : strings.bi("上传成功，分享链接已就绪", "Uploaded; share link ready")
             feedbackIsError = false
             hapticSuccessTrigger &+= 1
         } catch let error as VisualizerUploadError {

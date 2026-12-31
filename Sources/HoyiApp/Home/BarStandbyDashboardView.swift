@@ -361,7 +361,7 @@ private struct BarStandbyTopHeader: View {
                         .hoyiTypography(compact ? .section : .title, weightOverride: 700, singleLine: true)
                         .foregroundStyle(theme.ink)
 
-                    Text(strings.bi("吧台看板", "BAR STANDBY"))
+                    Text(strings.bi("吧台看板", "Bar Standby"))
                         .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .padding(.horizontal, 8)
@@ -429,7 +429,7 @@ private struct BarStandbyTopHeader: View {
                     Circle()
                         .fill(theme.preheatAmber)
                         .frame(width: 6, height: 6)
-                    Text("MOCK")
+                    Text(strings.bi("模拟沙盒", "Demo"))
                         .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                         .foregroundStyle(theme.ink)
                 }
@@ -451,7 +451,7 @@ private struct BarStandbyStaleTelemetryStrip: View {
             Image(systemName: "clock.badge.exclamationmark")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(theme.preheatAmber)
-            Text(strings.bi("遥测超过 1.5s 未刷新，当前读数显示为 —", "Telemetry stale (>1.5s); readings show —"))
+            Text(strings.bi("设备数据超过 1.5s 未更新，暂显示 —", "Machine data paused (>1.5s); showing —"))
                 .hoyiTypography(.caption, weightOverride: 500)
                 .foregroundStyle(theme.muted)
                 .fixedSize(horizontal: false, vertical: true)

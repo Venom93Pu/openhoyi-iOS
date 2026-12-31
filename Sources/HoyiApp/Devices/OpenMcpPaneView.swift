@@ -275,7 +275,7 @@ private struct OpenMcpHeroHeaderView: View {
                         Circle()
                             .fill(theme.preheatAmber)
                             .frame(width: 6, height: 6)
-                        Text(verbatim: "MOCK · :\(effectivePort)")
+                        Text(verbatim: "\(strings.bi("模拟", "Demo")) · :\(effectivePort)")
                             .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .monospacedDigit()
@@ -386,8 +386,8 @@ private struct OpenMcpHeroHeaderView: View {
                         .foregroundStyle(theme.success)
                         .padding(.top, 1)
                     Text(strings.bi(
-                        "安全红线：严禁加热、启停萃取与急停控制，严禁远程修改机器温度/计划/杯数设置；所有新客户端默认仅授予只读权限。",
-                        "Safety boundary: Heating, brew start/stop, emergency stop, and machine settings writes are strictly forbidden; new clients default to read-only."
+                        "不支持加热、启停萃取、急停或修改机器参数；新客户端默认仅授予只读权限。",
+                        "Heating, brew start/stop, emergency stop, and machine settings are never exposed. New clients start read-only."
                     ))
                     .hoyiTypography(.caption, weightOverride: 500)
                     .foregroundStyle(theme.ink)

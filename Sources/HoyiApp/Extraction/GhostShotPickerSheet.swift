@@ -39,7 +39,7 @@ struct GhostShotPickerSheet: View {
                 .hoyiReadableContentWidth(enabled: true)
             }
             .background(theme.page)
-            .navigationTitle(strings.bi("Ghost 参考曲线", "Ghost Reference"))
+            .navigationTitle(strings.bi("参考曲线叠底", "Ghost Reference"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -57,12 +57,12 @@ struct GhostShotPickerSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(strings.bi("实时图叠底参考轨", "Live Dashed Ghost Overlay"))
+                    Text(strings.bi("实时叠加参考曲线", "Show Ghost Overlay"))
                         .hoyiTypography(.action, weightOverride: 700)
                         .foregroundStyle(theme.ink)
                     Text(strings.bi(
-                        "按萃取时间对齐显示压力、流速与净液重虚线轨道，仅作视觉对比，零硬件控制交互。",
-                        "Overlays semi-transparent dashed pressure, flow, and net-yield tracks aligned by elapsed seconds (display-only, zero BLE actions)."
+                        "按萃取时间叠加压力、流速与出液重虚线，仅作对照，不影响控机。",
+                        "Overlays dashed pressure, flow, and yield tracks by time for visual reference only."
                     ))
                     .hoyiTypography(.caption)
                     .foregroundStyle(theme.muted)
@@ -159,8 +159,8 @@ struct GhostShotPickerSheet: View {
 
             if eligibleCandidates.isEmpty {
                 Text(strings.bi(
-                    "暂无含采样点的历史萃取记录。",
-                    "No historical shots with saved telemetry samples yet."
+                    "暂无带曲线记录的历史萃取。",
+                    "No past shots with curve data yet."
                 ))
                 .hoyiTypography(.caption)
                 .foregroundStyle(theme.muted)

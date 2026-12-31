@@ -26,12 +26,12 @@ struct AiAutoShotReviewCardView: View {
 
     private var sourcePillText: String {
         if isMockMode {
-            return strings.bi("离线演示 · 仅实测曲线", "Mock Demo · Measured Only")
+            return strings.bi("模拟演示 · 仅曲线数据", "Demo · Curve Only")
         }
         if let activeProfileName, !activeProfileName.isEmpty {
-            return strings.bi("\(activeProfileName) · 仅实测曲线", "\(activeProfileName) · Measured Only")
+            return strings.bi("\(activeProfileName) · 仅曲线数据", "\(activeProfileName) · Curve Only")
         }
-        return strings.bi("仅实测曲线", "Measured Curve Only")
+        return strings.bi("仅曲线数据", "Curve Only")
     }
 
     var body: some View {
@@ -58,7 +58,7 @@ struct AiAutoShotReviewCardView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "bubble.left.and.text.bubble.right")
                         .font(.system(size: 14, weight: .semibold))
-                    Text(strings.bi("AI 深入分析本杯", "Analyze This Shot with AI"))
+                    Text(strings.bi("用 HOYI.AI 分析本杯", "Analyze This Shot with AI"))
                         .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                 }
                 .frame(maxWidth: .infinity)
@@ -129,8 +129,8 @@ struct AiAutoShotReviewCardView: View {
                         .foregroundStyle(theme.preheatAmber)
                         .padding(.top, 2)
                     Text(strings.bi(
-                        "本杯自动点评未能生成（服务响应异常或未通过格式校验），为避免额外扣费不会自动重试。你可以直接点击下方由 AI 助手深入分析本杯。",
-                        "Automatic review could not be generated for this shot and will not auto-retry. Tap below to analyze this shot directly with HOYI.AI."
+                        "本次自动点评未能生成，为避免额外计费不会自动重试。可点击下方让 HOYI.AI 分析本杯。",
+                        "Automatic review couldn't be generated and won't auto-retry. Tap below to analyze this shot with HOYI.AI."
                     ))
                     .hoyiTypography(.caption)
                     .foregroundStyle(theme.muted)
@@ -147,8 +147,8 @@ struct AiAutoShotReviewCardView: View {
                         .foregroundStyle(theme.preheatAmber)
                         .padding(.top, 2)
                     Text(strings.bi(
-                        "本杯自动点评结果未确认（可能因切换配置、备份恢复或网络中断），为避免重复计费已停止重发。你可以直接点击下方展开深入分析。",
-                        "Automatic review outcome was not confirmed (e.g. after switching configuration, restore, or disconnect) and will not auto-resend. Tap below for full AI analysis."
+                        "本次自动点评中断未能确认，为避免重复计费不会重发。可点击下方让 HOYI.AI 分析本杯。",
+                        "Automatic review was interrupted and won't resend. Tap below to analyze this shot with HOYI.AI."
                     ))
                     .hoyiTypography(.caption)
                     .foregroundStyle(theme.muted)
@@ -160,8 +160,8 @@ struct AiAutoShotReviewCardView: View {
             }
         } else {
             Text(strings.bi(
-                "本杯暂无自动点评记录（可在 HOYI.AI 设置中开启出杯后自动点评）。点击下方可随时针对本杯曲线与参数展开深入分析。",
-                "No automatic review recorded for this shot. Tap below anytime to run an in-depth HOYI.AI analysis scoped to this exact shot."
+                "本杯暂无自动点评（可在设置中开启出杯后自动点评）。点击下方可让 HOYI.AI 分析本杯。",
+                "No automatic review yet. Enable it in settings, or tap below to analyze this shot with HOYI.AI."
             ))
             .hoyiTypography(.caption)
             .foregroundStyle(theme.muted)

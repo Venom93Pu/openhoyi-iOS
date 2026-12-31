@@ -191,7 +191,7 @@ struct CurveShareWorkbenchView: View {
             HoyiHairlineDivider()
 
             Toggle(isOn: $includeQR) {
-                Text(strings.bi("包含扫码导入二维码 (ECC-L)", "Include QR Code (ECC-L)"))
+                Text(strings.bi("附带导入二维码", "Include Import QR Code"))
                     .hoyiTypography(.auxiliary, weightOverride: 500)
                     .foregroundStyle(theme.ink)
             }
@@ -366,11 +366,11 @@ struct CurveShareWorkbenchView: View {
 
         if let doc = item.customDocument {
             let kpis: [PosterKpiItem] = [
-                PosterKpiItem(label: strings.bi("温度", "TEMP"), value: "\(doc.temperatureC)", unit: "°C"),
-                PosterKpiItem(label: strings.bi("水量", "WATER"), value: "\(doc.assignedWaterTenthsMl / 10)", unit: "ml"),
-                PosterKpiItem(label: strings.bi("分段", "STAGES"), value: "\(doc.stages.count)", unit: ""),
+                PosterKpiItem(label: strings.bi("温度", "Temp"), value: "\(doc.temperatureC)", unit: "°C"),
+                PosterKpiItem(label: strings.bi("水量", "Water"), value: "\(doc.assignedWaterTenthsMl / 10)", unit: "ml"),
+                PosterKpiItem(label: strings.bi("分段", "Stages"), value: "\(doc.stages.count)", unit: ""),
                 PosterKpiItem(
-                    label: strings.bi("目标重", "TARGET"),
+                    label: strings.bi("目标重", "Target"),
                     value: doc.targetHundredthsGram > 0 ? String(format: "%.1f", Double(doc.targetHundredthsGram) / 100.0) : "—",
                     unit: doc.targetHundredthsGram > 0 ? "g" : ""
                 ),
@@ -400,8 +400,8 @@ struct CurveShareWorkbenchView: View {
             return CurveShareRenderInput(
                 title: doc.name,
                 subtitle: doc.category,
-                kindLabel: doc.controlMode == .flow ? strings.bi("流量曲线", "FLOW CURVE") : strings.bi("压力曲线", "PRESSURE CURVE"),
-                eyebrow: "OPENHOYI RECIPE",
+                kindLabel: doc.controlMode == .flow ? strings.bi("流量曲线", "Flow Curve") : strings.bi("压力曲线", "Pressure Curve"),
+                eyebrow: strings.bi("OpenHOYI 冲煮配方", "OpenHOYI Recipe"),
                 kpis: kpis,
                 summaryLines: rows,
                 plottedPoints: points,
@@ -418,10 +418,10 @@ struct CurveShareWorkbenchView: View {
             let totalSec = runs.reduce(0) { $0 + $1.estimatedPourSeconds + $1.minRestAfterSeconds }
             let firstTemp = runs.first?.desiredTemperatureC ?? 93
             let kpis: [PosterKpiItem] = [
-                PosterKpiItem(label: strings.bi("轮数", "RUNS"), value: "\(runs.count)", unit: ""),
-                PosterKpiItem(label: strings.bi("总水量", "WATER"), value: "\(totalMl)", unit: "ml"),
-                PosterKpiItem(label: strings.bi("首段温", "TEMP"), value: "\(firstTemp)", unit: "°C"),
-                PosterKpiItem(label: strings.bi("总时长", "TIME"), value: "\(totalSec)", unit: "s"),
+                PosterKpiItem(label: strings.bi("轮数", "Runs"), value: "\(runs.count)", unit: ""),
+                PosterKpiItem(label: strings.bi("总水量", "Water"), value: "\(totalMl)", unit: "ml"),
+                PosterKpiItem(label: strings.bi("首段温", "Temp"), value: "\(firstTemp)", unit: "°C"),
+                PosterKpiItem(label: strings.bi("总时长", "Time"), value: "\(totalSec)", unit: "s"),
             ]
             let rows = runs.prefix(12).map { run in
                 CurveSummaryLine(
@@ -443,9 +443,9 @@ struct CurveShareWorkbenchView: View {
             let effectiveNote = note.isEmpty ? seq.brewNote : note
             return CurveShareRenderInput(
                 title: seq.name,
-                subtitle: seq.mode == .autoPour ? "AUTO_POUR" : "CUSTOM_GROUP",
-                kindLabel: seq.isPreset ? strings.bi("预设序列", "PRESET SEQ") : strings.bi("编排序列", "SEQUENCE"),
-                eyebrow: "OPENHOYI SEQUENCE",
+                subtitle: seq.mode == .autoPour ? strings.bi("定时分段", "Auto Pour") : strings.bi("自由组合", "Custom Group"),
+                kindLabel: seq.isPreset ? strings.bi("预设序列", "Preset Sequence") : strings.bi("编排序列", "Sequence"),
+                eyebrow: strings.bi("OpenHOYI 冲煮序列", "OpenHOYI Sequence"),
                 kpis: kpis,
                 summaryLines: rows,
                 plottedPoints: points,
@@ -458,7 +458,7 @@ struct CurveShareWorkbenchView: View {
 
         return CurveShareRenderInput(
             title: item.name,
-            kindLabel: strings.bi("配方", "PROFILE"),
+            kindLabel: strings.bi("配方", "Recipe"),
             brewNote: note.isEmpty ? nil : note,
             qrPayload: shareURLString,
             shopSignature: signature,

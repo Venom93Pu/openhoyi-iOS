@@ -52,8 +52,8 @@ struct AiSettingsSectionCard: View {
         HoyiGroupedSection(
             title: strings.bi("HOYI.AI 咖啡顾问", "HOYI.AI Coffee Advisor"),
             footer: strings.bi(
-                "支持 DeepSeek 官方、OpenAI 兼容、Claude 与 Gemini 原生直连；只读顾问绝不直接改写数据或控制咖啡机。所有 API Key 仅存本机钥匙串，不随备份导出。",
-                "Connects natively to DeepSeek, OpenAI-compatible, Claude, and Gemini. Strictly read-only & draft-only with zero machine control. Keys stay in device-only Keychain and never enter backups."
+                "支持 DeepSeek、OpenAI 兼容、Claude 与 Gemini；仅提供分析建议与草稿，不直接修改数据或操控咖啡机。API 密钥仅保存在本机钥匙串，不随备份导出。",
+                "Connects to DeepSeek, OpenAI-compatible, Claude, and Gemini. Suggestions and drafts only — never edits data directly or controls the machine. API keys stay in device Keychain and never enter backups."
             ),
             photoWallpaper: photoWallpaper,
             spacing: 0,
@@ -97,7 +97,7 @@ struct AiSettingsSectionCard: View {
                 systemImage: "sparkles"
             ) {
                 if store.isAiMockMode {
-                    Text("MOCK")
+                    Text(strings.bi("模拟", "Demo"))
                         .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                         .foregroundStyle(theme.preheatAmber)
                         .padding(.horizontal, 8)

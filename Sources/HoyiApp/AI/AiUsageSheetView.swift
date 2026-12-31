@@ -104,8 +104,8 @@ struct AiUsageSheetView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(theme.preheatAmber)
             Text(strings.bi(
-                "Mock 沙盒用量仅记录离线模拟演示数据，与真实账户完全隔离。",
-                "Mock sandbox usage tracks offline demo turns only and stays isolated from live accounts."
+                "模拟沙盒仅记录离线演示用量，与正式账户数据隔离。",
+                "Demo Sandbox usage tracks offline demo turns separately from your live account."
             ))
             .hoyiTypography(.caption)
             .foregroundStyle(theme.ink)
@@ -122,8 +122,8 @@ struct AiUsageSheetView: View {
         return HoyiGroupedSection(
             title: strings.bi("本次会话用量", "Current Session Usage"),
             footer: strings.bi(
-                "当前上下文估算：\(contextUsed) / \(contextCap) tokens（接近阈值时将自动单次无工具摘要压缩）。",
-                "Estimated active context: \(contextUsed) / \(contextCap) tokens (auto-compacts cleanly near threshold)."
+                "当前上下文估算：\(contextUsed) / \(contextCap) tokens（接近上限时会自动整理摘要）。",
+                "Estimated active context: \(contextUsed) / \(contextCap) tokens (auto-summarizes near the limit)."
             ),
             photoWallpaper: photoWallpaper
         ) {
@@ -236,8 +236,8 @@ struct AiUsageSheetView: View {
                     .foregroundStyle(theme.muted)
                     .padding(.top, 2)
                 Text(strings.bi(
-                    "本页面仅统计本机成功返回的本地计数，不代表任何模型服务商的正式账单、费率或扣费凭证；请以各服务商控制台实际账单为准。统计文件存放在排除备份的私有目录，不含任何提示词、回复正文或密钥。",
-                    "Local counters are informational estimates only and do not represent official provider billing or invoices. Check your provider dashboard for actual charges. Counters are excluded from backups and store zero prompts, responses, or keys."
+                    "此处仅为本机估算计数，不代表服务商正式账单，实际费用请以各服务商控制台为准。统计数据不参与备份，也不保存对话内容或密钥。",
+                    "Counts are local estimates only — check your provider dashboard for official billing. Excluded from backups and stores no chats or keys."
                 ))
                 .hoyiTypography(.caption)
                 .foregroundStyle(theme.muted)

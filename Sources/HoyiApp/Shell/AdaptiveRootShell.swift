@@ -635,7 +635,7 @@ struct AdaptiveRootShell: View {
             Circle()
                 .fill(theme.preheatAmber)
                 .frame(width: 6, height: 6)
-            Text("MOCK")
+            Text(strings.bi("模拟沙盒", "Demo"))
                 .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.ink)
         }
@@ -643,7 +643,7 @@ struct AdaptiveRootShell: View {
         .padding(.vertical, 3)
         .background(Capsule(style: .continuous).fill(theme.warningSurface))
         .overlay(Capsule(style: .continuous).strokeBorder(theme.warningBorder.opacity(0.75), lineWidth: 0.5))
-        .accessibilityLabel("MOCK · \(strings("mock_runtime_sample_notice"))")
+        .accessibilityLabel(strings("mock_runtime_sample_notice"))
     }
 
     // MARK: - Persistent 6-Tab Host (Keep-Alive ZStack)

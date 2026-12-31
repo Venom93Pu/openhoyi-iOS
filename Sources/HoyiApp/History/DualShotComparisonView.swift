@@ -361,8 +361,8 @@ struct DualShotComparisonView: View {
                 let sign = diff.firstHigher ? "A+" : "B+"
                 return "\(sign)\(compactDeltaAmount(metric: metric, units: diff.displayUnits))"
             }
-            if case .missing(.netSegments) = a { return "NET_SEG" }
-            if case .missing(.netSegments) = b { return "NET_SEG" }
+            if case .missing(.netSegments) = a { return strings.bi("参考变化", "Ref Shift") }
+            if case .missing(.netSegments) = b { return strings.bi("参考变化", "Ref Shift") }
             return "—"
         }()
 
@@ -534,15 +534,15 @@ struct DualShotComparisonView: View {
                     .foregroundStyle(scrubbedTimeMs != nil ? theme.primary : theme.muted)
                 if let scrubMs = scrubbedTimeMs {
                     Text(strings.bi(
-                        "对齐时刻：\(ChartScrubMath.formatSeconds(scrubMs))（无插值）",
-                        "Aligned: \(ChartScrubMath.formatSeconds(scrubMs)) (no interpolation)"
+                        "对齐时刻：\(ChartScrubMath.formatSeconds(scrubMs))",
+                        "Aligned: \(ChartScrubMath.formatSeconds(scrubMs))"
                     ))
                     .hoyiNumericReadout(.auxiliary, weightOverride: 700, rounded: false)
                     .foregroundStyle(theme.ink)
                 } else {
                     Text(strings.bi(
-                        "拖动时间轴或横向轻滑图表对比时刻（无插值）",
-                        "Drag the timeline or swipe horizontally on a chart to inspect (no interpolation)"
+                        "拖动时间轴或横向轻滑图表对比各时刻数值",
+                        "Drag the timeline or swipe horizontally on a chart to compare"
                     ))
                     .hoyiTypography(.caption, weightOverride: 500)
                     .foregroundStyle(theme.muted)

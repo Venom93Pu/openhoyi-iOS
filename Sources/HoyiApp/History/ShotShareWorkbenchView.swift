@@ -726,7 +726,7 @@ struct ShotShareWorkbenchView: View {
         return ShotShareRenderInput(
             curveName: curveName,
             dateText: dateDisplayText,
-            status: entry.status == .ended ? "ENDED_OBSERVED" : entry.status.rawValue,
+            status: entry.status == .unknown ? strings.bi("结果未确认", "Unconfirmed") : nil,
             doseText: doseText,
             yieldText: yieldText,
             ratioText: ratioText,

@@ -779,9 +779,7 @@ struct CurvesM1PickerView: View {
                     .hoyiTypography(.title, weightOverride: 700)
                     .foregroundStyle(theme.ink)
                 HStack(spacing: 8) {
-                    Text("\(curve.id) · \(curve.category.uppercased())")
-                        .hoyiTypography(.caption)
-                        .foregroundStyle(theme.muted)
+                    badgePill(localizedFactoryCategory(curve.category), fill: theme.innerCellFill, text: theme.muted)
                     if let stats, stats.count > 0 {
                         badgePill(strings.bi("已用 \(stats.count) 次", "Used ×\(stats.count)"), fill: theme.innerCellFill, text: theme.muted)
                     }
@@ -849,7 +847,7 @@ struct CurvesM1PickerView: View {
             HoyiInlineFooterNote(
                 text: proofPassed
                     ? strings("curve_details_proof_available")
-                    : strings.bi("报文校验未通过", "Wire proof check failed"),
+                    : strings.bi("暂不支持直接启动", "Unavailable to start"),
                 warning: !proofPassed
             )
         }
@@ -868,7 +866,11 @@ struct CurvesM1PickerView: View {
                     .hoyiTypography(.title, weightOverride: 700)
                     .foregroundStyle(theme.ink)
                 HStack(spacing: 8) {
-                    badgePill(doc.controlMode.rawValue.uppercased(), fill: theme.selected, text: theme.ink)
+                    badgePill(
+                        doc.controlMode == .flow ? strings.bi("流控", "Flow") : strings.bi("压控", "Pressure"),
+                        fill: theme.selected,
+                        text: theme.ink
+                    )
                     if let cat = doc.category {
                         badgePill(cat, fill: theme.innerCellFill, text: theme.muted)
                     }
@@ -934,11 +936,10 @@ struct CurvesM1PickerView: View {
                 .accessibilityLabel(strings.bi("删除自定义曲线", "Delete Custom Curve"))
             }
 
-            // Demoted engineering/safety status caption (preserves exact real-hardware verification wording)
             HoyiInlineFooterNote(
                 text: executable
-                    ? strings.bi("符合槽位 7 校验规则（待真机验收）", "Slot-7 policy valid (pending hardware test)")
-                    : strings.bi("仅只读预览，不符合启动限制", "Read-only preview; start policy blocked"),
+                    ? strings.bi("支持直接启动", "Ready to brew")
+                    : strings.bi("仅可预览，参数暂不符合启动范围", "Preview only; parameters outside start limits"),
                 warning: !executable
             )
         }
@@ -962,7 +963,11 @@ struct CurvesM1PickerView: View {
                     .foregroundStyle(theme.ink)
                 HStack(spacing: 8) {
                     badgePill(seq.isPreset ? strings.bi("只读预设", "Read-Only Preset") : strings.bi("自定义序列", "User Sequence"), fill: theme.selected, text: theme.ink)
-                    badgePill(seq.mode == .autoPour ? "AUTO_POUR" : "CUSTOM_GROUP", fill: theme.innerCellFill, text: theme.muted)
+                    badgePill(
+                        seq.mode == .autoPour ? strings.bi("定时分段", "Auto Pour") : strings.bi("自由组合", "Custom Group"),
+                        fill: theme.innerCellFill,
+                        text: theme.muted
+                    )
                     if let stats, stats.count > 0 {
                         badgePill(strings.bi("已用 \(stats.count) 次", "Used ×\(stats.count)"), fill: theme.innerCellFill, text: theme.muted)
                     }
@@ -975,8 +980,8 @@ struct CurvesM1PickerView: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(theme.alarm)
                     Text(strings.bi(
-                        "高压通道效应警告：序列包含 > 2.0 bar 非流量压力段。",
-                        "High-pressure channeling warning: sequence includes non-flow stage > 2.0 bar."
+                        "含较高压力段（> 2.0 bar），手冲时请注意通道风险。",
+                        "Includes a pressure stage above 2.0 bar; watch for channeling."
                     ))
                     .hoyiTypography(.auxiliary)
                     .foregroundStyle(theme.ink)
@@ -1097,6 +1102,16 @@ struct CurvesM1PickerView: View {
         case .defaultOrder: return strings.bi("默认", "Default")
         case .recent: return strings.bi("最近", "Recent")
         case .mostUsed: return strings.bi("最常", "Most Used")
+        }
+    }
+
+    private func localizedFactoryCategory(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "light": return strings("curve_category_light")
+        case "medium": return strings("curve_category_medium")
+        case "dark": return strings("curve_category_dark")
+        case "super": return strings("curve_category_super")
+        default: return raw
         }
     }
 
