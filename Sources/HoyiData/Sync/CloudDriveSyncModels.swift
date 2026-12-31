@@ -68,6 +68,7 @@ public enum CloudDriveSyncSpec {
         "app_backup",
         "open_mcp_service",
         "lan_device_identity",
+        "visualizer_credentials_v1",
     ]
 
     private static let deviceIdRegex = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9_-]{1,64}\z"#)

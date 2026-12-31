@@ -251,6 +251,8 @@ extension AppShellStore {
             _ = self.navigationVisibility
             _ = self.chartSeriesSelection
             _ = self.chartAdaptiveSmoothingEnabled
+            _ = self.ghostReferenceEnabled
+            _ = self.pinnedGhostShotId
             _ = self.quickSlotBindings
             _ = self.activeCurveId
             _ = self.defaultBeanConfig

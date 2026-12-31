@@ -387,6 +387,7 @@ final class CloudDriveSyncTests: XCTestCase {
         let fakeEpoch = "epoch-secret-deadbeef-1234-5678"
         try await prefsA.writeEntries(["epoch": .string(fakeEpoch)], group: "ai_credentials_v1")
         try await prefsA.writeEntries(["password": .string(secretToken)], group: "coffee_credentials")
+        try await prefsA.writeEntries(["password": .string(secretToken)], group: "visualizer_credentials_v1")
         XCTAssertTrue(DurableFileStore.writeAtomicDurable(
             data: Data("{\"hmac\":\"\(secretToken)\"}".utf8),
             to: sandboxA.filesDirectory.appendingPathComponent("beanshelf_sync_secrets_v1.json")
@@ -425,7 +426,10 @@ final class CloudDriveSyncTests: XCTestCase {
             XCTAssertFalse(text.contains(fakeEpoch), "credentialEpoch leaked in \(url.lastPathComponent)")
             XCTAssertFalse(text.contains("coffee_credentials"), "coffee_credentials leaked in \(url.lastPathComponent)")
             XCTAssertFalse(text.contains("ai_credentials_v1"), "ai_credentials_v1 leaked in \(url.lastPathComponent)")
+            XCTAssertFalse(text.contains("visualizer_credentials_v1"), "visualizer_credentials_v1 leaked in \(url.lastPathComponent)")
         }
+        XCTAssertTrue(CloudDriveSyncSpec.forbiddenPreferenceGroups.contains("visualizer_credentials_v1"))
+        XCTAssertFalse(CloudDriveSyncSpec.isAllowedPreferenceGroup("visualizer_credentials_v1", includeAppearanceAndWallpaper: true))
         XCTAssertGreaterThan(scannedFiles, 0)
         XCTAssertEqual(CloudDriveSyncSpec.syncedPreferenceGroups.count, 22)
     }

@@ -264,6 +264,7 @@ final class AppBackupEngineTests: XCTestCase {
             "device_auto_connect_session",
             "machine_write_safety",
             "app_backup",
+            "visualizer_credentials_v1",
         ]
         for name in excludedPrefs {
             XCTAssertTrue(DurableFileStore.writeAtomicDurable(
