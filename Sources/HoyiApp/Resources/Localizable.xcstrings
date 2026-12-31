@@ -33521,13 +33521,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bloom pause (0x80 bit5) and valve state are observed from the machine; single-curve stage boundaries follow the recipe water/time state machine."
+            "value": "Bloom pause and valve state come from the machine; single-curve stage boundaries follow recipe water and time."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "闷蒸（0x80 bit5）与阀门状态由咖啡机实测；单曲线切段号按配方水量与时间状态机推算。"
+            "value": "闷蒸与阀门状态由咖啡机实测，单曲线切段按配方水量与时间推算。"
           }
         }
       }
@@ -41473,13 +41473,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Secondary sensor %1$@ g (experimental)"
+            "value": "Secondary sensor %1$@ g"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "次传感器 %1$@ g（实验性）"
+            "value": "副秤传感器 %1$@ g"
           }
         }
       }
