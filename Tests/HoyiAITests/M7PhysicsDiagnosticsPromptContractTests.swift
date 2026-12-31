@@ -92,16 +92,21 @@ struct M7PhysicsDiagnosticsPromptContractTests {
             ],
             totalWaterLimitMl: 60
         )
-        let samples: [ShotPoint] = (0..<30).map { i in
-            ShotPoint(
-                elapsedMs: Int64(i) * 500,
-                pressureTenthsBar: i < 6 ? 30 : 90,
+        let samples: [ShotPoint] = (0..<30).map { (i: Int) -> ShotPoint in
+            let elapsedMs: Int64 = Int64(i) * 500
+            let pressureTenthsBar: Int = i < 6 ? 30 : 90
+            let waterTenthsMl: Int = i * 20
+            let weightHundredthsGram: Int = i * 120
+            let beverageHundredthsGram: Int = i >= 8 ? (i - 7) * 140 : 0
+            return ShotPoint(
+                elapsedMs: elapsedMs,
+                pressureTenthsBar: pressureTenthsBar,
                 machineFlowTenthsMlPerSecond: 20,
-                waterTenthsMl: i * 20,
+                waterTenthsMl: waterTenthsMl,
                 temperatureHundredthsC: 9300,
-                weightHundredthsGram: i * 120,
+                weightHundredthsGram: weightHundredthsGram,
                 brewing: true,
-                beverageHundredthsGram: i >= 8 ? (i - 7) * 140 : 0,
+                beverageHundredthsGram: beverageHundredthsGram,
                 beverageSource: .confirmed,
                 beverageSegmentId: 0
             )
@@ -183,12 +188,15 @@ struct M7PhysicsDiagnosticsPromptContractTests {
             ],
             totalWaterLimitMl: 60
         )
-        let samplesNoScale: [ShotPoint] = (0..<24).map { i in
-            ShotPoint(
-                elapsedMs: Int64(i) * 500,
-                pressureTenthsBar: i < 5 ? 30 : 90,
+        let samplesNoScale: [ShotPoint] = (0..<24).map { (i: Int) -> ShotPoint in
+            let elapsedMs: Int64 = Int64(i) * 500
+            let pressureTenthsBar: Int = i < 5 ? 30 : 90
+            let waterTenthsMl: Int = i * 20
+            return ShotPoint(
+                elapsedMs: elapsedMs,
+                pressureTenthsBar: pressureTenthsBar,
                 machineFlowTenthsMlPerSecond: 20,
-                waterTenthsMl: i * 20,
+                waterTenthsMl: waterTenthsMl,
                 temperatureHundredthsC: 9300,
                 weightHundredthsGram: nil,
                 brewing: true
