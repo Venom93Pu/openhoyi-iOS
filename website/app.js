@@ -2,282 +2,711 @@
   'use strict';
 
   // =========================================================================
-  // 1. 5x7 Dot-Matrix Industrial Renderer (matches OpenHOYI Studio LED dials)
+  // 1. Studio Screenshot Gallery Manifest (Contract: ./assets/screenshots/*)
   // =========================================================================
-  const GLYPHS_5X7 = {
-    '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
-    '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
-    '2': ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
-    '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
-    '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
-    '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
-    '6': ['01110', '10000', '11110', '10001', '10001', '10001', '01110'],
-    '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
-    '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
-    '9': ['01110', '10001', '10001', '01111', '00001', '00010', '01100'],
-    '.': ['000', '000', '000', '000', '000', '010', '010'],
-    '<': ['00010', '00100', '01000', '10000', '01000', '00100', '00010'],
+  const GALLERY_TABS = ['home', 'extraction', 'curves', 'history', 'ai', 'hub'];
+
+  const GALLERY_SCENES = {
+    home: {
+      indexLabel: '01 / 06',
+      primaryLightboxIndex: 0,
+      zh: {
+        title: '首页中控：双锅炉控温、粉液比算重与随手微调',
+        desc: '换豆想临时改 1°C 或调整粉液比，直接在首页改完就冲，不会改坏原来的配方模板；锅炉真正站稳与蓝牙秤电量一目了然。',
+      },
+      en: {
+        title: 'Bar Console: Dual-Boiler Control, Brew Ratio & Quick Tweaks',
+        desc: 'Adjust temperature or calculate yield from your dose and brew ratio right on Home without altering saved recipes, with clear boiler stability and scale battery status.',
+      },
+    },
+    extraction: {
+      indexLabel: '02 / 06',
+      primaryLightboxIndex: 2,
+      zh: {
+        title: '实时萃取：叠加高分参考轨，连秤自动预测提前停泵',
+        desc: '开冲时叠上同一支豆好喝的那一杯做虚线参考，快慢一眼看清；连上蓝牙秤后会提前预测收尾，并随着每次冲煮自动校准余滴。',
+      },
+      en: {
+        title: 'Live Brew: Ghost Reference Overlay & Predictive Auto-Stop',
+        desc: 'Compare every shot live against a dashed Ghost curve from your best brew, while smart predictive stop learns after-drip timing for consistently accurate yield.',
+      },
+    },
+    curves: {
+      indexLabel: '03 / 06',
+      primaryLightboxIndex: 4,
+      zh: {
+        title: '曲线创作：像调风味一样搭变压曲线，点图切段也能请 AI 帮忙',
+        desc: '从四种经典风格起步，几步调好预浸、主萃与尾段；轻点预览曲线即可跳到对应段落，还能带着默认豆请 HOYI.AI 起草或复核。',
+      },
+      en: {
+        title: 'Curve Studio: Guided Brew Styles, Tap-to-Edit & AI Collaboration',
+        desc: 'Start from 4 classic espresso styles or flip to full stage editing anytime. Tap any part of the curve preview to jump straight to its controls, or ask HOYI.AI to draft.',
+      },
+    },
+    history: {
+      indexLabel: '04 / 06',
+      primaryLightboxIndex: 5,
+      zh: {
+        title: '单杯复盘：直接看粉饼阻力走势与通道提醒',
+        desc: '横向滑动曲线回看每一秒实测数据，直观呈现粉饼阻力、导流度、通道提醒、首滴时间和留水量，AI 也能据此给你调磨建议。',
+      },
+      en: {
+        title: 'Shot Review: Puck Resistance Trends & Channeling Alerts',
+        desc: 'Slide across the curve to inspect exact readings alongside puck resistance, flow conductance, channeling alerts, first drip, and retention—ready for AI dial-in advice.',
+      },
+    },
+    ai: {
+      indexLabel: '05 / 06',
+      primaryLightboxIndex: 6,
+      zh: {
+        title: 'HOYI.AI 调豆助手：读懂单杯曲线并给出可编辑配方草稿',
+        desc: '接入 DeepSeek、OpenAI / Ollama、Claude 与 Gemini，结合历史曲线、粉饼诊断与豆仓信息回答调磨问题；只出主意，绝不擅自控机或改库。',
+      },
+      en: {
+        title: 'HOYI.AI Advisor: Shot Diagnostics & Editable Curve Drafts',
+        desc: 'Connect DeepSeek, OpenAI / Ollama, Claude, or Gemini to analyze your shots, puck behavior, and beans—always advisory only, never touching hardware or overwriting recipes.',
+      },
+    },
+    hub: {
+      indexLabel: '06 / 06',
+      primaryLightboxIndex: 7,
+      zh: {
+        title: '豆仓与同步：余量杯数一目了然，免费账号也能跨端自动同步',
+        desc: '打开就知道每支豆还剩多少克、够冲几杯（不足一杯暖金提示）；在 iPad 和 iPhone 选同一个 iCloud 云盘文件夹，数据自动保持一致。',
+      },
+      en: {
+        title: 'Beans & Sync: Remaining Cups at a Glance + Free iCloud Sync',
+        desc: 'See remaining grams, peak flavor days, and cup estimates right away, and keep iPad and iPhone synced automatically through any shared iCloud Drive folder.',
+      },
+    },
   };
 
-  function renderDotMatrices() {
-    const NS = 'http://www.w3.org/2000/svg';
-    document.querySelectorAll('.dot-host').forEach((host) => {
-      const text = host.dataset.dotText || '';
-      const color = host.dataset.dotColor || 'var(--ink)';
-      const heightPx = Number(host.dataset.dotSize) || 34;
-      const pitch = 5;
-      const radius = 1.85;
-      const gapCols = 1;
-      const glyphs = Array.from(text).map((ch) => GLYPHS_5X7[ch] || GLYPHS_5X7['0']);
-      let totalCols = 0;
-      glyphs.forEach((g, idx) => {
-        totalCols += g[0].length + (idx < glyphs.length - 1 ? gapCols : 0);
-      });
-      const vbW = Math.max(1, totalCols * pitch);
-      const vbH = 7 * pitch;
-
-      const svg = document.createElementNS(NS, 'svg');
-      svg.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
-      svg.setAttribute('height', String(heightPx));
-      svg.setAttribute('class', 'dot-matrix-svg');
-      svg.setAttribute('aria-hidden', 'true');
-
-      let colOffset = 0;
-      glyphs.forEach((rows) => {
-        const cols = rows[0].length;
-        for (let r = 0; r < 7; r++) {
-          for (let c = 0; c < cols; c++) {
-            const on = rows[r][c] === '1';
-            const dot = document.createElementNS(NS, 'circle');
-            dot.setAttribute('cx', String((colOffset + c) * pitch + pitch / 2));
-            dot.setAttribute('cy', String(r * pitch + pitch / 2));
-            dot.setAttribute('r', String(radius));
-            dot.setAttribute('fill', on ? color : 'var(--dot-off)');
-            svg.appendChild(dot);
-          }
-        }
-        colOffset += cols + gapCols;
-      });
-      host.textContent = '';
-      host.appendChild(svg);
-    });
-  }
+  const LIGHTBOX_SLIDES = [
+    {
+      tab: 'home',
+      device: 'iPadOS',
+      light: './assets/screenshots/ipad-home-light.webp',
+      dark: './assets/screenshots/ipad-home-dark.webp',
+      zh: {
+        title: 'iPad 横屏首页中控台',
+        desc: '双锅炉实时温稳监控、首页随手微调水温与粉液比算重，专为放在吧台长时间使用打造。',
+      },
+      en: {
+        title: 'iPad Landscape Bar Console',
+        desc: 'Dual-boiler temperature stability, inline tweaks, and brew-ratio yield calculation built for desktop bar use.',
+      },
+    },
+    {
+      tab: 'home',
+      device: 'iOS',
+      light: './assets/screenshots/iphone-home-light.webp',
+      dark: './assets/screenshots/iphone-home-dark.webp',
+      zh: {
+        title: 'iPhone 竖屏首页中控',
+        desc: '同一个安装包原生适配 iPhone 竖屏，单手就能切常用配方、算粉液比和查看蓝牙秤状态。',
+      },
+      en: {
+        title: 'iPhone Portrait Console',
+        desc: 'The same app adapts natively to iPhone portrait for one-handed preset switching, brew ratios, and scale readiness.',
+      },
+    },
+    {
+      tab: 'extraction',
+      device: 'iPadOS',
+      light: './assets/screenshots/ipad-extraction-light.webp',
+      dark: './assets/screenshots/ipad-extraction-dark.webp',
+      zh: {
+        title: 'iPad 实时萃取与参考曲线叠底',
+        desc: '压力、注水/出液流速、水温与液重同屏呈现，叠加高分历史虚线参考曲线，萃取节奏一眼掌握。',
+      },
+      en: {
+        title: 'iPad Live Brew & Ghost Reference Curve',
+        desc: 'Pressure, water & cup flow, temperature, and weight plotted cleanly with a live dashed Ghost reference curve.',
+      },
+    },
+    {
+      tab: 'extraction',
+      device: 'iOS',
+      light: './assets/screenshots/iphone-extraction-light.webp',
+      dark: './assets/screenshots/iphone-extraction-dark.webp',
+      zh: {
+        title: 'iPhone 随身实时看萃取',
+        desc: '清晰易读的实时数字与预测提前停泵进度，底部急停按钮避开系统手势条，随时点得到。',
+      },
+      en: {
+        title: 'iPhone Live Brew Monitor',
+        desc: 'Clear live telemetry and predictive auto-stop progress with an unobstructed bottom stop control.',
+      },
+    },
+    {
+      tab: 'curves',
+      device: 'iPadOS',
+      light: './assets/screenshots/ipad-curve-semantic-light.webp',
+      dark: './assets/screenshots/ipad-curve-semantic-dark.webp',
+      zh: {
+        title: '曲线风味向导、点图切段与 AI 起草',
+        desc: '无需写复杂参数，几步搭出变压曲线；轻点预览图直接跳到对应段，也能一键请 HOYI.AI 起草或复核。',
+      },
+      en: {
+        title: 'Curve Style Wizard, Tap-to-Edit & AI Draft',
+        desc: 'Build a pressure/flow profile in a few flavor-first steps, tap the curve to jump between stages, or collaborate with HOYI.AI.',
+      },
+    },
+    {
+      tab: 'history',
+      device: 'iPadOS',
+      light: './assets/screenshots/ipad-history-physics-light.webp',
+      dark: './assets/screenshots/ipad-history-physics-dark.webp',
+      zh: {
+        title: '单杯复盘与粉饼状态诊断',
+        desc: '手指滑过曲线即可逐秒回看原始数据，同步展示粉饼阻力走势、导流度、通道提醒与留水量。',
+      },
+      en: {
+        title: 'Shot Review & Puck Diagnostics',
+        desc: 'Scrub second-by-second shot data alongside puck resistance trends, conductance, channeling alerts, and water retention.',
+      },
+    },
+    {
+      tab: 'ai',
+      device: 'iPadOS',
+      light: './assets/screenshots/ipad-ai-light.webp',
+      dark: './assets/screenshots/ipad-ai-dark.webp',
+      zh: {
+        title: 'HOYI.AI 调豆助手与可视化曲线草稿',
+        desc: '结合历史曲线、粉饼诊断与豆仓信息解答调磨问题，给出的配方草稿进入编辑器确认后才会保存。',
+      },
+      en: {
+        title: 'HOYI.AI Advisor & Visual Curve Drafts',
+        desc: 'Combines shot curves, puck diagnostics, and bean notes to suggest dial-in tweaks and editable curve drafts.',
+      },
+    },
+    {
+      tab: 'hub',
+      device: 'iPadOS',
+      light: './assets/screenshots/ipad-beans-sync-light.webp',
+      dark: './assets/screenshots/ipad-beans-sync-dark.webp',
+      zh: {
+        title: '豆仓卡片与免费账号 iCloud 云盘同步',
+        desc: '直观查看豆子余量、赏味期和估算杯数；选好同一个 iCloud 云盘文件夹，iPad 和 iPhone 自动保持同步。',
+      },
+      en: {
+        title: 'Bean Inventory & Free-Account iCloud Sync',
+        desc: 'Track bean weight, peak flavor window, and cup counts while keeping iPad and iPhone synced via iCloud Drive.',
+      },
+    },
+  ];
 
   // =========================================================================
-  // 2. Studio Light / OLED Dark Theme Toggle
-  // =========================================================================
-  const root = document.documentElement;
-  const themeMeta = document.getElementById('meta-theme-color');
-  const themeToggle = document.getElementById('theme-toggle');
-
-  function applyTheme(mode, persist) {
-    const dark = mode === 'dark';
-    root.setAttribute('data-theme', dark ? 'dark' : 'light');
-    if (themeMeta) themeMeta.setAttribute('content', dark ? '#000000' : '#F2F2EF');
-    if (themeToggle) themeToggle.setAttribute('aria-pressed', String(dark));
-    if (persist) {
-      try { localStorage.setItem('openhoyi_site_theme', dark ? 'dark' : 'light'); } catch (_) {}
-    }
-  }
-
-  const urlTheme = new URLSearchParams(window.location.search).get('theme');
-  let savedTheme = null;
-  try { savedTheme = localStorage.getItem('openhoyi_site_theme'); } catch (_) {}
-  if (urlTheme === 'dark' || urlTheme === 'light') {
-    applyTheme(urlTheme, false);
-  } else if (savedTheme === 'dark' || savedTheme === 'light') {
-    applyTheme(savedTheme, false);
-  } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    applyTheme('dark', false);
-  }
-
-  if (themeToggle) {
-    themeToggle.addEventListener('click', () => {
-      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      applyTheme(next, true);
-    });
-  }
-
-  // =========================================================================
-  // 3. Bilingual ZH / EN Switcher (Zero External Dependencies)
+  // 2. Bilingual ZH / EN Dictionary (100% aligned with index.html data-i18n)
   // =========================================================================
   const I18N_EN = {
-    _title: 'OpenHOYI for iOS & iPadOS — Native SwiftUI Coffee Console',
+    _title: 'OpenHOYI for iOS & iPadOS — Native Coffee Console for iPad & iPhone',
     skip_main: 'Skip to content',
-    nav_preview: 'Preview',
+    nav_preview: 'Interface',
     nav_features: 'Features',
-    nav_install: 'Self-Sign Guide',
+    nav_install: 'Install Guide',
     nav_compat: 'Compatibility',
     nav_curve: 'Curve Relay ↗',
     nav_download: 'Get IPA',
-    hero_badge: 'Pure Swift 6 / SwiftUI · iPad Landscape Console + iPhone 18 Pro Max Universal Single-Target',
-    hero_h1_line1: 'HOYI precision engineering,',
+    hero_badge: 'Native iPad Bar Console + iPhone Companion · GPL-2.0 Open Source · Zero Tracking',
+    hero_h1_line1: 'HOYI espresso craft,',
     hero_h1_line2: 'crafted natively for iPad & iPhone',
-    hero_lede: 'An independent personal pure Swift / SwiftUI client. Built with OpenHOYI Studio porcelain & OLED dark aesthetics, byte-accurate HOYI BLE protocol & 12 Bluetooth scale adapters, uncompromised hardware safety gates, 6+1 smooth curves, 23-group Android-compatible backup, 4-protocol native HOYI.AI advisor, plus LAN BeanShelf sync & 26-tool Open MCP server. Zero telemetry.',
-    rel_spec: 'Universal arm64 Unsigned IPA · iOS/iPadOS 17.0+',
+    hero_lede: 'An independent native Apple app for HOYI espresso machines. Designed in Studio warm white and OLED pure black, with free-account iCloud Drive sync, quick home tweaks, predictive auto-stop, guided curve creation, live Ghost reference curves, puck diagnostics, 12 Bluetooth scales, and HOYI.AI. One app for both iPad and iPhone—all data stays yours.',
+    rel_spec: 'Universal iPad & iPhone Package (Unsigned IPA) · iOS 17+',
     rel_sha_label: 'SHA-256',
     copy_btn: 'Copy',
-    rel_status_fallback: 'Milestone M1–M6 · 92,285-symbol stack audit 0 bailouts',
+    rel_status_fallback: 'Latest Release · Installs with a Free Personal Apple ID',
     hero_cta_download: 'Download Unsigned IPA',
-    hero_cta_install: 'Self-Sign Guide',
-    tab_home: 'Studio Console',
-    tab_extract: 'Live 6+1 Curves',
-    tab_ai: 'HOYI.AI 4-Protocol',
-    preview_hint: 'Click ◐ in the top bar to switch Studio Light / OLED Dark live',
-    mock_home_title: 'Studio Bar Console',
-    mock_preheat: 'Preheat 0pt Pill · 93.0°C',
-    mock_brew_boiler: 'BREW BOILER',
-    mock_inline_readback: 'In-place readback · Coalesced ±1°C queue',
-    mock_steam_boiler: 'STEAM BOILER',
-    mock_steam_note: '0x80 isolated · Never fabricates stale temp',
-    slot_a: 'Light Roast 4-Stage Flow',
-    slot_b: 'Kasuya 10-Pour Preset',
-    slot_c: 'Classic 9 bar Espresso',
-    slot_d: '6 bar Flat Floral',
-    mock_default_bean: 'Default Bean: Ethiopia Bensa G1 · 232g',
-    mock_ext_title: '6+1 Live Extraction · Left-Lever Observe',
-    kpi_p: 'Pressure bar',
-    kpi_f: 'Cup / Water Flow',
-    kpi_t: 'Brew Temp °C',
-    kpi_w: 'Yield / Lever',
-    mock_shared_axis: 'Shared Right Flow Axis 0–5',
-    mock_observe_left: 'Pure Left-Lever Manual (observeOnly) · BLE E-Stop Honestly Hidden',
-    mock_ai_guard: 'Zero Control · Zero Direct Write · Keychain Isolated',
-    mock_ai_q: 'Flow spiked late in this shot with slight astringency — draft a gentler decline?',
-    mock_ai_a: 'Puck erosion spotted after 18s. Extending pre-infusion +1s and tapering 1.8 → 1.3 mL/s. Draft proposal ready without modifying your curve library.',
-    mock_prop_name: 'Light Floral · Gentle Taper v2',
-    mock_prop_btn: 'Review & Save in Native Editor →',
-    phone_title: 'Beans · 3-Layer Bento',
-    phone_bean_name: 'Esmeralda Red Geisha',
-    phone_last_cup: '<1 Cup Left',
-    phone_rem: 'Remaining (g)',
-    phone_cups: 'Est. Cups',
-    phone_roast: 'Roast Profile',
-    phone_roast_v: 'Light · Agtron 76',
-    phone_origin: 'Origin & Terroir',
-    phone_origin_v: 'Panama · Washed',
-    phone_backup: '2-Way Backup',
-    phone_backup_v: '23-Group ZIP Sync',
-    phone_rinse: 'Rinse Guard',
-    phone_rinse_v: 'Skip Flush Deduct',
-    phone_peak: 'D+12 · Peak Flavor',
-    rail_home: 'Home',
-    rail_curves: 'Curves',
-    rail_extract: 'Brew',
-    rail_beans: 'Beans',
+    hero_cta_install: 'Install & Renewal Guide',
+    tab_home: 'Bar Console',
+    tab_extract: 'Live Brew',
+    tab_curves: 'Curve Studio',
+    tab_history: 'Shot Review',
+    tab_ai: 'HOYI.AI',
+    tab_hub: 'Beans & Sync',
+    preview_hint: 'Click ◐ above to switch Light / OLED Dark screenshots live · Click any screen to zoom',
+    zoom_hint: 'Zoom',
+    cap_ipad_home: 'Landscape Console · Dual-Boiler Control & Quick Tweaks',
+    cap_iphone_home: 'One-Hand Portrait · Brew Ratios & Favorite Presets',
+    cap_ipad_ext: 'Live Brew · Top-Rated Ghost Curve Overlay',
+    cap_iphone_ext: 'Pocket Monitor · Predictive Auto-Stop',
+    cap_ipad_curves: 'Style Wizard ⇄ Pro Stages · Tap Curve to Jump & AI Draft',
+    cap_ipad_history: 'Shot Review · Puck Resistance, Conductance & Channeling Alerts',
+    cap_ipad_ai: 'HOYI.AI Dial-In Advisor · Shot Review & Editable Curve Drafts',
+    cap_ipad_hub: 'Bean Inventory & Free-Account iCloud Drive Auto Sync',
+    scene_home_t: GALLERY_SCENES.home.en.title,
+    scene_home_d: GALLERY_SCENES.home.en.desc,
+    gallery_fullscreen: 'Fullscreen ↗',
+    hl1_t: 'Free-Account iCloud Sync',
+    hl1_d: 'No paid developer account needed—just pick the same iCloud Drive folder on iPad and iPhone.',
+    hl2_t: 'Design Curves by Flavor',
+    hl2_d: 'Skip complex tables: shape a pressure or flow profile in a few steps, tap to jump stages, or ask AI to draft.',
+    hl3_t: 'Ghost Overlay & Puck Check',
+    hl3_d: 'Compare shots live against a favorite brew, then check puck resistance and channeling alerts after every pull.',
+    hl4_t: 'Smart Auto-Stop & Bar Ready',
+    hl4_d: 'Works with 12 Bluetooth scales with self-learning after-drip stop, crash-safe real-device design, and zero tracking.',
+    feat_title: 'Thoughtful tools for every cup at your bar',
+    feat_lede: 'Clean, legible, and free of clutter—temperature control, guided curves, puck review, bean tracking, and multi-device sync designed to feel natural from day one.',
+    f1_tag: 'Cross-Device Sync · Free Apple ID',
+    f1_title: 'Automatic iCloud Drive Sync Across iPad & iPhone—No Paid Account',
+    f1_desc: 'You do not need a paid Apple Developer membership. Pick one shared folder in iCloud Drive on both iPad and iPhone, and your beans, custom curves, shot history, and preferences stay quietly in sync.',
+    f1_g1_t: 'Conflict-Free Device Folders',
+    f1_g1: 'Each device saves its own incremental updates cleanly so one device never overwrites another.',
+    f1_g2_t: 'Private Re-Encrypted AI Threads',
+    f1_g2: 'Keeps sync light by omitting bulky raw images and re-encrypting chats under each device key.',
+    f1_g3_t: 'Never Double-Deducts Beans',
+    f1_g3: 'Deduplicates every shot across devices so your remaining bean weight always stays accurate.',
+    f1_g4_t: 'Pauses While Brewing, Keys Stay Local',
+    f1_g4: 'Automatically pauses during active shots; machine passwords, API keys, and demo data never leave your device.',
+    f2_tag: 'Brew Control · Predictive Auto-Stop',
+    f2_title: 'Quick Home Tweaks, Brew Ratios & Predictive Auto-Stop',
+    f2_desc: 'Dialing in a fresh bag? Nudge temperature by 1°C, calculate target yield from your default dose and brew ratio, or pause stop-by-weight right on Home without changing your saved template—and save back only when you love the result.',
+    f2_s1: 'Predictive Auto-Stop: Uses live flow to stop right on target, with early-shot protection and scale-disconnect safety.',
+    f2_s2: 'Self-Learning After-Drip: Quietly measures natural post-stop drip to fine-tune stop timing for each curve.',
+    f2_s3: 'Thermal Stability & Low-Battery Cues: Confirms 20s boiler stability before you pull and warns when your scale runs low.',
+    f3_tag: 'Curve Studio · Guided & Pro Modes',
+    f3_title: 'Style Wizard ⇄ Pro Stages, Tap-to-Edit & AI Collaboration',
+    f3_desc: 'Start from 4 familiar styles—Classic 9 bar, Lever Decline, Light-Roast Bloom & High Flow, or Gentle Low Pressure—to build a valid curve in seconds, or switch to full stage controls anytime without losing exact numbers.',
+    f3_l1_t: 'Tap the Curve to Jump Segments',
+    f3_l1_d: 'Tap any section on the live preview to highlight that stage and scroll right to its controls.',
+    f3_l2_t: 'Ask AI to Draft for Your Current Bean',
+    f3_l2_d: 'Send your active bean roast and tasting notes to HOYI.AI in one tap to generate a starting curve.',
+    f3_l3_t: 'Fine-Tune & Get a Second Opinion',
+    f3_l3_d: 'Tweak stages by feel, send your draft back to HOYI.AI for review, and save only when you confirm.',
+    f4_tag: 'Live Reference · Puck Diagnostics',
+    f4_title: 'Live Ghost Reference Curve & Clear Puck Diagnostics',
+    f4_desc: 'Automatically overlays a top-rated shot from the same bean (or any shot you pin) as a dashed Ghost guide. Afterwards, slide across the curve to inspect exact points alongside puck resistance, conductance, channeling alerts, first drip, and retention—shared directly with HOYI.AI.',
+    f4_toggle_on: 'Smoothing ON · Compare Raw',
+    f4_toggle_off: 'Raw Readings · Enable Smoothing',
+    f4_note: 'Smoothing is display-only to keep lines easy to read—it never alters raw recordings, auto-stop, or bean tracking, and never fakes scale readings.',
+    f5_tag: 'HOYI.AI · Advisory Only · Never Controls Machine',
+    f5_title: 'Four AI Providers to Choose From—Reads Curves, Bags & Shots',
+    f5_desc: 'Connect DeepSeek, OpenAI (including local Ollama on your home Wi-Fi), Claude, or Gemini. It reads your shot curves, puck checks, and bean bag notes, supports free offline PDF/photo reading, and writes crisp 3-line shot recaps—with zero hardware control and zero silent edits.',
+    f5_p1: 'Direct official endpoints, optional web search, and explicit confirmation before cloud image OCR',
+    f5_p2: 'Automatically supports latest models and works with free local Ollama on your LAN',
+    f5_p3: 'Native streaming replies with clean tables and readable dial-in advice',
+    f5_p4: 'Keys stay in Apple Keychain & secure headers, with adjustable reasoning depth',
+    f6_tag: 'Community · Care & Everyday Polish',
+    f6_title: 'Visualizer.coffee Upload, Multi-Machine Import & Descale Guide',
+    f6_desc: 'Stay connected with the specialty coffee community and keep your machine healthy: share shots to Visualizer.coffee, bring in curves from popular machines, follow safety-checked descale & backflush guides, and rate cups right after brewing.',
+    f6_g1_t: 'Visualizer.coffee Direct Upload',
+    f6_g1: 'Export standard shot files or upload directly with your account; offline demo mode never sends network traffic.',
+    f6_g2_t: 'Import Curves from Other Machines',
+    f6_g2: 'Convert curves from Decent, GaggiMate, and Meticulous with clear notes on any approximations before saving.',
+    f6_g3_t: 'Safe Descale & Maintenance Log',
+    f6_g3: 'Checks that steam is off and boiler is ≤60°C before guiding descale or backflush steps, and tracks intervals.',
+    f6_g4_t: 'Quick Post-Shot Rating & Smart Beans',
+    f6_g4: 'Rate each cup right as it finishes, spot <1 cup beans in warm gold, and skip bean deduction on quick flushes.',
+    f7_tag: 'Reliable Control · 12 Scales · Local Ecosystem',
+    f7_title: 'Safe Machine Control, 12 Bluetooth Scales, BeanShelf & Open MCP',
+    f7_desc: 'Hardware control is enabled only on verified HOYI firmware (1.1.3–1.1.6), with automatic safety blocking on machine alarms and reconnect recovery mid-shot. Also includes local Wi-Fi BeanShelf sync, Open MCP, a large-type Bar Standby screen, and Siri Shortcuts.',
+    f7_inc_title: '✓ Full Backup Compatible with Android OpenHOYI',
+    f7_chip_curves: 'Custom Curves',
+    f7_chip_seq: 'Pour Sequences',
+    f7_chip_beans: 'Beans & Default',
+    f7_chip_hist: 'Shot History',
+    f7_chip_chart: 'Display Prefs',
+    f7_exc_title: '✕ Private Data That Stays on This Device',
+    f7_ex_ble: 'Bluetooth Pairing & Machine Password',
+    f7_ex_keys: 'AI & Sync Keys',
+    f7_ex_mock: 'Offline Demo Data',
+    f8_tag: 'Principles & Focused Scope',
+    f8_title: 'Zero Tracking · 1 Free Slot · Built for Long Bar Sessions',
+    f8_c1: 'Zero Tracking or Ads: No analytics or ad SDKs—your brew history and notes belong strictly on your devices and personal cloud.',
+    f8_c2: 'One App for Both Devices: iPad and iPhone share just 1 free Apple ID self-signing slot with no extra extension slots consumed.',
+    f8_c3: 'Crash-Safe & Mistap-Safe: Engineered for long, worry-free bar sessions on real devices with unobstructed stop controls.',
+    f8_c4: 'Focused GPL-2.0 Craft: Leaves out thermal printer clutter to stay fast and lean while preserving Android backup compatibility.',
+    inst_title: 'Free Personal Apple ID Install & 7-Day Renewal Guide',
+    inst_lede: 'One package runs natively on both iPad and iPhone while using just 1 free Apple ID slot. No paid developer membership required, and iCloud Drive sync works right away.',
     tool_sidestore: 'SideStore (Recommended)',
     tool_xcode: 'Xcode Source Build',
-    stage_caption: 'Interactive Studio design-token preview synced directly from HoyiThemeTokens locked colors & 5×7 dot matrix (illustrative, not physical hardware capture).',
-    hl1_t: 'Uncompromised Safety Gates',
-    hl1_d: '0xBFFF alarm mask, F_FULLFSYNC recovery barrier, zero blind retries on unknown writes.',
-    hl2_t: 'Shared Flow Axis + 1€ Filter',
-    hl2_d: 'WATER_FLOW & FLOW share right axis; monochrome left lever; raw telemetry untouched.',
-    hl3_t: 'Android Bidirectional Backup',
-    hl3_d: 'Includes persistent default bean & 3-layer Bento archive; local BLE & AI keys strictly excluded.',
-    hl4_t: 'Native HOYI.AI Advisor',
-    hl4_d: 'DeepSeek / OpenAI / Claude / Gemini + zero-cost offline PDFKit/Vision, zero machine control.',
-    feat_title: 'Built for daily bar reliability and native craft',
-    feat_lede: 'Engineered around strict BLE protocol invariants, honest verification boundaries, and clear separation of shipped vs. evolving capabilities.',
-    f1_tag: 'BLE & Hardware Safety · M1–M5a / M6a',
-    f1_title: 'Byte-Accurate HOYI Protocol + BLE Resync + Local MetricKit',
-    f1_desc: 'Strictly isolates 0x40/0x80 live telemetry from 0x83 setting frames with high-frequency event dispatch and ±1°C coalescing. M6a ports upstream PR #381 frame boundary resync & mid-extraction uplink preservation plus live-sandbox-only Apple MetricKit local diagnostics.',
-    f1_g1: 'Control enabled exclusively on 1.1.3–1.1.6; all other firmware locked UNSUPPORTED read-only',
-    f1_g2: 'All alarms except C16 hard-block extraction start to prevent blind commands',
-    f1_g3: 'Persists marker via F_FULLFSYNC before record; GATT callback ≠ hardware execution',
-    f1_g4: 'Covers BOOKOO, Felicita, TIMEMORE, Acaia, and DiFluid specified protocols',
-    f2_tag: 'Curves, Scrub & Net Yield · M5a / M5f / M6b',
-    f2_title: '6+1 Smooth Curves, Single-Shot Raw Scrub, 1€ Filter & Net Yield',
-    f2_desc: 'Factory and custom curves share one Fritsch–Carlson monotone cubic spline pipeline. Adds shared right-axis WATER_FLOW/FLOW, monochrome left lever, display-only BeverageWeightEstimator segments, and M6b zero-interpolation historical scrub probe with discrete haptics.',
-    f2_toggle_on: '1€ Smooth ON · Compare Raw',
-    f2_toggle_off: 'Raw Telemetry · Enable 1€ Filter',
-    f2_note: 'Pure display layer: never mutates raw samples, TSV/CSV, 12-col AI projection, stop-by-weight, or bean deduction.',
-    f3_tag: 'Beans, History Filters & Backup · M5a / M5g / M6b',
-    f3_title: '3-Layer Bento Beans, History Search/Filters & 23-Group Backup',
-    f3_desc: '3-layer Bento detail card with dual 5×7 dot-matrix remaining grams & cup counter (warm gold <1 cup highlight) and low-pressure rinse guard. M5g reconciles authoritative shot metadata, and M6b adds history search, multi-dimensional filters, and a Studio summary bar.',
-    f3_inc_title: '✓ Included in 23-Group Cross-Platform ZIP',
-    f3_exc_title: '✕ Strictly Excluded from Backup',
-    f4_tag: 'HOYI.AI Advisor · M5b / M5e–M5g',
-    f4_title: '4-Protocol Native HOYI.AI Advisor (Zero Control · Zero Write)',
-    f4_desc: 'Pure Swift 6 native wire adapters (including stateless OpenAI /v1/responses routing) with strict SSRF & no-redirect firewall. Ships 15/16 strictly read-only & anti-ABA draft proposal tools, cross-tool single-shot review, rich inline Markdown tables, 200k lossless compaction, EXIF-stripped images, and dual-track document extraction.',
-    f4_p1: '4 hardcoded HTTPS endpoints · web_search · pre-network .inFlight OCR barrier',
-    f4_p2: 'Opt-in LAN HTTP / local Ollama support (omits Authorization header when key is empty)',
-    f4_p3: 'Native Messages SSE streaming with strict message_stop termination check',
-    f4_p4: 'Header-only x-goog-api-key (never in URL) · thoughtSignature roundtrip',
-    f5_tag: 'Ecosystem & Bar UX · M5c / M6b Shipped',
-    f5_title: 'BeanShelf Sync, 26-Tool Open MCP, In-Process AppIntents & Bar Board',
-    f5_desc: 'Foreground-only Network.framework LAN server (9-endpoint BeanShelf sync + 26-tool Open MCP with 12-gate sleep & 8-slot SSE Hub). M6b adds single-target in-process AppIntents (Siri / Shortcuts / Action Button), Studio Bar Standby Dashboard (auto-dismissing on any safety risk), and a global haptics toggle.',
-    f6_tag: 'Engineering Red Lines & Scope',
-    f6_title: 'Zero Telemetry · No Printer · 1 MB Stack Guard',
-    f6_c1: 'Zero Third-Party Telemetry: No RUM, TDEM, analytics, or crash SDKs — data stays strictly local.',
-    f6_c2: 'No Direction-4 Thermal Printer: Deliberately omitted to keep the iOS/iPadOS client lean and focused.',
-    f6_c3: 'Single-Target Universal Self-Sign: iPad + iPhone share 1 free Apple ID App ID quota.',
-    f6_c4: '92,285-Symbol Stack Depth Gate: 0 bailouts / max 7,881 (<12,000) protecting iOS 1 MB real-device stack.',
-    inst_title: 'Personal Apple ID Self-Signing & 7-Day Renewal Guide',
-    inst_lede: 'OpenHOYI ships as an unsigned Universal arm64 IPA. Its single-target architecture consumes only 1 free Apple ID App ID (no paid developer account or extension quotas needed).',
-    ss_1_t: 'Download Unsigned IPA & Verify SHA-256',
-    ss_1_d: 'Download OpenHOYI-M6-unsigned.ipa from GitHub Releases into the iOS Files app and verify against SHA256SUMS.txt.',
-    ss_2_t: 'Sign & Install via SideStore (+)',
-    ss_2_d: 'Open SideStore (with local WireGuard / StosVPN loopback active) and import the IPA. Only 1 App ID is consumed.',
-    ss_3_t: 'Trust Certificate & Enable Developer Mode',
-    ss_3_d: 'Go to Settings → General → VPN & Device Management to trust your personal Apple ID certificate and confirm iOS 17+ Developer Mode is ON.',
-    as_1_t: 'Run AltServer on macOS/Windows (Same Wi-Fi)',
-    as_1_d: 'Start AltServer on your computer and keep your iPad/iPhone on the same LAN or connected over USB.',
-    as_2_t: 'Import IPA into AltStore',
-    as_2_d: 'Use Share → Open in AltStore or tap "+" inside My Apps to sign and install OpenHOYI-M6-unsigned.ipa.',
-    as_3_t: 'Refresh Every 7 Days Over Wi-Fi',
-    as_3_d: 'Tap Refresh before expiration to renew in place with zero data loss.',
-    sl_1_t: 'Connect Device via USB & Drag IPA',
-    sl_1_d: 'Launch Sideloadly on macOS/Windows, plug in your iPad/iPhone, and drop OpenHOYI-M6-unsigned.ipa.',
-    sl_2_t: 'Sign with Personal Apple ID',
-    sl_2_d: 'Keep standard Normal Install mode and click Start to sign and deploy.',
-    sl_3_t: 'Renew In-Place — Never Uninstall First',
-    sl_3_d: 'Always re-sign over the existing install with the same Apple ID & Bundle ID.',
-    xc_1_t: 'Create Local Signing Config (Git-Ignored)',
-    xc_1_d: 'Copy Config/LocalSigning.xcconfig.example to Config/LocalSigning.xcconfig and set your personal DEVELOPMENT_TEAM & PRODUCT_BUNDLE_IDENTIFIER.',
-    xc_2_t: 'Generate Project & Run on Device',
-    xc_2_d: 'Run xcodegen generate at the repo root, open OpenHOYI.xcodeproj, and run HoyiApp (or OpenHOYI-Mock sandbox) on your device.',
-    xc_3_t: 'Run Stack & Safety Gates Before Packaging',
-    xc_3_d: 'Use the built-in scripts to verify arm64 Release symbol stack depth (<12,000) and public-safety audit.',
-    renew_title: '7-Day Renewal & Anti-Data-Loss Rules',
-    renew_1: 'Never uninstall an expired app: uninstalling wipes the container. Re-signing in place with the same Apple ID + Bundle ID restores access cleanly.',
-    renew_2: 'Out-of-sandbox 5-slot rolling backups: export 23-group ZIP backups to the Files app (iCloud Drive or On My iPad) and keep 5 rolling snapshots outside the app container.',
-    renew_3: 'Physically isolated Mock sandbox: explore every screen and 4-protocol AI advisor safely in mock-sandbox/ with zero BLE traffic and zero mutation of live/.',
-    compat_title: 'Honest Verification Boundaries & Scale Compatibility',
-    compat_lede: 'Mocks and unit tests never substitute for real-machine hardware acceptance. Below is the exact boundary of what is verified vs. pending physical hardware.',
-    bnd_ok_t: '✓ Verified via Unit Tests / Mock / Simulators (M1–M6)',
-    bnd_ok_1: 'All 495 Swift unit tests (protocol codecs, safety FSM, 12 scale adapters, 23-group backup roundtrip, M5d–M5g history cleanup & reconciliation, OpenAI Responses API, M5f net beverage weight + AI cross-tool review, NWListener loopback E2E for BeanShelf & Open MCP, M6a #381 BLE resync + local MetricKit, and M6b scrub/filters/standby/AppIntents).',
-    bnd_ok_2: 'Isolated Mock sandbox + 9 sharded dual-device XCUITest classes on iPad 11" landscape & iPhone 18 Pro Max portrait/landscape (v0.6.0-m6 4-suite targeted run incl. M6bExperienceUITests 4/4 PASS on both devices).',
-    bnd_ok_3: 'Release arm64 full-symbol stack depth audit: 92,285 symbols, 0 bailouts, max 7,881 (<12,000 limit, incl. in-process Metadata.appintents).',
-    bnd_ok_4: 'OpenSpec strict validation 14/14 passed (14/14 archived, 0 errors/warnings), public safety audit 0 findings & GitHub Actions CI green.',
-    bnd_wait_t: '! Pending Physical Hardware, OS Delivery & Live API Key Acceptance',
-    bnd_wait_1: 'Physical HOYI machine (FW 1.1.3–1.1.6) & Bluetooth scale BLE control, stop-by-weight, passive left-lever (0x80), M6a mid-extraction BLE reconnect resync & late 0x83 recovery, short-rinse filtering, and M5f live segmented beverage weight recording.',
-    bnd_wait_2: 'Physical iOS MetricKit crash/exit delivery, Siri / Shortcuts / Action Button AppIntents & live 12-gate sleep, physical Taptic haptics & live alarm standby dismissal, local-network & Bonjour interop, plus live multi-provider API Keys.',
-    bnd_wait_3: 'Safety Notice: Never leave an active brew unattended; stay beside the machine on initial runs and keep physical hardware stop accessible.',
-    scale_summary: 'Expand 12 Bluetooth Scale Protocol Adapters (5 Brands)',
-    th_brand: 'Brand / Protocol Adapter',
-    th_cap: 'Supported Capabilities & Notes',
-    sc_bookoo: 'Weight, device flow rate, battery, hardware/auto tare, stop-by-weight',
-    sc_felicita: 'Gram weight, battery estimate, tare & stop-by-weight (read-only mode uses app software tare)',
-    sc_timemore: 'TES015/016/017 weight, flow, battery, tare & stop-by-weight; legacy timemore scale uses app software tare',
-    sc_acaia: 'Gram weight, battery, manual/auto tare, stop-by-weight',
-    sc_difluid: 'Gram weight, battery, tare & stop-by-weight (min firmware V300 / V010)',
-    cb_title: 'Offline Curve Share Relay (Compatible with Upstream Links → iOS App)',
-    cb_desc: 'Fully compatible with upstream boolean93.github.io/openhoyi/curve/#... and V1/V2 payloads. Decodes charts locally in-browser and launches openhoyi://curve#... directly into the iPad / iPhone app.',
+    ss_1_t: 'Download the Unsigned IPA & Check SHA-256',
+    ss_1_d: 'Download OpenHOYI-v0.7.1-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
+    ss_2_t: 'Tap "+" in SideStore to Install',
+    ss_2_d: 'Open SideStore (with its local loopback VPN enabled) and pick the IPA. It uses only 1 free slot and installs in seconds.',
+    ss_3_t: 'Trust Your Certificate & Enable Developer Mode',
+    ss_3_d: 'Go to Settings → General → VPN & Device Management to trust your Apple ID certificate and ensure iOS Developer Mode is ON.',
+    as_1_t: 'Run AltServer on Your Computer (Same Wi-Fi)',
+    as_1_d: 'Start AltServer on macOS or Windows and keep your iPad/iPhone on the same Wi-Fi network (or connected via USB).',
+    as_2_t: 'Import the IPA into AltStore',
+    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.7.1-unsigned.ipa.',
+    as_3_t: 'Refresh Every 7 Days Without Losing Data',
+    as_3_d: 'Tap Refresh over Wi-Fi before the 7-day certificate expires—no uninstall needed.',
+    sl_1_t: 'Connect via USB & Drop the IPA',
+    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.7.1-unsigned.ipa.',
+    sl_2_t: 'Sign with Your Personal Apple ID',
+    sl_2_d: 'Keep standard install mode with no extra injections and click Start.',
+    sl_3_t: 'Always Renew In-Place—Never Uninstall First',
+    sl_3_d: 'Enable Wi-Fi refresh or re-sign over the existing app with the same Apple ID to keep all data intact.',
+    xc_1_t: 'Set Up Local Personal Signing',
+    xc_1_d: 'Clone the repository, copy Config/LocalSigning.xcconfig.example to Config/LocalSigning.xcconfig, and enter your signing details.',
+    xc_2_t: 'Generate & Run on Your Device',
+    xc_2_d: 'Run xcodegen generate in the repo folder, open OpenHOYI.xcodeproj, and run HoyiApp.',
+    xc_3_t: 'Try Every Screen Offline First',
+    xc_3_d: 'Switch to the OpenHOYI-Mock scheme or enable offline demo mode inside the app—demo data is kept completely separate.',
+    renew_title: '7-Day Renewal & Peace-of-Mind Tips',
+    renew_1: 'Never uninstall an expired app: deleting it wipes local storage. Just re-sign in place with the same Apple ID and everything returns.',
+    renew_2: 'Keep your data outside the app: turn on iCloud Drive auto sync or export backup ZIPs to Files so re-installs are effortless.',
+    renew_3: 'Try offline before pairing: explore the curve studio, beans, and AI advisor in built-in demo mode without touching real machine data.',
+    compat_title: 'Device Support & Honest Testing Progress',
+    compat_lede: 'We clearly separate what is thoroughly verified in software from what benefits from ongoing real-machine testing.',
+    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.7.1)',
+    bnd_ok_1: 'Hundreds of automated checks pass across machine communication, safety alarm blocking, 12 Bluetooth scales, Android-compatible backups, iCloud Drive sync, predictive stop-by-weight, puck diagnostics, guided curves, and HOYI.AI flows.',
+    bnd_ok_2: 'Verified across both iPad landscape and iPhone portrait/landscape simulators covering daily brewing, curve editing, shot review, and AI workflows with clean spacing and tap targets.',
+    bnd_ok_3: 'Passed real-device crash-safety and open-source privacy checks—no personal data bundled, and no paid Apple Developer entitlements required.',
+    bnd_ok_4: 'Want the full engineering test suite numbers and technical audit log? Expand the developer details at the bottom of the GitHub README.',
+    bnd_wait_t: '! Areas to Watch on Physical Hardware & Live Accounts',
+    bnd_wait_1: 'Physical machine & Bluetooth scale pairing: live pulls with the new guided curve styles, long-term after-drip convergence, manual left-lever monitoring, mid-shot Bluetooth recovery, and the ≤60°C descale check.',
+    bnd_wait_2: 'Multi-device & live services: first-time iCloud Drive folder sync between two physical devices, Siri Shortcuts & haptics, local Wi-Fi discovery, plus your own Visualizer.coffee and AI API accounts.',
+    bnd_wait_3: 'Safety Notice: Never leave an active brew unattended. Stay beside the machine during initial runs, confirm live readings update normally, and keep the physical hardware stop within reach.',
+    scale_summary: 'View All 12 Supported Bluetooth Scales (5 Brands)',
+    th_brand: 'Brand & Models',
+    th_cap: 'Supported Features',
+    sc_bookoo: 'Live weight, scale flow rate, battery, auto tare & stop-by-weight',
+    sc_felicita: 'Gram weight, battery estimate, tare & stop-by-weight (older read-only models use app tare)',
+    sc_timemore: 'Weight, flow rate, battery, tare & stop-by-weight (older models use app software tare)',
+    sc_acaia: 'Gram weight, battery, manual or auto tare & stop-by-weight',
+    sc_difluid: 'Gram weight, battery, tare & stop-by-weight (recent official scale firmware recommended)',
+    cb_title: 'Offline Recipe Link Relay (Open Directly in iPad / iPhone App)',
+    cb_desc: 'Compatible with recipe links shared from Android OpenHOYI. Preview curves and pour-over steps locally in your browser—nothing is uploaded—then tap once to import into OpenHOYI on iPad or iPhone.',
     cb_demo: 'Preview Sample Curve ↗',
     cb_tool: 'Open Link Decoder',
-    footer_ack: 'Independent personal pure Swift / SwiftUI client. Not affiliated with or endorsed by HOYI; provided AS-IS with zero third-party telemetry. Deep thanks to upstream Android open-source project boolean93/openhoyi (GPL v2) and its community.',
+    footer_ack: 'Independent personal open-source client licensed under GPL-2.0. Not affiliated with or endorsed by HOYI; provided AS-IS with zero third-party tracking. Deep thanks to upstream Android open-source project boolean93/openhoyi (GPL-2.0) and its community.',
     footer_curve: 'Curve Relay',
     footer_upstream: 'Upstream Android ↗',
   };
 
+  const DEFAULT_REL_SPEC_ZH = 'iPad & iPhone 通用安装包（未签名 IPA）· iOS 17+';
   const I18N_ZH = {};
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     I18N_ZH[el.dataset.i18n] = el.innerHTML;
   });
   I18N_ZH._title = document.title;
 
-  const langToggle = document.getElementById('lang-toggle');
   let currentLang = 'zh';
+  let currentTheme = 'light';
+  let activeTab = 'home';
+  let latestIpaSizeMb = null;
+  let lightboxOpen = false;
+  let lightboxIndex = 0;
+  let lastFocusedBeforeLightbox = null;
+  let smoothingOn = true;
+
+  // =========================================================================
+  // 3. Studio Light / OLED Dark Theme Toggle + Screenshot Live Sync
+  // =========================================================================
+  const root = document.documentElement;
+  const themeMeta = document.getElementById('meta-theme-color');
+  const themeToggle = document.getElementById('theme-toggle');
+  const shotImages = Array.from(document.querySelectorAll('.shot-img'));
+
+  function swapImageSource(img, nextSrc) {
+    if (!img || !nextSrc || img.getAttribute('src') === nextSrc) return;
+    img.classList.add('is-swapping');
+    const preloader = new Image();
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      img.src = nextSrc;
+      requestAnimationFrame(() => img.classList.remove('is-swapping'));
+    };
+    preloader.onload = finish;
+    preloader.onerror = finish;
+    preloader.src = nextSrc;
+    if (preloader.complete) finish();
+  }
+
+  function syncScreenshotsToTheme(mode) {
+    const isDark = mode === 'dark';
+    shotImages.forEach((img) => {
+      const targetSrc = isDark ? img.dataset.darkSrc : img.dataset.lightSrc;
+      swapImageSource(img, targetSrc);
+    });
+    if (lightboxOpen) {
+      renderLightboxSlide();
+    }
+  }
+
+  function applyTheme(mode, persist) {
+    const dark = mode === 'dark';
+    currentTheme = dark ? 'dark' : 'light';
+    root.setAttribute('data-theme', currentTheme);
+    if (themeMeta) themeMeta.setAttribute('content', dark ? '#000000' : '#F2F2EF');
+    if (themeToggle) themeToggle.setAttribute('aria-pressed', String(dark));
+    syncScreenshotsToTheme(currentTheme);
+    if (persist) {
+      try { localStorage.setItem('openhoyi_site_theme', currentTheme); } catch (_) {}
+    }
+  }
+
+  if (themeToggle) {
+    themeToggle.addEventListener('click', () => {
+      const next = currentTheme === 'dark' ? 'light' : 'dark';
+      applyTheme(next, true);
+    });
+  }
+
+  // =========================================================================
+  // 4. Dual-Device 6-Tab Gallery Switcher
+  // =========================================================================
+  const galleryTabButtons = Array.from(document.querySelectorAll('[data-gallery-tab]'));
+  const galleryPanels = Array.from(document.querySelectorAll('[data-gallery-panel]'));
+  const stepIndexEl = document.getElementById('gallery-step-index');
+  const captionTitleEl = document.getElementById('gallery-caption-title');
+  const captionDescEl = document.getElementById('gallery-caption-desc');
+  const galleryPrevBtn = document.getElementById('gallery-prev-btn');
+  const galleryNextBtn = document.getElementById('gallery-next-btn');
+  const galleryOpenBtn = document.getElementById('gallery-open-lightbox-btn');
+
+  function updateGalleryCaption() {
+    const scene = GALLERY_SCENES[activeTab] || GALLERY_SCENES.home;
+    const copy = currentLang === 'en' ? scene.en : scene.zh;
+    if (stepIndexEl) stepIndexEl.textContent = scene.indexLabel;
+    if (captionTitleEl) captionTitleEl.textContent = copy.title;
+    if (captionDescEl) captionDescEl.textContent = copy.desc;
+  }
+
+  function activateGalleryTab(tabKey, focusTabButton) {
+    if (!GALLERY_SCENES[tabKey]) return;
+    activeTab = tabKey;
+    galleryTabButtons.forEach((btn) => {
+      const isSelected = btn.dataset.galleryTab === tabKey;
+      btn.setAttribute('aria-selected', String(isSelected));
+      btn.tabIndex = isSelected ? 0 : -1;
+      if (isSelected && focusTabButton) btn.focus();
+    });
+    galleryPanels.forEach((panel) => {
+      const match = panel.dataset.galleryPanel === tabKey;
+      panel.hidden = !match;
+      panel.classList.toggle('is-active', match);
+    });
+    updateGalleryCaption();
+  }
+
+  galleryTabButtons.forEach((btn, idx) => {
+    btn.tabIndex = idx === 0 ? 0 : -1;
+    btn.addEventListener('click', () => activateGalleryTab(btn.dataset.galleryTab, false));
+    btn.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+      e.preventDefault();
+      let nextIdx = idx;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % galleryTabButtons.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + galleryTabButtons.length) % galleryTabButtons.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = galleryTabButtons.length - 1;
+      activateGalleryTab(galleryTabButtons[nextIdx].dataset.galleryTab, true);
+    });
+  });
+
+  if (galleryPrevBtn) {
+    galleryPrevBtn.addEventListener('click', () => {
+      const i = GALLERY_TABS.indexOf(activeTab);
+      const prev = GALLERY_TABS[(i - 1 + GALLERY_TABS.length) % GALLERY_TABS.length];
+      activateGalleryTab(prev, false);
+    });
+  }
+
+  if (galleryNextBtn) {
+    galleryNextBtn.addEventListener('click', () => {
+      const i = GALLERY_TABS.indexOf(activeTab);
+      const next = GALLERY_TABS[(i + 1) % GALLERY_TABS.length];
+      activateGalleryTab(next, false);
+    });
+  }
+
+  // =========================================================================
+  // 5. Fullscreen Accessible Lightbox (Keyboard, Focus Trap, Touch Swipe)
+  // =========================================================================
+  const lightboxEl = document.getElementById('lightbox');
+  const lightboxImg = document.getElementById('lightbox-img');
+  const lightboxDevice = document.getElementById('lightbox-device');
+  const lightboxThemePill = document.getElementById('lightbox-theme-pill');
+  const lightboxTitle = document.getElementById('lightbox-title');
+  const lightboxDesc = document.getElementById('lightbox-desc');
+  const lightboxCounter = document.getElementById('lightbox-counter');
+  const lightboxCloseBtn = document.getElementById('lightbox-close-btn');
+  const lightboxPrevBtn = document.getElementById('lightbox-prev-btn');
+  const lightboxNextBtn = document.getElementById('lightbox-next-btn');
+  const lightboxStage = document.getElementById('lightbox-stage');
+  const lightboxTriggers = Array.from(document.querySelectorAll('[data-lightbox-index]'));
+
+  function updateTriggerA11yLabels() {
+    lightboxTriggers.forEach((btn) => {
+      const idx = Number(btn.dataset.lightboxIndex);
+      const slide = LIGHTBOX_SLIDES[idx];
+      if (!slide) return;
+      const copy = currentLang === 'en' ? slide.en : slide.zh;
+      btn.setAttribute('aria-label', currentLang === 'en' ? `Open fullscreen: ${copy.title}` : `放大查看：${copy.title}`);
+      const img = btn.querySelector('img');
+      if (img) img.alt = copy.title;
+    });
+    if (galleryPrevBtn) galleryPrevBtn.setAttribute('aria-label', currentLang === 'en' ? 'Previous screen' : '上一个界面');
+    if (galleryNextBtn) galleryNextBtn.setAttribute('aria-label', currentLang === 'en' ? 'Next screen' : '下一个界面');
+    if (lightboxCloseBtn) lightboxCloseBtn.setAttribute('aria-label', currentLang === 'en' ? 'Close fullscreen preview' : '关闭大图预览');
+    if (lightboxPrevBtn) lightboxPrevBtn.setAttribute('aria-label', currentLang === 'en' ? 'Previous screenshot' : '上一张截图');
+    if (lightboxNextBtn) lightboxNextBtn.setAttribute('aria-label', currentLang === 'en' ? 'Next screenshot' : '下一张截图');
+  }
+
+  function renderLightboxSlide() {
+    const slide = LIGHTBOX_SLIDES[lightboxIndex];
+    if (!slide || !lightboxImg) return;
+    const copy = currentLang === 'en' ? slide.en : slide.zh;
+    const src = currentTheme === 'dark' ? slide.dark : slide.light;
+    if (lightboxImg.getAttribute('src') !== src) {
+      lightboxImg.src = src;
+    }
+    lightboxImg.alt = copy.title;
+    if (lightboxDevice) lightboxDevice.textContent = slide.device;
+    if (lightboxThemePill) {
+      lightboxThemePill.textContent = currentTheme === 'dark'
+        ? (currentLang === 'en' ? 'OLED Dark' : 'OLED 纯黑')
+        : (currentLang === 'en' ? 'Studio Light' : 'Studio 暖白');
+    }
+    if (lightboxTitle) lightboxTitle.textContent = copy.title;
+    if (lightboxDesc) lightboxDesc.textContent = copy.desc;
+    if (lightboxCounter) lightboxCounter.textContent = `${lightboxIndex + 1} / ${LIGHTBOX_SLIDES.length}`;
+  }
+
+  function openLightbox(index) {
+    if (!lightboxEl) return;
+    const total = LIGHTBOX_SLIDES.length;
+    lightboxIndex = ((index % total) + total) % total;
+    lastFocusedBeforeLightbox = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    lightboxOpen = true;
+    renderLightboxSlide();
+    lightboxEl.hidden = false;
+    document.body.classList.add('lightbox-open');
+    if (lightboxCloseBtn) lightboxCloseBtn.focus();
+  }
+
+  function closeLightbox() {
+    if (!lightboxEl || !lightboxOpen) return;
+    lightboxOpen = false;
+    lightboxEl.hidden = true;
+    document.body.classList.remove('lightbox-open');
+    if (lastFocusedBeforeLightbox && typeof lastFocusedBeforeLightbox.focus === 'function') {
+      lastFocusedBeforeLightbox.focus();
+    }
+    lastFocusedBeforeLightbox = null;
+  }
+
+  function stepLightbox(delta) {
+    const total = LIGHTBOX_SLIDES.length;
+    lightboxIndex = (lightboxIndex + delta + total) % total;
+    const slide = LIGHTBOX_SLIDES[lightboxIndex];
+    if (slide && slide.tab && slide.tab !== activeTab) {
+      activateGalleryTab(slide.tab, false);
+    }
+    renderLightboxSlide();
+  }
+
+  lightboxTriggers.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openLightbox(Number(btn.dataset.lightboxIndex) || 0);
+    });
+  });
+
+  if (galleryOpenBtn) {
+    galleryOpenBtn.addEventListener('click', () => {
+      const scene = GALLERY_SCENES[activeTab] || GALLERY_SCENES.home;
+      openLightbox(scene.primaryLightboxIndex || 0);
+    });
+  }
+
+  document.querySelectorAll('[data-lightbox-close]').forEach((el) => {
+    el.addEventListener('click', closeLightbox);
+  });
+  if (lightboxPrevBtn) lightboxPrevBtn.addEventListener('click', () => stepLightbox(-1));
+  if (lightboxNextBtn) lightboxNextBtn.addEventListener('click', () => stepLightbox(1));
+
+  document.addEventListener('keydown', (e) => {
+    if (!lightboxOpen) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeLightbox();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      stepLightbox(-1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepLightbox(1);
+    } else if (e.key === 'Tab') {
+      const focusables = [lightboxCloseBtn, lightboxPrevBtn, lightboxNextBtn].filter(Boolean);
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
+
+  // Mobile touch swipe navigation inside lightbox
+  if (lightboxStage) {
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let trackingTouch = false;
+
+    lightboxStage.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) {
+        trackingTouch = false;
+        return;
+      }
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      trackingTouch = true;
+    }, { passive: true });
+
+    lightboxStage.addEventListener('touchend', (e) => {
+      if (!trackingTouch || !e.changedTouches.length) return;
+      trackingTouch = false;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      if (Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+        stepLightbox(dx < 0 ? 1 : -1);
+      }
+    }, { passive: true });
+  }
+
+  // =========================================================================
+  // 6. Bilingual Switcher + Curve Smoothing Demo + Self-Sign Tabs
+  // =========================================================================
+  const langToggle = document.getElementById('lang-toggle');
+  const filterBtn = document.getElementById('filter-toggle-btn');
+  const smoothPath = document.getElementById('curve-smooth-path');
+  const rawPath = document.getElementById('curve-raw-path');
+  const filterLabel = document.getElementById('filter-label');
+
+  function updateReleaseSpecText() {
+    const specEl = document.getElementById('rel-spec');
+    if (!specEl) return;
+    if (latestIpaSizeMb) {
+      specEl.textContent = currentLang === 'en'
+        ? `Universal iPad & iPhone Package (Unsigned IPA) · iOS 17+ · ${latestIpaSizeMb} MB`
+        : `iPad & iPhone 通用安装包（未签名 IPA）· iOS 17+ · ${latestIpaSizeMb} MB`;
+    } else {
+      specEl.textContent = currentLang === 'en' ? I18N_EN.rel_spec : DEFAULT_REL_SPEC_ZH;
+    }
+  }
+
+  function updateFilterButtonLabel() {
+    if (!filterBtn) return;
+    if (currentLang === 'en') {
+      filterBtn.textContent = smoothingOn ? I18N_EN.f4_toggle_on : I18N_EN.f4_toggle_off;
+    } else {
+      filterBtn.textContent = smoothingOn ? '平滑已开启 · 对比原始' : '原始采样 · 开启曲线平滑';
+    }
+    if (filterLabel) {
+      filterLabel.textContent = smoothingOn
+        ? (currentLang === 'en' ? 'Smart Curve Smoothing + Ghost' : '智能曲线平滑 + 参考轨')
+        : (currentLang === 'en' ? 'Raw Readings + Ghost' : '原始读数 + 参考轨');
+    }
+  }
 
   function applyLang(lang, persist) {
     currentLang = lang === 'en' ? 'en' : 'zh';
@@ -288,7 +717,9 @@
       const key = el.dataset.i18n;
       if (currentLang === 'en' && I18N_EN[key] !== undefined) {
         if (key === 'footer_ack') {
-          el.innerHTML = 'Independent personal pure Swift / SwiftUI client. Not affiliated with or endorsed by HOYI; provided AS-IS with zero third-party telemetry. Deep thanks to upstream Android open-source project <a href="https://github.com/boolean93/openhoyi" rel="noopener">boolean93/openhoyi</a> (GPL v2) and its community.';
+          el.innerHTML = 'Independent personal open-source client licensed under <a href="https://github.com/PuGuanyu/openhoyi-iOS/blob/main/LICENSE" rel="noopener">GPL-2.0</a>. Not affiliated with or endorsed by HOYI; provided AS-IS with zero third-party tracking. Deep thanks to upstream Android open-source project <a href="https://github.com/boolean93/openhoyi" rel="noopener">boolean93/openhoyi</a> (GPL-2.0) and its community.';
+        } else if (key === 'bnd_ok_4') {
+          el.innerHTML = 'Want the full engineering test suite numbers and technical audit log? Expand the developer details at the bottom of the <a href="https://github.com/PuGuanyu/openhoyi-iOS#readme" rel="noopener">GitHub README</a>.';
         } else {
           el.textContent = I18N_EN[key];
         }
@@ -296,43 +727,13 @@
         el.innerHTML = I18N_ZH[key];
       }
     });
+    updateReleaseSpecText();
     updateFilterButtonLabel();
+    updateGalleryCaption();
+    updateTriggerA11yLabels();
+    if (lightboxOpen) renderLightboxSlide();
     if (persist) {
       try { localStorage.setItem('openhoyi_site_lang', currentLang); } catch (_) {}
-    }
-  }
-
-  // =========================================================================
-  // 4. Interactive Preview Switcher, 1€ Filter Demo, & Self-Sign Tool Tabs
-  // =========================================================================
-  const screenButtons = Array.from(document.querySelectorAll('[data-screen]'));
-  const screenPanels = Array.from(document.querySelectorAll('[data-panel]'));
-  const railItems = Array.from(document.querySelectorAll('[data-rail]'));
-
-  screenButtons.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = btn.dataset.screen;
-      screenButtons.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
-      screenPanels.forEach((p) => p.classList.toggle('is-visible', p.dataset.panel === target));
-      railItems.forEach((r) => r.classList.toggle('is-active', r.dataset.rail === target));
-    });
-  });
-
-  const filterBtn = document.getElementById('filter-toggle-btn');
-  const smoothPath = document.getElementById('curve-smooth-path');
-  const rawPath = document.getElementById('curve-raw-path');
-  const filterLabel = document.getElementById('filter-label');
-  let smoothingOn = true;
-
-  function updateFilterButtonLabel() {
-    if (!filterBtn) return;
-    if (currentLang === 'en') {
-      filterBtn.textContent = smoothingOn ? I18N_EN.f2_toggle_on : I18N_EN.f2_toggle_off;
-    } else {
-      filterBtn.textContent = smoothingOn ? '平滑已开启 · 点击对比原始' : '原始直通中 · 开启 1€ 平滑';
-    }
-    if (filterLabel) {
-      filterLabel.textContent = smoothingOn ? '1€ Filter · Pure Display' : 'Raw Samples · Direct Pass-through';
     }
   }
 
@@ -343,7 +744,7 @@
       smoothPath.style.opacity = smoothingOn ? '1' : '0';
       rawPath.style.opacity = smoothingOn ? '0.45' : '1';
       rawPath.setAttribute('stroke', smoothingOn ? 'var(--muted)' : 'var(--c-water-flow)');
-      rawPath.setAttribute('stroke-width', smoothingOn ? '1.5' : '2.4');
+      rawPath.setAttribute('stroke-width', smoothingOn ? '1.4' : '2.4');
       updateFilterButtonLabel();
     });
   }
@@ -359,7 +760,7 @@
   });
 
   // =========================================================================
-  // 5. Copy Helpers (SHA-256 & Verification Command)
+  // 7. Copy Helpers (SHA-256 & Verification Command)
   // =========================================================================
   function bindCopy(btnId, textGetter) {
     const btn = document.getElementById(btnId);
@@ -385,7 +786,7 @@
   });
 
   // =========================================================================
-  // 6. GitHub Releases API Live Hydration (Graceful Fallback to v0.6.0-m6)
+  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.7.1)
   // =========================================================================
   function hydrateLatestRelease() {
     if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
@@ -404,16 +805,13 @@
           a.browser_download_url.startsWith('https://github.com/PuGuanyu/openhoyi-iOS/releases/download/'));
         const tagEl = document.getElementById('rel-tag');
         const dlBtn = document.getElementById('rel-download-btn');
-        const specEl = document.getElementById('rel-spec');
         if (tagEl) tagEl.textContent = rel.tag_name;
         if (dlBtn) {
           dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/PuGuanyu/openhoyi-iOS/releases/latest');
         }
-        if (ipa && Number.isFinite(ipa.size) && ipa.size > 0 && specEl) {
-          const mb = (ipa.size / (1024 * 1024)).toFixed(1);
-          specEl.textContent = currentLang === 'en'
-            ? `Universal arm64 Unsigned IPA · iOS/iPadOS 17.0+ · ${mb} MB`
-            : `Universal arm64 未签名 IPA · iOS/iPadOS 17.0+ · ${mb} MB`;
+        if (ipa && Number.isFinite(ipa.size) && ipa.size > 0) {
+          latestIpaSizeMb = (ipa.size / (1024 * 1024)).toFixed(1);
+          updateReleaseSpecText();
         }
         if (ipa && typeof ipa.digest === 'string' && /^sha256:[a-f0-9]{64}$/i.test(ipa.digest)) {
           const hex = ipa.digest.slice(7);
@@ -423,18 +821,32 @@
         }
       })
       .catch(() => {
-        // Repo may be private or network offline — static fallback remains active and valid.
+        // Repo may be private or network offline — static v0.7.1 fallback remains active and valid.
       })
       .finally(() => clearTimeout(timer));
   }
 
-  // Boot
-  renderDotMatrices();
+  // Boot (run after all state, DOM references, and handlers are initialized)
+  const urlTheme = new URLSearchParams(window.location.search).get('theme');
+  let savedTheme = null;
+  try { savedTheme = localStorage.getItem('openhoyi_site_theme'); } catch (_) {}
+  if (urlTheme === 'dark' || urlTheme === 'light') {
+    applyTheme(urlTheme, false);
+  } else if (savedTheme === 'dark' || savedTheme === 'light') {
+    applyTheme(savedTheme, false);
+  } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+    applyTheme('dark', false);
+  }
+
   const urlLang = new URLSearchParams(window.location.search).get('lang');
   let savedLang = null;
   try { savedLang = localStorage.getItem('openhoyi_site_lang'); } catch (_) {}
   if (urlLang === 'en' || (!urlLang && savedLang === 'en')) {
     applyLang('en', false);
+  } else {
+    updateFilterButtonLabel();
+    updateGalleryCaption();
+    updateTriggerA11yLabels();
   }
   if (langToggle) {
     langToggle.addEventListener('click', () => {
