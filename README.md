@@ -6,7 +6,7 @@
 
 ---
 
-## 核心能力（M1–M6）
+## 核心能力（M1–M7）
 
 - **逐字节 HOYI 协议、BLE 帧边界重同步与不可降级硬件安全门禁（M1–M5a / M6a）**
   - 仅开放固件 `1.1.3`–`1.1.6` 控制，其余固件强制只读 `UNSUPPORTED`；告警阻断掩码 `0xBFFF`（仅 `C16` 非阻断）。
@@ -37,6 +37,11 @@
   - **BeanShelf 9 端点 HMAC-SHA256 双向同步**：6 位 60s PIN + 5 错锁 5m、固定白底静区 QR、本机非备份展示名别名、5 步同步（含 P0 双重防重扣与 `sync-floor-clamp` `>=0g` 保底）。
   - **Open MCP 服务端（MCP `2025-03-26`）**：26 个工具（7 级最小权限默认仅 `read`）、独立 8 路 SSE Hub、12 项保守休眠安全门禁（`sleep_coffee_machine` 与无打印机幂等 `disconnect_device`，严禁加热/启停萃取/急停/改机设）、一次性 `ohmcp_<48hex>` 令牌（仅存 SHA-256 摘要）与零明文审计日志。
   - **无打印机双组 `DeviceHub` 工作台**：`.scale` Tab 升级为「设备（咖啡机 / 电子秤）」+「局域网联动（BeanShelf / Open MCP）」2 组 4 项，内置待审外部提案审批箱（暖金角标 + 左「拒绝」/ 右「审阅并确认」→ 共享原生编辑器手动保存），零方向 4 热敏打印机残留。
+- **M7 零权限 iCloud Drive 增量同步与冲煮智能升级（M7）**
+  - **零 Entitlement iCloud Drive 自动增量同步**：通过 `UIDocumentPickerViewController`（`.folder`）+ 本机 Security-Scoped Bookmark + `NSFileCoordinator` 在个人免费 Apple ID 单 Target 自签包上实现 iPad/iPhone 自动同步（零 iCloud/CloudKit Entitlement）；按设备目录防冲突写入、不可变 `shots/` 分片、去重壁纸资产与豆仓按 `eventId` 防重扣；同步前对 HOYI.AI 会话剥离原图/PDF 二进制并以对端本机主密钥 + `credentialEpoch` 重加密，严禁同步 BLE 密码、API Key、BeanShelf HMAC、Open MCP Token 与 Visualizer 凭证；萃中与模拟沙盒严格暂停。
+  - **首页原地微调、粉液比算重与自适应预测停机**：支持不修改曲线模板的临时调温、按默认豆粉重×粉液比算目标重或临时关闭到重停机（仅自定义曲线允许显式写回模板，完整保留固件 `1.1.4` `0x11` `96°C` 上限与安全放宽最大水量）；预测停机采用 1.5–2.0s OLS 流速斜率与 `<=6.0g` 前瞻硬钳位，保留 7s 防误停、1.5s 断秤停机与左拨杆纯观测保护，并在停泵后以非阻塞只读 3.5s 余滴窗口自学习按曲线分桶的滞后时间。
+  - **实时参考轨（Ghost）与粉饼物理诊断**：萃取实时图表支持自动匹配同豆/同曲线 5★ 记录或手动钉选作为虚线参考轨（按 `beverageSegmentId` 断段、零 BLE 副作用）；历史复盘、HOYI.AI 与 Open MCP 1:1 透出经居中平滑降噪与有效主萃取区门禁（`P>=1.5 bar && Q_in>=0.3 mL/s`）计算的粉饼阻力、导流度、`dC/dt` 通道尖峰、连秤首滴与机+粉滞留（无秤严格 `nil` 不伪造）。
+  - **社区生态互通、设备保养向导与界面文案净化**：支持 Visualizer.coffee Shot JSON 导出与 Keychain 隔离直传（模拟沙盒零外网）、Decent `.tcl`/JSON / GaggiMate / Meticulous 曲线近似导入（强制勾选确认有损提示后保存）、带蒸汽关闭与 `<=60°C` 强门禁校验的半自动除垢/反冲洗保养向导、20s 锅炉温稳状态、蓝牙秤 `<=20%` 低电提醒、冲后快评条，并完成全仓日常界面文案去 debug 化与自然双语净化。
 
 ---
 
@@ -70,17 +75,19 @@
 
 Mock 与单元测试绝不等同于真实硬件验收。以下如实区分当前已完成验证的范围与仍需真实设备验收的边界：
 
-### ✅ 单测 / Mock / 模拟器已验（M1–M6）
+### ✅ 单测 / Mock / 模拟器已验（M1–M7）
 
 | 验证项 | 实测结果 |
 |---|---|
-| SwiftPM 全量单元测试（8 个 Test Target） | **495 / 495 PASS**（33 XCTest + 462 Swift Testing，58 个测试套件；覆盖协议、安全 FSM、12 类秤、23 组备份、M5d–M5g 历史净化与对账、OpenAI Responses API、M5f 净液重 + AI 跨工具复盘、BeanShelf 9 端点 & Open MCP 26 工具真实环回 E2E、M6a `#381` BLE 帧边界重同步 + MetricKit 本地脱敏去重与 ZIP 导出、M6b 单杯原始探针 + 历史搜索筛选 + 吧台待机退场与 AppIntents 对话） |
-| 双模拟器 9 类分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | **9 个独立 XCTestCase 分片类**（持久化热机克隆默认 `--workers 2`，支持 `--suite` / `--only` / `--full`；`v0.6.0-m6` 双端定向 `CoreBrewFlowUITests` + `M2BeansAndHistoryUITests` + `M2SettingsAndBackupUITests` + `M6bExperienceUITests` **4/4 iPad PASS & 4/4 iPhone PASS**，覆盖吧台待机看板横竖屏、历史搜索筛选、全局触觉开关、无打印机双组 DeviceHub 与核心萃取流） |
-| Release `arm64` 全符号 SwiftUI 栈深度审计 | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`92,285` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 7,881`（`< 12,000` 红线，守护真机 1 MB 主线程栈；含 `Metadata.appintents` 进程内提取） |
-| OpenSpec 严格校验 & `Info.plist` | **14 / 14 passed（0 错 0 警）** & 归档校验 **14 / 14 passed**，`plutil -lint Config/Info.plist: OK`，零 `"label printer"` 残留 |
-| 公开仓隐私与安全审计 & GitHub Actions CI | `scripts/audit_public_safety.py` **0 findings**（零公司信息/密钥/本机绝对路径），`CI Verification`（Ubuntu 安全/OpenSpec/静态站 + macOS 8 目标 SwiftPM）全绿 |
+| SwiftPM 全量单元测试（8 个 Test Target） | **559 / 559 PASS**（39 XCTest + 520 Swift Testing，71 个 Swift Testing 套件；在 M1–M6 全量基础上新增 M7 iCloud Drive 增量合并/防泄露/AI 跨密钥重加密、一次覆写与自适应预测停机/余滴自学习、Ghost 参考轨与粉饼物理诊断 + AI/MCP 1:1 契约、Visualizer 直传、三格式曲线近似导入、保养除垢降温互锁与 20s 锅炉温稳全套单测） |
+| 双模拟器 9 类分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | **9 / 9 类双端全通过**（持久化热机克隆 `--workers 2`；`--full` 实测 iPad **9/9 PASS** / 428s、iPhone **8/9 PASS** / 490s，同提交 `73b8ffb` 定向复验 `M6bExperienceUITests` 双端 PASS：iPad 42.9s / iPhone 36.5s，全部 9×2 套件均在最新提交上实测通过） |
+| Release `arm64` 全符号 SwiftUI 栈深度审计 | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`105,214` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 9,227`（`OVER_12K = 0`，远低于 `< 12,000` 红线，守护真机 1 MB 主线程栈；含 `Metadata.appintents` 进程内提取） |
+| OpenSpec 严格校验 & `Info.plist` | **20 / 20 passed（0 错 0 警）** & 归档校验 **17 / 17 passed**（含 M7 4 份新主规格），`plutil -lint Config/Info.plist: OK`，零 `.entitlements` 或 iCloud 权限新增 |
+| 公开仓隐私与安全审计 & GitHub Actions CI | `scripts/audit_public_safety.py` 全量扫描 **0 findings**（零公司信息/密钥/本机绝对路径） |
 
 ### ⚠️ 待真机验收（物理硬件 & 实网环境）
+
+- **M7 真机硬件与实网协同**：跨真实 iPad / iPhone 的 iCloud Drive 物理目录增量同步、`.icloud` 占位文件拉取与 Security-Scoped Bookmark 长期授权刷新；真实 HOYI 咖啡机与蓝牙秤组合下的预测到重停机、`3.5s` 余滴滞后自学习收敛、单次覆盖启动、`0x40` 20s 锅炉温稳观察、除垢蒸汽关闭/降温门禁实操与低电蓝牙秤实测；真实 Visualizer.coffee 线上账号直传。
 
 - **真实 HOYI 咖啡机与蓝牙电子秤（含 M6a `#381`）**：固件 `1.1.3`–`1.1.6` 实机控制、到重停液、被动左拨杆（`0x80`）、萃取中 BLE 重连截断前缀重同步与上行保活/迟到 `0x83` 恢复、低压防洗头保护、短放水（`<12s`）与空记录清理，以及 M5f 真实蓝牙秤去皮确认/重连断段与 `beverageWeightGrams` 实机落盘。
 - **M6a 真机 MetricKit 系统投递**：真机运行 iOS/iPadOS 时系统异步投递真实 `MXDiagnosticPayload` 与 `MXMetricPayload.applicationExitMetrics` 至 `live/` 本地脱敏存储并导出诊断 ZIP。
