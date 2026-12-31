@@ -706,7 +706,7 @@ extension AppShellStore {
                 return
             }
             guard runs.allSatisfy({ pressureAllowed.contains($0.parameters) || curveAllowed.contains($0.parameters) }) else {
-                statusBannerMessage = ExtractionStartGate.Block.curveUnverified.rawValue
+                statusBannerMessage = strings.bi("当前序列暂不支持直接启动", "Selected sequence cannot be started directly")
                 return
             }
 
@@ -787,7 +787,7 @@ extension AppShellStore {
                     await refreshHistory()
                 }
                 guard ownsLiveBridgeInternal(bridge) else { return }
-                statusBannerMessage = err
+                statusBannerMessage = localizedBridgeError(err)
                 bumpLiveSnapshotEpochInternal()
                 await refreshLiveSnapshotFromExtension()
                 return

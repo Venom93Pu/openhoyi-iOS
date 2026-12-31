@@ -155,7 +155,7 @@ extension AppShellStore {
         if let yieldMode = override.yieldMode {
             switch yieldMode {
             case .disabledManualStop:
-                parts.append(strings.bi("关按重停", "BBW Off"))
+                parts.append(strings.bi("关按重停", "No Weight Stop"))
             case .weightGrams(let grams):
                 parts.append(String(format: "%.1fg", locale: Locale(identifier: "en_US_POSIX"), grams))
             case .ratio(let dose, let ratio):
@@ -240,8 +240,8 @@ extension AppShellStore {
               custom.id == override.curveId,
               custom.isEditable else {
             return strings.bi(
-                "仅可编辑的自定义曲线支持写回模板；工厂曲线保持只读。",
-                "Only editable custom curves can be written back to template; factory curves remain read-only."
+                "仅自建曲线支持写回模板，工厂曲线不可修改。",
+                "Only custom curves can be updated; factory curves are read-only."
             )
         }
         guard let writeback = override.applyingWriteback(

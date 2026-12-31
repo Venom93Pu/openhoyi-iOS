@@ -259,7 +259,7 @@ private struct BeanShelfHeroHeaderView: View {
                         Circle()
                             .fill(theme.preheatAmber)
                             .frame(width: 6, height: 6)
-                        Text(verbatim: "MOCK · :\(effectivePort)")
+                        Text(verbatim: "\(strings.bi("模拟", "Demo")) · :\(effectivePort)")
                             .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .monospacedDigit()
@@ -301,8 +301,8 @@ private struct BeanShelfHeroHeaderView: View {
                             .hoyiTypography(.action, weightOverride: 550)
                             .foregroundStyle(theme.ink)
                         Text(strings.bi(
-                            "保持前台屏幕常亮，切入后台将安全排空并暂停监听，返回前台自动恢复。",
-                            "Keeps screen awake in foreground; drains safely in background and resumes automatically."
+                            "前台保持屏幕常亮，切入后台时自动暂停，回到前台恢复。",
+                            "Keeps screen awake while open; pauses in background and resumes automatically."
                         ))
                         .hoyiTypography(.caption)
                         .foregroundStyle(theme.muted)

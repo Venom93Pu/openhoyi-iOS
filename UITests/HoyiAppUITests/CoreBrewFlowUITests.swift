@@ -22,7 +22,7 @@ final class CoreBrewFlowUITests: HoyiAppUITestBase {
         // Wait until Mock coffee machine reaches `.ready` (enabling boiler controls and clearing
         // the initial `staleTelemetryNoticeBar` above `dualBoilerSection`) before locking baseline frame.
         let staleNotice = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS '遥测已超过' OR label CONTAINS 'Telemetry stale'")
+            NSPredicate(format: "label CONTAINS '设备数据超过' OR label CONTAINS '遥测已超过' OR label CONTAINS 'Machine data paused' OR label CONTAINS 'Telemetry stale'")
         ).firstMatch
         XCTAssertTrue(
             waitUntil(timeout: 8.0) { plusButton.isEnabled && !staleNotice.exists },

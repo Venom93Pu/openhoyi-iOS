@@ -48,7 +48,7 @@ public enum ExternalCurveImportError: Error, Equatable, Sendable, CustomStringCo
         case .noUsableStages:
             return "Profile contains no usable extraction stages"
         case .conversionFailed(let detail):
-            return "Failed to map curve into HOYI 0x02 boundaries: \(detail)"
+            return "Failed to map curve into HOYI curve limits: \(detail)"
         }
     }
 }
@@ -915,7 +915,7 @@ public enum ExternalCurveImporter {
                 let roundedMean = Int(rawTempC.rounded())
                 warnings.append(
                     String(
-                        format: "原配方含多段变温（%.1f–%.1f°C），HOYI 0x02 单次萃取仅支持单一恒温，已取均值 %d°C。",
+                        format: "原配方含多段变温（%.1f–%.1f°C），HOYI 单次萃取仅支持单一恒温，已取均值 %d°C。",
                         minT,
                         maxT,
                         roundedMean
@@ -979,28 +979,28 @@ public enum ExternalCurveImporter {
         }
 
         if convertedPowerCount > 0 {
-            warnings.append("原配方包含 \(convertedPowerCount) 段水泵功率（power）模式，HOYI 协议无功率直控，已近似映射为压力段。")
+            warnings.append("原配方含 \(convertedPowerCount) 段水泵功率模式，HOYI 不支持功率直控，已近似转为压力段。")
         }
         if timeDrivenCount > 0 {
-            warnings.append("原配方包含 \(timeDrivenCount) 段按时长推进阶段，HOYI 0x02 协议按水量推进各段，已估算并折算为对应水量（mL）。")
+            warnings.append("原配方含 \(timeDrivenCount) 段按时长推进阶段，HOYI 按水量切换各段，已折算为估算水量（mL）。")
         }
         if conditionalExitCount > 0 {
-            warnings.append("原配方包含 \(conditionalExitCount) 处条件跳步（压/流/重量触发退出），HOYI 0x02 不支持条件跳步，已退化为估算水量推进。")
+            warnings.append("原配方含 \(conditionalExitCount) 处条件跳步，HOYI 不支持条件跳步，已改为估算水量推进。")
         }
         if limiterCount > 0 {
-            warnings.append("原配方包含 \(limiterCount) 处压/流互锁限幅（limiter / max_flow_or_pressure），HOYI 0x02 无法同时执行双目标限幅，已忽略限幅约束。")
+            warnings.append("原配方含 \(limiterCount) 处压/流互锁限幅，HOYI 不支持双目标限幅，已忽略限幅。")
         }
         if smoothRampCount > 0 {
-            warnings.append("原配方包含 \(smoothRampCount) 段平滑斜坡或多点动态轨迹，HOYI 每段为固定目标值，已按段均值近似。")
+            warnings.append("原配方含 \(smoothRampCount) 段平滑斜坡或多点轨迹，HOYI 每段为固定目标值，已按均值近似。")
         }
         if adaptiveLockCount > 0 {
-            warnings.append("原配方包含 \(adaptiveLockCount) 处自适应锁值（adaptive），HOYI 协议不支持动态锁定，已退化为固定设定值。")
+            warnings.append("原配方含 \(adaptiveLockCount) 处自适应锁值，HOYI 不支持动态锁定，已改为固定设定值。")
         }
 
         // 3. Compress stages if > 4 down to 4 stages
         if workingStages.count > 4 {
             workingStages = compressStages(workingStages, maxCount: 4)
-            warnings.append("原配方包含 \(originalStageCount) 段，超出 HOYI 0x02 协议 4 段上限，已按相邻目标相似度压缩拟合为 4 段。")
+            warnings.append("原配方共 \(originalStageCount) 段，超出 HOYI 的 4 段上限，已合并近似为 4 段。")
         }
 
         // 4. Determine legal HOYI 0x02 control-mode layout:
@@ -1024,7 +1024,7 @@ public enum ExternalCurveImporter {
                     WorkingStage(name: "\(only.name) B", mode: only.mode, target: only.target, waterMl: w2, limiterValue: only.limiterValue),
                 ]
                 useConfiguration = true
-                warnings.append("原单段流控配方已拆分为 2 段等水量流控以满足 HOYI 槽位 7 至少 2 段的协议要求。")
+                warnings.append("原单段流控配方已拆分为 2 段等水量流控，以满足 HOYI 流控至少 2 段的要求。")
             } else {
                 useConfiguration = false
             }
@@ -1062,10 +1062,10 @@ public enum ExternalCurveImporter {
         }
 
         if clampedTargets > 0 {
-            warnings.append("有 \(clampedTargets) 个阶段设定目标超出 HOYI 协议上下限，已自动钳位至合法范围。")
+            warnings.append("有 \(clampedTargets) 个阶段的目标值超出支持范围，已自动钳位。")
         }
         if clampedWaters > 0 {
-            warnings.append("有 \(clampedWaters) 个阶段估算水量超出单段 1–999 mL 范围，已自动钳位。")
+            warnings.append("有 \(clampedWaters) 个阶段的估算水量超出 1–999 mL 范围，已自动钳位。")
         }
 
         // 7. Target weight (must be multiple of 10 in 0...20000 for CustomCurveAdapter)
@@ -1128,7 +1128,7 @@ public enum ExternalCurveImporter {
               let scaleCmd = try? CoffeeCommands.start(scaleProfile.parameters),
               OutboundWritePolicy.authorizeCoffeeWrite(noScaleCmd.frame).isAllowed,
               OutboundWritePolicy.authorizeCoffeeWrite(scaleCmd.frame).isAllowed else {
-            throw ExternalCurveImportError.conversionFailed("Mapped curve failed HOYI 0x02 wire policy verification")
+            throw ExternalCurveImportError.conversionFailed("Mapped curve failed HOYI start limits verification")
         }
 
         return ExternalCurveImportResult(
@@ -1284,7 +1284,7 @@ public enum ExternalCurveImporter {
                 converted += 1
             }
             if converted > 0 {
-                warnings.append("HOYI 0x02 变流模式要求第 2–4 段均为流速控制，已将后续 \(converted) 个压力段近似转换为流速段。")
+                warnings.append("HOYI 变流模式要求第 2–4 段均为流速控制，已将后续 \(converted) 个压力段近似转为流速段。")
             }
             return ModeLayout(
                 variableFlowLogic: true,
@@ -1308,7 +1308,7 @@ public enum ExternalCurveImporter {
                 converted += 1
             }
             if converted > 0 {
-                warnings.append("HOYI 0x02 不支持「首段流速 + 后续压力」或后段混合压/流模式，已将 \(converted) 个流速段近似转换为压力段。")
+                warnings.append("HOYI 不支持「首段流速 + 后续压力」或后段混排，已将 \(converted) 个流速段近似转为压力段。")
             }
             return ModeLayout(variableFlowLogic: false, firstSegmentFlowMode: false)
         }

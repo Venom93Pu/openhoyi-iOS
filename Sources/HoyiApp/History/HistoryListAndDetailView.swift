@@ -482,7 +482,6 @@ struct HistoryListAndDetailView: View {
         if let entry = selectedEntry {
             let curveName = resolvedCurveName(for: entry)
             let notes = store.brewJournalEntries[entry.id]?.notes
-            let rawCode = entry.status == .ended ? "ENDED_OBSERVED" : entry.status.rawValue
             let currentSamples = loadedShotId == entry.id ? loadedSamples : []
             let hasLeverOpening = currentSamples.contains { $0.leverOpeningPercent != nil }
             let physicsAnalysis = ShotPhysicsDiagnostics.analyze(
@@ -577,24 +576,16 @@ struct HistoryListAndDetailView: View {
                         }
                     )
 
-                    // Subtle raw status code & sample count metadata strip (preserves `history_sample_count_value` UITest ID)
-                    HStack(spacing: 10) {
-                        Text(rawCode)
-                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                    // Subtle sample count metadata strip (preserves `history_sample_count_value` UITest ID)
+                    HStack(spacing: 4) {
+                        Text(strings.bi("采样点", "Samples"))
+                            .hoyiTypography(.caption, singleLine: true)
                             .foregroundStyle(theme.muted)
+                        Text(loadedShotId == entry.id ? "\(loadedSamples.count)" : "…")
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .foregroundStyle(theme.ink)
                             .monospacedDigit()
-                        Text("·")
-                            .foregroundStyle(theme.muted)
-                        HStack(spacing: 4) {
-                            Text(strings.bi("采样点", "Samples"))
-                                .hoyiTypography(.caption, singleLine: true)
-                                .foregroundStyle(theme.muted)
-                            Text(loadedShotId == entry.id ? "\(loadedSamples.count)" : "…")
-                                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                                .foregroundStyle(theme.ink)
-                                .monospacedDigit()
-                                .accessibilityIdentifier("history_sample_count_value")
-                        }
+                            .accessibilityIdentifier("history_sample_count_value")
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 4)
@@ -1112,14 +1103,18 @@ struct HistoryListAndDetailView: View {
     private func localizedStatusPill(for status: ShotStatus) -> some View {
         let (text, tint): (String, Color) = {
             switch status {
+            case .starting:
+                return (strings.bi("启动中", "Starting"), theme.primary)
+            case .running:
+                return (strings("task_shell_machine_extraction"), theme.primary)
+            case .stopRequested:
+                return (strings.bi("停止中", "Stopping"), theme.preheatAmber)
             case .unknown:
                 return (strings.bi("结果未知", "Unknown"), theme.preheatAmber)
             case .ended:
                 return (strings("history_status_ended"), theme.success)
             case .notStarted:
                 return (strings("history_status_not_started"), theme.muted)
-            default:
-                return (status.rawValue, theme.muted)
             }
         }()
 
@@ -1140,14 +1135,18 @@ struct HistoryListAndDetailView: View {
     private func compactStatusPill(for status: ShotStatus) -> some View {
         let (text, tint): (String, Color) = {
             switch status {
+            case .starting:
+                return (strings.bi("启动中", "Starting"), theme.primary)
+            case .running:
+                return (strings("task_shell_machine_extraction"), theme.primary)
+            case .stopRequested:
+                return (strings.bi("停止中", "Stopping"), theme.preheatAmber)
             case .unknown:
                 return (strings.bi("未知", "Unknown"), theme.preheatAmber)
             case .ended:
                 return (strings.bi("已结束", "Ended"), theme.success)
             case .notStarted:
                 return (strings("history_status_not_started"), theme.muted)
-            default:
-                return (status.rawValue, theme.muted)
             }
         }()
 
@@ -1198,18 +1197,18 @@ struct HistoryListAndDetailView: View {
         let hasEstimated = samples.contains { $0.beverageHundredthsGram != nil && $0.beverageSource == .estimated }
         if hasConfirmed && hasEstimated {
             return strings.bi(
-                "本杯净液重含去皮确认段与 2 秒后基线估算段，分段处不自动连线；原始秤读数仍单独保留用于核对。",
-                "This shot includes both tare-confirmed and post-2s baseline-estimated net beverage segments (never connected across breaks); raw scale readings are preserved separately."
+                "净液重包含去皮段与估算段，分段处不连线；原始秤读数另行保留。",
+                "Includes tare-confirmed and estimated net yield segments (unlinked across breaks); raw scale readings are kept separately."
             )
         } else if hasConfirmed {
             return strings.bi(
-                "本杯已记录去皮确认的出液净重；原始秤读数仍单独保留用于核对。",
-                "This shot records tare-confirmed net beverage weight; raw scale readings are preserved separately."
+                "出液净重已去皮确认，原始秤读数另行保留。",
+                "Net beverage weight confirmed after tare; raw scale readings are kept separately."
             )
         } else if hasEstimated {
             return strings.bi(
-                "本杯净液重由萃取 2 秒后的秤重基线估算，未经去皮确认，仅供参考；原始秤读数仍单独保留。",
-                "This shot's net beverage weight is estimated from the post-2s scale baseline without confirmed tare; for reference only, with raw scale readings preserved."
+                "出液净重按 2 秒后基线估算，仅供参考；原始秤读数另行保留。",
+                "Net beverage weight estimated from the post-2s baseline for reference; raw scale readings are kept separately."
             )
         } else {
             return strings("history_scale_disclaimer")

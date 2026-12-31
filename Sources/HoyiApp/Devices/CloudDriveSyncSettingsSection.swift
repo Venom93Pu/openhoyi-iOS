@@ -36,10 +36,10 @@ struct CloudDriveSyncSettingsSection: View {
 
     var body: some View {
         HoyiGroupedSection(
-            title: strings.bi("iCloud Drive 自动同步", "iCloud Drive Incremental Sync"),
+            title: strings.bi("iCloud Drive 同步", "iCloud Drive Sync"),
             footer: strings.bi(
-                "零权限方案：通过您手动授权的 iCloud Drive 目录按设备分片明文 JSON 自动增量同步（无需付费开发者账号）。蓝牙密码、所有 AI API Key、HMAC 与 MCP Token、本机设备 UUID 及 Mock 沙盒严禁进入同步。",
-                "Zero-entitlement sync via a user-authorized iCloud Drive folder using per-device plaintext JSON shards (compatible with free Apple ID signing). BLE passwords, AI API keys, HMAC/MCP tokens, local device UUIDs, and mock-sandbox are strictly excluded."
+                "通过您选定的 iCloud Drive 文件夹在多台设备间自动同步曲线、豆仓与记录。密码、API 密钥、授权令牌与模拟数据不会同步。",
+                "Syncs curves, beans, and shots across devices using your chosen iCloud Drive folder. Passwords, API keys, tokens, and demo data are excluded."
             ),
             photoWallpaper: photoWallpaper,
             spacing: 10,
@@ -48,8 +48,8 @@ struct CloudDriveSyncSettingsSection: View {
             if isMockMode {
                 HoyiInlineFooterNote(
                     text: strings.bi(
-                        "当前处于 Mock 沙盒：iCloud Drive 同步已严格暂停，绝不会读写 mock-sandbox/ 或正式同步目录。",
-                        "Mock sandbox active: iCloud Drive sync is strictly paused and never reads or writes mock-sandbox/ or live sync folders."
+                        "当前为模拟沙盒，iCloud 同步已暂停，不会读写正式同步目录。",
+                        "Demo Sandbox active: iCloud sync is paused and won't touch your live folder."
                     ),
                     warning: true
                 )
@@ -203,8 +203,8 @@ struct CloudDriveSyncSettingsSection: View {
     private var syncTogglesBlock: some View {
         VStack(spacing: 0) {
             HoyiGroupedRow(
-                title: strings.bi("开启自动增量同步", "Auto Incremental Sync"),
-                subtitle: strings.bi("启动、回前台、出杯结算与变更后自动合并", "Runs on launch, foreground, shot finish & local edits"),
+                title: strings.bi("自动同步", "Auto Sync"),
+                subtitle: strings.bi("打开应用、出杯结束或有修改时自动合并", "Merges on launch, shot finish, and local edits"),
                 systemImage: "arrow.triangle.2.circlepath.circle"
             ) {
                 Toggle("", isOn: Binding(
@@ -217,7 +217,7 @@ struct CloudDriveSyncSettingsSection: View {
                 .labelsHidden()
                 .tint(theme.switchOn)
                 .disabled(isMockMode || !coordinator.hasAuthorizedFolder)
-                .accessibilityLabel(strings.bi("开启自动增量同步", "Auto Incremental Sync"))
+                .accessibilityLabel(strings.bi("自动同步", "Auto Sync"))
                 .accessibilityIdentifier("settings_cloud_sync_toggle")
             }
 
@@ -290,8 +290,8 @@ struct CloudDriveSyncSettingsSection: View {
             if isSyncBlockedByDevice && !isMockMode {
                 Text(
                     strings.bi(
-                        "萃取或写入操作进行中，同步已安全暂停，结算后自动恢复。",
-                        "Sync is safely paused while extraction or device writes are active."
+                        "冲煮或操作进行中，同步已暂停，完成后自动恢复。",
+                        "Sync is paused while brewing or updating settings."
                     )
                 )
                 .hoyiTypography(.caption, weightOverride: 500)
@@ -329,7 +329,7 @@ struct CloudDriveSyncSettingsSection: View {
                         "Sync complete (uploaded \(summary.shotsUploaded), downloaded \(summary.shotsDownloaded) shots)"
                     )
                 case .pausedMock:
-                    syncNotice = strings.bi("Mock 沙盒下已暂停同步", "Sync paused in Mock sandbox")
+                    syncNotice = strings.bi("模拟沙盒下已暂停同步", "Sync paused in Demo Sandbox")
                 case .pausedBrewing:
                     syncNotice = strings.bi("萃取进行中，已延后同步", "Deferred while extraction is active")
                 case .permissionLost, .failed, .skippedBusy, .skippedDisabled, .skippedNoFolder:

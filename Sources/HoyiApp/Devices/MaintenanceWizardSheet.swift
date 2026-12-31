@@ -28,7 +28,7 @@ struct BoilerStabilityBadgeView: View {
                     .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                     .foregroundStyle(theme.success)
                 if !compact {
-                    Text(strings.bi("· 20s ±0.5°C（非冲煮头热透）", "· 20s ±0.5°C (boiler only)"))
+                    Text(strings.bi("· 锅炉稳温（非冲煮头热透）", "· Boiler steady (not grouphead)"))
                         .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .lineLimit(1)
@@ -103,10 +103,10 @@ struct MaintenanceOverviewCardView: View {
 
     var body: some View {
         HoyiGroupedSection(
-            title: strings.bi("保养周期与安全向导", "Care Schedule & Safety Wizard"),
+            title: strings.bi("保养提醒与向导", "Care Schedule & Guide"),
             footer: strings.bi(
-                "支持天数 + 杯数/累计水量双维度追踪；向导严格不发送任何未授权蓝牙控制指令。",
-                "Tracks days + cup count / dispensed water; wizard strictly sends zero unauthorized BLE commands."
+                "按天数、杯数与累计用水量提醒；向导仅作步骤指引，不会自动操控机器。",
+                "Tracks days, cups, and water volume. Step guide only — never controls the machine."
             ),
             photoWallpaper: photoWallpaper,
             spacing: 10
@@ -207,7 +207,7 @@ struct MaintenanceOverviewCardView: View {
                         }
                     }
                 } label: {
-                    Text(strings.bi("一键打卡", "Check Off"))
+                    Text(strings.bi("记录完成", "Mark Done"))
                         .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .frame(maxWidth: .infinity)
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
@@ -468,7 +468,7 @@ struct MaintenanceWizardSheet: View {
             }
             .hoyiTypeBoundary()
             .background(isPhotoWallpaper ? theme.page.opacity(0.92) : theme.page)
-            .navigationTitle(strings.bi("半自动保养安全向导", "Semi-Auto Care Wizard"))
+            .navigationTitle(strings.bi("保养向导", "Care Guide"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -522,8 +522,8 @@ struct MaintenanceWizardSheet: View {
                 .foregroundStyle(theme.primary)
                 .padding(.top, 2)
             Text(strings.bi(
-                "本向导为半自动安全指引，绝不发送任何未授权蓝牙控制指令或模拟蒸汽/热水阀动作，所有物理阀、盲碗与冲煮拨杆均需人工确认操作。",
-                "Semi-automatic safety guide: never sends unauthorized BLE commands or simulates steam/hot-water valves. All physical valves, blind baskets, and levers must be operated manually."
+                "向导仅提供步骤说明与计时，不会向咖啡机发送指令。请按步骤手动操作拨杆、盲碗与阀门。",
+                "Instructions and timer only — no commands are sent to the machine. Operate levers, blind basket, and valves manually."
             ))
             .hoyiTypography(.caption, weightOverride: 500)
             .foregroundStyle(theme.ink)
@@ -537,9 +537,9 @@ struct MaintenanceWizardSheet: View {
     private var descalingThermalInterlockCard: some View {
         let steamSwitchText: String = {
             guard let enabled = store.latestSettings?.steamHeating else {
-                return strings.bi("未知（未读到 0x83 设置）", "Unknown (no 0x83 settings)")
+                return strings.bi("未读取到机器设置", "Settings unavailable")
             }
-            return enabled ? strings.bi("开启（需关闭）", "ON (must turn OFF)") : strings.bi("已关闭", "OFF")
+            return enabled ? strings.bi("开启（需关闭）", "On (turn off first)") : strings.bi("已关闭", "Off")
         }()
         let steamTempText: String = {
             guard store.machineHomeReadings.isFresh,
@@ -550,7 +550,7 @@ struct MaintenanceWizardSheet: View {
         }()
 
         return HoyiGroupedSection(
-            title: strings.bi("除垢前置安全互锁（蒸汽锅炉）", "Descaling Thermal Safety Interlock"),
+            title: strings.bi("除垢前安全检查", "Descaling Safety Check"),
             photoWallpaper: isPhotoWallpaper,
             contentPadding: 12,
             spacing: 10
@@ -566,7 +566,7 @@ struct MaintenanceWizardSheet: View {
             }
             HoyiHairlineDivider()
             HStack {
-                Text(strings.bi("蒸汽锅炉实时温度（安全 ≤ 60.0°C）", "Steam Boiler Temp (Safe <= 60.0°C)"))
+                Text(strings.bi("蒸汽锅炉温度（需 ≤ 60.0°C）", "Steam Boiler Temp (≤ 60.0°C)"))
                     .hoyiTypography(.auxiliary, weightOverride: 500)
                     .foregroundStyle(theme.muted)
                 Spacer()
@@ -582,7 +582,7 @@ struct MaintenanceWizardSheet: View {
                         Image(systemName: "exclamationmark.octagon.fill")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(theme.alarm)
-                        Text(strings.bi("已拦截除垢向导：尚未满足安全降温条件", "Descaling Blocked: Safety Interlock Active"))
+                        Text(strings.bi("请先关闭蒸汽并等待降温", "Cooldown Required Before Descaling"))
                             .hoyiTypography(.auxiliary, weightOverride: 700)
                             .foregroundStyle(theme.alarm)
                     }
@@ -601,7 +601,7 @@ struct MaintenanceWizardSheet: View {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.shield.fill")
                         .foregroundStyle(theme.success)
-                    Text(strings.bi("安全校验通过：蒸汽加热已关闭且锅炉已降温至安全范围", "Safety check passed: steam heating OFF and boiler cooled safely"))
+                    Text(strings.bi("已满足安全条件，可以开始除垢", "Safe to begin descaling"))
                         .hoyiTypography(.caption, weightOverride: 550)
                         .foregroundStyle(theme.success)
                 }
@@ -623,7 +623,7 @@ struct MaintenanceWizardSheet: View {
                     Image(systemName: "wrench.and.screwdriver.fill")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(theme.preheatAmber)
-                    Text(strings.bi("需人工操作物理部件", "Manual Physical Action Required"))
+                    Text(strings.bi("请手动操作", "Manual Step"))
                         .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                         .foregroundStyle(theme.preheatAmber)
                 }
@@ -726,7 +726,7 @@ struct MaintenanceWizardSheet: View {
                         }
                     }
                 } label: {
-                    Text(strings.bi("完成保养并打卡重置", "Finish & Check Off"))
+                    Text(strings.bi("完成并记录", "Complete & Log"))
                         .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                         .frame(maxWidth: .infinity)
                         .hoyiPrimaryTouchTarget()
@@ -789,11 +789,11 @@ struct MaintenanceWizardSheet: View {
         case .extractionActive:
             return strings.bi("当前正在萃取中，请先结束萃取。", "Extraction is active; finish brewing first.")
         case .settingsUnavailable:
-            return strings.bi("尚未读取到机器设置帧（0x83），无法确认蒸汽加热开关状态。", "Machine settings (0x83) unavailable; cannot verify steam heating switch.")
+            return strings.bi("尚未读取到机器设置，无法确认蒸汽加热是否已关闭。", "Machine settings unavailable; cannot confirm steam heating is off.")
         case .steamHeatingEnabled:
-            return strings.bi("蒸汽加热开关仍为开启，请先前往首页或机器设置关闭蒸汽加热。", "Steam heating is ON; turn it OFF from Home or Machine Settings first.")
+            return strings.bi("蒸汽加热仍处于开启状态，请先在首页或机器设置中关闭。", "Steam heating is on; turn it off from Home or Machine Settings first.")
         case .steamTemperatureUnavailable:
-            return strings.bi("未获取到实时蒸汽锅炉温度（0x40），请确认咖啡机已连接且遥测新鲜。", "Live steam boiler temperature unavailable; verify connection and telemetry freshness.")
+            return strings.bi("暂未获取到蒸汽锅炉温度，请确认咖啡机已连接。", "Steam boiler temperature unavailable. Check that the machine is connected.")
         case .steamBoilerTooHot(let current, let limit):
             return strings.bi(
                 String(format: "蒸汽锅炉当前 %.1f°C 高于 %.1f°C 安全阈值，请关闭蒸汽加热并等待自然降温。", Double(current) / 100.0, Double(limit) / 100.0),
@@ -820,7 +820,7 @@ struct MaintenanceWizardSheet: View {
                     id: 1,
                     titleZh: "清水加压反冲 5 次（10s/次）",
                     titleEn: "5× 10s Plain-Water Backflush Cycles",
-                    physicalActionZh: "手动拉起物理冲煮拨杆加压约 10 秒后归位泄压至接水盘，重复 5 次。",
+                    physicalActionZh: "手动拉起冲煮拨杆加压约 10 秒后归位泄压至接水盘，重复 5 次。",
                     physicalActionEn: "Manually pull brew lever for 10s, release to vent into drip tray; repeat 5 times.",
                     detailZh: "可使用下方 10 秒倒计时辅助节拍，每次泄压间隔 5 秒。",
                     detailEn: "Use the 10s timer below to pace each cycle with a 5s pause between vents.",
@@ -865,7 +865,7 @@ struct MaintenanceWizardSheet: View {
                     titleEn: "Thorough Plain-Water Rinse",
                     physicalActionZh: "取下手柄彻底洗净盲碗残留泡沫，重新上锁再手动清水反冲 5 次（10s/次）。",
                     physicalActionEn: "Rinse blind basket clean, re-lock, and perform 5× 10s plain-water backflush cycles.",
-                    detailZh: "最后拆下手柄空放热水并做一杯弃饮浓缩（seasoning shot）后完成打卡。",
+                    detailZh: "最后拆下手柄空放热水，再做一杯弃饮浓缩即可完成。",
                     detailEn: "Flush screen without portafilter and pull one seasoning shot before drinking.",
                     countdownSeconds: 10
                 ),
@@ -886,7 +886,7 @@ struct MaintenanceWizardSheet: View {
                     id: 1,
                     titleZh: "分路引流除垢液并静置",
                     titleEn: "Draw Descaler Through Group & Hot-Water Valve",
-                    physicalActionZh: "在冲煮头与热水口下放置大容器，手动开启物理冲煮拨杆/热水阀各排出约 150 mL 后关闭，静置反应 2 分钟。",
+                    physicalActionZh: "在冲煮头与热水口下放置大容器，手动开启冲煮拨杆和热水阀各排出约 150 mL 后关闭，静置反应 2 分钟。",
                     physicalActionEn: "Place vessels under group and hot-water spout; manually draw ~150 mL each, close valves, and soak 2 min.",
                     detailZh: "使用下方 2 分钟倒计时，反应期间请勿重新开启蒸汽加热。",
                     detailEn: "Use the 2-minute timer below; keep steam heating OFF during soak.",

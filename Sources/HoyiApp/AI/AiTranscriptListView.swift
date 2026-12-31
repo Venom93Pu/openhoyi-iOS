@@ -493,8 +493,8 @@ private struct AiTranscriptEmptyStateView: View {
                 }
 
                 Text(strings.bi(
-                    "只读分析你的萃取曲线、豆仓新鲜度与编排序列。所有修改建议均以草稿卡片提交到原生编辑器，由你确认后保存，绝不直接改写或控机。",
-                    "Read-only advisor for your extraction curves, bean freshness, and pour-over sequences. Every suggestion opens as a draft in a native editor for your explicit Save — zero direct writes or machine control."
+                    "分析你的萃取曲线、豆仓与冲煮序列。所有修改建议都会以草稿形式打开，由你确认后保存，不直接改写数据或控机。",
+                    "Analyzes your extraction curves, beans, and sequences. Every suggestion opens as a draft for your review — never edits data directly or controls the machine."
                 ))
                 .hoyiTypography(.auxiliary)
                 .foregroundStyle(theme.muted)

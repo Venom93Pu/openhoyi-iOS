@@ -118,7 +118,7 @@ struct AiTopControlBarView: View {
             Circle()
                 .fill(theme.preheatAmber)
                 .frame(width: 6, height: 6)
-            Text(strings.bi("MOCK · 离线演示", "MOCK · Offline"))
+            Text(strings.bi("模拟沙盒 · 离线演示", "Demo · Offline"))
                 .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                 .foregroundStyle(theme.ink)
         }

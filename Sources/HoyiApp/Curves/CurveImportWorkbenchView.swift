@@ -183,8 +183,8 @@ struct CurveImportWorkbenchView: View {
     private var pasteInputCard: some View {
         HoyiGroupedSection(
             footer: strings.bi(
-                "支持 openhoyi://curve、Pages 分享链接、xBloom 链接，以及 Decent (.tcl/JSON)、GaggiMate JSON、Meticulous JSON 社区曲线近似导入",
-                "Supports openhoyi://curve, Pages links, xBloom URLs, plus lossy community imports for Decent (.tcl/JSON), GaggiMate JSON & Meticulous JSON"
+                "支持 OpenHOYI 分享链接、xBloom 链接，以及 Decent、GaggiMate、Meticulous 曲线近似导入。",
+                "Supports OpenHOYI links, xBloom links, and approximate imports from Decent, GaggiMate, and Meticulous."
             ),
             photoWallpaper: isPhotoWallpaper
         ) {
@@ -389,8 +389,8 @@ struct CurveImportWorkbenchView: View {
         HoyiGroupedSection(
             title: strings.bi("从相册图片识别二维码", "Decode QR from Photo Library"),
             footer: strings.bi(
-                "图片将在本地按 ≤ 2048px 降采样并用 Vision 离线识别，不会上传至服务器。",
-                "Selected images are downsampled locally to <= 2048px and scanned offline with Vision."
+                "仅在本机离线识别图片中的二维码，不会上传。",
+                "Scans QR codes offline on this device. Images are never uploaded."
             ),
             photoWallpaper: isPhotoWallpaper
         ) {
@@ -414,7 +414,7 @@ struct CurveImportWorkbenchView: View {
                         .hoyiTypography(.section, weightOverride: 700)
                         .foregroundStyle(theme.ink)
                     Spacer()
-                    Text(doc.controlMode.rawValue.uppercased())
+                    Text(doc.controlMode == .flow ? strings.bi("流控", "Flow") : strings.bi("压控", "Pressure"))
                         .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.ink)
                         .padding(.horizontal, 8)
@@ -437,7 +437,7 @@ struct CurveImportWorkbenchView: View {
                         .hoyiTypography(.section, weightOverride: 700)
                         .foregroundStyle(theme.ink)
                     Spacer()
-                    Text(seq.mode.rawValue.uppercased())
+                    Text(seq.mode == .autoPour ? strings.bi("定时分段", "Auto Pour") : strings.bi("自由组合", "Custom Group"))
                         .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.ink)
                         .padding(.horizontal, 8)
@@ -457,8 +457,8 @@ struct CurveImportWorkbenchView: View {
                     .monospacedDigit()
                 if SequenceSafetyInspector.hasHighPressureChannelingRisk(seq) {
                     alertBanner(
-                        title: strings.bi("高压通道效应警告 (> 2.0 bar)", "High-Pressure Warning (> 2.0 bar)"),
-                        message: strings.bi("此导入序列包含高于 2.0 bar 的压力段，请谨慎使用。", "Imported sequence contains non-flow stages above 2.0 bar."),
+                        title: strings.bi("含较高压力段（> 2.0 bar）", "High-Pressure Stage (> 2.0 bar)"),
+                        message: strings.bi("此导入序列包含高于 2.0 bar 的压力段，请留意通道风险。", "Imported sequence includes a pressure stage above 2.0 bar."),
                         color: theme.preheatAmber
                     )
                 }
@@ -535,8 +535,8 @@ struct CurveImportWorkbenchView: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(theme.preheatAmber)
                 Text(strings.bi(
-                    "社区曲线近似映射说明（\(result.sourceFormat.displayNameZh)）",
-                    "Community Profile Approximation (\(result.sourceFormat.displayNameEn))"
+                    "曲线近似转换说明（\(result.sourceFormat.displayNameZh)）",
+                    "Approximate Conversion Notes (\(result.sourceFormat.displayNameEn))"
                 ))
                 .hoyiTypography(.auxiliary, weightOverride: 700)
                 .foregroundStyle(theme.ink)
@@ -573,8 +573,8 @@ struct CurveImportWorkbenchView: View {
 
                 Toggle(isOn: $acknowledgedLossyWarnings) {
                     Text(strings.bi(
-                        "我已知晓以上有损近似差异，确认保存为本地曲线",
-                        "I understand the lossy approximation warnings above and confirm saving"
+                        "已了解以上差异，确认保存",
+                        "I understand these differences — Save Curve"
                     ))
                     .hoyiTypography(.caption, weightOverride: 700)
                     .foregroundStyle(theme.ink)
@@ -605,7 +605,7 @@ struct CurveImportWorkbenchView: View {
                     return
                 }
                 guard let text = String(data: data, encoding: .utf8) else {
-                    errorMessage = strings.bi("无法以 UTF-8 解码所选曲线文件", "Unable to decode selected file as UTF-8")
+                    errorMessage = strings.bi("无法读取所选曲线文件，请检查文件格式。", "Unable to read the selected curve file.")
                     return
                 }
                 setRawInputProgrammatically(text)

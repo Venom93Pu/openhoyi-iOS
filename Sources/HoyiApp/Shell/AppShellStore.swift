@@ -1193,8 +1193,9 @@ final class AppShellStore {
         let startWallMs = Self.wallNowMs()
         if let err = await mock.startManualLever(nowMs: startMonoMs) {
             guard ownsMockRuntime(mock) else { return nil }
-            statusBannerMessage = err.rawValue
-            return err.rawValue
+            let message = localizedMockRuntimeError(err)
+            statusBannerMessage = message
+            return message
         }
         guard ownsMockRuntime(mock) else { return nil }
 
@@ -1408,14 +1409,14 @@ final class AppShellStore {
                 let modeErr = await mock.changeSetting(.runMode(studio: true))
                 guard ownsMockRuntime(mock) else { return }
                 if let modeErr {
-                    statusBannerMessage = modeErr.rawValue
+                    statusBannerMessage = localizedMockRuntimeError(modeErr)
                     return
                 }
             }
             let err = await mock.beginPreheat(targetC: targetC, now: Self.monotonicNowMs())
             guard ownsMockRuntime(mock) else { return }
             if let err {
-                statusBannerMessage = err.rawValue
+                statusBannerMessage = localizedMockRuntimeError(err)
                 return
             }
             preheatTargetC = targetC
@@ -1432,7 +1433,7 @@ final class AppShellStore {
             let err = await bridge.startPreheat(targetC: targetC, profileId: profileId)
             guard ownsLiveBridge(bridge) else { return }
             if let err {
-                statusBannerMessage = err
+                statusBannerMessage = localizedBridgeError(err)
             } else {
                 preheatCurveName = curveName ?? activeCurveDisplayName ?? "Studio"
             }
@@ -1447,7 +1448,7 @@ final class AppShellStore {
             let err = await mock.cancelPreheat(now: Self.monotonicNowMs())
             guard ownsMockRuntime(mock) else { return }
             if let err {
-                statusBannerMessage = err.rawValue
+                statusBannerMessage = localizedMockRuntimeError(err)
                 return
             }
             brewPreparationState = .idle
@@ -1464,7 +1465,7 @@ final class AppShellStore {
             let err = await bridge.cancelPreheat()
             guard ownsLiveBridge(bridge) else { return }
             if let err {
-                statusBannerMessage = err
+                statusBannerMessage = localizedBridgeError(err)
             }
             await refreshLiveSnapshot()
             return
@@ -1483,7 +1484,7 @@ final class AppShellStore {
                 let cancelErr = await mock.cancelPreheat(now: Self.monotonicNowMs())
                 guard ownsMockRuntime(mock) else { return }
                 if let cancelErr {
-                    statusBannerMessage = cancelErr.rawValue
+                    statusBannerMessage = localizedMockRuntimeError(cancelErr)
                     return
                 }
                 brewPreparationState = .idle
@@ -1493,7 +1494,7 @@ final class AppShellStore {
             let sleepErr = await mock.sleepNow()
             guard ownsMockRuntime(mock) else { return }
             if let sleepErr {
-                statusBannerMessage = sleepErr.rawValue
+                statusBannerMessage = localizedMockRuntimeError(sleepErr)
                 return
             }
             await refreshMockSnapshot()
@@ -1506,7 +1507,7 @@ final class AppShellStore {
             let err = await bridge.enterSleep(cancelPreheatFirst: plan == .chainCancelPreheatThenSleep)
             guard ownsLiveBridge(bridge) else { return }
             if let err {
-                statusBannerMessage = err
+                statusBannerMessage = localizedBridgeError(err)
             }
             await refreshLiveSnapshot()
             return
@@ -1583,8 +1584,8 @@ final class AppShellStore {
         }
         if runtimeMode == .live && !machineHomeReadings.isFresh && !isWithinReadbackTelemetryGrace {
             return strings.bi(
-                "咖啡机遥测已超过 1.5s 未更新，等待最新状态帧后再启动。",
-                "Coffee machine telemetry is stale (>1.5s); waiting for a fresh idle frame before start."
+                "设备数据超过 1.5s 未更新，请等待读数恢复后再启动。",
+                "Machine data paused (>1.5s). Wait for a fresh reading before starting."
             )
         }
         if runtimeMode == .live,
@@ -1593,8 +1594,8 @@ final class AppShellStore {
            latestScaleCapabilities?.eligibleForTargetWeight == true,
            !TelemetryFreshness.isFresh(atMs: latestScaleObservation?.receivedAtMs, nowMs: currentMonotonicNowMs) {
             return strings.bi(
-                "电子秤重量读数已过期（>1.5s），等待稳定重量后再按目标重量启动。",
-                "Scale weight reading is stale (>1.5s); wait for a fresh weight reading before target-weight start."
+                "电子秤读数超过 1.5s 未更新，请等待读数恢复后再启动。",
+                "Scale reading paused (>1.5s). Wait for a fresh reading before starting."
             )
         }
         return nil
@@ -1828,7 +1829,7 @@ final class AppShellStore {
                     await refreshHistory()
                 }
                 guard ownsLiveBridge(bridge) else { return }
-                statusBannerMessage = err
+                statusBannerMessage = localizedBridgeError(err)
                 liveSnapshotEpoch &+= 1
                 await refreshLiveSnapshot()
                 return
@@ -2682,8 +2683,8 @@ final class AppShellStore {
         if isReadOnlySoftwareTareScale {
             scaleTareStatusKey = "scale_tare_software_hint"
             statusBannerMessage = strings.bi(
-                "此电子秤为只读协议，不支持蓝牙硬件去皮；开始萃取时会自动零写入软件归零。",
-                "This read-only scale does not support hardware BLE tare; zero-write software tare applies automatically on brew start."
+                "此秤不支持远程去皮，开始萃取时会自动软件归零。",
+                "Remote tare unavailable; app zeroing applies automatically on brew start."
             )
             return
         }
@@ -2698,7 +2699,7 @@ final class AppShellStore {
             guard ownsMockRuntime(mock) else { return }
             if let err {
                 scaleTareStatusKey = "home_tare_unknown"
-                statusBannerMessage = err.rawValue
+                statusBannerMessage = localizedMockRuntimeError(err)
             } else {
                 scaleTareStatusKey = "home_tare_confirmed"
             }
@@ -2711,7 +2712,7 @@ final class AppShellStore {
             guard ownsLiveBridge(bridge) else { return }
             if let err {
                 scaleTareStatusKey = "home_tare_unknown"
-                statusBannerMessage = err
+                statusBannerMessage = localizedBridgeError(err)
             }
             await refreshLiveSnapshot()
             return
@@ -2730,7 +2731,7 @@ final class AppShellStore {
             let err = await bridge.queueBoilerTemperatureTarget(boiler: boiler, targetC: targetC)
             guard ownsLiveBridge(bridge) else { return nil }
             await refreshLiveSnapshot(triggerTick: false)
-            return err
+            return err.map(localizedBridgeError)
         }
         return strings("task_shell_machine_unavailable")
     }
@@ -2750,13 +2751,13 @@ final class AppShellStore {
             await refreshMockSnapshot()
             guard ownsMockRuntime(mock) else { return nil }
             syncIslandState()
-            return err?.rawValue
+            return err.map(localizedMockRuntimeError)
         }
         if runtimeMode == .live, let bridge = liveBridge {
             let err = await bridge.writeSetting(change)
             guard ownsLiveBridge(bridge) else { return nil }
             await refreshLiveSnapshot()
-            return err
+            return err.map(localizedBridgeError)
         }
         return strings("task_shell_machine_unavailable")
     }
@@ -2773,13 +2774,13 @@ final class AppShellStore {
             let err = await mock.changeSchedule(expected: expected, target: target, allDays: allDays)
             guard ownsMockRuntime(mock) else { return nil }
             await refreshMockSnapshot()
-            return err?.rawValue
+            return err.map(localizedMockRuntimeError)
         }
         if runtimeMode == .live, let bridge = liveBridge {
             let err = await bridge.writeWeeklySleepSchedule(expected: expected, target: target)
             guard ownsLiveBridge(bridge) else { return nil }
             await refreshLiveSnapshot()
-            return err
+            return err.map(localizedBridgeError)
         }
         return strings("task_shell_machine_unavailable")
     }
@@ -2792,9 +2793,112 @@ final class AppShellStore {
             let err = await bridge.resetCupCount(expected: expected)
             guard ownsLiveBridge(bridge) else { return nil }
             await refreshLiveSnapshot()
-            return err
+            return err.map(localizedBridgeError)
         }
         return strings("task_shell_machine_unavailable")
+    }
+
+    // MARK: - User-Facing Error & Stop Reason Localization
+
+    func localizedMockRuntimeError(_ error: MockRuntimeError) -> String {
+        switch error {
+        case .shotRunning:
+            return strings("extraction_nav_locked_toast")
+        case .sleeping:
+            return strings("task_shell_machine_asleep")
+        case .preheating:
+            return strings.bi("正在预热中，请先取消预热或等待完成。", "Preheating in progress; cancel or wait first.")
+        case .notStudioMode:
+            return strings.bi("需开启 Studio 模式才能预热。", "Enable Studio mode before preheating.")
+        case .preheatRange:
+            return strings.bi("预热温度需在 75–105°C 之间。", "Preheat temperature must be 75–105°C.")
+        case .targetReached:
+            return strings.bi("当前锅炉已达目标温度。", "Boiler is already at target temperature.")
+        case .noPreheat:
+            return strings.bi("当前未在进行预热。", "No active preheat to cancel.")
+        case .standbyTemperatureChanged, .standbyDelayChanged, .scheduleChanged, .cupsChanged:
+            return strings.bi("机器状态已更新，请核对后再试。", "Machine state updated; please review and try again.")
+        case .singleDayOnly:
+            return strings.bi("请先选择需要修改的星期。", "Select a day to update first.")
+        case .invalidSlot:
+            return strings.bi("当前曲线暂不支持直接启动。", "Selected curve cannot be started directly.")
+        }
+    }
+
+    func localizedStopReason(_ reason: StopReason) -> String {
+        switch reason {
+        case .targetWeight:
+            return strings.bi("达到目标液重", "Target weight reached")
+        case .scaleUnavailable:
+            return strings.bi("电子秤连接中断", "Scale disconnected")
+        case .tareUnconfirmed:
+            return strings.bi("电子秤去皮未确认", "Scale tare unconfirmed")
+        case .startConditionsChanged:
+            return strings.bi("启动条件已变化", "Start conditions changed")
+        case .manual:
+            return strings("extraction_stop_manual")
+        }
+    }
+
+    func localizedStopReasonText(_ raw: String?, fallback: String? = nil) -> String {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return fallback ?? strings("history_status_ended")
+        }
+        if let known = StopReason(rawValue: trimmed) {
+            return localizedStopReason(known)
+        }
+        switch trimmed.lowercased() {
+        case "manual":
+            return strings("extraction_stop_manual")
+        case "alarm":
+            return strings("extraction_start_blocked_alarm")
+        case "completed", "ended", "ended_observed":
+            return strings("history_status_ended")
+        case "disconnected":
+            return strings.bi("连接已断开", "Disconnected")
+        case "aborted before start":
+            return strings.bi("启动前已中止", "Aborted before start")
+        default:
+            return localizedBridgeError(trimmed)
+        }
+    }
+
+    func localizedBridgeError(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        if let range = trimmed.range(of: " / ") {
+            let zhPart = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let enPart = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !zhPart.isEmpty && !enPart.isEmpty {
+                return language == .chinese ? zhPart : enPart
+            }
+        }
+        switch trimmed {
+        case "Bridge shut down":
+            return strings("task_shell_machine_unavailable")
+        case "Coffee machine not ready":
+            return strings.bi("咖啡机尚未就绪", "Coffee machine is not ready")
+        case "Physical lever extraction is active":
+            return strings.bi("左拨杆正在手动萃取中", "Left-lever brew is active")
+        case "No active preheat to cancel":
+            return strings.bi("当前未在进行预热", "No active preheat to cancel")
+        case "Unresolved shot blocks sleep", "Unresolved write blocks sleep":
+            return strings("island_unknown_pop_title")
+        case "Active extraction blocks sleep":
+            return strings("extraction_nav_locked_toast")
+        case "Preheat active blocks sleep", "Preheat state blocks sleep":
+            return strings.bi("正在预热中，请先取消预热", "Preheating in progress; cancel preheat first")
+        case "Sleep command already pending":
+            return strings("home_sleep_writing_suffix").trimmingCharacters(in: CharacterSet(charactersIn: " ·"))
+        case "Previous write is awaiting readback; please wait":
+            return strings.bi("上一条设置正在等待确认，请稍候", "Previous change is awaiting confirmation; please wait")
+        case "Operation still in progress; wait for completion or timeout":
+            return strings.bi("操作仍在进行中，请稍候", "Operation still in progress; please wait")
+        case "No unconfirmed outcome to clear":
+            return strings.bi("当前没有待清除的提醒", "No unconfirmed alert to clear")
+        default:
+            return trimmed
+        }
     }
 
     // MARK: - Diagnostics Storage & ZIP Export
@@ -3391,8 +3495,8 @@ final class AppShellStore {
                 pendingCoffeePasswordToPersist = nil
                 if !saveCoffeePassword(pending.password, for: addr) {
                     statusBannerMessage = strings.bi(
-                        "咖啡机已连接，但保存密码至 Keychain 失败，下次连接需重新输入。",
-                        "Coffee machine connected, but saving password to Keychain failed; re-enter it next time."
+                        "已连接咖啡机，但未能保存密码，下次需重新输入。",
+                        "Connected, but couldn't save the password. You'll need to enter it next time."
                     )
                 }
             }
@@ -3500,18 +3604,20 @@ final class AppShellStore {
             }
         }
         if !activeShotIsPassive && previousShot != .endedObserved && snap.shotState == .endedObserved && activeShotId != nil {
-            let reason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue ?? strings("history_status_ended")
-            lastStopReasonText = reason
-            await finalizeActiveShotIfNeeded(status: .ended, reason: reason)
+            let rawReason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue
+            let displayReason = localizedStopReasonText(rawReason)
+            lastStopReasonText = displayReason
+            await finalizeActiveShotIfNeeded(status: .ended, reason: displayReason)
             guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
         } else if !activeShotIsPassive && previousShot != .outcomeUnknown && snap.shotState == .outcomeUnknown && activeShotId != nil {
-            let reason = snap.sequenceTerminalReason ?? strings("history_unknown_warning")
-            lastStopReasonText = reason
-            await finalizeActiveShotIfNeeded(status: .unknown, reason: reason)
+            let displayReason = localizedStopReasonText(snap.sequenceTerminalReason, fallback: strings("history_unknown_warning"))
+            lastStopReasonText = displayReason
+            await finalizeActiveShotIfNeeded(status: .unknown, reason: displayReason)
             guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
         } else if !activeShotIsPassive && snap.shotState == .idle && !snap.shotRecoveryUnknown && (activeShotId != nil || activeShotCurveId != nil || activeShotSequenceDoc != nil || activeFeedbackShotId != nil) {
             // Preflight tare/precondition abort (including before first poll) returned controller to .idle — abandon cleanly.
-            let reason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue ?? "aborted before start"
+            let rawReason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue
+            let reason = localizedStopReasonText(rawReason, fallback: strings.bi("启动前已中止", "Aborted before start"))
             lastStopReasonText = reason
             switch snap.lastStopReason {
             case .tareUnconfirmed:

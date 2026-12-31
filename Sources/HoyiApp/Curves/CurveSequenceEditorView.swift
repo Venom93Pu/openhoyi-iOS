@@ -604,8 +604,8 @@ struct CurveSequenceEditorView: View {
                 .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
 
             Picker(strings.bi("编排模式", "Mode"), selection: $mode) {
-                Text("AUTO_POUR").tag(CurveSequenceDocument.Mode.autoPour)
-                Text("CUSTOM_GROUP").tag(CurveSequenceDocument.Mode.customGroup)
+                Text(strings.bi("定时分段", "Auto Pour")).tag(CurveSequenceDocument.Mode.autoPour)
+                Text(strings.bi("自由组合", "Custom Group")).tag(CurveSequenceDocument.Mode.customGroup)
             }
             .pickerStyle(.segmented)
             .frame(minHeight: 48)
@@ -626,7 +626,7 @@ struct CurveSequenceEditorView: View {
 
     private var autoPourCard: some View {
         HoyiGroupedSection(
-            title: "AUTO_POUR",
+            title: strings.bi("定时分段参数", "Auto Pour"),
             photoWallpaper: isPhotoWallpaper
         ) {
             HoyiNumericStepperRow(
@@ -753,7 +753,7 @@ struct CurveSequenceEditorView: View {
 
     private var customGroupCard: some View {
         HoyiGroupedSection(
-            title: "CUSTOM_GROUP (\(steps.count)/10)",
+            title: strings.bi("自由组合步骤 (\(steps.count)/10)", "Steps (\(steps.count)/10)"),
             photoWallpaper: isPhotoWallpaper
         ) {
             if steps.count < CurveSequenceDocument.maxGroupSteps {
@@ -858,7 +858,7 @@ struct CurveSequenceEditorView: View {
                         CustomCurveSparklineView(document: step.curve)
                             .frame(width: 68, height: 38)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(step.curve.temperatureC)°C · \(step.curve.assignedWaterTenthsMl / 10) ml · \(step.curve.controlMode.rawValue)")
+                            Text("\(step.curve.temperatureC)°C · \(step.curve.assignedWaterTenthsMl / 10) ml · \(step.curve.controlMode == .flow ? strings.bi("流控", "Flow") : strings.bi("压控", "Pressure"))")
                                 .hoyiTypography(.caption, singleLine: true)
                                 .foregroundStyle(theme.muted)
                                 .monospacedDigit()

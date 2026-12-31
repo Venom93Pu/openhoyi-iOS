@@ -444,7 +444,7 @@ struct HomeView: View {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(theme.preheatAmber)
-                Text(verbatim: "\(strings.bi("仅本次", "1-Shot")) · \(summary)")
+                Text(verbatim: "\(strings.bi("本次微调", "This Shot")) · \(summary)")
                     .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                     .foregroundStyle(theme.ink)
                     .monospacedDigit()
@@ -503,7 +503,7 @@ struct HomeView: View {
                     .monospacedDigit()
                     .lineLimit(1)
                 if highPressure {
-                    Text(strings.bi("含 > 2.0 bar 压力段，请注意通道效应风险", "Contains > 2.0 bar pressure stage; watch for channeling"))
+                    Text(strings.bi("含较高压力段（> 2.0 bar），请注意通道风险", "Includes > 2.0 bar stage; watch for channeling"))
                         .hoyiTypography(.caption, weightOverride: 500)
                         .foregroundStyle(theme.alarm)
                         .fixedSize(horizontal: false, vertical: true)
@@ -655,8 +655,8 @@ struct HomeView: View {
                         .foregroundStyle(theme.preheatAmber)
                         .padding(.top, 1)
                     Text(strings.bi(
-                        "此电子秤为只读协议，不支持蓝牙硬件去皮；开始萃取时将自动零写入软件归零（秤屏显示毛重）。",
-                        "Read-only scale: hardware BLE tare is unsupported; zero-write software tare applies automatically on brew start (scale shows gross weight)."
+                        "此秤不支持远程去皮，开始萃取时会自动软件归零（秤屏显示毛重）。",
+                        "Remote tare unavailable. App zeroing applies on brew start (scale shows gross weight)."
                     ))
                     .hoyiTypography(.caption, weightOverride: 500)
                     .foregroundStyle(theme.ink)
@@ -771,7 +771,7 @@ struct HomeView: View {
             Image(systemName: "clock.badge.exclamationmark")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(theme.preheatAmber)
-            Text(strings.bi("遥测已超过 1.5s 未更新，读数显示为 —", "Telemetry stale (>1.5s); readings show —"))
+            Text(strings.bi("设备数据超过 1.5s 未更新，暂显示 —", "Machine data paused (>1.5s); showing —"))
                 .hoyiTypography(.caption, weightOverride: 500)
                 .foregroundStyle(theme.muted)
                 .fixedSize(horizontal: false, vertical: true)

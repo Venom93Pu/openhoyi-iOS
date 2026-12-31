@@ -722,7 +722,7 @@ private struct ChartHeaderControlsView: View {
                     HStack(spacing: 4) {
                         Image(systemName: ghostEnabled ? "square.stack.3d.down.right.fill" : "square.stack.3d.down.right")
                             .font(.system(size: 11, weight: .semibold))
-                        Text(strings.bi("Ghost", "Ghost"))
+                        Text(strings.bi("参考轨", "Ghost"))
                             .hoyiTypography(.caption, weightOverride: ghostEnabled ? 700 : 550, singleLine: true)
                     }
                     .foregroundStyle(ghostEnabled ? theme.onPrimary : theme.ink)
@@ -845,15 +845,15 @@ private struct GhostTrackStatusStrip: View {
                 if let track = ghostTrack, !track.isEmpty {
                     let durationStr = String(format: "%.1fs", track.durationSeconds)
                     let suffix = track.subtitle.map { " · \($0)" } ?? ""
-                    Text(verbatim: "Ghost · \(track.title) (\(durationStr))\(suffix)")
+                    Text(verbatim: "\(strings.bi("参考", "Ghost")) · \(track.title) (\(durationStr))\(suffix)")
                         .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.ink)
                         .monospacedDigit()
                         .lineLimit(1)
                 } else {
                     Text(strings.bi(
-                        "Ghost 已开启 · 暂无匹配的 5★ 历史杯，点击手动钉选",
-                        "Ghost ON · No matching 5★ shot yet; tap to pin a benchmark"
+                        "参考轨已开启 · 暂无匹配的 5★ 记录，点此手动选择",
+                        "Ghost on · No matching 5★ shot yet; tap to pick one"
                     ))
                     .hoyiTypography(.caption, singleLine: true)
                     .foregroundStyle(theme.muted)
@@ -2005,15 +2005,15 @@ private struct SingleShotScrubControlBar: View {
 
             if let snapshot = activeSnapshot {
                 Text(strings.bi(
-                    "实测时刻：\(ChartScrubMath.formatSeconds(snapshot.timeMs))（无插值）",
-                    "Observed: \(ChartScrubMath.formatSeconds(snapshot.timeMs)) (no interpolation)"
+                    "时刻：\(ChartScrubMath.formatSeconds(snapshot.timeMs))",
+                    "Time: \(ChartScrubMath.formatSeconds(snapshot.timeMs))"
                 ))
                 .hoyiNumericReadout(.caption, weightOverride: 700, rounded: false)
                 .foregroundStyle(theme.ink)
             } else {
                 Text(strings.bi(
-                    "左右拖动曲线查看实测点（无插值）",
-                    "Drag horizontally on chart to inspect raw samples (no interpolation)"
+                    "左右拖动曲线查看实测数值",
+                    "Drag horizontally to inspect measured values"
                 ))
                 .hoyiTypography(.caption, weightOverride: 500)
                 .foregroundStyle(theme.muted)

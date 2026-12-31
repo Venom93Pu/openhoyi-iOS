@@ -75,6 +75,16 @@ public enum BeanLedgerReasonFormatter {
         }
     }
 
+    private static func stripLegacyModeTag(_ raw: String) -> String {
+        for prefix in ["[ADD] ", "[CONSUME] ", "[ADJUST] "] {
+            if raw.hasPrefix(prefix) {
+                let rest = String(raw.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rest.isEmpty { return rest }
+            }
+        }
+        return raw
+    }
+
     public static func format(
         event: InventoryEvent,
         lookupShot: (String) -> ShotOrigin?,
@@ -83,11 +93,14 @@ public enum BeanLedgerReasonFormatter {
     ) -> Formatted {
         if event.kind != .consume {
             let raw = event.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return Formatted(primary: (raw?.isEmpty == false ? raw! : labels.emptyDash))
+            if let raw, !raw.isEmpty {
+                return Formatted(primary: stripLegacyModeTag(raw))
+            }
+            return Formatted(primary: labels.emptyDash)
         }
         if let explicitReason = event.reason?.trimmingCharacters(in: .whitespacesAndNewlines),
            !explicitReason.isEmpty {
-            return Formatted(primary: explicitReason)
+            return Formatted(primary: stripLegacyModeTag(explicitReason))
         }
         guard event.eventId.hasPrefix(shotDosePrefix) else {
             return Formatted(primary: labels.genericConsume)

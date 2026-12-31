@@ -368,7 +368,7 @@ struct AppSettingsM1View: View {
 
     private var sandboxCard: some View {
         HoyiGroupedSection(
-            title: strings.bi("运行沙盒模式", "Runtime Sandbox"),
+            title: strings.bi("运行模式", "App Mode"),
             photoWallpaper: isPhotoWallpaper
         ) {
             Picker("", selection: Binding(
@@ -378,8 +378,8 @@ struct AppSettingsM1View: View {
                     Task { await store.switchRuntimeMode(to: mode) }
                 }
             )) {
-                Text(strings.bi("真实蓝牙", "Live BLE")).tag(AppRuntimeMode.live)
-                Text(strings.bi("Mock 沙盒", "Mock Sandbox")).tag(AppRuntimeMode.mock)
+                Text(strings.bi("实机连接", "Live Machine")).tag(AppRuntimeMode.live)
+                Text(strings.bi("模拟沙盒", "Demo Sandbox")).tag(AppRuntimeMode.mock)
             }
             .pickerStyle(.segmented)
             .disabled(store.isSwitchingMode || store.isNavigationLocked)
@@ -968,8 +968,8 @@ struct AppSettingsM1View: View {
             if store.runtimeMode == .mock {
                 HoyiInlineFooterNote(
                     text: strings.bi(
-                        "当前处于 Mock 沙盒：备份与目录授权仅作用于 mock-sandbox/，与真实数据隔离。",
-                        "Mock sandbox active: backups and folder bookmarks stay isolated to mock-sandbox/."
+                        "当前为模拟沙盒，备份与目录设置仅作用于演示数据，不会影响正式记录。",
+                        "Demo Sandbox active. Backups and folder settings stay separate from your live data."
                     ),
                     warning: true
                 )
@@ -1553,8 +1553,8 @@ struct AppSettingsM1View: View {
         HoyiGroupedSection(
             title: strings.bi("图表显示", "Chart Display"),
             footer: strings.bi(
-                "开启后使用 1€ Filter 与零相位滤波柔化实时及历史曲线毛刺；仅影响图表显示，不改动原始采样、导出数据、到重停液或扣豆判定。",
-                "Uses 1€ Filter and zero-phase smoothing to reduce visual jitter on live and history charts. Display-only; raw samples, exports, stop-by-weight, and bean deduction stay unchanged."
+                "开启后柔和显示实时与历史曲线，减少传感器轻微抖动；仅影响图表显示，不改动原始记录、导出数据或到重停机。",
+                "Smooths minor sensor jitter on live and history charts. Display-only — raw data, exports, and stop-by-weight are unaffected."
             ),
             photoWallpaper: isPhotoWallpaper,
             spacing: 0,
@@ -1791,10 +1791,10 @@ struct LanEcosystemSettingsShortcutCard: View {
 
     var body: some View {
         HoyiGroupedSection(
-            title: strings.bi("局域网联动与开放 MCP", "LAN Sync & Open MCP"),
+            title: strings.bi("局域网联动与 Open MCP", "LAN Sync & Open MCP"),
             footer: strings.bi(
-                "局域网豆仓同步与开放 MCP 服务仅在前台常亮时活跃，可在设备工作台随时启停与审批外部提案。",
-                "LAN sync and Open MCP run while foregrounded & awake. Manage toggles, QR pairing, and proposal approvals in Device Hub."
+                "局域网豆仓同步与 Open MCP 仅在应用前台常亮时运行，可在设备工作台管理配对与审批。",
+                "Runs while the app is open and awake. Manage pairing and approvals in Devices."
             ),
             photoWallpaper: photoWallpaper,
             spacing: 0

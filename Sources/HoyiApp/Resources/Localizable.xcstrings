@@ -3169,13 +3169,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mock · Simulated device demo"
+            "value": "Demo Sandbox · Offline simulation"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mock · 模拟设备演示"
+            "value": "模拟沙盒 · 离线演示"
           }
         }
       }
@@ -5377,13 +5377,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Editing profile fields and roast date overrides keeps the immutable weight ledger intact."
+            "value": "Editing bean details or roast date won’t change existing stock history."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "编辑档案与烘焙日覆写不会改动已有不可变余量账本。"
+            "value": "修改豆档案或烘焙日期不会改动已有库存记录。"
           }
         }
       }
@@ -10801,13 +10801,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Assign to quick slot"
+            "value": "Assign to preset"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "放入快捷槽位"
+            "value": "放入快捷位"
           }
         }
       }
@@ -10977,13 +10977,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Select quick slot"
+            "value": "Select preset"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "选择快捷槽位"
+            "value": "选择快捷位"
           }
         }
       }
@@ -11425,13 +11425,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Start packet comparison passed; pending real-machine acceptance"
+            "value": "Ready to brew"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "启动报文对照通过，待实机验收"
+            "value": "支持直接启动"
           }
         }
       }
@@ -24849,13 +24849,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Adds a positive stock adjustment for this cup’s deducted dose and clears its bean link in brew notes. Safe against duplicate refunds."
+            "value": "Returns this cup’s deducted dose to stock and clears its bean link."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将通过库存调整流水退回本杯已扣减的豆子，并清除本杯冲煮笔记中的豆/粉关联；不会重复退回。"
+            "value": "将退回本杯已扣减的粉量，并清除本杯的豆子关联。"
           }
         }
       }
@@ -34257,13 +34257,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This value affects the displayed brew temperature and the preheat check in Studio mode. After writing, wait for machine readback confirmation."
+            "value": "Affects displayed brew temperature and Studio preheat checks; updates once confirmed by the machine."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此值会影响显示的冲泡温度和工作室模式的预热判断。写入后等待机器回读确认。"
+            "value": "会影响显示的冲泡温度及 Studio 模式预热判断，保存后以机器回读为准。"
           }
         }
       }
@@ -34817,13 +34817,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mock simulated device · No Bluetooth connection"
+            "value": "Demo device · No Bluetooth connection"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mock 模拟设备 · 无蓝牙连接"
+            "value": "模拟设备 · 未连接真实蓝牙"
           }
         }
       }
@@ -34833,13 +34833,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The Mock version does not reset the machine cup count"
+            "value": "Cup count reset is unavailable in Demo mode"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mock 版本不重置机器杯数"
+            "value": "模拟模式下不支持清零机器杯数"
           }
         }
       }
@@ -36641,13 +36641,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mock data · No Bluetooth device connections"
+            "value": "Demo Sandbox · No Bluetooth device connections"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mock 数据 · 不连接蓝牙设备"
+            "value": "模拟沙盒 · 不会连接真实蓝牙设备"
           }
         }
       }
@@ -41409,13 +41409,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connected · App software tare & stop by weight (scale shows gross)"
+            "value": "Connected · App zeroing & stop by weight (scale shows gross)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已连接 · App 软件去皮与按重停机（秤屏显示毛重）"
+            "value": "已连接 · 软件归零与按重停机（秤屏显示毛重）"
           }
         }
       }
@@ -41873,13 +41873,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "App software tare (scale shows gross)"
+            "value": "App zeroing (scale shows gross)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "支持 App 软件去皮（秤屏显示毛重）"
+            "value": "自动软件归零（秤屏显示毛重）"
           }
         }
       }
@@ -54097,13 +54097,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aligned to first observed brewing sample, not a verified actual start"
+            "value": "Aligned to the first recorded brewing sample"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "对齐：首次观测到萃取的采样；不是已验证的真实启动时刻"
+            "value": "按首次记录到萃取的时刻对齐"
           }
         }
       }
@@ -54129,13 +54129,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aligned to first available recorded sample; actual brew start unknown"
+            "value": "Aligned to the first recorded sample"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "对齐：记录中的首个可用采样；真实萃取起点未知"
+            "value": "按记录中的首个采样点对齐"
           }
         }
       }

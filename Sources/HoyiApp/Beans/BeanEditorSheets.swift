@@ -449,7 +449,7 @@ struct AdjustBeanStockSheet: View {
             return
         }
 
-        let taggedReason = "[\(mode.rawValue)] \(cleanedReason)"
+        let taggedReason = cleanedReason
         isSaving = true
         defer { isSaving = false }
         do {

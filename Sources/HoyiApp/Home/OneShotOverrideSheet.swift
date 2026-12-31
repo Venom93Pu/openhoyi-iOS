@@ -167,7 +167,7 @@ struct OneShotOverrideSheet: View {
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
             }
             .background(theme.homePage)
-            .navigationTitle(strings.bi("本次微调", "One-Shot Override"))
+            .navigationTitle(strings.bi("本次微调", "Quick Tweak"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -191,8 +191,8 @@ struct OneShotOverrideSheet: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(theme.ink)
                 Text(strings.bi(
-                    "仅对 App 启动生效，左拨杆手动萃取不受影响",
-                    "Applies to App starts only; physical left-lever manual shots are unaffected"
+                    "仅对 App 启动的本次萃取生效，不影响左拨杆手动冲煮",
+                    "Applies to this App-started shot only; manual left-lever brews stay unchanged"
                 ))
                 .hoyiTypography(.auxiliary, weightOverride: 700)
                 .foregroundStyle(theme.ink)
@@ -273,12 +273,12 @@ struct OneShotOverrideSheet: View {
 
             Toggle(isOn: $disableBBW) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(strings.bi("本次关闭按重停机 (BBW)", "Disable Weigh-to-Stop (BBW) This Shot"))
+                    Text(strings.bi("本次关闭按重停机", "Disable Stop-by-Weight This Shot"))
                         .hoyiTypography(.auxiliary, weightOverride: 550)
                         .foregroundStyle(theme.ink)
                     Text(strings.bi(
-                        "开启后将按曲线水量或手动急停结束，不依赖电子秤停机。",
-                        "Shot ends by curve water limit or manual stop without scale stop."
+                        "开启后按水量上限或手动停止结束，不依赖电子秤停机。",
+                        "Ends by curve water limit or manual stop instead of scale weight."
                     ))
                     .hoyiTypography(.caption, weightOverride: 400)
                     .foregroundStyle(theme.muted)
@@ -376,18 +376,18 @@ struct OneShotOverrideSheet: View {
         let lagEntry = store.learnedLagEntry(for: curveId)
         let effectiveLagMs = store.effectiveStopLagMs(for: curveId)
         return VStack(alignment: .leading, spacing: 10) {
-            Text(strings.bi("自适应预测停机", "Adaptive Predictive Stop"))
+            Text(strings.bi("预测停泵", "Predictive Stop"))
                 .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.muted)
 
             Toggle(isOn: $predictiveEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(strings.bi("按实时流速提前预测停泵", "Predictive Flow-Rate Lookahead Stop"))
+                    Text(strings.bi("按实时流速提前停泵", "Stop Early by Live Flow"))
                         .hoyiTypography(.auxiliary, weightOverride: 550)
                         .foregroundStyle(theme.ink)
                     Text(strings.bi(
-                        "基于 1.8s 最小二乘流速与曲线滞后动态前瞻（硬上限 6.0 g，保留 7s 与 1.5s 断秤保护）。",
-                        "Uses 1.8s OLS flow slope and learned lag (hard cap 6.0 g; keeps 7s and 1.5s scale guards)."
+                        "按当前出液流速自动提前停泵，减少余滴过冲。",
+                        "Stops slightly early from live flow rate to reduce drip overshoot."
                     ))
                     .hoyiTypography(.caption, weightOverride: 400)
                     .foregroundStyle(theme.muted)
@@ -402,7 +402,7 @@ struct OneShotOverrideSheet: View {
 
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(strings.bi("当前曲线滞后参数", "Curve Stop Lag"))
+                    Text(strings.bi("余滴提前量", "Stop Lead Time"))
                         .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.muted)
                     HStack(spacing: 6) {
@@ -415,14 +415,14 @@ struct OneShotOverrideSheet: View {
                                 locale: Locale(identifier: "en_US_POSIX"),
                                 Double(lagEntry.lastOvershootHundredthsGram) / 100.0
                             )
-                            Text(verbatim: "· \(lagEntry.sampleCount)\(strings.bi("杯已学", " shots")) · \(strings.bi("上次余滴差", "last")) \(overshootText)")
+                            Text(verbatim: "· \(lagEntry.sampleCount)\(strings.bi("杯校准", " shots")) · \(strings.bi("上次偏差", "last")) \(overshootText)")
                                 .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                                 .foregroundStyle(theme.muted)
                                 .monospacedDigit()
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         } else {
-                            Text(strings.bi("· 默认初值（停泵后静默观测 3.5s 自学习）", "· Default (learns passively over 3.5s post-stop)"))
+                            Text(strings.bi("· 默认值（出杯后自动校准）", "· Default (calibrates after shots)"))
                                 .hoyiTypography(.caption, weightOverride: 400)
                                 .foregroundStyle(theme.muted)
                                 .fixedSize(horizontal: false, vertical: true)

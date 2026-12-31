@@ -122,8 +122,8 @@ struct ShotPhysicsDiagnosticsCardView: View {
                     Image(systemName: overlayOnMainChart ? "eye.fill" : "eye")
                         .font(.system(size: 12, weight: .semibold))
                     Text(strings.bi(
-                        overlayOnMainChart ? "主图已叠加 R / 尖峰" : "主图叠加阻力 / 尖峰",
-                        overlayOnMainChart ? "Main Chart R / Spikes ON" : "Overlay R / Spikes on Main Chart"
+                        overlayOnMainChart ? "主图已叠加阻力与尖峰" : "叠加到主图",
+                        overlayOnMainChart ? "Overlay On" : "Overlay on Main Chart"
                     ))
                     .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                 }
@@ -190,7 +190,7 @@ struct ShotPhysicsDiagnosticsCardView: View {
 
     private var estimatedStagesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(strings.bi("估算各段实测表现", "Estimated Stage Breakdown"))
+            Text(strings.bi("各段表现估算", "Estimated Stages"))
                 .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.ink)
 
@@ -232,7 +232,7 @@ struct ShotPhysicsDiagnosticsCardView: View {
                                 .foregroundStyle(theme.temperature)
                                 .monospacedDigit()
                             Spacer(minLength: 0)
-                            Text(verbatim: "n=\(row.sampleCount)")
+                            Text(verbatim: "\(row.sampleCount)\(strings.bi("点", " pts"))")
                                 .hoyiTypography(.caption, singleLine: true)
                                 .foregroundStyle(theme.muted)
                                 .monospacedDigit()

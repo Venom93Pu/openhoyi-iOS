@@ -39,8 +39,13 @@ struct AiCurveProposalCardView: View {
         doc.totalWaterLimitMl ?? (doc.assignedWaterTenthsMl / 10)
     }
 
-    private var schemaLabel: String {
-        doc.configuration != nil ? "Schema 3" : "Schema 1/2"
+    private var controlModeLabel: String {
+        if doc.controlMode == .flow {
+            return strings.bi("变流控制", "Flow Control")
+        }
+        return doc.configuration != nil
+            ? strings.bi("进阶压力", "Advanced Pressure")
+            : strings.bi("经典压力", "Classic Pressure")
     }
 
     var body: some View {
@@ -65,13 +70,7 @@ struct AiCurveProposalCardView: View {
 
                 Spacer(minLength: 4)
 
-                VStack(alignment: .trailing, spacing: 4) {
-                    statusPill
-                    Text("rev #\(item.proposal.expectedRevision)")
-                        .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
-                        .foregroundStyle(theme.muted)
-                        .monospacedDigit()
-                }
+                statusPill
             }
 
             // Mandatory zero-direct-write / zero-control boundary note
@@ -104,7 +103,7 @@ struct AiCurveProposalCardView: View {
                     )
                 }
                 Spacer(minLength: 0)
-                Text(schemaLabel)
+                Text(controlModeLabel)
                     .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
                     .foregroundStyle(theme.muted)
             }

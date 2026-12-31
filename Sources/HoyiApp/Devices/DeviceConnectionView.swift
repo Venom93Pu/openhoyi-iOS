@@ -577,7 +577,7 @@ struct DeviceCoffeeConnectionCardView: View {
                 HoyiHairlineDivider(insetLeading: 36)
 
                 HoyiGroupedRow(
-                    title: strings.bi("6 位密码已安全保存于 Keychain", "6-digit password saved securely in Keychain"),
+                    title: strings.bi("密码已保存在本机钥匙串", "Password saved in Keychain"),
                     systemImage: "lock.shield.fill"
                 ) {
                     Button {
@@ -815,8 +815,8 @@ struct DeviceScaleConnectionCardView: View {
                         .foregroundStyle(theme.alarm)
                         .padding(.top, 2)
                     Text(verbatim: strings.bi(
-                        "蓝牙秤电量偏低（\(battery)% ≤ 20%），请尽快充电以避免萃取途中掉线。",
-                        "Scale battery low (\(battery)% <= 20%). Charge soon to avoid mid-shot disconnect."
+                        "蓝牙秤电量偏低（\(battery)%），建议尽快充电。",
+                        "Scale battery low (\(battery)%). Charge soon."
                     ))
                     .hoyiTypography(.caption, weightOverride: 550)
                     .foregroundStyle(theme.ink)
@@ -840,8 +840,8 @@ struct DeviceScaleConnectionCardView: View {
                             .foregroundStyle(theme.ink)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(strings.bi(
-                            "蓝牙硬件去皮按钮已禁用：开始萃取时将自动执行零写入软件归零。",
-                            "Hardware BLE tare is disabled: zero-write software tare runs automatically on brew start."
+                            "此秤不支持远程去皮，开始萃取时会自动软件归零。",
+                            "Remote tare unavailable; app zeroing applies automatically on brew start."
                         ))
                         .hoyiTypography(.caption)
                         .foregroundStyle(theme.muted)
@@ -1111,7 +1111,7 @@ struct DeviceCoffeePasswordPromptSheet: View {
                     }
 
                     HoyiGroupedSection(
-                        footer: strings.bi("密码仅存于本机 Keychain，不写入日志或 iCloud 同步。", "Password is stored only in this device's Keychain (never logged or synced)."),
+                        footer: strings.bi("密码仅保存在本机钥匙串，不入日志也不参与云同步。", "Saved only in device Keychain — never logged or synced."),
                         photoWallpaper: false
                     ) {
                         SecureField(strings.bi("输入 6 位数字密码", "Enter 6-digit password"), text: $passwordDraft)

@@ -143,8 +143,8 @@ struct AiEditorHandoffSheetHost: View {
                         prefill: proposal.after,
                         preservePrefillId: true,
                         aiDraftBanner: strings.bi(
-                            "\(resolvedOriginLabel) 草稿预填（rev #\(proposal.expectedRevision)）· 核对后点击下方「保存曲线」生效，绝不自动写入。",
-                            "Prefilled from \(resolvedOriginLabel) draft (rev #\(proposal.expectedRevision)). Review and tap Save Curve to apply."
+                            "\(resolvedOriginLabel) 已预填曲线草稿，核对后点击下方「保存曲线」生效。",
+                            "Prefilled from \(resolvedOriginLabel) draft. Review and tap Save Curve to apply."
                         ),
                         customSaveAction: { edited in
                             do {
@@ -177,8 +177,8 @@ struct AiEditorHandoffSheetHost: View {
                         prefill: proposal.after,
                         preservePrefillId: true,
                         aiDraftBanner: strings.bi(
-                            "\(resolvedOriginLabel) 序列草稿预填（rev #\(proposal.expectedRevision)）· 核对后点击下方「保存序列」生效。",
-                            "Prefilled from \(resolvedOriginLabel) sequence draft (rev #\(proposal.expectedRevision)). Review and tap Save Sequence to apply."
+                            "\(resolvedOriginLabel) 已预填序列草稿，核对后点击下方「保存序列」生效。",
+                            "Prefilled from \(resolvedOriginLabel) sequence draft. Review and tap Save Sequence to apply."
                         ),
                         customSaveAction: { edited in
                             do {
@@ -459,12 +459,12 @@ private struct AiDraftStaleSheetView: View {
                         Text(
                             source.isOpenMcp
                                 ? strings.bi(
-                                    "为防止覆盖最新数据，来自「\(originLabel)」的提案草稿令牌已失效（可能因你已手动修改记录或恢复备份）。请让外部客户端基于最新数据重新提交提案。",
-                                    "To prevent overwriting newer changes, this one-shot proposal token from \(originLabel) is no longer valid. Ask the external client to submit a fresh proposal."
+                                    "原数据已变更，来自「\(originLabel)」的这条草稿已失效。请让外部客户端重新提交。",
+                                    "Underlying data changed, so this draft from \(originLabel) is no longer valid. Ask the client to submit a fresh one."
                                 )
                                 : strings.bi(
-                                    "为防止覆盖最新数据，此 AI 草稿令牌已失效（可能因你已手动修改记录、切换服务配置或恢复备份）。请返回对话让 HOYI.AI 基于最新状态重新生成。",
-                                    "To prevent overwriting newer changes, this one-shot AI draft token is no longer valid. Return to chat and ask HOYI.AI to generate an updated draft."
+                                    "原数据或配置已变更，这条 AI 草稿已失效。请返回对话重新生成。",
+                                    "Underlying data or settings changed, so this AI draft is no longer valid. Return to chat to generate a fresh one."
                                 )
                         )
                         .hoyiTypography(.auxiliary)

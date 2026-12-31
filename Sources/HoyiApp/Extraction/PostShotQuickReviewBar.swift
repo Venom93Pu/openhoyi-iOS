@@ -165,11 +165,11 @@ struct PostShotQuickReviewBar: View {
                 .foregroundStyle(theme.primary)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(strings.bi("3 秒冲后快评", "3-Sec Quick Review"))
+                Text(strings.bi("冲后快评", "Quick Review"))
                     .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
                     .foregroundStyle(theme.ink)
                 if isCollapsed {
-                    Text(strings.bi("点击展开记录评分、研磨度与风味", "Tap to rate, tweak grind, or tag flavors"))
+                    Text(strings.bi("点此记录评分、研磨与风味", "Tap to log rating, grind, and flavors"))
                         .hoyiTypography(.navBottomLabel, weightOverride: 400, singleLine: true)
                         .foregroundStyle(theme.muted)
                 }

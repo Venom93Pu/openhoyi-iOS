@@ -157,7 +157,7 @@ public struct CurveShareRenderInput: Equatable, Sendable {
         title: String,
         subtitle: String? = nil,
         kindLabel: String,
-        eyebrow: String = "RECIPE PROFILE",
+        eyebrow: String = "OpenHOYI Recipe",
         kpis: [PosterKpiItem] = [],
         summaryLines: [CurveSummaryLine] = [],
         plottedPoints: [CurvePlotPoint] = [],
@@ -299,7 +299,7 @@ enum PosterCardRenderer {
             measuredTextHeight($0, font: noteBodyFont, maxWidth: innerWidth - 64, lineSpacing: 8, maxLines: 4)
         } ?? 0
 
-        let eyebrowFont = posterFont(size: 23, weight: 700, language: .english, monospacedDigits: true)
+        let eyebrowFont = posterFont(size: 23, weight: 700, language: input.language, monospacedDigits: true)
         let subFont = posterFont(size: 28, weight: 400, language: input.language)
 
         let headerHeight: CGFloat = 38 + titleHeight
@@ -323,7 +323,7 @@ enum PosterCardRenderer {
             drawCardFrame(ctx: ctx, width: canvasWidth, height: totalHeight, palette: palette)
 
             var y = topPad
-            let eyebrow = "EXTRACTION LOG · \(input.dateText)"
+            let eyebrow = isZh ? "萃取记录 · \(input.dateText)" : "Extraction Log · \(input.dateText)"
             let maxEyebrowW = max(240, innerWidth - (pillWidth > 0 ? pillWidth + 24 : 0))
             drawSingleLineText(
                 eyebrow,
@@ -473,7 +473,7 @@ enum PosterCardRenderer {
         let qrPayload = options.includeQr ? nonBlank(input.qrPayload) : nil
         let qrImage = qrPayload.flatMap { generateQRCode(payload: $0, pixelSize: qrInnerSide) }
 
-        let pillText = nonBlank(input.kindLabel) ?? (isZh ? "配方" : "PROFILE")
+        let pillText = nonBlank(input.kindLabel) ?? (isZh ? "配方" : "Recipe")
         let pillFont = posterFont(size: 27, weight: 700, language: input.language)
         let pillWidth = textWidth(pillText, font: pillFont) + 46
         let pillHeight: CGFloat = 52
@@ -495,7 +495,7 @@ enum PosterCardRenderer {
             measuredTextHeight($0, font: noteFont, maxWidth: innerWidth - 64, lineSpacing: 8, maxLines: 3)
         } ?? 0
 
-        let eyebrowFont = posterFont(size: 23, weight: 700, language: .english)
+        let eyebrowFont = posterFont(size: 23, weight: 700, language: input.language)
         let subFont = posterFont(size: 27, weight: 400, language: input.language)
 
         let headerHeight: CGFloat = 38 + titleHeight + (subtitle.isEmpty ? 16 : 44)
@@ -611,7 +611,7 @@ enum PosterCardRenderer {
                 )
                 let headingFont = posterFont(size: 23, weight: 700, language: input.language)
                 drawSingleLineText(
-                    isZh ? "冲煮备注" : "BREW NOTE",
+                    isZh ? "冲煮备注" : "Brew Note",
                     at: CGPoint(x: noteRect.minX + 32, y: noteRect.minY + 26),
                     maxWidth: innerWidth - 64,
                     font: headingFont,
@@ -632,7 +632,7 @@ enum PosterCardRenderer {
                 ? (isZh ? "使用 OpenHOYI 扫码导入" : "Scan in OpenHOYI to import")
                 : (isZh ? "未附带二维码 · 仅作参数展示" : "Preview only · QR disabled")
             let line2 = qrImage != nil
-                ? (isZh ? "ECC-L 离线编码 · 支持配方与序列" : "ECC-L offline code · Curves & sequences")
+                ? (isZh ? "扫码即可导入配方或序列" : "Scan to import curves & sequences")
                 : nil
             drawBrandFooter(
                 ctx: ctx,
@@ -1097,7 +1097,7 @@ enum PosterCardRenderer {
         let headTop = card.minY + pad
         let titleFont = posterFont(size: 24, weight: 700, language: language)
         drawSingleLineText(
-            isZh ? "阶段参数分布" : "STAGE PROFILE",
+            isZh ? "阶段参数分布" : "Stage Profile",
             at: CGPoint(x: card.minX + pad, y: headTop),
             maxWidth: 400,
             font: titleFont,
@@ -1452,42 +1452,42 @@ enum PosterCardRenderer {
         var cells: [PosterKpiItem] = []
         if let dose = nonBlank(input.doseText) {
             let (v, u) = split(dose)
-            cells.append(PosterKpiItem(label: isZh ? "粉重" : "DOSE", value: v, unit: u))
+            cells.append(PosterKpiItem(label: isZh ? "粉重" : "Dose", value: v, unit: u))
         }
         if let yield = nonBlank(input.yieldText) {
             let (v, u) = split(yield)
-            cells.append(PosterKpiItem(label: isZh ? "液重" : "YIELD", value: v, unit: u))
+            cells.append(PosterKpiItem(label: isZh ? "液重" : "Yield", value: v, unit: u))
         }
         if let ratio = nonBlank(input.ratioText) {
-            cells.append(PosterKpiItem(label: isZh ? "粉液比" : "RATIO", value: ratio))
+            cells.append(PosterKpiItem(label: isZh ? "粉液比" : "Ratio", value: ratio))
         }
         if let duration = nonBlank(input.durationText) {
             let (v, u) = split(duration)
-            cells.append(PosterKpiItem(label: isZh ? "时长" : "TIME", value: v, unit: u))
+            cells.append(PosterKpiItem(label: isZh ? "时长" : "Time", value: v, unit: u))
         }
         if cells.count < 4, let water = nonBlank(input.waterText) {
             let (v, u) = split(water)
-            cells.append(PosterKpiItem(label: isZh ? "注水量" : "WATER", value: v, unit: u))
+            cells.append(PosterKpiItem(label: isZh ? "注水量" : "Water", value: v, unit: u))
         }
         if cells.count < 4, let peak = nonBlank(input.peakPressureText) {
             let (v, u) = split(peak)
-            cells.append(PosterKpiItem(label: isZh ? "峰值压" : "PEAK", value: v, unit: u))
+            cells.append(PosterKpiItem(label: isZh ? "峰值压" : "Peak", value: v, unit: u))
         } else if cells.count < 4, let peakPoint, peakPoint.value > 0.1 {
             cells.append(PosterKpiItem(
-                label: isZh ? "峰值压" : "PEAK",
+                label: isZh ? "峰值压" : "Peak",
                 value: String(format: "%.1f", locale: posix, peakPoint.value),
                 unit: "bar"
             ))
         }
         if cells.count < 4, let temp = nonBlank(input.temperatureText) {
             cells.append(PosterKpiItem(
-                label: isZh ? "温度" : "TEMP",
+                label: isZh ? "温度" : "Temp",
                 value: temp.replacingOccurrences(of: "°C", with: "").trimmingCharacters(in: .whitespaces),
                 unit: "°C"
             ))
         }
         if cells.isEmpty {
-            return [PosterKpiItem(label: isZh ? "时长" : "TIME", value: "—")]
+            return [PosterKpiItem(label: isZh ? "时长" : "Time", value: "—")]
         }
         return Array(cells.prefix(4))
     }
