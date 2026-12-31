@@ -131,6 +131,7 @@ extension AppShellStore {
         curveShareOptions = CurveShareOptions()
         lastBackupManifest = nil
         isBackupOperationInFlight = false
+        resetEcoCareSnapshotsForSandboxSwitch()
     }
 
     func instantiateM2Stores(sandbox targetSandbox: StorageSandbox) async {
@@ -188,6 +189,7 @@ extension AppShellStore {
             preferencesStore: preferencesStore,
             shotHistoryStore: shotHistoryStore
         )
+        await instantiateEcoCareStores(sandbox: targetSandbox)
     }
 
     func reloadM2PreferencesAndSnapshots() async {
@@ -199,6 +201,7 @@ extension AppShellStore {
         await reloadM2MediaPreferences()
         await refreshCurveLibrarySnapshots()
         await refreshBeanAndJournalSnapshots()
+        await refreshEcoCareSnapshots()
     }
 
     private func reloadM2MediaPreferences() async {

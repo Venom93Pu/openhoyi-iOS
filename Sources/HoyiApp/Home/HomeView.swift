@@ -151,6 +151,12 @@ struct HomeView: View {
                         staleTelemetryNoticeBar
                     }
                     dualBoilerSection(readings: readings, availableWidth: rightWidth).hoyiTypeBoundary()
+                    if store.boilerStabilityAssessment.status != .unavailable {
+                        BoilerStabilityBadgeView(
+                            assessment: store.boilerStabilityAssessment,
+                            compact: decision.compactHome
+                        )
+                    }
                     utilityActionBar(compact: decision.compactHome, includeStandbyButton: true).hoyiTypeBoundary()
                 }
                 .frame(width: rightWidth, alignment: .topLeading)
@@ -279,6 +285,13 @@ struct HomeView: View {
             }
 
             dualBoilerSection(readings: readings, availableWidth: effectiveWidth).hoyiTypeBoundary()
+
+            if store.boilerStabilityAssessment.status != .unavailable {
+                BoilerStabilityBadgeView(
+                    assessment: store.boilerStabilityAssessment,
+                    compact: false
+                )
+            }
 
             presetStripSection(columns: 2).hoyiTypeBoundary()
 
@@ -541,10 +554,20 @@ struct HomeView: View {
                 }
 
                 if store.scaleState == .ready, let battery = store.latestScaleBatteryPercent {
-                    Text("\(battery)%")
-                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
-                        .foregroundStyle(theme.muted)
-                        .monospacedDigit()
+                    let lowBattery = ScaleBatteryPolicy.isLowBattery(battery)
+                    HStack(spacing: 3) {
+                        if lowBattery {
+                            Image(systemName: "battery.25")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(theme.alarm)
+                        }
+                        Text(verbatim: lowBattery
+                            ? "\(strings.bi("低电", "Low")) \(battery)%"
+                            : "\(battery)%")
+                            .hoyiTypography(.caption, weightOverride: lowBattery ? 700 : 500, singleLine: true)
+                            .foregroundStyle(lowBattery ? theme.alarm : theme.muted)
+                            .monospacedDigit()
+                    }
                 }
 
                 Spacer(minLength: 4)

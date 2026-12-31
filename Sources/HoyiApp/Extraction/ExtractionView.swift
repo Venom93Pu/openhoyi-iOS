@@ -152,6 +152,11 @@ struct ExtractionView: View {
                         readOnlySoftwareTareBanner
                     }
 
+                    // Persistent scale low-battery warning (<=20%; strictly silent when battery is nil)
+                    if store.isScaleLowBattery, let pct = store.latestScaleBatteryPercent {
+                        scaleLowBatteryBanner(percent: pct)
+                    }
+
                     // Active Curve summary OR Studio Manual Left-Lever header (zero redundant 1/1 stepper)
                     if manualHeader.showStepper {
                         ExtractionActiveCurveStripView(
@@ -216,6 +221,19 @@ struct ExtractionView: View {
                         Text("\(strings("history_status_ended")): \(stopReason)")
                             .hoyiTypography(.auxiliary)
                             .foregroundStyle(theme.muted)
+                    }
+
+                    // Settled-state 3s post-shot quick review bar (strictly hidden during active extraction / emergency stop)
+                    if !store.isShotActiveOrUnsettled,
+                       !store.manualShotActive,
+                       !store.isStartingExtraction,
+                       let quickReviewShotId = store.pendingQuickReviewShotId
+                    {
+                        PostShotQuickReviewBar(
+                            store: store,
+                            shotId: quickReviewShotId,
+                            photoWallpaper: isPhotoWallpaper
+                        )
                     }
 
                     // Mock-only fault & scenario injector for smoke checklist verification
@@ -333,6 +351,27 @@ struct ExtractionView: View {
         .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("extraction_readonly_tare_banner")
+    }
+
+    private func scaleLowBatteryBanner(percent: Int) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "battery.25")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(theme.alarm)
+            Text(verbatim: strings.bi(
+                "蓝牙秤电量偏低（\(percent)% ≤ 20%），请注意称重断连风险。",
+                "Scale battery low (\(percent)% <= 20%). Charge soon to avoid weight loss."
+            ))
+            .hoyiTypography(.auxiliary, weightOverride: 550)
+            .foregroundStyle(theme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("extraction_scale_low_battery_banner")
     }
 
     private var startConfirmationSummary: String {

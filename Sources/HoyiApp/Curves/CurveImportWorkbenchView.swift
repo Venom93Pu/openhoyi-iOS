@@ -7,6 +7,7 @@ import ImageIO
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import Vision
 
 /// Unified import workbench supporting:
@@ -44,6 +45,9 @@ struct CurveImportWorkbenchView: View {
     @State private var errorMessage: String?
     @State private var decodedShare: DecodedCurveShare?
     @State private var xBloomMeta: XBloomMappedImport?
+    @State private var externalImportResult: ExternalCurveImportResult?
+    @State private var acknowledgedLossyWarnings: Bool = false
+    @State private var showingFileImporter: Bool = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var cameraPermissionState: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var didConsumeInitialInput: Bool = false
@@ -142,6 +146,13 @@ struct CurveImportWorkbenchView: View {
                 guard let item else { return }
                 Task { await decodeQRCode(from: item) }
             }
+            .fileImporter(
+                isPresented: $showingFileImporter,
+                allowedContentTypes: [.json, .plainText, .data],
+                allowsMultipleSelection: false
+            ) { result in
+                handleImportedFileResult(result)
+            }
         }
     }
 
@@ -172,13 +183,13 @@ struct CurveImportWorkbenchView: View {
     private var pasteInputCard: some View {
         HoyiGroupedSection(
             footer: strings.bi(
-                "支持 openhoyi://curve、Pages 分享链接、JSON 或 xBloom 官方链接",
-                "Supports openhoyi://curve, Pages links, JSON, or official xBloom URLs"
+                "支持 openhoyi://curve、Pages 分享链接、xBloom 链接，以及 Decent (.tcl/JSON)、GaggiMate JSON、Meticulous JSON 社区曲线近似导入",
+                "Supports openhoyi://curve, Pages links, xBloom URLs, plus lossy community imports for Decent (.tcl/JSON), GaggiMate JSON & Meticulous JSON"
             ),
             photoWallpaper: isPhotoWallpaper
         ) {
             TextField(
-                strings.bi("粘贴分享文本、口令或链接", "Paste share text, code, or URL"),
+                strings.bi("粘贴分享文本、口令、链接或社区曲线内容", "Paste share text, URL, or community profile (.tcl/JSON)"),
                 text: $rawInput,
                 axis: .vertical
             )
@@ -198,6 +209,8 @@ struct CurveImportWorkbenchView: View {
                 }
                 decodedShare = nil
                 xBloomMeta = nil
+                externalImportResult = nil
+                acknowledgedLossyWarnings = false
                 errorMessage = nil
                 statusMessage = nil
             }
@@ -227,11 +240,30 @@ struct CurveImportWorkbenchView: View {
                 }
                 .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
 
+                Button {
+                    showingFileImporter = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.badge.plus")
+                            .font(.system(size: 14, weight: .medium))
+                        Text(strings.bi("导入文件", "File (.tcl/.json)"))
+                            .hoyiTypography(.action, weightOverride: 500, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget()
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .accessibilityIdentifier("curve_import_file_button")
+
                 if !rawInput.isEmpty {
                     Button {
                         rawInput = ""
                         decodedShare = nil
                         xBloomMeta = nil
+                        externalImportResult = nil
+                        acknowledgedLossyWarnings = false
                         errorMessage = nil
                         statusMessage = nil
                     } label: {
@@ -436,6 +468,10 @@ struct CurveImportWorkbenchView: View {
                 xBloomMetaCard(xBloomMeta)
             }
 
+            if let externalImportResult {
+                externalLossyWarningsCard(externalImportResult)
+            }
+
             if conflict == .conflictingContent {
                 alertBanner(
                     title: strings.bi("检测到 ID 冲突", "ID Conflict Detected"),
@@ -456,6 +492,7 @@ struct CurveImportWorkbenchView: View {
                 )
             }
 
+            let requiresLossyConfirm = externalImportResult.map { !$0.lossyWarnings.isEmpty && !acknowledgedLossyWarnings } ?? false
             HStack(spacing: 10) {
                 if conflict != .conflictingContent {
                     Button {
@@ -470,7 +507,7 @@ struct CurveImportWorkbenchView: View {
                         .hoyiPrimaryTouchTarget()
                     }
                     .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
-                    .disabled(isSaving)
+                    .disabled(isSaving || requiresLossyConfirm)
                     .accessibilityIdentifier("curve_import_save_button")
                 }
 
@@ -485,9 +522,99 @@ struct CurveImportWorkbenchView: View {
                 .buttonStyle(conflict == .conflictingContent
                     ? .hoyiPrimary(shape: .rounded(theme.primaryActionRadius))
                     : .hoyiSubtle(shape: .rounded(theme.primaryActionRadius)))
-                .disabled(isSaving)
+                .disabled(isSaving || requiresLossyConfirm)
                 .accessibilityIdentifier(conflict == .conflictingContent ? "curve_import_save_button" : "curve_import_save_copy_button")
             }
+        }
+    }
+
+    private func externalLossyWarningsCard(_ result: ExternalCurveImportResult) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(theme.preheatAmber)
+                Text(strings.bi(
+                    "社区曲线近似映射说明（\(result.sourceFormat.displayNameZh)）",
+                    "Community Profile Approximation (\(result.sourceFormat.displayNameEn))"
+                ))
+                .hoyiTypography(.auxiliary, weightOverride: 700)
+                .foregroundStyle(theme.ink)
+            }
+
+            HStack(spacing: 8) {
+                Text(strings.bi("原始段数", "Source stages"))
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                Text(verbatim: "\(result.originalStageCount) → \(result.document.stages.count)")
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.ink)
+                    .monospacedDigit()
+                if let author = result.sourceAuthor, !author.isEmpty {
+                    Spacer(minLength: 4)
+                    Text(verbatim: author)
+                        .hoyiTypography(.caption, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                }
+            }
+
+            if !result.lossyWarnings.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(result.lossyWarnings.enumerated()), id: \.offset) { _, warning in
+                        Text(verbatim: "• \(warning)")
+                            .hoyiTypography(.caption, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                HoyiHairlineDivider()
+
+                Toggle(isOn: $acknowledgedLossyWarnings) {
+                    Text(strings.bi(
+                        "我已知晓以上有损近似差异，确认保存为本地曲线",
+                        "I understand the lossy approximation warnings above and confirm saving"
+                    ))
+                    .hoyiTypography(.caption, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .tint(theme.switchOn)
+                .frame(minHeight: 48)
+                .accessibilityIdentifier("curve_import_lossy_confirm_toggle")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("curve_import_lossy_warnings_card")
+    }
+
+    private func handleImportedFileResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                guard data.count <= ExternalCurveImporter.maxInputBytes else {
+                    errorMessage = ExternalCurveImportError.payloadTooLarge.description
+                    return
+                }
+                guard let text = String(data: data, encoding: .utf8) else {
+                    errorMessage = strings.bi("无法以 UTF-8 解码所选曲线文件", "Unable to decode selected file as UTF-8")
+                    return
+                }
+                setRawInputProgrammatically(text)
+                Task { await decodeCurrentInput() }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        case .failure(let error):
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -611,11 +738,20 @@ struct CurveImportWorkbenchView: View {
         errorMessage = nil
         statusMessage = nil
         xBloomMeta = nil
+        externalImportResult = nil
+        acknowledgedLossyWarnings = false
         decodedShare = nil
         isDecoding = true
         defer { isDecoding = false }
 
         do {
+            if ExternalCurveImporter.detectFormat(trimmed) != nil {
+                let mapped = try store.importExternalCurveText(trimmed)
+                guard rawInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+                externalImportResult = mapped
+                decodedShare = .singleCurve(mapped.document)
+                return
+            }
             let route = try store.importCurveText(trimmed)
             switch route {
             case .share(let share):
@@ -627,6 +763,9 @@ struct CurveImportWorkbenchView: View {
                 xBloomMeta = mapped
                 decodedShare = mapped.share
             }
+        } catch let error as ExternalCurveImportError {
+            guard rawInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+            errorMessage = error.description
         } catch let error as CurveShareError {
             guard rawInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
             errorMessage = error.description

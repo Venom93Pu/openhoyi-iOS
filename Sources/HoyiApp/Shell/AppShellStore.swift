@@ -135,6 +135,16 @@ final class AppShellStore {
     var beanSyncLinkStore: BeanSyncLinkStore?
     @ObservationIgnored var lanShotUpdatedDebounceTasks: [String: Task<Void, Never>] = [:]
 
+    // M7 Eco-Care state (Maintenance Schedule, 20s Boiler Stability, Visualizer, Post-Shot Quick Review)
+    var maintenanceScheduleStore: MaintenanceScheduleStore?
+    var maintenanceEvaluations: [MaintenanceItemEvaluation] = []
+    var maintenanceTrackedWaterMl: Int = 0
+    @ObservationIgnored var boilerStabilityTracker = BoilerStabilityTracker()
+    var boilerStabilityAssessment: BoilerStabilityAssessment = .unavailable
+    var pendingQuickReviewShotId: String?
+    var visualizerHasCredentials: Bool = false
+    var visualizerUsernameHint: String?
+
     // Live / mock hardware telemetry projections driving shell status, Home, Extraction & locks
     private(set) var shotState: ExtractionState = .idle
     private(set) var manualShotActive: Bool = false
@@ -1687,6 +1697,7 @@ final class AppShellStore {
                 activeShotElapsedMs = 0
                 activeShotObservedRunning = true
                 lastStopReasonText = nil
+                pendingQuickReviewShotId = nil
                 reconnectedNotice = false
                 shotState = .running
                 if let createdShotId {
@@ -1810,6 +1821,7 @@ final class AppShellStore {
             activeShotElapsedMs = 0
             activeShotObservedRunning = false
             lastStopReasonText = nil
+            pendingQuickReviewShotId = nil
             if let createdShotId {
                 await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: item, slot: 8)
                 guard ownsLiveBridge(bridge) else { return }
@@ -1901,6 +1913,7 @@ final class AppShellStore {
         activeShotElapsedMs = 0
         activeShotObservedRunning = true
         lastStopReasonText = nil
+        pendingQuickReviewShotId = nil
 
         if let history = shotHistoryStore {
             if let createdShotId = try? await history.begin(curveId: curveId, atMs: startWallMs, slot: slot) {
@@ -2001,6 +2014,10 @@ final class AppShellStore {
         await refreshHistory()
         if let persistedEntry = historyEntries.first(where: { $0.id == shotId }) {
             selectedHistoryId = shotId
+            if persistedShotSuccessfully && status == .ended {
+                await recordMaintenanceWaterFromShot(points: capturedPoints)
+                presentPostShotQuickReviewIfEligible(shotId: shotId)
+            }
             if persistedShotSuccessfully && status == .ended && capturedObservedRunning && !capturedPoints.isEmpty {
                 handlePersistedShotForAiReview(
                     entry: persistedEntry,
@@ -3102,6 +3119,8 @@ final class AppShellStore {
         activeShotObservedRunning = false
         liveShotPoints.removeAll()
         beverageWeightEstimator.reset()
+        resetBoilerStability()
+        pendingQuickReviewShotId = nil
         mockReadOnlyScaleMode = false
         islandController.reset()
         islandState = ExtractionIslandController.State(items: [], collapsed: false, popoverOpen: false)
@@ -3516,6 +3535,13 @@ final class AppShellStore {
             }
         }
 
+        observeBoilerStability(
+            frame: snap.coffeeFrame,
+            settings: snap.settings,
+            frameAtMs: snap.coffeeAtMs,
+            nowMs: snap.nowMs,
+            isExtracting: isShotActiveOrUnsettled || manualShotActive
+        )
         forwardCurrentDeviceTelemetryToLanIfActive()
         syncIslandState()
         syncIdleTimer()
@@ -3704,6 +3730,13 @@ final class AppShellStore {
             if preheatCurveName != nil { preheatCurveName = nil }
         }
 
+        observeBoilerStability(
+            frame: snapshot.coffee,
+            settings: snapshot.settings,
+            frameAtMs: snapshot.coffeeAt,
+            nowMs: now,
+            isExtracting: isShotActiveOrUnsettled || manualShotActive
+        )
         forwardCurrentDeviceTelemetryToLanIfActive()
         syncIslandState()
         syncIdleTimer()

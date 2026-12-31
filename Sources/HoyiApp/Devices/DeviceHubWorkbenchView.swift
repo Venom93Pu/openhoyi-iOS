@@ -430,6 +430,9 @@ private struct DeviceHubNavRowButton: View {
             return strings("task_shell_machine_unavailable")
         case .scale:
             if store.scaleState == .ready {
+                if store.isScaleLowBattery, let pct = store.latestScaleBatteryPercent {
+                    return "\(store.freshWeightText) · \(strings.bi("低电", "Low")) \(pct)%"
+                }
                 return store.freshWeightText
             }
             return strings("scale_disconnected")
@@ -455,13 +458,15 @@ private struct DeviceHubNavRowButton: View {
     }
 
     private var attentionBadgeCount: Int {
-        guard let lan = store.lanCoordinator else { return 0 }
         switch section {
-        case .coffee, .scale:
-            return 0
+        case .coffee:
+            return store.overdueMaintenanceCount
+        case .scale:
+            return store.isScaleLowBattery ? 1 : 0
         case .beanShelf:
-            return lan.pendingBeanShelfPairs.count
+            return store.lanCoordinator?.pendingBeanShelfPairs.count ?? 0
         case .openMcp:
+            guard let lan = store.lanCoordinator else { return 0 }
             return lan.pendingMcpPairs.count + lan.pendingProposals.count
         }
     }
@@ -651,6 +656,11 @@ private struct DeviceHubCoffeeDetailView: View {
                                 store.clearSavedCoffeePassword(for: addr)
                                 openPasswordPrompt(forAddress: addr, errorMessage: nil)
                             }
+                        )
+
+                        MaintenanceOverviewCardView(
+                            store: store,
+                            photoWallpaper: photoWallpaper
                         )
 
                         DeviceBleScannerSectionView(
