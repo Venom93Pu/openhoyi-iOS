@@ -181,6 +181,7 @@ struct AppSettingsM1View: View {
                             navigationVisibilityCard
                             idleTimerCard
                             diagnosticsCard
+                            CloudDriveSyncSettingsSection(store: store, photoWallpaper: isPhotoWallpaper)
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -200,6 +201,7 @@ struct AppSettingsM1View: View {
                         navigationVisibilityCard
                         idleTimerCard
                         diagnosticsCard
+                        CloudDriveSyncSettingsSection(store: store, photoWallpaper: isPhotoWallpaper)
                     }
                 }
             }
