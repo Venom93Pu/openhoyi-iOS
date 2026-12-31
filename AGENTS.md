@@ -32,7 +32,7 @@
   - iPhone 竖屏（如 iPhone 18 Pro Max `440×956pt`、标准窄屏 `390×844pt`）及 iPad 窄分屏使用底栏 + 单栏布局；横屏（如 `956×440pt`）遵循同一窗口尺寸策略；必须尊重顶部系统灵动岛/安全区与底部 Home Indicator 安全区，底部固定急停按钮与操作栏绝不被遮挡。
 - **Mock 沙盒物理隔离与本机设备边界**：内置 Mock 沙盒强制落盘 `Application Support/mock-sandbox/`，开启时强制断开真实 BLE、严禁写入正式目录 `live/`，且严禁在 Mock 下触发自动重连；本机已记忆 BLE 设备身份（UUID/名称/协议）仅存于非备份本地分组 `"devices"`，严禁并入 22 组跨设备备份枚举 `PreferenceGroup`。
 - **Xcode 工程与 SwiftUI/UIKit 布局避坑**：凡在 `Sources/HoyiApp/` 或 `UITests/HoyiAppUITests/` 新增或移动 `.swift` 文件，必须运行 `xcodegen generate` 同步 `OpenHOYI.xcodeproj`（不提交 `.xcodeproj`）；持久 `ZStack` Tab 内的 `LazyVStack` 必须绑定显式主题/模式 `.id(...)`（或小列表改用 `VStack`），避免 iOS 26 切换主题时单元格缓存冻结；440pt 横屏灵动岛下的固定小按钮组禁止用 `LazyVGrid`（改非懒加载 `VStack`/`HStack`）；`UIViewRepresentable` 包装 `isScrollEnabled = false` 的 `UITextView` 必须覆盖 `intrinsicContentSize.width = UIView.noIntrinsicMetric` 与 `sizeThatFits` 防止撑爆 iPad Sheet 宽度；`ScrollView` 内水平拖动图表（单杯回放 / 双杯对比）必须复用 UIKit `HorizontalChartScrubOverlay`（`gestureRecognizerShouldBegin` 首帧放行纵滑），禁止退回 SwiftUI `.simultaneousGesture(DragGesture)`；横屏左 40% 顶栏须控制胶囊数量避免省略号截断，左侧导航 Rail 底卡须与上方 Tab 统一居中轴、同心内边距及 `0pt` 几何不变式；端口/编号/ID 一律用 `Text(verbatim:)` 禁止千分位逗号格式化；AI 表格表头/单元格与键值卡必须复用 `AiMarkdownInlineTextView` 并透传外链弹窗确认。
-- **明确产品范围边界**：排除实体打印机集成（不引入 Supvan/AirPrint）；GitHub Pages 当前暂缓，未经用户再次明确指示禁止切换仓库为 Public 或重新触发 Pages 部署。
+- **明确产品范围边界**：排除实体打印机集成（不引入 Supvan/AirPrint）；仓库已公开开源（GPL-2.0），GitHub Pages 由 `.github/workflows/pages.yml` 自动部署 `website/`。
 
 ## 4. 硬件安全与 UI 不变量
 

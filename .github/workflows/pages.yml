@@ -1,8 +1,12 @@
 name: Deploy GitHub Pages
 
-# GitHub Pages is paused while the repository remains private.
-# Keep deployment manual-only so pushes updating website/ do not fail CI.
+# Automatically deploy website/ on main updates and allow manual dispatch.
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -41,6 +45,11 @@ jobs:
               "assets/brand/favicon-32.png",
               "assets/brand/apple-touch-icon-180.png",
               "assets/brand/icon-256.png",
+              "assets/brand/social-preview.png",
+              "assets/screenshots/ipad-home-light.webp",
+              "assets/screenshots/ipad-home-dark.webp",
+              "assets/screenshots/iphone-home-light.webp",
+              "assets/screenshots/iphone-home-dark.webp",
               "curve/index.html",
               "curve/curve.css",
               "curve/curve.js",
