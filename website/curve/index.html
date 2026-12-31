@@ -6,7 +6,13 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#F2F2EF" id="meta-theme-color">
   <title>OpenHOYI iOS/iPadOS · 萃取配方分享解析</title>
-  <meta name="description" content="离线本地解析 OpenHOYI V1/V2 萃取曲线与多段手冲分享链接，兼容上游 boolean93.github.io/openhoyi/curve 格式并一键拉起 iOS/iPadOS 客户端。">
+  <meta name="description" content="离线本地解析 OpenHOYI 萃取曲线与多段手冲分享链接，兼容上游 boolean93.github.io/openhoyi/curve 格式并一键拉起 iOS/iPadOS 客户端。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="OpenHOYI iOS/iPadOS · 萃取配方分享解析">
+  <meta property="og:description" content="纯浏览器本地解码 OpenHOYI 萃取曲线与手冲配方链接，一键拉起 iPad / iPhone 编辑器预览并确认导入。">
+  <meta property="og:image" content="../assets/brand/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="../assets/brand/social-preview.png">
   <link rel="icon" type="image/png" sizes="32x32" href="../assets/brand/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="../assets/brand/apple-touch-icon-180.png">
   <link rel="stylesheet" href="./curve.css">
@@ -72,7 +78,7 @@
     <!-- Error Card -->
     <section id="error-card" class="card error-card" hidden aria-live="polite">
       <h1 id="error-title">无法读取配方链接</h1>
-      <p id="error-body">链接缺少曲线数据或 CRC-16 校验未通过。</p>
+      <p id="error-body">链接缺少曲线数据或校验未通过。</p>
       <div class="converter-actions">
         <button id="load-sample-err-btn" class="btn-solid" type="button" data-i18n="load_sample">加载示例曲线预览</button>
         <a class="btn-outline" href="../" data-i18n="back_home">前往官网首页</a>
@@ -83,7 +89,7 @@
     <section id="converter-card" class="card converter-card">
       <h2 data-i18n="conv_title">离线配方链接解析与 iOS 拉起工具</h2>
       <p data-i18n="conv_desc">
-        直接粘贴上游 Android 版分享链接（boolean93.github.io/openhoyi/curve/#...）、openhoyi://curve#... 或裸 Base64URL 配方码，浏览器纯本地解码并生成 iPad / iPhone 一键导入按钮。
+        直接粘贴安卓版分享链接（boolean93.github.io/openhoyi/curve/#...）、openhoyi://curve#... 或配方分享码，浏览器纯本地解码并生成 iPad / iPhone 一键导入按钮。
       </p>
       <textarea id="paste-input" class="paste-input" placeholder="https://boolean93.github.io/openhoyi/curve/#AXdd..."></textarea>
       <div class="converter-actions">
@@ -99,7 +105,7 @@
           <img class="download-icon" src="../assets/brand/icon-256.png" alt="OpenHOYI" width="42" height="42">
           <div>
             <h2 class="download-title" data-i18n="dl_title">OpenHOYI for iOS &amp; iPadOS</h2>
-            <p class="download-sub" data-i18n="dl_sub">纯 SwiftUI 客户端 · 零埋点 · 支持 Universal 自签</p>
+            <p class="download-sub" data-i18n="dl_sub">v0.7.1 · 原生 iPad / iPhone 客户端 · 零追踪 · 免费 Apple ID 可安装</p>
           </div>
         </div>
         <a class="btn-solid" href="../#install" data-i18n="dl_btn">获取 IPA ↗</a>
@@ -107,7 +113,7 @@
     </section>
 
     <footer class="foot-note" data-i18n="foot_privacy">
-      配方数据仅存在本地链接片段（#）中并在浏览器离线解码，永不上传任何服务器。兼容上游 boolean93/openhoyi V1/V2 协议。
+      配方数据仅存在本地链接片段（#）中并在浏览器离线解码，永不上传任何服务器。<a href="https://github.com/PuGuanyu/openhoyi-iOS" rel="noopener">PuGuanyu/openhoyi-iOS</a>（GPL-2.0）兼容上游 <a href="https://github.com/boolean93/openhoyi" rel="noopener">boolean93/openhoyi</a> 分享格式。
     </footer>
   </main>
 </body>

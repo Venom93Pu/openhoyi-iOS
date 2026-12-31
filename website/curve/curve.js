@@ -46,18 +46,18 @@
       copied: '已复制 ✓',
       load_sample: '加载示例曲线预览',
       conv_title: '离线配方链接解析与 iOS 拉起工具',
-      conv_desc: '直接粘贴上游 Android 版分享链接（boolean93.github.io/openhoyi/curve/#...）、openhoyi://curve#... 或裸 Base64URL 配方码，浏览器纯本地解码并生成 iPad / iPhone 一键导入按钮。',
+      conv_desc: '直接粘贴安卓版分享链接（boolean93.github.io/openhoyi/curve/#...）、openhoyi://curve#... 或配方分享码，浏览器纯本地解码并生成 iPad / iPhone 一键导入按钮。',
       decode_btn: '本地解码并预览',
       dl_title: 'OpenHOYI for iOS & iPadOS',
-      dl_sub: '纯 SwiftUI 客户端 · 零埋点 · 支持 Universal 自签',
+      dl_sub: 'v0.7.1 · 原生 iPad / iPhone 客户端 · 零追踪 · 免费 Apple ID 可安装',
       dl_btn: '获取 IPA ↗',
-      foot_privacy: '配方数据仅存在本地链接片段（#）中并在浏览器离线解码，永不上传任何服务器。兼容上游 boolean93/openhoyi V1/V2 协议。',
+      foot_privacy: '配方数据仅存在本地链接片段（#）中并在浏览器离线解码，永不上传任何服务器。<a href="https://github.com/PuGuanyu/openhoyi-iOS" rel="noopener">PuGuanyu/openhoyi-iOS</a>（GPL-2.0）兼容上游 <a href="https://github.com/boolean93/openhoyi" rel="noopener">boolean93/openhoyi</a> 分享格式。',
       hero_eyebrow_std: 'OPENHOYI · iOS / iPadOS',
       hero_title_std: '点击下方按钮直接拉起 OpenHOYI 导入预览',
       hero_eyebrow_wx: '内置浏览器拦截了应用协议拉起',
       hero_title_wx: '点右上角「···」→ 在 Safari 打开，即可一键导入曲线',
       err_invalid_t: '配方链接无效或已损坏',
-      err_invalid_b: '无法解析这条曲线数据或 CRC-16 校验未通过。请确认链接完整，或点击下方按钮加载示例曲线。',
+      err_invalid_b: '无法解析这条曲线数据或校验未通过。请确认链接完整，或点击下方按钮加载示例曲线。',
       err_ver_t: '需要更新页面或 OpenHOYI',
       pressure: '压力',
       flow: '流速',
@@ -74,18 +74,18 @@
       copied: 'Copied ✓',
       load_sample: 'Load Sample Recipe',
       conv_title: 'Offline Recipe Link Decoder & iOS Launcher',
-      conv_desc: 'Paste an upstream link (boolean93.github.io/openhoyi/curve/#...), openhoyi://curve#..., or raw base64url payload. Decoded 100% locally in your browser to launch OpenHOYI on iPad/iPhone.',
+      conv_desc: 'Paste an Android share link (boolean93.github.io/openhoyi/curve/#...), openhoyi://curve#..., or recipe code. Decoded 100% locally in your browser to open directly on iPad/iPhone.',
       decode_btn: 'Decode Locally',
       dl_title: 'OpenHOYI for iOS & iPadOS',
-      dl_sub: 'Native SwiftUI · Zero Telemetry · Universal Self-Sign',
+      dl_sub: 'v0.7.1 · Native iPad & iPhone App · Zero Tracking · Free Apple ID Ready',
       dl_btn: 'Get IPA ↗',
-      foot_privacy: 'Recipe data stays exclusively in the local URL fragment (#) and is decoded offline in-browser. Compatible with upstream boolean93/openhoyi V1/V2 protocol.',
+      foot_privacy: 'Recipe data stays exclusively in the local URL fragment (#) and is decoded offline in-browser. <a href="https://github.com/PuGuanyu/openhoyi-iOS" rel="noopener">PuGuanyu/openhoyi-iOS</a> (GPL-2.0) is compatible with upstream <a href="https://github.com/boolean93/openhoyi" rel="noopener">boolean93/openhoyi</a>.',
       hero_eyebrow_std: 'OPENHOYI · iOS / iPadOS',
       hero_title_std: 'Launch OpenHOYI directly to preview & confirm import',
-      hero_eyebrow_wx: 'In-App Browser Blocked URL Scheme',
+      hero_eyebrow_wx: 'In-App Browser Blocked App Launch',
       hero_title_wx: 'Tap "···" → Open in Safari to launch OpenHOYI',
       err_invalid_t: 'Invalid or Corrupted Recipe Link',
-      err_invalid_b: 'Could not decode payload or CRC-16 checksum failed. Check the full link or load the sample curve below.',
+      err_invalid_b: 'Could not decode this recipe link or checksum failed. Check the full link or load the sample curve below.',
       err_ver_t: 'Newer Protocol Version',
       pressure: 'Pressure',
       flow: 'Flow',
@@ -104,7 +104,12 @@
     document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
     if (langBtn) langBtn.textContent = lang === 'en' ? '中文' : 'EN';
     document.querySelectorAll('[data-i18n]').forEach((el) => {
-      el.textContent = t(el.dataset.i18n);
+      const key = el.dataset.i18n;
+      if (key === 'foot_privacy') {
+        el.innerHTML = t(key);
+      } else {
+        el.textContent = t(key);
+      }
     });
     if (persist) { try { localStorage.setItem('openhoyi_site_lang', lang); } catch (_) {} }
   }
