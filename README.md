@@ -85,7 +85,7 @@ Mock 与单元测试绝不等同于真实硬件验收。以下如实区分当前
 |---|---|
 | SwiftPM 全量单元测试（8 个 Test Target） | **571 / 571 PASS**（39 XCTest + 532 Swift Testing，73 个 Swift Testing 套件；在 M1–M7 全量基础上新增 M7b `CurveSemanticProfileTests` 4 风格编译/边界钳位/协议双态与 `OutboundWritePolicy` 校验/无损与近似反解/阶段映射、`CurveAiHandoffPromptTests` 双语豆仓推荐与草稿复核提示词净化、以及 `CurveStageSplinePlannerTests` 归一化点选命中单测） |
 | 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | M1–M7 基线 **9 / 9 类双端全通过**；`v0.7.1` 定向复验受影响 2 套套件（含新增 `testM7bSemanticWizardSparklineTapAndAiCurveHandoff`）：`M2CurvesAndSequencesUITests`（iPad `140.3s` PASS / iPhone `204.6s` PASS）与 `M5bAiWorkbenchUITests`（iPad `181.1s` PASS / iPhone `185.2s` PASS）双端 **2 / 2 PASS** |
-| Release `arm64` 全符号 SwiftUI 栈深度审计 | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`106,139` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 9,227`（`OVER_12K = 0`，远低于 `< 12,000` 红线，守护真机 1 MB 主线程栈；含 `Metadata.appintents` 进程内提取） |
+| Release `arm64` 全符号 SwiftUI 栈深度审计 | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`106,168` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 9,227`（`OVER_12K = 0`，远低于 `< 12,000` 红线，守护真机 1 MB 主线程栈；含 `Metadata.appintents` 进程内提取） |
 | OpenSpec 严格校验 & `Info.plist` | **21 / 21 passed（0 错 0 警）** & 归档校验 **18 / 18 passed**（含 `curve-semantic-wizard-and-ai-handoff` 主规格），`plutil -lint Config/Info.plist: OK`，零 `.entitlements` 或 iCloud 权限新增 |
 | 公开仓隐私与安全审计 & GitHub Actions CI | `scripts/audit_public_safety.py` 全量扫描 **0 findings**（零公司信息/密钥/本机绝对路径） |
 

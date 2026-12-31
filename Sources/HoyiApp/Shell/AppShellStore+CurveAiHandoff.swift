@@ -134,14 +134,17 @@ extension AppShellStore {
     ) -> Bool {
         // Case 1: HOYI.AI workbench is already presented underneath (e.g., opened from AiCurveProposalCardView).
         if activeAiWorkbenchRequest != nil, let coordinator = aiCoordinator {
+            let hadEditorSheet = (coordinator.activeEditorHandoff != nil)
             coordinator.setContextShotScope(nil)
-            coordinator.dismissEditorHandoff()
             if initialSection == .providerManager {
-                coordinator.pendingOpenProviderManager = true
+                coordinator.pendingProviderManagerPresentation = hadEditorSheet
+                    ? .afterEditorHandoffDismiss
+                    : .immediate
             } else if let prompt, !prompt.isEmpty {
                 coordinator.pendingComposerPrompt = prompt
             }
-            return true
+            coordinator.dismissEditorHandoff()
+            return hadEditorSheet
         }
 
         // Case 2: Curve editor was presented directly from Curves library or Open MCP inbox.

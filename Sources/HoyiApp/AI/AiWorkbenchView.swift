@@ -159,7 +159,15 @@ struct AiWorkbenchView: View {
             )
             .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
         }
-        .sheet(item: $coordinator.activeEditorHandoff) { handoffRequest in
+        .sheet(
+            item: $coordinator.activeEditorHandoff,
+            onDismiss: {
+                if coordinator.pendingProviderManagerPresentation == .afterEditorHandoffDismiss {
+                    coordinator.pendingProviderManagerPresentation = .none
+                    viewModel.isShowingProviderManager = true
+                }
+            }
+        ) { handoffRequest in
             AiEditorHandoffSheetHost(
                 store: store,
                 request: handoffRequest,
@@ -212,9 +220,9 @@ struct AiWorkbenchView: View {
             viewModel.draftText = prompt
             coordinator.pendingComposerPrompt = nil
         }
-        .onChange(of: coordinator.pendingOpenProviderManager) { _, shouldOpen in
-            guard shouldOpen else { return }
-            coordinator.pendingOpenProviderManager = false
+        .onChange(of: coordinator.pendingProviderManagerPresentation) { _, next in
+            guard next == .immediate else { return }
+            coordinator.pendingProviderManagerPresentation = .none
             viewModel.isShowingProviderManager = true
         }
         .hoyiTypeBoundary()
