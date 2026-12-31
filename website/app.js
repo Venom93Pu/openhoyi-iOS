@@ -376,6 +376,7 @@
     footer_upstream: 'Upstream Android ↗',
   };
 
+  const DEFAULT_REL_SPEC_ZH = 'iPad & iPhone 通用安装包（未签名 IPA）· iOS 17+';
   const I18N_ZH = {};
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     I18N_ZH[el.dataset.i18n] = el.innerHTML;
@@ -386,6 +387,10 @@
   let currentTheme = 'light';
   let activeTab = 'home';
   let latestIpaSizeMb = null;
+  let lightboxOpen = false;
+  let lightboxIndex = 0;
+  let lastFocusedBeforeLightbox = null;
+  let smoothingOn = true;
 
   // =========================================================================
   // 3. Studio Light / OLED Dark Theme Toggle + Screenshot Live Sync
@@ -433,17 +438,6 @@
     if (persist) {
       try { localStorage.setItem('openhoyi_site_theme', currentTheme); } catch (_) {}
     }
-  }
-
-  const urlTheme = new URLSearchParams(window.location.search).get('theme');
-  let savedTheme = null;
-  try { savedTheme = localStorage.getItem('openhoyi_site_theme'); } catch (_) {}
-  if (urlTheme === 'dark' || urlTheme === 'light') {
-    applyTheme(urlTheme, false);
-  } else if (savedTheme === 'dark' || savedTheme === 'light') {
-    applyTheme(savedTheme, false);
-  } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    applyTheme('dark', false);
   }
 
   if (themeToggle) {
@@ -536,10 +530,6 @@
   const lightboxNextBtn = document.getElementById('lightbox-next-btn');
   const lightboxStage = document.getElementById('lightbox-stage');
   const lightboxTriggers = Array.from(document.querySelectorAll('[data-lightbox-index]'));
-
-  let lightboxOpen = false;
-  let lightboxIndex = 0;
-  let lastFocusedBeforeLightbox = null;
 
   function updateTriggerA11yLabels() {
     lightboxTriggers.forEach((btn) => {
@@ -691,7 +681,6 @@
   const smoothPath = document.getElementById('curve-smooth-path');
   const rawPath = document.getElementById('curve-raw-path');
   const filterLabel = document.getElementById('filter-label');
-  let smoothingOn = true;
 
   function updateReleaseSpecText() {
     const specEl = document.getElementById('rel-spec');
@@ -701,7 +690,7 @@
         ? `Universal iPad & iPhone Package (Unsigned IPA) · iOS 17+ · ${latestIpaSizeMb} MB`
         : `iPad & iPhone 通用安装包（未签名 IPA）· iOS 17+ · ${latestIpaSizeMb} MB`;
     } else {
-      specEl.textContent = currentLang === 'en' ? I18N_EN.rel_spec : I18N_ZH.rel_spec;
+      specEl.textContent = currentLang === 'en' ? I18N_EN.rel_spec : DEFAULT_REL_SPEC_ZH;
     }
   }
 
@@ -837,7 +826,18 @@
       .finally(() => clearTimeout(timer));
   }
 
-  // Boot
+  // Boot (run after all state, DOM references, and handlers are initialized)
+  const urlTheme = new URLSearchParams(window.location.search).get('theme');
+  let savedTheme = null;
+  try { savedTheme = localStorage.getItem('openhoyi_site_theme'); } catch (_) {}
+  if (urlTheme === 'dark' || urlTheme === 'light') {
+    applyTheme(urlTheme, false);
+  } else if (savedTheme === 'dark' || savedTheme === 'light') {
+    applyTheme(savedTheme, false);
+  } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+    applyTheme('dark', false);
+  }
+
   const urlLang = new URLSearchParams(window.location.search).get('lang');
   let savedLang = null;
   try { savedLang = localStorage.getItem('openhoyi_site_lang'); } catch (_) {}
