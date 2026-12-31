@@ -399,6 +399,16 @@ final class AiChatViewModel {
         await coordinator.openActionProposalInEditor(id: id)
     }
 
+    @discardableResult
+    func applyDirectActionProposal(id: String, selectedIds: Set<String>? = nil) async -> Bool {
+        await coordinator.applyDirectActionProposal(id: id, selectedIds: selectedIds)
+    }
+
+    @discardableResult
+    func undoDirectActionProposal(id: String) async -> Bool {
+        await coordinator.undoDirectActionProposal(id: id)
+    }
+
     func cancelCurveProposal(id: String) async {
         await coordinator.cancelCurveProposal(id: id)
     }

@@ -6,16 +6,17 @@ import CoreFoundation
 #endif
 
 /// Exhaustive closed-set tool names exposed by `HoyiAI`.
-/// - 15 strictly local zero-write / zero-control tools shared across ALL four native protocols.
+/// - 23 strictly local zero-write / zero-control tools shared across ALL four native protocols.
 /// - 1 conditional `web_search` tool declared and callable ONLY on `.deepseekOfficial`.
 public enum AiToolName: String, CaseIterable, Equatable, Hashable, Sendable {
-    // 10 local read-only query tools
+    // 11 local read-only query tools
     case currentStatus = "current_status"
     case machineContext = "machine_context"
     case curves = "curves"
     case customCurveDocument = "custom_curve_document"
     case beanInventory = "bean_inventory"
     case beanDetail = "bean_detail"
+    case beanLedger = "bean_ledger"
     case curveSequences = "curve_sequences"
     case curveSequenceDocument = "curve_sequence_document"
     case extractionHistory = "extraction_history"
@@ -24,16 +25,23 @@ public enum AiToolName: String, CaseIterable, Equatable, Hashable, Sendable {
     // 1 local display-only recommendation card selector (writes: false)
     case presentCurveCards = "present_curve_cards"
 
-    // 4 local anti-ABA draft proposal tools (all return awaiting_editor / saved: false)
+    // 11 local confirmed-action / draft proposal tools (all return awaiting_editor / saved: false)
     case proposeCustomCurve = "propose_custom_curve"
     case proposeBeanEntry = "propose_bean_entry"
+    case proposeBeanStockAdjust = "propose_bean_stock_adjust"
+    case proposeBeanLifecycle = "propose_bean_lifecycle"
+    case proposeBeanPreparation = "propose_bean_preparation"
     case proposeCurveSequence = "propose_curve_sequence"
     case proposeBrewReview = "propose_brew_review"
+    case proposeShotCleanup = "propose_shot_cleanup"
+    case proposeCurveMeta = "propose_curve_meta"
+    case proposeDeleteCurveOrSequence = "propose_delete_curve_or_sequence"
+    case proposePresetSlot = "propose_preset_slot"
 
     // 1 DeepSeek Official-only web search tool
     case webSearch = "web_search"
 
-    /// Exact 15 local tools shared across all four native wire protocols.
+    /// Exact 23 local tools shared across all four native wire protocols.
     public static let localToolNames: [AiToolName] = [
         .currentStatus,
         .machineContext,
@@ -42,17 +50,25 @@ public enum AiToolName: String, CaseIterable, Equatable, Hashable, Sendable {
         .presentCurveCards,
         .beanInventory,
         .beanDetail,
+        .beanLedger,
         .curveSequences,
         .curveSequenceDocument,
         .extractionHistory,
         .extractionSamples,
         .proposeCustomCurve,
         .proposeBeanEntry,
+        .proposeBeanStockAdjust,
+        .proposeBeanLifecycle,
+        .proposeBeanPreparation,
         .proposeCurveSequence,
         .proposeBrewReview,
+        .proposeShotCleanup,
+        .proposeCurveMeta,
+        .proposeDeleteCurveOrSequence,
+        .proposePresetSlot,
     ]
 
-    /// Exact 16 tools available on `deepseekOfficial` (15 local + `web_search`).
+    /// Exact 24 tools available on `deepseekOfficial` (23 local + `web_search`).
     public static let deepSeekOfficialToolNames: [AiToolName] = localToolNames + [.webSearch]
 }
 
@@ -108,15 +124,18 @@ public extension AiToolExecutor {
     func presentedCurveCardIds() async -> [String] { [] }
 }
 
-/// Capability-gated registry and zero-write dispatcher for the 15 local tools and DeepSeek-only
-/// `web_search` tool (16 total).
+/// Capability-gated registry and zero-write dispatcher for the 23 local tools and DeepSeek-only
+/// `web_search` tool (24 total).
 ///
 /// Hard guarantees:
-/// - `deepseekOfficial` declares exact **16** tools (`supportsWebSearch == true`).
-/// - `openAICompatible`, `anthropicNative`, and `geminiNative` declare exact **15** local tools
+/// - `deepseekOfficial` declares exact **24** tools (`supportsWebSearch == true`).
+/// - `openAICompatible`, `anthropicNative`, and `geminiNative` declare exact **23** local tools
 ///   (omitting `web_search`), and direct invocation of `web_search` returns `unavailable`.
 /// - Zero BLE control tools, zero direct disk-write tools.
-/// - All 4 proposal tools validate via `HoyiData/DomainBridge/` and return `{"status":"awaiting_editor","saved":false}`.
+/// - Same-turn Read-Before-Mutate anti-hallucination allowlist enforces that every target ID
+///   referenced by a mutating proposal was returned by a read tool (or explicit session scope) in
+///   the same turn.
+/// - All 11 proposal tools validate via `HoyiData/DomainBridge/` and return `{"status":"awaiting_editor","saved":false}`.
 public struct AiToolRegistry: AiToolExecutor, Sendable {
     private actor TurnSearchCounter {
         private var count = 0
@@ -135,6 +154,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
     public let dataSource: any AiReadOnlyDataSource
     public let proposals: AiProposalSessionCoordinators
     public let curveCardCollector: AiCurveCardCollector
+    public let enforceSeenAllowlist: Bool
     private let webSearchClient: (any AiWebSearchPerforming)?
     private let localSearchCounter = TurnSearchCounter()
 
@@ -142,12 +162,14 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         dataSource: any AiReadOnlyDataSource,
         proposals: AiProposalSessionCoordinators = AiProposalSessionCoordinators(),
         curveCardCollector: AiCurveCardCollector = AiCurveCardCollector(),
-        webSearchClient: (any AiWebSearchPerforming)? = nil
+        webSearchClient: (any AiWebSearchPerforming)? = nil,
+        enforceSeenAllowlist: Bool = true
     ) {
         self.dataSource = dataSource
         self.proposals = proposals
         self.curveCardCollector = curveCardCollector
         self.webSearchClient = webSearchClient
+        self.enforceSeenAllowlist = enforceSeenAllowlist
     }
 
     // MARK: - Capability-Gated Tool Declarations (15 Local vs 16 DeepSeek Official)
@@ -197,6 +219,12 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         }
 
         let capturedAtMs = context.scope.capturedAtEpochMs ?? Int64(Date().timeIntervalSince1970 * 1_000)
+        if let selected = context.scope.selectedHistoryId, !selected.isEmpty {
+            await proposals.recordSeenShotIds([selected])
+        }
+        if let authorized = context.scope.authorizedShotId, !authorized.isEmpty {
+            await proposals.recordSeenShotIds([authorized])
+        }
 
         switch toolName {
         case .currentStatus:
@@ -218,10 +246,9 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 return makeResult(call: call, json: DomainReadOnlyQuery.invalidArgumentsJSON(), isError: true)
             }
             let snap = await dataSource.machineContextSnapshot()
-            return makeResult(
-                call: call,
-                json: DomainReadOnlyQuery.machineContext(snap, capturedAtEpochMs: capturedAtMs)
-            )
+            let json = DomainReadOnlyQuery.machineContext(snap, capturedAtEpochMs: capturedAtMs)
+            await recordSeenFromMachineContext(snap)
+            return makeResult(call: call, json: json)
 
         case .curves:
             return await executeCurves(call: call, capturedAtMs: capturedAtMs)
@@ -233,6 +260,9 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 return makeResult(call: call, json: DomainReadOnlyQuery.invalidArgumentsJSON(), isError: true)
             }
             let json = await AiCurveDetail.read(id: id, dataSource: dataSource)
+            if let parsed = parseObject(json), (parsed["status"] as? String) == "available" {
+                await proposals.recordSeenCurveIds([id])
+            }
             return makeResult(call: call, json: json)
 
         case .presentCurveCards:
@@ -262,9 +292,14 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 metadataAvailable: snap.metadataAvailable,
                 preparationAvailable: snap.preparationAvailable,
                 curveNames: snap.curveNames,
+                defaultBean: snap.defaultBean,
                 capturedAtEpochMs: capturedAtMs
             )
+            await recordSeenFromBeanDetail(json)
             return makeResult(call: call, json: json)
+
+        case .beanLedger:
+            return await executeBeanLedger(call: call, capturedAtMs: capturedAtMs)
 
         case .curveSequences:
             return await executeCurveSequences(call: call, capturedAtMs: capturedAtMs)
@@ -276,7 +311,11 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 return makeResult(call: call, json: DomainReadOnlyQuery.invalidArgumentsJSON(), isError: true)
             }
             let doc = await dataSource.curveSequenceDocument(id: id)
-            return makeResult(call: call, json: DomainReadOnlyQuery.sequenceDocument(id: id, document: doc))
+            let json = DomainReadOnlyQuery.sequenceDocument(id: id, document: doc)
+            if doc != nil {
+                await proposals.recordSeenSequenceIds([id])
+            }
+            return makeResult(call: call, json: json)
 
         case .extractionHistory:
             return await executeExtractionHistory(call: call, scope: context.scope, capturedAtMs: capturedAtMs)
@@ -290,11 +329,32 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeBeanEntry:
             return await executeProposeBeanEntry(call: call, context: context)
 
+        case .proposeBeanStockAdjust:
+            return await executeProposeStockAdjust(call: call)
+
+        case .proposeBeanLifecycle:
+            return await executeProposeBeanLifecycle(call: call)
+
+        case .proposeBeanPreparation:
+            return await executeProposeBeanPreparation(call: call)
+
         case .proposeCurveSequence:
             return await executeProposeCurveSequence(call: call, context: context)
 
         case .proposeBrewReview:
             return await executeProposeBrewReview(call: call, context: context)
+
+        case .proposeShotCleanup:
+            return await executeProposeShotCleanup(call: call, scope: context.scope)
+
+        case .proposeCurveMeta:
+            return await executeProposeCurveMeta(call: call)
+
+        case .proposeDeleteCurveOrSequence:
+            return await executeProposeCurveDelete(call: call)
+
+        case .proposePresetSlot:
+            return await executeProposePresetSlot(call: call)
 
         case .webSearch:
             return await executeWebSearch(call: call, context: context)
@@ -334,6 +394,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             let returnedIds = Set(items.compactMap { $0["id"] as? String })
             let returnedCandidates = pagedCandidates.filter { returnedIds.contains($0.id) }
             await curveCardCollector.recordCandidates(returnedCandidates)
+            await proposals.recordSeenCurveIds(returnedIds)
         }
         return makeResult(call: call, json: json)
     }
@@ -364,8 +425,37 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             metadataAvailable: snap.metadataAvailable,
             preparationAvailable: snap.preparationAvailable,
             curveNames: snap.curveNames,
+            defaultBean: snap.defaultBean,
             capturedAtEpochMs: capturedAtMs
         )
+        await recordSeenFromBeanInventory(json)
+        return makeResult(call: call, json: json)
+    }
+
+    private func executeBeanLedger(call: AiToolCall, capturedAtMs: Int64) async -> AiToolResult {
+        guard let args = parseObject(call.argumentsJSON),
+              Set(args.keys).isSubset(of: ["batchId", "beanId", "shotId", "offset", "limit"]),
+              let batchId = parseNullableString(args["batchId"]),
+              let beanId = parseNullableString(args["beanId"]),
+              let shotId = parseNullableString(args["shotId"]),
+              let offset = parseOptionalInt(args["offset"], default: 0),
+              let limit = parseOptionalInt(args["limit"], default: 20) else {
+            return makeResult(call: call, json: DomainReadOnlyQuery.invalidArgumentsJSON(), isError: true)
+        }
+        let snap = await dataSource.beansSnapshot()
+        let json = DomainReadOnlyQuery.beanLedger(
+            batches: snap.batches,
+            events: snap.events,
+            beanMetadata: snap.beanMetadata,
+            batchMetadata: snap.batchMetadata,
+            batchId: batchId,
+            beanId: beanId,
+            shotId: shotId,
+            offset: offset,
+            limit: limit,
+            capturedAtEpochMs: capturedAtMs
+        )
+        await recordSeenFromBeanLedger(json)
         return makeResult(call: call, json: json)
     }
 
@@ -389,6 +479,10 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             localSequencesAvailable: snap.localSequencesAvailable,
             capturedAtEpochMs: capturedAtMs
         )
+        if let parsed = parseObject(json),
+           let items = parsed["items"] as? [[String: Any]] {
+            await proposals.recordSeenSequenceIds(items.compactMap { $0["id"] as? String })
+        }
         return makeResult(call: call, json: json)
     }
 
@@ -397,7 +491,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         scope: AiReadOnlyToolScope,
         capturedAtMs: Int64
     ) async -> AiToolResult {
-        let allowed: Set<String> = ["curveId", "beanId", "beanQuery", "offset", "limit", "sinceMs", "updatedSinceMs"]
+        let allowed: Set<String> = ["curveId", "beanId", "beanQuery", "offset", "limit", "sinceMs", "untilMs", "updatedSinceMs"]
         guard let args = parseObject(call.argumentsJSON),
               Set(args.keys).isSubset(of: allowed),
               let curveId = parseNullableString(args["curveId"]),
@@ -406,6 +500,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
               let offset = parseOptionalInt(args["offset"], default: 0),
               let limit = parseOptionalInt(args["limit"], default: DomainReadOnlyQuery.extractionHistoryDefaultLimit),
               let sinceMs = parseNullableInt64(args["sinceMs"]),
+              let untilMs = parseNullableInt64(args["untilMs"]),
               let updatedSinceMs = parseNullableInt64(args["updatedSinceMs"]) else {
             return makeResult(call: call, json: DomainReadOnlyQuery.invalidArgumentsJSON(), isError: true)
         }
@@ -420,6 +515,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             beanQuery: beanQuery,
             beanDisplayNames: displayNames,
             sinceMs: sinceMs,
+            untilMs: untilMs,
             updatedSinceMs: updatedSinceMs,
             selectedHistoryId: scope.selectedHistoryId,
             offset: offset,
@@ -437,10 +533,12 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             curveDisplayNames: curveNames,
             physicsDiagnosticsByShotId: physicsByShotId,
             sinceMs: sinceMs,
+            untilMs: untilMs,
             updatedSinceMs: updatedSinceMs,
             selectedHistoryId: scope.selectedHistoryId,
             capturedAtEpochMs: capturedAtMs
         )
+        await recordSeenFromExtractionHistory(json)
         return makeResult(call: call, json: json)
     }
 
@@ -491,6 +589,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         beanQuery: String?,
         beanDisplayNames: [String: String],
         sinceMs: Int64?,
+        untilMs: Int64?,
         updatedSinceMs: Int64?,
         selectedHistoryId: String?,
         offset: Int,
@@ -510,6 +609,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             return (curveId == nil || obs.curveId == curveId)
                 && (beanId == nil || notes.beanId == beanId)
                 && (sinceMs == nil || obs.startedAtMs >= sinceMs!)
+                && (untilMs == nil || obs.startedAtMs <= untilMs!)
                 && (updatedSinceMs == nil || effectiveUpdatedTs >= updatedSinceMs!)
                 && (query.isEmpty
                     || effectiveName?.localizedCaseInsensitiveContains(query) == true
@@ -542,14 +642,164 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         return result
     }
 
-    // MARK: - 4 Anti-ABA Draft Proposal Executors (Zero Direct Writes)
+    // MARK: - Seen-ID Allowlist Capture (Read-Before-Mutate)
+
+    private func recordSeenFromMachineContext(_ snap: DomainReadOnlyQuery.MachineContextSnapshot) async {
+        var curveIds: [String] = []
+        var sequenceIds: [String] = []
+        for slot in snap.presetSlots {
+            guard let id = slot.curveId, !id.isEmpty, id != PresetSlots.empty else { continue }
+            if CurveSequenceDocument.isSequenceId(id) {
+                sequenceIds.append(id)
+            } else {
+                curveIds.append(id)
+            }
+        }
+        await proposals.recordSeenCurveIds(curveIds)
+        await proposals.recordSeenSequenceIds(sequenceIds)
+    }
+
+    private func recordSeenFromBeanInventory(_ json: String) async {
+        guard let parsed = parseObject(json) else { return }
+        var batchIds: [String] = []
+        var beanIds: [String] = []
+        if let items = parsed["items"] as? [[String: Any]] {
+            for item in items {
+                if let batchId = item["batchId"] as? String { batchIds.append(batchId) }
+                if let beanId = item["beanId"] as? String { beanIds.append(beanId) }
+            }
+        }
+        if let prep = parsed["preparation"] as? [String: Any] {
+            if let batchId = prep["batchId"] as? String { batchIds.append(batchId) }
+            if let beanId = prep["beanId"] as? String { beanIds.append(beanId) }
+        }
+        if let def = parsed["defaultBean"] as? [String: Any] {
+            if let beanId = def["beanId"] as? String { beanIds.append(beanId) }
+            if let batchId = def["preferredBatchId"] as? String { batchIds.append(batchId) }
+        }
+        await proposals.recordSeenBatchIds(batchIds)
+        await proposals.recordSeenBeanIds(beanIds)
+    }
+
+    private func recordSeenFromBeanDetail(_ json: String) async {
+        guard let parsed = parseObject(json),
+              (parsed["status"] as? String) == "available" else { return }
+        if let batchId = parsed["batchId"] as? String {
+            await proposals.recordSeenBatchIds([batchId])
+        }
+        if let beanId = parsed["beanId"] as? String {
+            await proposals.recordSeenBeanIds([beanId])
+        }
+        if let defaultCurveId = parsed["defaultCurveId"] as? String, !defaultCurveId.isEmpty {
+            if CurveSequenceDocument.isSequenceId(defaultCurveId) {
+                await proposals.recordSeenSequenceIds([defaultCurveId])
+            } else {
+                await proposals.recordSeenCurveIds([defaultCurveId])
+            }
+        }
+    }
+
+    private func recordSeenFromBeanLedger(_ json: String) async {
+        guard let parsed = parseObject(json),
+              let items = parsed["items"] as? [[String: Any]] else { return }
+        var batchIds: [String] = []
+        var beanIds: [String] = []
+        var shotIds: [String] = []
+        for item in items {
+            if let batchId = item["batchId"] as? String { batchIds.append(batchId) }
+            if let beanId = item["beanId"] as? String { beanIds.append(beanId) }
+            if let shotId = item["shotId"] as? String { shotIds.append(shotId) }
+        }
+        await proposals.recordSeenBatchIds(batchIds)
+        await proposals.recordSeenBeanIds(beanIds)
+        await proposals.recordSeenShotIds(shotIds)
+    }
+
+    private func recordSeenFromExtractionHistory(_ json: String) async {
+        guard let parsed = parseObject(json),
+              let items = parsed["items"] as? [[String: Any]] else { return }
+        var shotIds: [String] = []
+        var beanIds: [String] = []
+        var curveIds: [String] = []
+        var seqIds: [String] = []
+        for item in items {
+            if let shotId = item["shotId"] as? String { shotIds.append(shotId) }
+            if let beanId = item["beanId"] as? String { beanIds.append(beanId) }
+            if let curveId = item["curveId"] as? String {
+                if CurveSequenceDocument.isSequenceId(curveId) {
+                    seqIds.append(curveId)
+                } else {
+                    curveIds.append(curveId)
+                }
+            }
+        }
+        await proposals.recordSeenShotIds(shotIds)
+        await proposals.recordSeenBeanIds(beanIds)
+        await proposals.recordSeenCurveIds(curveIds)
+        await proposals.recordSeenSequenceIds(seqIds)
+    }
+
+    private func makeSeenValidators() async -> (
+        batch: (String) throws -> Void,
+        bean: (String) throws -> Void,
+        shot: (String) throws -> Void,
+        curve: (String) throws -> Void,
+        sequence: (String) throws -> Void
+    ) {
+        guard enforceSeenAllowlist else {
+            return ({ _ in }, { _ in }, { _ in }, { _ in }, { _ in })
+        }
+        let snap = await proposals.seenIDsSnapshot()
+        return (
+            batch: { id in
+                guard snap.batchIds.contains(id) else {
+                    throw DomainProposalValidationError.invalidArguments(
+                        "batchId '\(id)' has not been read in this turn; call bean_inventory or bean_detail first"
+                    )
+                }
+            },
+            bean: { id in
+                guard snap.beanIds.contains(id) else {
+                    throw DomainProposalValidationError.invalidArguments(
+                        "beanId '\(id)' has not been read in this turn; call bean_inventory or bean_detail first"
+                    )
+                }
+            },
+            shot: { id in
+                guard snap.shotIds.contains(id) else {
+                    throw DomainProposalValidationError.invalidArguments(
+                        "shotId '\(id)' has not been read in this turn; call extraction_history first"
+                    )
+                }
+            },
+            curve: { id in
+                guard snap.curveIds.contains(id) else {
+                    throw DomainProposalValidationError.invalidArguments(
+                        "curveId '\(id)' has not been read in this turn; call curves or custom_curve_document first"
+                    )
+                }
+            },
+            sequence: { id in
+                guard snap.sequenceIds.contains(id) else {
+                    throw DomainProposalValidationError.invalidArguments(
+                        "sequenceId '\(id)' has not been read in this turn; call curve_sequences or curve_sequence_document first"
+                    )
+                }
+            }
+        )
+    }
+
+    // MARK: - 11 Anti-ABA Confirmed-Action & Draft Proposal Executors (Zero Direct Writes)
 
     private func executeProposeCustomCurve(
         call: AiToolCall,
         context: AiToolExecutionContext
     ) async -> AiToolResult {
         guard await proposals.canAcceptCurveProposal() else {
-            return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+            return makeResult(
+                call: call,
+                json: DomainProposalStatus.requiresCancel.jsonString(error: "A pending curve draft already exists or turn card limit reached.")
+            )
         }
         do {
             try AiHoyiScreenshotProposal.assertNoDuplicateKeys(
@@ -562,12 +812,24 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                     availableImageIds: context.scope.availableImageIds
                 )
             }
+            let seen = await makeSeenValidators()
+            if let args = parseObject(call.argumentsJSON),
+               let op = args["operation"] as? String {
+                if op == "replace", let targetId = args["targetId"] as? String {
+                    try seen.curve(targetId)
+                } else if op == "copy_from_factory", let sourceId = args["sourceId"] as? String {
+                    try seen.curve(sourceId)
+                }
+            }
             let proposal = try await dataSource.validateCurveProposal(
                 argumentsJSON: call.argumentsJSON,
                 availableImageIds: context.scope.availableImageIds
             )
             guard await proposals.canAcceptCurveProposal() else {
-                return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "A pending curve draft already exists or turn card limit reached.")
+                )
             }
             let gen = await proposals.currentGeneration()
             let pendingId = UUID().uuidString.lowercased()
@@ -584,13 +846,16 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 }
             )
             guard await proposals.stageCurve(id: pendingId, proposal, draftToken: token) != nil else {
-                return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "A pending curve draft already exists or turn card limit reached.")
+                )
             }
             return makeResult(call: call, json: DomainProposalStatus.awaitingEditor.jsonString)
         } catch let error as DomainProposalValidationError {
             return makeResult(call: call, json: Self.mapProposalError(error), isError: true)
         } catch {
-            return makeResult(call: call, json: DomainProposalStatus.unavailable.jsonString, isError: true)
+            return makeResult(call: call, json: DomainProposalStatus.unavailable.jsonString(error: error.localizedDescription), isError: true)
         }
     }
 
@@ -598,14 +863,38 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         call: AiToolCall,
         context: AiToolExecutionContext
     ) async -> AiToolResult {
-        guard await proposals.canAcceptActionProposal(domain: .bean) else {
-            return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+        guard await proposals.canAcceptActionProposal(fingerprint: nil) else {
+            return makeResult(
+                call: call,
+                json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+            )
         }
         do {
+            let seen = await makeSeenValidators()
+            if let args = parseObject(call.argumentsJSON),
+               let op = args["operation"] as? String {
+                switch op {
+                case "add_batch_to_bean", "update_bean_flavor":
+                    if let beanId = args["beanId"] as? String { try seen.bean(beanId) }
+                case "edit_bean_batch":
+                    if let batchId = args["batchId"] as? String { try seen.batch(batchId) }
+                default:
+                    break
+                }
+            }
             let proposal = try await dataSource.validateBeanProposal(argumentsJSON: call.argumentsJSON)
             let card = try DomainActionCard.bean(proposal)
-            guard await proposals.canAcceptActionProposal(domain: .bean) else {
-                return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+            if await proposals.hasPendingFingerprint(card.fingerprint) {
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Identical proposal already staged in this turn.")
+                )
+            }
+            guard await proposals.canAcceptActionProposal(fingerprint: card.fingerprint) else {
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+                )
             }
             let gen = await proposals.currentGeneration()
             let pendingId = UUID().uuidString.lowercased()
@@ -627,13 +916,16 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 typedProposal: .bean(proposal),
                 draftToken: token
             ) != nil else {
-                return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+                )
             }
             return makeResult(call: call, json: DomainProposalStatus.awaitingEditor.jsonString)
         } catch let error as DomainProposalValidationError {
             return makeResult(call: call, json: Self.mapProposalError(error), isError: true)
         } catch {
-            return makeResult(call: call, json: DomainProposalStatus.unavailable.jsonString, isError: true)
+            return makeResult(call: call, json: DomainProposalStatus.unavailable.jsonString(error: error.localizedDescription), isError: true)
         }
     }
 
@@ -641,14 +933,35 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         call: AiToolCall,
         context: AiToolExecutionContext
     ) async -> AiToolResult {
-        guard await proposals.canAcceptActionProposal(domain: .sequence) else {
-            return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+        guard await proposals.canAcceptActionProposal(fingerprint: nil) else {
+            return makeResult(
+                call: call,
+                json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+            )
         }
         do {
+            let seen = await makeSeenValidators()
+            if let args = parseObject(call.argumentsJSON),
+               let op = args["operation"] as? String {
+                if op == "replace", let targetId = args["targetId"] as? String {
+                    try seen.sequence(targetId)
+                } else if op == "copy_from_preset", let sourceId = args["sourceId"] as? String {
+                    try seen.sequence(sourceId)
+                }
+            }
             let proposal = try await dataSource.validateSequenceProposal(argumentsJSON: call.argumentsJSON)
             let card = try DomainActionCard.sequence(proposal)
-            guard await proposals.canAcceptActionProposal(domain: .sequence) else {
-                return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+            if await proposals.hasPendingFingerprint(card.fingerprint) {
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Identical proposal already staged in this turn.")
+                )
+            }
+            guard await proposals.canAcceptActionProposal(fingerprint: card.fingerprint) else {
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+                )
             }
             let gen = await proposals.currentGeneration()
             let pendingId = UUID().uuidString.lowercased()
@@ -670,13 +983,16 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 typedProposal: .sequence(proposal),
                 draftToken: token
             ) != nil else {
-                return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+                )
             }
             return makeResult(call: call, json: DomainProposalStatus.awaitingEditor.jsonString)
         } catch let error as DomainProposalValidationError {
             return makeResult(call: call, json: Self.mapProposalError(error), isError: true)
         } catch {
-            return makeResult(call: call, json: DomainProposalStatus.unavailable.jsonString, isError: true)
+            return makeResult(call: call, json: DomainProposalStatus.unavailable.jsonString(error: error.localizedDescription), isError: true)
         }
     }
 
@@ -684,17 +1000,34 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         call: AiToolCall,
         context: AiToolExecutionContext
     ) async -> AiToolResult {
-        guard await proposals.canAcceptActionProposal(domain: .brewReview) else {
-            return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+        guard await proposals.canAcceptActionProposal(fingerprint: nil) else {
+            return makeResult(
+                call: call,
+                json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+            )
         }
         do {
+            let seen = await makeSeenValidators()
+            if let args = parseObject(call.argumentsJSON),
+               let shotId = args["shotId"] as? String {
+                try seen.shot(shotId)
+            }
             let proposal = try await dataSource.validateBrewReviewProposal(
                 argumentsJSON: call.argumentsJSON,
                 selectedHistoryId: context.scope.selectedHistoryId
             )
             let card = try DomainActionCard.brewReview(proposal)
-            guard await proposals.canAcceptActionProposal(domain: .brewReview) else {
-                return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+            if await proposals.hasPendingFingerprint(card.fingerprint) {
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Identical proposal already staged in this turn.")
+                )
+            }
+            guard await proposals.canAcceptActionProposal(fingerprint: card.fingerprint) else {
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+                )
             }
             let gen = await proposals.currentGeneration()
             let pendingId = UUID().uuidString.lowercased()
@@ -716,13 +1049,138 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 typedProposal: .brewReview(proposal),
                 draftToken: token
             ) != nil else {
-                return makeResult(call: call, json: DomainProposalStatus.requiresCancel.jsonString)
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+                )
             }
             return makeResult(call: call, json: DomainProposalStatus.awaitingEditor.jsonString)
         } catch let error as DomainProposalValidationError {
             return makeResult(call: call, json: Self.mapProposalError(error), isError: true)
         } catch {
-            return makeResult(call: call, json: DomainProposalStatus.unavailable.jsonString, isError: true)
+            return makeResult(call: call, json: DomainProposalStatus.unavailable.jsonString(error: error.localizedDescription), isError: true)
+        }
+    }
+
+    private func stageDirectCard(
+        call: AiToolCall,
+        build: () async throws -> (DomainActionCard, AiTypedActionProposal)
+    ) async -> AiToolResult {
+        guard await proposals.canAcceptActionProposal(fingerprint: nil) else {
+            return makeResult(
+                call: call,
+                json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+            )
+        }
+        do {
+            let (card, typed) = try await build()
+            if await proposals.hasPendingFingerprint(card.fingerprint) {
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Identical proposal already staged in this turn.")
+                )
+            }
+            guard await proposals.stageAction(
+                card: card,
+                typedProposal: typed,
+                draftToken: nil
+            ) != nil else {
+                return makeResult(
+                    call: call,
+                    json: DomainProposalStatus.requiresCancel.jsonString(error: "Reached maximum \(DomainActionCard.maxCardsPerTurn) action cards in this turn.")
+                )
+            }
+            return makeResult(call: call, json: DomainProposalStatus.awaitingEditor.jsonString)
+        } catch let error as DomainProposalValidationError {
+            return makeResult(call: call, json: Self.mapProposalError(error), isError: true)
+        } catch {
+            return makeResult(call: call, json: DomainProposalStatus.unavailable.jsonString(error: error.localizedDescription), isError: true)
+        }
+    }
+
+    private func executeProposeStockAdjust(call: AiToolCall) async -> AiToolResult {
+        await stageDirectCard(call: call) {
+            let seen = await makeSeenValidators()
+            let proposal = try await dataSource.validateStockAdjustProposal(
+                argumentsJSON: call.argumentsJSON,
+                requireSeenBatch: seen.batch
+            )
+            return (try DomainActionCard.stockAdjust(proposal), .stockAdjust(proposal))
+        }
+    }
+
+    private func executeProposeBeanLifecycle(call: AiToolCall) async -> AiToolResult {
+        await stageDirectCard(call: call) {
+            let seen = await makeSeenValidators()
+            let result = try await dataSource.validateBeanLifecycleProposal(
+                argumentsJSON: call.argumentsJSON,
+                requireSeenBean: seen.bean,
+                requireSeenBatch: seen.batch
+            )
+            switch result {
+            case .lifecycle(let proposal):
+                return (try DomainActionCard.beanLifecycle(proposal), .beanLifecycle(proposal))
+            case .defaultBean(let proposal):
+                return (try DomainActionCard.defaultBean(proposal), .defaultBean(proposal))
+            }
+        }
+    }
+
+    private func executeProposeBeanPreparation(call: AiToolCall) async -> AiToolResult {
+        await stageDirectCard(call: call) {
+            let seen = await makeSeenValidators()
+            let proposal = try await dataSource.validateBeanPreparationProposal(
+                argumentsJSON: call.argumentsJSON,
+                requireSeenBatch: seen.batch
+            )
+            return (try DomainActionCard.beanPreparation(proposal), .beanPreparation(proposal))
+        }
+    }
+
+    private func executeProposeShotCleanup(call: AiToolCall, scope: AiReadOnlyToolScope) async -> AiToolResult {
+        await stageDirectCard(call: call) {
+            let seen = await makeSeenValidators()
+            let proposal = try await dataSource.validateShotCleanupProposal(
+                argumentsJSON: call.argumentsJSON,
+                selectedHistoryId: scope.selectedHistoryId,
+                requireSeenShot: seen.shot
+            )
+            return (try DomainActionCard.shotCleanup(proposal), .shotCleanup(proposal))
+        }
+    }
+
+    private func executeProposeCurveMeta(call: AiToolCall) async -> AiToolResult {
+        await stageDirectCard(call: call) {
+            let seen = await makeSeenValidators()
+            let proposal = try await dataSource.validateCurveMetaProposal(
+                argumentsJSON: call.argumentsJSON,
+                requireSeenCurve: seen.curve
+            )
+            return (try DomainActionCard.curveMeta(proposal), .curveMeta(proposal))
+        }
+    }
+
+    private func executeProposeCurveDelete(call: AiToolCall) async -> AiToolResult {
+        await stageDirectCard(call: call) {
+            let seen = await makeSeenValidators()
+            let proposal = try await dataSource.validateCurveDeleteProposal(
+                argumentsJSON: call.argumentsJSON,
+                requireSeenCurve: seen.curve,
+                requireSeenSequence: seen.sequence
+            )
+            return (try DomainActionCard.curveDelete(proposal), .curveDelete(proposal))
+        }
+    }
+
+    private func executeProposePresetSlot(call: AiToolCall) async -> AiToolResult {
+        await stageDirectCard(call: call) {
+            let seen = await makeSeenValidators()
+            let proposal = try await dataSource.validatePresetSlotProposal(
+                argumentsJSON: call.argumentsJSON,
+                requireSeenCurve: seen.curve,
+                requireSeenSequence: seen.sequence
+            )
+            return (try DomainActionCard.presetSlot(proposal), .presetSlot(proposal))
         }
     }
 
@@ -833,11 +1291,17 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
 
     private static func mapProposalError(_ error: DomainProposalValidationError) -> String {
         switch error {
-        case .unavailable:
-            return DomainProposalStatus.unavailable.jsonString
-        case .payloadTooLarge, .duplicateKey, .invalidArguments, .staleRevision,
-             .baselineMismatch, .draftExpired, .targetInUse:
-            return DomainProposalStatus.invalidArguments.jsonString
+        case .unavailable(let detail):
+            return DomainProposalStatus.unavailable.jsonString(error: detail)
+        case .payloadTooLarge(let maxBytes):
+            return DomainProposalStatus.invalidArguments.jsonString(error: "Payload exceeds \(maxBytes) bytes")
+        case .duplicateKey(let detail),
+             .invalidArguments(let detail),
+             .staleRevision(let detail),
+             .baselineMismatch(let detail),
+             .draftExpired(let detail),
+             .targetInUse(let detail):
+            return DomainProposalStatus.invalidArguments.jsonString(error: detail)
         }
     }
 
@@ -1005,6 +1469,24 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 """#)
             )
 
+        case .beanLedger:
+            return AiCanonicalToolDeclaration(
+                name: name.rawValue,
+                description: "Read append-only coffee bean inventory ledger events (INITIAL, BREW, ADJUST, REVERT) newest first, optionally filtered by batchId, beanId, or shotId.",
+                parametersJSONSchema: normalizeParametersJSONSchema(#"""
+                {
+                  "type": "object",
+                  "properties": {
+                    "batchId": {"type": "string"},
+                    "beanId": {"type": "string"},
+                    "shotId": {"type": "string"},
+                    "offset": {"type": "integer", "description": "Pagination offset (default 0)."},
+                    "limit": {"type": "integer", "description": "Page size (1..50, default 20)."}
+                  }
+                }
+                """#)
+            )
+
         case .curveSequences:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
@@ -1051,6 +1533,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                     "offset": {"type": "integer", "description": "Pagination offset (default 0)."},
                     "limit": {"type": "integer", "description": "Page size (1..200, default 50; omit or pass 50..200 to fetch broad history in fewer calls)."},
                     "sinceMs": {"type": "integer"},
+                    "untilMs": {"type": "integer"},
                     "updatedSinceMs": {"type": "integer"}
                   }
                 }
@@ -1077,7 +1560,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeCustomCurve:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Stage a validated custom curve draft (`create`, `replace`, `copy_from_factory`, or `transcribe_screenshot`) for user confirmation in the native editor. Never saves directly.",
+                description: "Stage a validated custom curve draft (`create`, `replace`, `copy_from_factory`, or `transcribe_screenshot`; optional `curve.category` in 深烘/中烘/浅烘/超萃) for user confirmation in the native editor. Never saves directly.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1096,7 +1579,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeBeanEntry:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Stage a validated bean batch or v3 metadata draft (`create_bean_batch`, `add_batch_to_bean`, `edit_bean_batch`, `update_bean_flavor`) for user confirmation in the native editor. Never saves directly.",
+                description: "Stage a validated bean batch or v3 metadata draft (`create_bean_batch`, `add_batch_to_bean`, `edit_bean_batch`, `update_bean_flavor`) for user confirmation in the native editor. In `edit_bean_batch`, pass `null` to clear an optional field. Never saves directly.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1123,6 +1606,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                     "peakDays": {"type": "integer"},
                     "brewStyle": {"type": "string"},
                     "defaultDoseGrams": {"type": "number"},
+                    "lastGrind": {"type": "string"},
                     "rating": {"type": "integer"},
                     "brewNotes": {"type": "string"},
                     "lotCode": {"type": "string"},
@@ -1132,6 +1616,78 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                     "storageStatus": {"type": "string"},
                     "remark": {"type": "string"},
                     "defaultCurveId": {"type": "string"}
+                  },
+                  "required": ["operation"]
+                }
+                """#)
+            )
+
+        case .proposeBeanStockAdjust:
+            return AiCanonicalToolDeclaration(
+                name: name.rawValue,
+                description: "Propose stock correction (`set_remaining` or `delta` grams) for 1..10 bean batches seen in this turn. User confirms directly on the card with inline Undo.",
+                parametersJSONSchema: normalizeParametersJSONSchema(#"""
+                {
+                  "type": "object",
+                  "properties": {
+                    "batchId": {"type": "string"},
+                    "mode": {"type": "string", "enum": ["set_remaining", "delta"]},
+                    "targetGrams": {"type": "number"},
+                    "deltaGrams": {"type": "number"},
+                    "reason": {"type": "string"},
+                    "markDone": {"type": "boolean"},
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "batchId": {"type": "string"},
+                          "mode": {"type": "string", "enum": ["set_remaining", "delta"]},
+                          "targetGrams": {"type": "number"},
+                          "deltaGrams": {"type": "number"},
+                          "reason": {"type": "string"},
+                          "markDone": {"type": "boolean"}
+                        },
+                        "required": ["batchId", "mode", "reason"]
+                      }
+                    }
+                  }
+                }
+                """#)
+            )
+
+        case .proposeBeanLifecycle:
+            return AiCanonicalToolDeclaration(
+                name: name.rawValue,
+                description: "Propose bean batch lifecycle updates (`mark_done`, `restore`, `delete` with explicit `batchIds` 1..20) or default bean changes (`set_default_bean`, `clear_default_bean`). Requires explicit user confirmation with inline Undo.",
+                parametersJSONSchema: normalizeParametersJSONSchema(#"""
+                {
+                  "type": "object",
+                  "properties": {
+                    "operation": {"type": "string", "enum": ["mark_done", "restore", "delete", "set_default_bean", "clear_default_bean"]},
+                    "batchIds": {"type": "array", "items": {"type": "string"}},
+                    "zeroRemaining": {"type": "boolean"},
+                    "reason": {"type": "string"},
+                    "beanId": {"type": "string"},
+                    "batchId": {"type": "string"},
+                    "doseGrams": {"type": "number"}
+                  },
+                  "required": ["operation"]
+                }
+                """#)
+            )
+
+        case .proposeBeanPreparation:
+            return AiCanonicalToolDeclaration(
+                name: name.rawValue,
+                description: "Propose setting (`prepare`) or clearing (`clear`) the next-cup prepared bean dose (does not deduct stock until brew). Requires user confirmation with inline Undo.",
+                parametersJSONSchema: normalizeParametersJSONSchema(#"""
+                {
+                  "type": "object",
+                  "properties": {
+                    "operation": {"type": "string", "enum": ["prepare", "clear"]},
+                    "batchId": {"type": "string"},
+                    "doseGrams": {"type": "number"}
                   },
                   "required": ["operation"]
                 }
@@ -1159,7 +1715,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeBrewReview:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Stage a validated tasting review draft for an existing extraction shot (`shotId`, `rating` 1/3/5) for user confirmation in the native editor. Never saves directly.",
+                description: "Stage a validated tasting review draft for an existing extraction shot (`shotId`, `rating` 1/3/5, `grind` <= 160 single-line chars; pass `null` to clear a field) for user confirmation in the native editor. Never saves directly.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1174,6 +1730,70 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                     "rating": {"type": "integer"}
                   },
                   "required": ["shotId"]
+                }
+                """#)
+            )
+
+        case .proposeShotCleanup:
+            return AiCanonicalToolDeclaration(
+                name: name.rawValue,
+                description: "Propose deleting 1..10 non-active historical extraction shots (`shotIds` or `shotId`) with optional bean stock refund (`revertBeans`, default true). Requires destructive user confirmation with lossless inline Undo.",
+                parametersJSONSchema: normalizeParametersJSONSchema(#"""
+                {
+                  "type": "object",
+                  "properties": {
+                    "shotId": {"type": "string"},
+                    "shotIds": {"type": "array", "items": {"type": "string"}},
+                    "revertBeans": {"type": "boolean"}
+                  }
+                }
+                """#)
+            )
+
+        case .proposeCurveMeta:
+            return AiCanonicalToolDeclaration(
+                name: name.rawValue,
+                description: "Propose renaming or changing category (`深烘`/`中烘`/`浅烘`/`超萃`, or `null` to clear) of an editable custom `draft-*` curve. User confirms directly on the card with inline Undo.",
+                parametersJSONSchema: normalizeParametersJSONSchema(#"""
+                {
+                  "type": "object",
+                  "properties": {
+                    "curveId": {"type": "string"},
+                    "name": {"type": "string"},
+                    "category": {"type": "string"}
+                  },
+                  "required": ["curveId"]
+                }
+                """#)
+            )
+
+        case .proposeDeleteCurveOrSequence:
+            return AiCanonicalToolDeclaration(
+                name: name.rawValue,
+                description: "Propose soft-deleting a user custom curve (`draft-*`) or user sequence (`seq-*`). Built-in factory curves and preset sequences cannot be deleted. Requires destructive user confirmation with inline Undo.",
+                parametersJSONSchema: normalizeParametersJSONSchema(#"""
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {"type": "string"}
+                  },
+                  "required": ["id"]
+                }
+                """#)
+            )
+
+        case .proposePresetSlot:
+            return AiCanonicalToolDeclaration(
+                name: name.rawValue,
+                description: "Propose binding or clearing a Home quick-start preset slot (`A`..`D` or `1`..`4`; pass `curveId: null` to clear). User confirms directly on the card with inline Undo.",
+                parametersJSONSchema: normalizeParametersJSONSchema(#"""
+                {
+                  "type": "object",
+                  "properties": {
+                    "slot": {"type": "string", "description": "Home preset slot A, B, C, or D (or 1..4)."},
+                    "curveId": {"type": "string", "description": "Exact curve or sequence ID seen in this turn, or null to clear."}
+                  },
+                  "required": ["slot", "curveId"]
                 }
                 """#)
             )

@@ -161,6 +161,12 @@ struct AiTranscriptListView: View {
                                 onOpenInEditor: {
                                     Task { _ = await viewModel.openActionProposalInEditor(id: actionItem.id) }
                                 },
+                                onApplyDirect: { selectedIds in
+                                    Task { _ = await viewModel.applyDirectActionProposal(id: actionItem.id, selectedIds: selectedIds) }
+                                },
+                                onUndoDirect: {
+                                    Task { _ = await viewModel.undoDirectActionProposal(id: actionItem.id) }
+                                },
                                 onDismissProposal: actionItem.status == .pending ? {
                                     Task { await viewModel.cancelActionProposal(id: actionItem.id) }
                                 } : nil

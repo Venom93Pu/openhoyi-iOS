@@ -744,6 +744,8 @@ public enum CloudDriveSyncMerge {
             let statusWinner = pickRecord("storageStatus")
             out.storageStatus = statusWinner.metadata.storageStatus
             out.archived = statusWinner.metadata.archived
+            out.deleted = statusWinner.metadata.deleted
+            out.deletedAtMs = statusWinner.metadata.deleted ? statusWinner.metadata.deletedAtMs : nil
             if let ts = statusWinner.metadata.updatedAt["storageStatus"] { updatedAt["storageStatus"] = ts }
 
             let priceWinner = pickRecord("priceCents")

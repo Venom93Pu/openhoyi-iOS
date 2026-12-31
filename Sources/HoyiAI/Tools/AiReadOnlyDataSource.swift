@@ -2,7 +2,8 @@ import Foundation
 import HoyiData
 import HoyiProtocol
 
-/// Read-only snapshot of bean inventory, v3 specialty metadata, batch metadata, and current preparation dose.
+/// Read-only snapshot of bean inventory, v3/v4 specialty metadata, batch metadata,
+/// default bean, inventory ledger events, and current preparation dose.
 public struct AiBeansReadOnlySnapshot: Sendable {
     public let batches: [BatchBalance]
     public let beanMetadata: [String: BeanMetadata]
@@ -12,6 +13,8 @@ public struct AiBeansReadOnlySnapshot: Sendable {
     public let metadataAvailable: Bool
     public let preparationAvailable: Bool
     public let curveNames: [String: String]
+    public let defaultBean: DefaultBeanConfig?
+    public let events: [InventoryEvent]
 
     public init(
         batches: [BatchBalance] = [],
@@ -21,7 +24,9 @@ public struct AiBeansReadOnlySnapshot: Sendable {
         todayEpochDay: Int64 = BeanCalendarDay.todayEpochDay(),
         metadataAvailable: Bool = true,
         preparationAvailable: Bool = true,
-        curveNames: [String: String] = [:]
+        curveNames: [String: String] = [:],
+        defaultBean: DefaultBeanConfig? = nil,
+        events: [InventoryEvent] = []
     ) {
         self.batches = batches
         self.beanMetadata = beanMetadata
@@ -31,6 +36,8 @@ public struct AiBeansReadOnlySnapshot: Sendable {
         self.metadataAvailable = metadataAvailable
         self.preparationAvailable = preparationAvailable
         self.curveNames = curveNames
+        self.defaultBean = defaultBean
+        self.events = events
     }
 }
 
@@ -128,9 +135,223 @@ public protocol AiReadOnlyDataSource: Sendable {
         originCurrent: @escaping @Sendable () async -> Bool,
         onCommitted: @escaping @Sendable () async -> Void
     ) async throws -> String?
+
+    // Optional live-extraction & preset-slot read hooks (defaulted in extension).
+    func isBatchInActiveExtraction(batchId: String) async -> Bool
+    func isShotActive(shotId: String) async -> Bool
+    func isCurveInUse(id: String) async -> Bool
 }
 
 public extension AiReadOnlyDataSource {
+    func isBatchInActiveExtraction(batchId _: String) async -> Bool { false }
+    func isShotActive(shotId _: String) async -> Bool { false }
+    func isCurveInUse(id _: String) async -> Bool { false }
+
+    func affectedPresetSlots(forCurveId id: String) async -> [Int] {
+        let context = await machineContextSnapshot()
+        return context.presetSlots
+            .filter { PresetSlots.userFacingSlots.contains($0.slot) && $0.curveId == id }
+            .map(\.slot)
+            .sorted()
+    }
+
+    func currentPresetSlotCurveId(slot: Int) async -> String? {
+        let context = await machineContextSnapshot()
+        return context.presetSlots.first(where: { $0.slot == slot })?.curveId
+    }
+
+    func refundableMgForShot(shotId: String) async -> Int64 {
+        let events = await beansSnapshot().events
+        let consumeId = BeanPreparationStore.consumeEventId(shotId: shotId)
+        let revertId = BeanPreparationStore.revertEventId(shotId: shotId)
+        guard !events.contains(where: { $0.eventId == revertId }),
+              let consumeEvent = events.first(where: { $0.eventId == consumeId && $0.kind == .consume && $0.deltaMg < 0 }) else {
+            return 0
+        }
+        return -consumeEvent.deltaMg
+    }
+
+    func shotCountForBean(beanId: String) async -> Int {
+        let entries = await extractionHistoryEntries()
+        return entries.reduce(into: 0) { count, entry in
+            if entry.notes.beanId == beanId { count += 1 }
+        }
+    }
+
+    func validateStockAdjustProposal(
+        argumentsJSON: String,
+        requireSeenBatch: (String) throws -> Void = { _ in }
+    ) async throws -> DomainStockAdjustProposal {
+        let snapshot = await beansSnapshot()
+        var activeBatches = Set<String>()
+        for bb in snapshot.batches {
+            if await isBatchInActiveExtraction(batchId: bb.batch.id) {
+                activeBatches.insert(bb.batch.id)
+            }
+        }
+        return try DomainActionProposalValidator.validateStockAdjust(
+            argumentsJSON: argumentsJSON,
+            findBatchBalance: { batchId in snapshot.batches.first(where: { $0.batch.id == batchId }) },
+            beanMetadata: { beanId in snapshot.beanMetadata[beanId] ?? BeanMetadata() },
+            batchMetadata: { batchId in snapshot.batchMetadata[batchId] ?? BatchMetadata() },
+            isBatchInActiveExtraction: { batchId in activeBatches.contains(batchId) },
+            requireSeenBatch: requireSeenBatch
+        )
+    }
+
+    func validateBeanLifecycleProposal(
+        argumentsJSON: String,
+        requireSeenBean: (String) throws -> Void = { _ in },
+        requireSeenBatch: (String) throws -> Void = { _ in }
+    ) async throws -> DomainActionProposalValidator.DomainBeanLifecycleValidationResult {
+        let snapshot = await beansSnapshot()
+        let entries = await extractionHistoryEntries()
+        var shotCounts: [String: Int] = [:]
+        for entry in entries {
+            if let beanId = entry.notes.beanId {
+                shotCounts[beanId, default: 0] += 1
+            }
+        }
+        var activeBatches = Set<String>()
+        for bb in snapshot.batches {
+            if await isBatchInActiveExtraction(batchId: bb.batch.id) {
+                activeBatches.insert(bb.batch.id)
+            }
+        }
+        return try DomainActionProposalValidator.validateBeanLifecycle(
+            argumentsJSON: argumentsJSON,
+            findBean: { beanId in snapshot.batches.first(where: { $0.batch.bean.id == beanId })?.batch.bean },
+            findBatch: { batchId in snapshot.batches.first(where: { $0.batch.id == batchId })?.batch },
+            findBatchBalance: { batchId in snapshot.batches.first(where: { $0.batch.id == batchId }) },
+            beanMetadata: { beanId in snapshot.beanMetadata[beanId] ?? BeanMetadata() },
+            batchMetadata: { batchId in snapshot.batchMetadata[batchId] ?? BatchMetadata() },
+            currentDefaultBean: { snapshot.defaultBean },
+            shotCountForBean: { beanId in shotCounts[beanId] ?? 0 },
+            isBatchInActiveExtraction: { batchId in activeBatches.contains(batchId) },
+            requireSeenBean: requireSeenBean,
+            requireSeenBatch: requireSeenBatch
+        )
+    }
+
+    func validateBeanPreparationProposal(
+        argumentsJSON: String,
+        requireSeenBatch: (String) throws -> Void = { _ in }
+    ) async throws -> DomainBeanPreparationProposal {
+        let snapshot = await beansSnapshot()
+        return try DomainActionProposalValidator.validateBeanPreparation(
+            argumentsJSON: argumentsJSON,
+            currentPreparation: { snapshot.preparation },
+            findBatchBalance: { batchId in snapshot.batches.first(where: { $0.batch.id == batchId }) },
+            beanMetadata: { beanId in snapshot.beanMetadata[beanId] ?? BeanMetadata() },
+            batchMetadata: { batchId in snapshot.batchMetadata[batchId] ?? BatchMetadata() },
+            requireSeenBatch: requireSeenBatch
+        )
+    }
+
+    func validateShotCleanupProposal(
+        argumentsJSON: String,
+        selectedHistoryId: String?,
+        requireSeenShot: (String) throws -> Void = { _ in }
+    ) async throws -> DomainShotCleanupProposal {
+        let entries = await extractionHistoryEntries()
+        let snapshot = await beansSnapshot()
+        let curveNames = await curveDisplayNames()
+        var revertedShots = Set<String>()
+        var consumedByShot: [String: Int64] = [:]
+        for event in snapshot.events {
+            if event.eventId.hasPrefix("shot-revert:") {
+                revertedShots.insert(String(event.eventId.dropFirst("shot-revert:".count)))
+            } else if event.eventId.hasPrefix("shot-dose:"), event.kind == .consume, event.deltaMg < 0 {
+                let sId = String(event.eventId.dropFirst("shot-dose:".count))
+                consumedByShot[sId] = -event.deltaMg
+            }
+        }
+        var activeShots = Set<String>()
+        for entry in entries {
+            if await isShotActive(shotId: entry.observation.id) {
+                activeShots.insert(entry.observation.id)
+            }
+        }
+        return try DomainActionProposalValidator.validateShotCleanup(
+            argumentsJSON: argumentsJSON,
+            findShot: { shotId in entries.first(where: { $0.observation.id == shotId }) },
+            resolveCurveName: { curveId in curveNames[curveId] },
+            beanMetadata: { beanId in snapshot.beanMetadata[beanId] ?? BeanMetadata() },
+            refundableMgForShot: { shotId in
+                revertedShots.contains(shotId) ? 0 : (consumedByShot[shotId] ?? 0)
+            },
+            isShotActive: { shotId in activeShots.contains(shotId) },
+            selectedHistoryId: selectedHistoryId,
+            requireSeenShot: requireSeenShot
+        )
+    }
+
+    func validateCurveMetaProposal(
+        argumentsJSON: String,
+        requireSeenCurve: (String) throws -> Void = { _ in }
+    ) async throws -> DomainCurveMetaProposal {
+        var preloadedDoc: CustomCurveDocument? = nil
+        var inUse = false
+        if let obj = AiWireJSON.parseJSONObjectString(argumentsJSON),
+           let curveId = obj["curveId"] as? String {
+            preloadedDoc = await customCurveDocument(id: curveId)
+            inUse = await isCurveInUse(id: curveId)
+        }
+        return try DomainActionProposalValidator.validateCurveMeta(
+            argumentsJSON: argumentsJSON,
+            findCustomCurve: { id in preloadedDoc?.id == id ? preloadedDoc : nil },
+            isCurveInUse: { _ in inUse },
+            requireSeenCurve: requireSeenCurve
+        )
+    }
+
+    func validateCurveDeleteProposal(
+        argumentsJSON: String,
+        requireSeenCurve: (String) throws -> Void = { _ in },
+        requireSeenSequence: (String) throws -> Void = { _ in }
+    ) async throws -> DomainCurveDeleteProposal {
+        var preloadedCurve: CustomCurveDocument? = nil
+        var preloadedSeq: CurveSequenceDocument? = nil
+        var affectedSlots: [Int] = []
+        var inUse = false
+        if let obj = AiWireJSON.parseJSONObjectString(argumentsJSON),
+           let targetId = obj["id"] as? String {
+            if DomainProposalTextPolicy.isValidDraftCurveId(targetId) {
+                preloadedCurve = await customCurveDocument(id: targetId)
+            } else if CurveSequenceDocument.isUserId(targetId) {
+                preloadedSeq = await curveSequenceDocument(id: targetId)
+            }
+            affectedSlots = await affectedPresetSlots(forCurveId: targetId)
+            inUse = await isCurveInUse(id: targetId)
+        }
+        return try DomainActionProposalValidator.validateCurveDelete(
+            argumentsJSON: argumentsJSON,
+            findCustomCurve: { id in preloadedCurve?.id == id ? preloadedCurve : nil },
+            findUserSequence: { id in preloadedSeq?.id == id ? preloadedSeq : nil },
+            affectedPresetSlots: { _ in affectedSlots },
+            isCurveInUse: { _ in inUse },
+            requireSeenCurve: requireSeenCurve,
+            requireSeenSequence: requireSeenSequence
+        )
+    }
+
+    func validatePresetSlotProposal(
+        argumentsJSON: String,
+        requireSeenCurve: (String) throws -> Void = { _ in },
+        requireSeenSequence: (String) throws -> Void = { _ in }
+    ) async throws -> DomainPresetSlotProposal {
+        let curveNames = await curveDisplayNames()
+        let context = await machineContextSnapshot()
+        let slotsByIndex = Dictionary(uniqueKeysWithValues: context.presetSlots.map { ($0.slot, $0.curveId) })
+        return try DomainActionProposalValidator.validatePresetSlot(
+            argumentsJSON: argumentsJSON,
+            resolveBindableCurve: { id in curveNames[id] },
+            currentPresetSlotCurveId: { slot in slotsByIndex[slot] ?? nil },
+            requireSeenCurve: requireSeenCurve,
+            requireSeenSequence: requireSeenSequence
+        )
+    }
+
     func beanDisplayNames() async -> [String: String] {
         let snapshot = await beansSnapshot()
         var names: [String: String] = [:]

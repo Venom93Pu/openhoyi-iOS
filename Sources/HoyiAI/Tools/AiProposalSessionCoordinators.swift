@@ -25,20 +25,33 @@ public struct AiPendingCurveProposal: Equatable, Identifiable, Sendable, CustomS
     }
 }
 
-/// Typed action proposal payload covering Bean v3, Curve Sequence, and Brew Review domains.
+/// Typed action proposal payload covering Bean v3/v4, Curve Sequence, Brew Review,
+/// Curve metadata/deletion, and Home A-D preset slot domains.
 public enum AiTypedActionProposal: Equatable, Sendable {
     case bean(DomainBeanProposal)
     case sequence(DomainSequenceProposal)
     case brewReview(DomainBrewReviewProposal)
+    case stockAdjust(DomainStockAdjustProposal)
+    case beanLifecycle(DomainBeanLifecycleProposal)
+    case defaultBean(DomainDefaultBeanProposal)
+    case beanPreparation(DomainBeanPreparationProposal)
+    case shotCleanup(DomainShotCleanupProposal)
+    case curveMeta(DomainCurveMetaProposal)
+    case curveDelete(DomainCurveDeleteProposal)
+    case presetSlot(DomainPresetSlotProposal)
 
     public var domain: DomainActionCard.Domain {
         switch self {
-        case .bean:
+        case .bean, .stockAdjust, .beanLifecycle, .defaultBean, .beanPreparation:
             return .bean
         case .sequence:
             return .sequence
-        case .brewReview:
+        case .brewReview, .shotCleanup:
             return .brewReview
+        case .curveMeta, .curveDelete:
+            return .curve
+        case .presetSlot:
+            return .presetSlot
         }
     }
 }
@@ -93,19 +106,28 @@ public struct AiProposalsSnapshot: Equatable, Sendable {
     }
 }
 
-/// Session-scoped coordinator enforcing hard anti-spam and anti-ABA proposal bounds across all
-/// four draft domains (Custom Curve + Bean / Sequence / Brew Review):
-/// - `<= 1` curve proposal per turn and `<= 1` pending curve proposal at a time
-/// - `<= 2` action proposals per turn, `<= 1` per action domain, and `<= 2` total pending action proposals
-/// - Over-quota proposals yield `{"status":"requires_cancel","saved":false}`
+/// Session-scoped coordinator enforcing hard anti-spam, Read-Before-Mutate, and anti-ABA
+/// proposal bounds across all draft and direct-apply action domains:
+/// - `<= 1` curve draft proposal per turn and `<= 1` pending curve draft at a time
+/// - `<= 6` action cards per turn (coexisting across domains, deduplicated by SHA-256 fingerprint)
+/// - Same-turn Read-Before-Mutate allowlists (`seenBatchIds`, `seenBeanIds`, `seenShotIds`,
+///   `seenCurveIds`, `seenSequenceIds`) reset on `beginTurn()` and `cancelAll()`
+/// - Over-quota or duplicate-fingerprint proposals yield `{"status":"requires_cancel","saved":false,"error":...}`
 /// - `cancelAll()` increments generation, clears pending proposals, and removes active `DomainEditorDraftTokens`
 ///   on profile/model switches, key mutations, new chats, and backup restores.
 public actor AiProposalSessionCoordinators {
     public static let maxCurveProposalsPerTurn = 1
     public static let maxPendingCurves = 1
-    public static let maxActionProposalsPerTurn = 2
-    public static let maxPendingActions = 2
-    public static let maxPendingPerActionDomain = 1
+    public static let maxActionProposalsPerTurn = DomainActionCard.maxCardsPerTurn
+    public static let maxPendingActions = DomainActionCard.maxCardsPerTurn
+
+    public struct SeenIDsSnapshot: Equatable, Sendable {
+        public let batchIds: Set<String>
+        public let beanIds: Set<String>
+        public let shotIds: Set<String>
+        public let curveIds: Set<String>
+        public let sequenceIds: Set<String>
+    }
 
     private let draftTokens: DomainEditorDraftTokens
     private var generation: UInt64 = 1
@@ -113,7 +135,13 @@ public actor AiProposalSessionCoordinators {
     private var pendingActions: [AiPendingActionProposal] = []
     private var turnCurveCount: Int = 0
     private var turnActionCount: Int = 0
-    private var turnActionDomains: Set<DomainActionCard.Domain> = []
+
+    // Same-turn Read-Before-Mutate anti-hallucination allowlists.
+    private var seenBatchIds: Set<String> = []
+    private var seenBeanIds: Set<String> = []
+    private var seenShotIds: Set<String> = []
+    private var seenCurveIds: Set<String> = []
+    private var seenSequenceIds: Set<String> = []
 
     public init(draftTokens: DomainEditorDraftTokens = .shared) {
         self.draftTokens = draftTokens
@@ -135,26 +163,78 @@ public actor AiProposalSessionCoordinators {
         )
     }
 
-    /// Resets per-turn proposal counters at the start of a new user turn while preserving
-    /// any still-unconfirmed pending proposals from earlier turns.
+    public func seenIDsSnapshot() -> SeenIDsSnapshot {
+        SeenIDsSnapshot(
+            batchIds: seenBatchIds,
+            beanIds: seenBeanIds,
+            shotIds: seenShotIds,
+            curveIds: seenCurveIds,
+            sequenceIds: seenSequenceIds
+        )
+    }
+
+    public func recordSeenBatchIds<S: Sequence>(_ ids: S) where S.Element == String {
+        for id in ids where !id.isEmpty { seenBatchIds.insert(id) }
+    }
+
+    public func recordSeenBeanIds<S: Sequence>(_ ids: S) where S.Element == String {
+        for id in ids where !id.isEmpty { seenBeanIds.insert(id) }
+    }
+
+    public func recordSeenShotIds<S: Sequence>(_ ids: S) where S.Element == String {
+        for id in ids where !id.isEmpty { seenShotIds.insert(id) }
+    }
+
+    public func recordSeenCurveIds<S: Sequence>(_ ids: S) where S.Element == String {
+        for id in ids where !id.isEmpty { seenCurveIds.insert(id) }
+    }
+
+    public func recordSeenSequenceIds<S: Sequence>(_ ids: S) where S.Element == String {
+        for id in ids where !id.isEmpty { seenSequenceIds.insert(id) }
+    }
+
+    public func hasSeenBatch(_ id: String) -> Bool { seenBatchIds.contains(id) }
+    public func hasSeenBean(_ id: String) -> Bool { seenBeanIds.contains(id) }
+    public func hasSeenShot(_ id: String) -> Bool { seenShotIds.contains(id) }
+    public func hasSeenCurve(_ id: String) -> Bool { seenCurveIds.contains(id) }
+    public func hasSeenSequence(_ id: String) -> Bool { seenSequenceIds.contains(id) }
+
+    /// Resets per-turn proposal counters and Read-Before-Mutate allowlists at the start of a new
+    /// user turn while preserving any still-unconfirmed pending proposals from earlier turns.
     public func beginTurn() {
         turnCurveCount = 0
         turnActionCount = 0
-        turnActionDomains.removeAll()
+        seenBatchIds.removeAll()
+        seenBeanIds.removeAll()
+        seenShotIds.removeAll()
+        seenCurveIds.removeAll()
+        seenSequenceIds.removeAll()
     }
 
     public func canAcceptCurveProposal() -> Bool {
-        pendingCurve == nil && turnCurveCount < Self.maxCurveProposalsPerTurn
+        pendingCurve == nil
+            && turnCurveCount < Self.maxCurveProposalsPerTurn
+            && pendingActions.count < Self.maxPendingActions
     }
 
-    public func canAcceptActionProposal(domain: DomainActionCard.Domain) -> Bool {
-        guard pendingActions.count < Self.maxPendingActions,
-              turnActionCount < Self.maxActionProposalsPerTurn,
-              !turnActionDomains.contains(domain) else {
+    public func canAcceptActionProposal(domain _: DomainActionCard.Domain) -> Bool {
+        canAcceptActionProposal(fingerprint: nil)
+    }
+
+    public func canAcceptActionProposal(fingerprint: String? = nil) -> Bool {
+        let totalPending = pendingActions.count + (pendingCurve == nil ? 0 : 1)
+        guard totalPending < Self.maxPendingActions,
+              turnActionCount < Self.maxActionProposalsPerTurn else {
             return false
         }
-        let existingInDomain = pendingActions.filter { $0.domain == domain }.count
-        return existingInDomain < Self.maxPendingPerActionDomain
+        if let fingerprint, pendingActions.contains(where: { $0.card.fingerprint == fingerprint }) {
+            return false
+        }
+        return true
+    }
+
+    public func hasPendingFingerprint(_ fingerprint: String) -> Bool {
+        pendingActions.contains(where: { $0.card.fingerprint == fingerprint })
     }
 
     @discardableResult
@@ -190,7 +270,8 @@ public actor AiProposalSessionCoordinators {
         atMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
     ) async -> AiPendingActionProposal? {
         let domain = card.domain
-        guard domain == typedProposal.domain, canAcceptActionProposal(domain: domain) else {
+        guard domain == typedProposal.domain,
+              canAcceptActionProposal(fingerprint: card.fingerprint) else {
             if let draftToken {
                 await removeToken(draftToken, for: domain)
             }
@@ -205,7 +286,6 @@ public actor AiProposalSessionCoordinators {
         )
         pendingActions.append(item)
         turnActionCount += 1
-        turnActionDomains.insert(domain)
         return item
     }
 
@@ -246,7 +326,7 @@ public actor AiProposalSessionCoordinators {
         }
     }
 
-    /// Cancels ALL pending proposals across all 4 domains, bumps generation so in-flight
+    /// Cancels ALL pending proposals across all domains, bumps generation so in-flight
     /// `originCurrent` closures return `false`, and removes associated draft tokens.
     public func cancelAll() async {
         generation &+= 1
@@ -261,7 +341,11 @@ public actor AiProposalSessionCoordinators {
         pendingActions.removeAll()
         turnCurveCount = 0
         turnActionCount = 0
-        turnActionDomains.removeAll()
+        seenBatchIds.removeAll()
+        seenBeanIds.removeAll()
+        seenShotIds.removeAll()
+        seenCurveIds.removeAll()
+        seenSequenceIds.removeAll()
 
         if let curveToken {
             await draftTokens.removeCurve(token: curveToken)
@@ -279,6 +363,8 @@ public actor AiProposalSessionCoordinators {
             await draftTokens.removeSequence(token: token)
         case .brewReview:
             await draftTokens.removeReview(token: token)
+        case .curve, .presetSlot:
+            break
         }
     }
 }

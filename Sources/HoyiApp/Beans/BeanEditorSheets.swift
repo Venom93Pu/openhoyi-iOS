@@ -930,50 +930,105 @@ struct EditBeanMetadataSheet: View {
         remark = batch.remark
 
         if let proposal = prefillProposal {
-            if !proposal.beanName.isEmpty && proposal.beanName != balance.batch.bean.name {
-                displayName = proposal.beanName
-            }
-            if let v = proposal.flavorNotes { flavorNotes = v }
-            if let v = proposal.roaster { roaster = v }
-            if let v = proposal.country { country = v }
-            if let v = proposal.region { region = v }
-            if let v = proposal.farm { farm = v }
-            if let v = proposal.altitude { altitude = v }
-            if let v = proposal.process { process = v }
-            if let v = proposal.variety { variety = v }
-            if let v = proposal.roastLevel { roastLevel = v }
-            if let v = proposal.agtron { agtronText = String(v) }
-            if let v = proposal.restDays { restDaysText = String(v) }
-            if let v = proposal.peakDays { peakDaysText = String(v) }
-            if let v = proposal.brewStyle { brewStyle = v }
-            if let v = proposal.defaultDoseMg { defaultDoseText = BeanQuantity.formatGrams(v) }
-            if let v = proposal.rating { rating = v }
-            if let v = proposal.brewNotes { brewNotes = v }
-            if let v = proposal.defaultCurveId { proposedDefaultCurveId = v }
-            if let v = proposal.lotCode { lotCode = v }
-            if let v = proposal.roastedOn {
-                roastedOnOverride = v
-                roastedOnCleared = v.isEmpty
-            }
-            if let v = proposal.openedOn {
-                openedOn = v
-                openedOnCleared = v.isEmpty
-            }
-            if let v = proposal.priceCents {
-                priceText = String(format: "%.2f", Double(v) / 100.0)
-                if let cur = proposal.currency, !cur.isEmpty {
-                    currency = cur
+            if proposal.operation == "edit_bean_batch", proposal.editBaseline != nil {
+                displayName = proposal.beanName == balance.batch.bean.name ? "" : proposal.beanName
+                flavorNotes = proposal.flavorNotes ?? ""
+                roaster = proposal.roaster ?? ""
+                country = proposal.country ?? ""
+                region = proposal.region ?? ""
+                farm = proposal.farm ?? ""
+                altitude = proposal.altitude ?? ""
+                process = proposal.process ?? ""
+                variety = proposal.variety ?? ""
+                roastLevel = proposal.roastLevel ?? ""
+                agtronText = proposal.agtron.map(String.init) ?? ""
+                restDaysText = proposal.restDays.map(String.init) ?? ""
+                peakDaysText = proposal.peakDays.map(String.init) ?? ""
+                brewStyle = proposal.brewStyle ?? ""
+                defaultDoseText = proposal.defaultDoseMg.map(BeanQuantity.formatGrams) ?? ""
+                lastGrind = proposal.lastGrind ?? ""
+                rating = proposal.rating
+                brewNotes = proposal.brewNotes ?? ""
+                if let v = proposal.defaultCurveId { proposedDefaultCurveId = v }
+                lotCode = proposal.lotCode ?? ""
+                if let v = proposal.roastedOn, !v.isEmpty {
+                    roastedOnOverride = v
+                    roastedOnCleared = false
+                } else {
+                    roastedOnOverride = ""
+                    roastedOnCleared = true
                 }
-            }
-            if let v = proposal.storageStatus, !v.isEmpty {
-                storageStatus = v
-                if v == BeanMetadataStore.statusDone || v == BeanMetadataStore.statusFrozen {
-                    archived = true
-                } else if v == BeanMetadataStore.statusStock {
-                    archived = false
+                if let v = proposal.openedOn, !v.isEmpty {
+                    openedOn = v
+                    openedOnCleared = false
+                } else {
+                    openedOn = ""
+                    openedOnCleared = true
                 }
+                if let v = proposal.priceCents {
+                    priceText = String(format: "%.2f", Double(v) / 100.0)
+                    if let cur = proposal.currency, !cur.isEmpty {
+                        currency = cur
+                    }
+                } else {
+                    priceText = ""
+                }
+                if let v = proposal.storageStatus, !v.isEmpty {
+                    storageStatus = v
+                    if v == BeanMetadataStore.statusDone || v == BeanMetadataStore.statusFrozen {
+                        archived = true
+                    } else if v == BeanMetadataStore.statusStock {
+                        archived = false
+                    }
+                }
+                remark = proposal.remark ?? ""
+            } else {
+                if !proposal.beanName.isEmpty && proposal.beanName != balance.batch.bean.name {
+                    displayName = proposal.beanName
+                }
+                if let v = proposal.flavorNotes { flavorNotes = v }
+                if let v = proposal.roaster { roaster = v }
+                if let v = proposal.country { country = v }
+                if let v = proposal.region { region = v }
+                if let v = proposal.farm { farm = v }
+                if let v = proposal.altitude { altitude = v }
+                if let v = proposal.process { process = v }
+                if let v = proposal.variety { variety = v }
+                if let v = proposal.roastLevel { roastLevel = v }
+                if let v = proposal.agtron { agtronText = String(v) }
+                if let v = proposal.restDays { restDaysText = String(v) }
+                if let v = proposal.peakDays { peakDaysText = String(v) }
+                if let v = proposal.brewStyle { brewStyle = v }
+                if let v = proposal.defaultDoseMg { defaultDoseText = BeanQuantity.formatGrams(v) }
+                if let v = proposal.lastGrind { lastGrind = v }
+                if let v = proposal.rating { rating = v }
+                if let v = proposal.brewNotes { brewNotes = v }
+                if let v = proposal.defaultCurveId { proposedDefaultCurveId = v }
+                if let v = proposal.lotCode { lotCode = v }
+                if let v = proposal.roastedOn {
+                    roastedOnOverride = v
+                    roastedOnCleared = v.isEmpty
+                }
+                if let v = proposal.openedOn {
+                    openedOn = v
+                    openedOnCleared = v.isEmpty
+                }
+                if let v = proposal.priceCents {
+                    priceText = String(format: "%.2f", Double(v) / 100.0)
+                    if let cur = proposal.currency, !cur.isEmpty {
+                        currency = cur
+                    }
+                }
+                if let v = proposal.storageStatus, !v.isEmpty {
+                    storageStatus = v
+                    if v == BeanMetadataStore.statusDone || v == BeanMetadataStore.statusFrozen {
+                        archived = true
+                    } else if v == BeanMetadataStore.statusStock {
+                        archived = false
+                    }
+                }
+                if let v = proposal.remark { remark = v }
             }
-            if let v = proposal.remark { remark = v }
         }
     }
 

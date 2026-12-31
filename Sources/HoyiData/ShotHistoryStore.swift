@@ -364,6 +364,18 @@ public actor ShotHistoryStore {
         Set(records.map(\.id))
     }
 
+    public func contains(id: String) -> Bool {
+        records.contains { $0.id == id }
+    }
+
+    public func find(id: String) -> ShotHistoryEntry? {
+        records.first { $0.id == id }
+    }
+
+    public func isActive(id: String) -> Bool {
+        activeId == id
+    }
+
     public static func isValidShotId(_ id: String) -> Bool {
         matches(shotIdRegex, value: id)
     }
@@ -641,6 +653,27 @@ public actor ShotHistoryStore {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
         var next = records
         next.remove(at: index)
+        let nextTiming = Self.mergeTiming(existing: timingRows, from: next)
+        try Self.persist(
+            entries: next,
+            timing: nextTiming,
+            previousTiming: timingRows,
+            historyURL: historyURL,
+            timingURL: timingURL
+        )
+        records = next
+        timingRows = nextTiming
+        return true
+    }
+
+    /// Restores a previously deleted historical shot snapshot when its ID is not already present.
+    @discardableResult
+    public func restore(_ entry: ShotHistoryEntry) throws -> Bool {
+        guard timingReadable else { throw ShotHistoryError.unreadableTimingEvidence }
+        guard !unrecognizedRows else { throw ShotHistoryError.unrecognizedHistoryRows }
+        guard !records.contains(where: { $0.id == entry.id }) else { return false }
+        var next = records + [entry]
+        next.sort { $0.startedAtMs < $1.startedAtMs }
         let nextTiming = Self.mergeTiming(existing: timingRows, from: next)
         try Self.persist(
             entries: next,

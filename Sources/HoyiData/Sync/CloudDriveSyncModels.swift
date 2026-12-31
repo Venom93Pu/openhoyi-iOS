@@ -1014,6 +1014,8 @@ public struct SyncedBatchMetadataPayload: Codable, Equatable, Sendable {
     public var remark: String
     public var coverHash: String
     public var updatedAt: [String: Int64]
+    public var deleted: Bool
+    public var deletedAtMs: Int64?
 
     public init(from meta: BatchMetadata) {
         self.openedOn = meta.openedOn
@@ -1028,6 +1030,27 @@ public struct SyncedBatchMetadataPayload: Codable, Equatable, Sendable {
         self.remark = meta.remark
         self.coverHash = meta.coverHash
         self.updatedAt = meta.updatedAt
+        self.deleted = meta.deleted
+        self.deletedAtMs = meta.deleted ? meta.deletedAtMs : nil
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.openedOn = try c.decodeIfPresent(String.self, forKey: .openedOn) ?? ""
+        self.archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        self.openedOnCleared = try c.decodeIfPresent(Bool.self, forKey: .openedOnCleared) ?? false
+        self.lotCode = try c.decodeIfPresent(String.self, forKey: .lotCode) ?? ""
+        self.roastedOnOverride = try c.decodeIfPresent(String.self, forKey: .roastedOnOverride) ?? ""
+        self.roastedOnCleared = try c.decodeIfPresent(Bool.self, forKey: .roastedOnCleared) ?? false
+        self.priceCents = try c.decodeIfPresent(Int64.self, forKey: .priceCents)
+        self.currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? ""
+        self.storageStatus = try c.decodeIfPresent(String.self, forKey: .storageStatus) ?? ""
+        self.remark = try c.decodeIfPresent(String.self, forKey: .remark) ?? ""
+        self.coverHash = try c.decodeIfPresent(String.self, forKey: .coverHash) ?? ""
+        self.updatedAt = try c.decodeIfPresent([String: Int64].self, forKey: .updatedAt) ?? [:]
+        let isDeleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
+        self.deleted = isDeleted
+        self.deletedAtMs = isDeleted ? try c.decodeIfPresent(Int64.self, forKey: .deletedAtMs) : nil
     }
 
     public func toDomain() -> BatchMetadata {
@@ -1043,7 +1066,9 @@ public struct SyncedBatchMetadataPayload: Codable, Equatable, Sendable {
             storageStatus: storageStatus,
             remark: remark,
             coverHash: coverHash,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            deleted: deleted,
+            deletedAtMs: deleted ? deletedAtMs : nil
         )
     }
 }

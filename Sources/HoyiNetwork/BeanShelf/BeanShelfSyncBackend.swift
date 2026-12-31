@@ -279,6 +279,17 @@ public actor BeanShelfSyncBackend {
                     link: existingLink
                 )
                 guard let localSnap = await buildLocalBeanSnapshot(link: existingLink) else { continue }
+                if await metadataStore.isDeleted(existingLink.localBatchId) {
+                    // Locally soft-deleted batch is authoritative: never resurrect from remote LWW,
+                    // and push canonical 0g / DONE / archived snapshot back if remote still thinks it's active.
+                    if !incoming.archived
+                        || incoming.storageStatus != SyncProtocol.statusDone
+                        || incoming.balanceMg != 0 {
+                        mergedBeans.append(localSnap)
+                        mutateSessionStats(request.sessionId) { $0.beansMergedCount += 1 }
+                    }
+                    continue
+                }
                 let mergedResult = SyncMatcher.mergeBeanFieldsLww(local: localSnap, remote: incoming)
                 if mergedResult.localChanged {
                     try await persistMergedBeanToLocal(link: existingLink, merged: mergedResult.merged)
@@ -370,10 +381,11 @@ public actor BeanShelfSyncBackend {
 
         for bb in allBatches {
             let batch = bb.batch
+            let isDeleted = await metadataStore.isDeleted(batch.id)
             let isArchivedOrEmpty = (await metadataStore.isArchived(batch.id)) || bb.balanceMg <= 0
             let createdAfterLink = peerLinkCutoffMs > 0 && (batchAddTimeMs[batch.id] ?? 0) >= peerLinkCutoffMs
             let hasPostLinkBrew = postLinkShotBatchIds.contains(batch.id)
-            let allowExport = !isArchivedOrEmpty || createdAfterLink || hasPostLinkBrew
+            let allowExport = !isDeleted && (!isArchivedOrEmpty || createdAfterLink || hasPostLinkBrew)
 
             if let existing = await linkStore.findLink(byBatchId: batch.id) {
                 if incomingLinkIds.contains(existing.linkId) || peerBaselines[existing.linkId] != nil {
@@ -852,6 +864,7 @@ public actor BeanShelfSyncBackend {
         var out: [ServerBeanSummary] = []
         for bb in await inventoryStore.batches() {
             let batch = bb.batch
+            if await metadataStore.isDeleted(batch.id) { continue }
             if await linkStore.findLink(byBatchId: batch.id) != nil { continue }
             let displayName = await metadataStore.displayNameOf(batch.bean.id) ?? batch.bean.name
             let roastIso = (await metadataStore.effectiveRoastedOn(batch: batch))
@@ -939,8 +952,12 @@ public actor BeanShelfSyncBackend {
         let purchasedIso = batch.purchasedOnEpochDay.map { BeanCalendarDay.formatISO(epochDay: $0) } ?? ""
         let openedIso = (await metadataStore.effectiveOpenedOn(batch: batch))
             .map { BeanCalendarDay.formatISO(epochDay: $0) } ?? ""
-        let storageStatus = await metadataStore.effectiveStorageStatus(batch.id)
-        let archived = await metadataStore.isArchived(batch.id)
+        let storageStatus = batchMeta.deleted
+            ? SyncProtocol.statusDone
+            : await metadataStore.effectiveStorageStatus(batch.id)
+        let isBatchArchived = await metadataStore.isArchived(batch.id)
+        let archived = batchMeta.deleted || isBatchArchived
+        let exportedBalanceMg: Int64 = batchMeta.deleted ? 0 : bb.balanceMg
 
         let defaultCurveName: String
         let inferredStyle: String
@@ -983,7 +1000,7 @@ public actor BeanShelfSyncBackend {
             restDays: beanMeta.restDays,
             peakDays: beanMeta.peakDays,
             initialMg: batch.initialMg,
-            balanceMg: bb.balanceMg,
+            balanceMg: exportedBalanceMg,
             defaultDoseMg: beanMeta.defaultDoseMg,
             priceCents: batchMeta.priceCents,
             currency: batchMeta.currency.isEmpty ? BeanMetadataStore.defaultCurrency : batchMeta.currency,
@@ -1092,13 +1109,13 @@ public actor BeanShelfSyncBackend {
         }
 
         var nextBatchMeta = curBatch
-        nextBatchMeta.archived = archived
+        nextBatchMeta.archived = curBatch.deleted || archived
         nextBatchMeta.lotCode = Self.safeTrim(merged.lotCode, maxChars: BeanMetadataStore.maxLotCodeChars)
         nextBatchMeta.roastedOnOverride = roastOverride
         nextBatchMeta.roastedOnCleared = roastCleared
         nextBatchMeta.priceCents = priceCents
         nextBatchMeta.currency = currency
-        nextBatchMeta.storageStatus = normalizedStatus
+        nextBatchMeta.storageStatus = curBatch.deleted ? BeanMetadataStore.statusDone : normalizedStatus
         nextBatchMeta.remark = Self.safeMultiLine(merged.remark, maxChars: BeanMetadataStore.maxRemarkChars)
         nextBatchMeta.updatedAt = batchUpdatedAt
         try await metadataStore.putBatchMetadata(batchId: link.localBatchId, metadata: nextBatchMeta)

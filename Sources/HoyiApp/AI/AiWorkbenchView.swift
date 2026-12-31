@@ -559,6 +559,8 @@ private struct AiWorkbenchContextSidebarView: View {
         case .bean: return "leaf.fill"
         case .sequence: return "list.bullet.rectangle.portrait"
         case .brewReview: return "square.and.pencil"
+        case .curve: return "waveform.path.ecg"
+        case .presetSlot: return "square.grid.2x2.fill"
         }
     }
 
@@ -573,6 +575,33 @@ private struct AiWorkbenchContextSidebarView: View {
                 return strings.bi("单杯复盘 · \(bean)", "Shot Review · \(bean)")
             }
             return strings.bi("单杯复盘笔记", "Shot Review Notes")
+        case .stockAdjust(let proposal):
+            return proposal.items.count == 1
+                ? proposal.items[0].beanName
+                : strings.bi("库存校准（\(proposal.items.count) 项）", "Stock Adjust (\(proposal.items.count))")
+        case .beanLifecycle(let proposal):
+            return proposal.items.count == 1
+                ? proposal.items[0].beanName
+                : strings.bi("豆仓状态（\(proposal.items.count) 项）", "Bean Lifecycle (\(proposal.items.count))")
+        case .defaultBean(let proposal):
+            if proposal.clear {
+                return strings.bi("取消默认豆", "Clear Default Bean")
+            }
+            return proposal.beanName ?? strings.bi("设置默认豆", "Set Default Bean")
+        case .beanPreparation(let proposal):
+            if proposal.clear {
+                return strings.bi("清空备豆", "Clear Prepared Dose")
+            }
+            return proposal.beanName ?? strings.bi("称豆备粉", "Prepare Dose")
+        case .shotCleanup(let proposal):
+            return strings.bi("清理萃取记录（\(proposal.items.count) 条）", "Clean Up Shots (\(proposal.items.count))")
+        case .curveMeta(let proposal):
+            return proposal.afterName
+        case .curveDelete(let proposal):
+            return proposal.name
+        case .presetSlot(let proposal):
+            let slotTitle = proposal.afterCurveName ?? strings.bi("清空", "Clear")
+            return strings.bi("槽位 \(proposal.slot) → \(slotTitle)", "Slot \(proposal.slot) → \(slotTitle)")
         }
     }
 

@@ -328,7 +328,7 @@ struct CloudDriveSyncSettingsSection: View {
 
             HoyiGroupedRow(
                 title: strings.bi("同步外观与壁纸", "Sync Appearance & Wallpaper"),
-                subtitle: strings.bi("关闭后 iPad 与 iPhone 各自保留独立主题与背景图", "When off, each device keeps its own theme & wallpaper"),
+                subtitle: strings.bi("关闭后各设备各自保留独立主题与背景图", "When off, each device keeps its own theme & wallpaper"),
                 systemImage: "photo.on.rectangle.angled"
             ) {
                 Toggle("", isOn: Binding(

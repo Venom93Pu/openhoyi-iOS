@@ -926,6 +926,7 @@ struct BeanDetailDoseAndActionsCard: View {
     let isHiddenInMenu: Bool
     let isHold: Bool
     let isHoldShown: Bool
+    let isFinishedOrArchived: Bool
     let brewNotes: String
     let remark: String
     let photoWallpaper: Bool
@@ -934,6 +935,8 @@ struct BeanDetailDoseAndActionsCard: View {
     let onOpenAdjustStock: () -> Void
     let onToggleHiddenInMenu: () -> Void
     let onToggleHoldInMenu: () -> Void
+    let onMarkDoneOrRestore: () -> Void
+    let onRequestDeleteBatch: () -> Void
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -1054,6 +1057,46 @@ struct BeanDetailDoseAndActionsCard: View {
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }
                 .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+            }
+
+            HoyiHairlineDivider()
+
+            HStack(spacing: 8) {
+                Button(action: onMarkDoneOrRestore) {
+                    HStack(spacing: 5) {
+                        Image(systemName: isFinishedOrArchived ? "arrow.uturn.backward.circle" : "checkmark.circle")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(isFinishedOrArchived
+                            ? strings.bi("恢复在库", "Restore to Stock")
+                            : strings.bi("标记喝完", "Mark Finished"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .disabled(isBusy)
+                .accessibilityIdentifier(isFinishedOrArchived ? "beans_restore_batch_button" : "beans_mark_done_button")
+
+                Button(action: onRequestDeleteBatch) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(strings.bi("删除批次", "Delete Batch"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
+                .disabled(isBusy)
+                .accessibilityIdentifier("beans_delete_batch_button")
             }
 
             if !brewNotes.isEmpty || !remark.isEmpty {

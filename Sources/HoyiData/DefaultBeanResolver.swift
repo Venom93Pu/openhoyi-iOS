@@ -208,10 +208,11 @@ public enum DefaultBeanResolver {
         let allBeans = await metadata?.all() ?? [:]
         let allBatches = await metadata?.allBatches() ?? [:]
 
-        return batches.map { item in
+        return batches.compactMap { item in
+            let batchMeta = allBatches[item.batch.id]
+            if batchMeta?.deleted == true { return nil }
             let beanId = item.batch.bean.id
             let beanMeta = allBeans[beanId]
-            let batchMeta = allBatches[item.batch.id]
             let displayName = beanMeta?.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             let effectiveName = (displayName?.isEmpty == false ? displayName! : item.batch.bean.name)
             return BatchSnapshot(

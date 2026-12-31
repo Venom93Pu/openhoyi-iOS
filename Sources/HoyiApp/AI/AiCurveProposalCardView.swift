@@ -131,8 +131,14 @@ struct AiCurveProposalCardView: View {
             pillLabel(strings.bi("待确认", "Pending"), color: theme.pressure)
         case .saved:
             pillLabel(strings.bi("已保存", "Saved"), color: theme.success)
+        case .undone:
+            pillLabel(strings.bi("已撤销", "Undone"), color: theme.muted)
         case .stale:
             pillLabel(strings.bi("已过期", "Expired"), color: theme.preheatAmber)
+        case .undone:
+            Text(strings.bi("此操作已撤销。", "This action was undone."))
+                .hoyiTypography(.caption)
+                .foregroundStyle(theme.muted)
         case .cancelled:
             pillLabel(strings.bi("已放弃", "Dismissed"), color: theme.muted)
         }
@@ -230,6 +236,10 @@ struct AiCurveProposalCardView: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .hoyiSurface(.semanticWarning, cornerRadius: 10, photoWallpaper: photoWallpaper)
+        case .undone:
+            Text(strings.bi("此操作已撤销。", "This action was undone."))
+                .hoyiTypography(.caption)
+                .foregroundStyle(theme.muted)
         case .cancelled:
             Text(strings.bi("你已放弃此曲线草稿。", "You dismissed this curve draft."))
                 .hoyiTypography(.caption)

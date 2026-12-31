@@ -153,6 +153,28 @@ final class AppShellStore {
     @ObservationIgnored let lanFullSyncHostBusyBox = LanFullSyncBusyFlagBox()
     var pendingLanFullSyncPairRequest: LanFullSyncPairLaunchRequest? = nil
 
+    // M9 Manual Bean Lifecycle Undo Banner (6s timed lossless undo for mark_done / delete)
+    struct PendingBeanLifecycleUndo: Identifiable, Equatable, Sendable {
+        let id: String
+        let actionLabelZh: String
+        let actionLabelEn: String
+        let token: BeanLifecycleOps.LifecycleUndo
+
+        init(
+            id: String = UUID().uuidString.lowercased(),
+            actionLabelZh: String,
+            actionLabelEn: String,
+            token: BeanLifecycleOps.LifecycleUndo
+        ) {
+            self.id = id
+            self.actionLabelZh = actionLabelZh
+            self.actionLabelEn = actionLabelEn
+            self.token = token
+        }
+    }
+    var pendingBeanLifecycleUndo: PendingBeanLifecycleUndo? = nil
+    @ObservationIgnored var pendingBeanUndoExpiryTask: Task<Void, Never>? = nil
+
     // M7 Module B: One-Shot Brew Override & Adaptive Predictive Stop state
     var oneShotBrewOverride: OneShotBrewOverride?
     var predictiveStopEnabled: Bool = false

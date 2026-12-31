@@ -37,10 +37,11 @@ struct AiWorkbenchSheetRequest: Identifiable, Equatable, Sendable {
     }
 }
 
-/// UI lifecycle state for a draft proposal card rendered inside the HOYI.AI transcript.
+/// UI lifecycle state for a draft or direct-confirm action card rendered inside the HOYI.AI transcript.
 enum AiProposalDisplayStatus: String, Equatable, Hashable, Sendable {
     case pending
     case saved
+    case undone
     case stale
     case cancelled
 }
@@ -54,7 +55,8 @@ struct AiDisplayedCurveProposal: Identifiable, Equatable, Sendable {
     var status: AiProposalDisplayStatus
 }
 
-/// Transcript-scoped action proposal card state covering Bean v3, Curve Sequence, and Brew Review.
+/// Transcript-scoped action proposal card state covering Bean v3/v4, Sequence, Brew Review,
+/// Shot Cleanup, Curve metadata/delete, and Home A-D preset slot actions.
 struct AiDisplayedActionProposal: Identifiable, Equatable, Sendable {
     let id: String
     let domain: DomainActionCard.Domain
@@ -63,6 +65,8 @@ struct AiDisplayedActionProposal: Identifiable, Equatable, Sendable {
     let draftToken: String?
     let createdAtMs: Int64
     var status: AiProposalDisplayStatus
+    var canUndo: Bool = false
+    var errorNotice: String? = nil
 }
 
 /// Active native-editor prefill handoff request carrying a one-shot `DomainEditorDraftTokens.shared` token.
@@ -169,8 +173,11 @@ final class AppAiCoordinator {
     private let onShotReviewLedgerDidChange: @MainActor () async -> Void
     private let onAiAnalysisReportDidChange: @MainActor () async -> Void
     private let onAiSessionDidChange: @MainActor () async -> Void
+    private let onExecuteDirectAction: @MainActor (AiTypedActionProposal, Set<String>?) async throws -> AiDirectActionUndoToken
+    private let onUndoDirectAction: @MainActor (AiDirectActionUndoToken) async throws -> Bool
     private let loadShotRecordForReview: @MainActor (String) async -> (entry: ShotHistoryEntry, points: [ShotPoint])?
     private let localeIsZhProvider: @MainActor () -> Bool
+    @ObservationIgnored private var directActionUndoTokens: [String: AiDirectActionUndoToken] = [:]
 
     // MARK: - Observable Provider, Key & Capability State
 
@@ -386,6 +393,10 @@ final class AppAiCoordinator {
         onShotReviewLedgerDidChange: @escaping @MainActor () async -> Void,
         onAiAnalysisReportDidChange: @escaping @MainActor () async -> Void = {},
         onAiSessionDidChange: @escaping @MainActor () async -> Void = {},
+        onExecuteDirectAction: @escaping @MainActor (AiTypedActionProposal, Set<String>?) async throws -> AiDirectActionUndoToken = { _, _ in
+            throw DomainProposalValidationError.unavailable("Direct action executor unavailable")
+        },
+        onUndoDirectAction: @escaping @MainActor (AiDirectActionUndoToken) async throws -> Bool = { _ in false },
         loadShotRecordForReview: @escaping @MainActor (String) async -> (entry: ShotHistoryEntry, points: [ShotPoint])?,
         localeIsZh: @escaping @MainActor () -> Bool
     ) {
@@ -398,6 +409,8 @@ final class AppAiCoordinator {
         self.onShotReviewLedgerDidChange = onShotReviewLedgerDidChange
         self.onAiAnalysisReportDidChange = onAiAnalysisReportDidChange
         self.onAiSessionDidChange = onAiSessionDidChange
+        self.onExecuteDirectAction = onExecuteDirectAction
+        self.onUndoDirectAction = onUndoDirectAction
         self.loadShotRecordForReview = loadShotRecordForReview
         self.localeIsZhProvider = localeIsZh
 
@@ -624,6 +637,7 @@ final class AppAiCoordinator {
         pendingActionProposals = []
         displayedCurveProposals = []
         displayedActionProposals = []
+        directActionUndoTokens.removeAll()
         presentedCurveCards = []
         isStreaming = false
         isExtractingDocument = false
@@ -754,6 +768,7 @@ final class AppAiCoordinator {
         pendingActionProposals = []
         displayedCurveProposals = []
         displayedActionProposals = []
+        directActionUndoTokens.removeAll()
         presentedCurveCards = []
         mockDemoDrafts = []
         mockDemoExtractedTexts = [:]
@@ -1708,6 +1723,9 @@ final class AppAiCoordinator {
             available = await DomainEditorDraftTokens.shared.isSequenceAvailable(token: token)
         case .brewReview:
             available = await DomainEditorDraftTokens.shared.isReviewAvailable(token: token)
+        case .stockAdjust, .beanLifecycle, .defaultBean, .beanPreparation,
+             .shotCleanup, .curveMeta, .curveDelete, .presetSlot:
+            return false
         }
         guard available else {
             markProposalStale(id: id)
@@ -1727,8 +1745,80 @@ final class AppAiCoordinator {
             activeEditorHandoff = AiEditorHandoffRequest(
                 target: .brewReview(proposalId: item.id, proposal: proposal, draftToken: token)
             )
+        case .stockAdjust, .beanLifecycle, .defaultBean, .beanPreparation,
+             .shotCleanup, .curveMeta, .curveDelete, .presetSlot:
+            return false
         }
         return true
+    }
+
+    @discardableResult
+    func applyDirectActionProposal(id: String, selectedIds: Set<String>? = nil) async -> Bool {
+        guard !isBackupRestoreInFlight,
+              let idx = displayedActionProposals.firstIndex(where: { $0.id == id }),
+              displayedActionProposals[idx].status == .pending else {
+            return false
+        }
+        let item = displayedActionProposals[idx]
+        guard item.card.kind.isLightweightDirectApply || item.card.kind.isDangerConfirm else {
+            return false
+        }
+        displayedActionProposals[idx].errorNotice = nil
+        do {
+            let undoToken = try await onExecuteDirectAction(item.typedProposal, selectedIds)
+            directActionUndoTokens[id] = undoToken
+            await proposalCoordinators.markActionCommitted(id: id)
+            if let freshIdx = displayedActionProposals.firstIndex(where: { $0.id == id }) {
+                displayedActionProposals[freshIdx].status = .saved
+                displayedActionProposals[freshIdx].canUndo = true
+                displayedActionProposals[freshIdx].errorNotice = nil
+            }
+            await refreshPendingProposalMirror()
+            return true
+        } catch {
+            if let freshIdx = displayedActionProposals.firstIndex(where: { $0.id == id }) {
+                if let valErr = error as? DomainProposalValidationError,
+                   case .staleRevision = valErr {
+                    displayedActionProposals[freshIdx].status = .stale
+                } else if let lifeErr = error as? BeanLifecycleError,
+                          case .balanceChangedConcurrently = lifeErr {
+                    displayedActionProposals[freshIdx].status = .stale
+                }
+                displayedActionProposals[freshIdx].errorNotice = error.localizedDescription
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    func undoDirectActionProposal(id: String) async -> Bool {
+        guard !isBackupRestoreInFlight,
+              let token = directActionUndoTokens[id],
+              let idx = displayedActionProposals.firstIndex(where: { $0.id == id }),
+              displayedActionProposals[idx].status == .saved else {
+            return false
+        }
+        displayedActionProposals[idx].errorNotice = nil
+        do {
+            let restored = try await onUndoDirectAction(token)
+            directActionUndoTokens.removeValue(forKey: id)
+            if let freshIdx = displayedActionProposals.firstIndex(where: { $0.id == id }) {
+                displayedActionProposals[freshIdx].canUndo = false
+                if restored {
+                    displayedActionProposals[freshIdx].status = .undone
+                } else {
+                    displayedActionProposals[freshIdx].errorNotice = localeIsZhProvider()
+                        ? "数据已发生新变化，无法自动撤销。"
+                        : "Underlying data changed; undo is no longer available."
+                }
+            }
+            return restored
+        } catch {
+            if let freshIdx = displayedActionProposals.firstIndex(where: { $0.id == id }) {
+                displayedActionProposals[freshIdx].errorNotice = error.localizedDescription
+            }
+            return false
+        }
     }
 
     func dismissEditorHandoff() {
@@ -1787,6 +1877,8 @@ final class AppAiCoordinator {
                     await DomainEditorDraftTokens.shared.removeSequence(token: token)
                 case .brewReview:
                     await DomainEditorDraftTokens.shared.removeReview(token: token)
+                case .curve, .presetSlot:
+                    break
                 }
             }
             displayedActionProposals[idx].status = .cancelled
@@ -2610,6 +2702,8 @@ final class AppAiCoordinator {
         pendingActionProposals = []
         displayedCurveProposals = []
         displayedActionProposals = []
+        directActionUndoTokens.removeAll()
+        directActionUndoTokens.removeAll()
         streamPreview = AiStreamPreview()
         isStreaming = false
     }

@@ -5,6 +5,7 @@ public enum AiContextPolicy {
     public static let workingWindowTokens = 262_144
     public static let maxInputBudgetTokens = 249_856
     public static let compactionTriggerTokens = 200_000
+    public static let defaultSchemaTokens = 40_960
     public static let protocolCompactionRatio = 0.75
     public static let protocolCompactionBytes = (AiChatPolicy.maxProtocolHistoryBytes * 3) / 4
     public static let protocolCompactionMessages = (AiChatPolicy.maxProtocolHistoryMessages * 3) / 4

@@ -339,21 +339,24 @@ struct M5bToolsAndProposalsTests {
         )
 
         let dsTools = AiToolRegistry.toolDeclarations(for: deepSeek)
-        #expect(dsTools.count == 16)
+        #expect(dsTools.count == 24)
         #expect(dsTools.contains(where: { $0.name == "web_search" }))
 
         for nonDS in [openAI, claude, gemini] {
             let decls = AiToolRegistry.toolDeclarations(for: nonDS)
-            #expect(decls.count == 15)
+            #expect(decls.count == 23)
             #expect(!decls.contains(where: { $0.name == "web_search" }))
             // Verify every JSON schema is valid JSON object and zero direct-write/BLE control tools exist.
             for tool in decls {
                 #expect(AiWireJSON.parseJSONObjectString(tool.parametersJSONSchema) != nil)
                 #expect(!tool.name.contains("start_extraction"))
                 #expect(!tool.name.contains("stop_extraction"))
-                #expect(!tool.name.contains("save_"))
-                #expect(!tool.name.contains("delete_"))
-                #expect(!tool.name.contains("write_"))
+                #expect(!tool.name.hasPrefix("save_"))
+                #expect(!tool.name.hasPrefix("delete_"))
+                #expect(!tool.name.hasPrefix("write_"))
+                if tool.name.contains("delete_") || tool.name.contains("cleanup") || tool.name.contains("adjust") {
+                    #expect(tool.name.hasPrefix("propose_"))
+                }
             }
         }
 
@@ -688,6 +691,10 @@ struct M5bToolsAndProposalsTests {
         )
         let ctx = AiToolExecutionContext(profile: claude)
 
+        // Read-Before-Mutate: read bean_inventory and extraction_history first so existing IDs are authorized.
+        _ = await registry.execute(call: AiToolCall(id: "r-beans", name: "bean_inventory", argumentsJSON: "{}"), context: ctx)
+        _ = await registry.execute(call: AiToolCall(id: "r-hist", name: "extraction_history", argumentsJSON: "{}"), context: ctx)
+
         // 1. Curve proposal #1 -> awaiting_editor, saved: false (ZERO disk writes!)
         var curveObj = try JSONSerialization.jsonObject(with: Data(sampleEditableCurve(name: "Claude Curve").encode().utf8)) as! [String: Any]
         curveObj.removeValue(forKey: "id")
@@ -704,7 +711,9 @@ struct M5bToolsAndProposalsTests {
             call: AiToolCall(id: "pc2", name: "propose_custom_curve", argumentsJSON: curveArgs),
             context: ctx
         )
-        #expect(c2.contentJSON == #"{"status":"requires_cancel","saved":false}"#)
+        let c2Obj = try #require(AiWireJSON.parseJSONObjectString(c2.contentJSON))
+        #expect(c2Obj["status"] as? String == "requires_cancel")
+        #expect(c2Obj["saved"] as? Bool == false)
 
         // 3. Action proposal #1 (Bean edit) -> awaiting_editor, saved: false
         let b1 = await registry.execute(
@@ -718,7 +727,20 @@ struct M5bToolsAndProposalsTests {
         #expect(b1.contentJSON == #"{"status":"awaiting_editor","saved":false}"#)
         #expect(await ds.metadata.metadataOf("bean-1").roaster.isEmpty) // Zero direct write!
 
-        // 4. Duplicate domain (2nd Bean proposal) -> requires_cancel!
+        // 4. Identical duplicate proposal fingerprint -> requires_cancel!
+        let bDup = await registry.execute(
+            call: AiToolCall(
+                id: "pb1-dup",
+                name: "propose_bean_entry",
+                argumentsJSON: #"{"operation":"edit_bean_batch","batchId":"batch-1","roaster":"Grid Coffee","defaultCurveId":"factory-v3-001"}"#
+            ),
+            context: ctx
+        )
+        let bDupObj = try #require(AiWireJSON.parseJSONObjectString(bDup.contentJSON))
+        #expect(bDupObj["status"] as? String == "requires_cancel")
+        #expect(bDupObj["saved"] as? Bool == false)
+
+        // 4b. Distinct second Bean proposal now coexists (up to 6 non-curve action cards/turn)!
         let b2 = await registry.execute(
             call: AiToolCall(
                 id: "pb2",
@@ -727,9 +749,9 @@ struct M5bToolsAndProposalsTests {
             ),
             context: ctx
         )
-        #expect(b2.contentJSON == #"{"status":"requires_cancel","saved":false}"#)
+        #expect(b2.contentJSON == #"{"status":"awaiting_editor","saved":false}"#)
 
-        // 5. Action proposal #2 (High-pressure Sequence > 2.0 bar) -> awaiting_editor, flags channeling risk!
+        // 5. Action proposal #3 (High-pressure Sequence > 2.0 bar) -> awaiting_editor, flags channeling risk!
         let seqCurveObj = try JSONSerialization.jsonObject(with: Data(sampleEditableCurve(name: "HighP Step").encode().utf8))
         let seqArgsData = try JSONSerialization.data(withJSONObject: [
             "operation": "create",
@@ -763,17 +785,28 @@ struct M5bToolsAndProposalsTests {
         #expect(await ds.sequenceStore.list().isEmpty) // Zero direct write!
 
         // Verify channeling risk flag > 2.0 bar surfaced on staged sequence proposal!
-        let snapAfter2Actions = await coordinators.snapshot()
-        #expect(snapAfter2Actions.pendingCurve != nil)
-        #expect(snapAfter2Actions.pendingActions.count == 2)
-        let stagedSeq = snapAfter2Actions.pendingActions.first(where: { $0.domain == .sequence })
+        let snapAfter3Actions = await coordinators.snapshot()
+        #expect(snapAfter3Actions.pendingCurve != nil)
+        #expect(snapAfter3Actions.pendingActions.count == 3)
+        let stagedSeq = snapAfter3Actions.pendingActions.first(where: { $0.domain == .sequence })
         if case .sequence(let seqProp) = stagedSeq?.typedProposal {
             #expect(seqProp.hasHighPressureChannelingRisk == true)
         } else {
             Issue.record("Expected staged sequence proposal with channeling risk")
         }
 
-        // 6. Action proposal #3 (Brew review while 2 actions already pending) -> requires_cancel!
+        // 6. Fill remaining 2 action card slots (1 pending curve + 5 actions = 6 total) -> 7th card blocked with requires_cancel!
+        for extraIdx in 1...2 {
+            let extra = await registry.execute(
+                call: AiToolCall(
+                    id: "pb-extra-\(extraIdx)",
+                    name: "propose_bean_entry",
+                    argumentsJSON: #"{"operation":"create_bean_batch","beanName":"Extra Bean \#(extraIdx)","initialGrams":150}"#
+                ),
+                context: ctx
+            )
+            #expect(extra.contentJSON == #"{"status":"awaiting_editor","saved":false}"#)
+        }
         let rBlocked = await registry.execute(
             call: AiToolCall(
                 id: "pr1",
@@ -782,11 +815,13 @@ struct M5bToolsAndProposalsTests {
             ),
             context: ctx
         )
-        #expect(rBlocked.contentJSON == #"{"status":"requires_cancel","saved":false}"#)
+        let rBlockedObj = try #require(AiWireJSON.parseJSONObjectString(rBlocked.contentJSON))
+        #expect(rBlockedObj["status"] as? String == "requires_cancel")
+        #expect(rBlockedObj["saved"] as? Bool == false)
 
         // 7. cancelAll() clears all pending proposals & invalidates all staged DomainEditorDraftTokens!
-        let curveToken = try #require(snapAfter2Actions.pendingCurve?.draftToken)
-        let beanToken = try #require(snapAfter2Actions.pendingActions.first(where: { $0.domain == .bean })?.draftToken)
+        let curveToken = try #require(snapAfter3Actions.pendingCurve?.draftToken)
+        let beanToken = try #require(snapAfter3Actions.pendingActions.first(where: { $0.domain == .bean })?.draftToken)
         let seqToken = try #require(stagedSeq?.draftToken)
 
         #expect(await tokens.isCurveAvailable(token: curveToken) == true)
@@ -799,8 +834,9 @@ struct M5bToolsAndProposalsTests {
         #expect(await tokens.isBeanAvailable(token: beanToken) == false)
         #expect(await tokens.isSequenceAvailable(token: seqToken) == false)
 
-        // After cancelAll() & beginTurn(), brew review proposal now succeeds with awaiting_editor!
+        // After cancelAll() & beginTurn(), re-reading extraction_history unlocks brew review proposal!
         await registry.beginTurn()
+        _ = await registry.execute(call: AiToolCall(id: "r-hist-2", name: "extraction_history", argumentsJSON: "{}"), context: ctx)
         let rOk = await registry.execute(
             call: AiToolCall(
                 id: "pr2",
@@ -875,7 +911,9 @@ struct M5bToolsAndProposalsTests {
             )
         )
         #expect(dupRes.isError == true)
-        #expect(dupRes.contentJSON == #"{"status":"invalid_arguments","saved":false}"#)
+        let dupObj = try #require(AiWireJSON.parseJSONObjectString(dupRes.contentJSON))
+        #expect(dupObj["status"] as? String == "invalid_arguments")
+        #expect(dupObj["saved"] as? Bool == false)
 
         // 2. Untrusted sourceAttachmentId rejected!
         let untrustedRes = await registry.execute(
@@ -886,7 +924,9 @@ struct M5bToolsAndProposalsTests {
             )
         )
         #expect(untrustedRes.isError == true)
-        #expect(untrustedRes.contentJSON == #"{"status":"invalid_arguments","saved":false}"#)
+        let untrustedObj = try #require(AiWireJSON.parseJSONObjectString(untrustedRes.contentJSON))
+        #expect(untrustedObj["status"] as? String == "invalid_arguments")
+        #expect(untrustedObj["saved"] as? Bool == false)
 
         // 3. Valid trusted screenshot maps deterministically to schema-3 document validated in both scale modes!
         let okRes = await registry.execute(
@@ -938,6 +978,11 @@ struct M5bToolsAndProposalsTests {
         let profile = AiProviderPresetCatalog.defaultDeepSeekProfile()
         let ctx = AiToolExecutionContext(profile: profile)
 
+        // Read-Before-Mutate: read curves, bean_inventory, and extraction_history in same turn.
+        _ = await registry.execute(call: AiToolCall(id: "aba-r-curves", name: "curves", argumentsJSON: "{}"), context: ctx)
+        _ = await registry.execute(call: AiToolCall(id: "aba-r-beans", name: "bean_inventory", argumentsJSON: "{}"), context: ctx)
+        _ = await registry.execute(call: AiToolCall(id: "aba-r-hist", name: "extraction_history", argumentsJSON: "{}"), context: ctx)
+
         // 1. Invalid defaultCurveId (unknown draft UUID & empty string) rejected cleanly.
         let badCurveId1 = await registry.execute(
             call: AiToolCall(
@@ -947,7 +992,9 @@ struct M5bToolsAndProposalsTests {
             ),
             context: ctx
         )
-        #expect(badCurveId1.contentJSON == #"{"status":"invalid_arguments","saved":false}"#)
+        let badCurveId1Obj = try #require(AiWireJSON.parseJSONObjectString(badCurveId1.contentJSON))
+        #expect(badCurveId1Obj["status"] as? String == "invalid_arguments")
+        #expect(badCurveId1Obj["saved"] as? Bool == false)
 
         let badCurveId2 = await registry.execute(
             call: AiToolCall(
@@ -957,7 +1004,9 @@ struct M5bToolsAndProposalsTests {
             ),
             context: ctx
         )
-        #expect(badCurveId2.contentJSON == #"{"status":"invalid_arguments","saved":false}"#)
+        let badCurveId2Obj = try #require(AiWireJSON.parseJSONObjectString(badCurveId2.contentJSON))
+        #expect(badCurveId2Obj["status"] as? String == "invalid_arguments")
+        #expect(badCurveId2Obj["saved"] as? Bool == false)
 
         // 2. Stage valid curve replace, bean edit, and brew review proposals.
         var replaceCurveObj = try JSONSerialization.jsonObject(

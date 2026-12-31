@@ -126,8 +126,8 @@ struct LanFullSyncPairSheet: View {
         HoyiGroupedSection(
             title: strings.bi("附近发现的 OpenHOYI 设备", "Nearby OpenHOYI Devices"),
             footer: strings.bi(
-                "请先在主机设备（如 iPad）的「设置 → 局域网全量同步」中开启主机开关，并保持两台设备在同一 Wi-Fi。",
-                "Turn on Sync Host in Settings -> LAN Full Sync on your other device (e.g. iPad) on the same Wi-Fi."
+                "请先在另一台设备的「设置 → 局域网全量同步」中开启主机开关，并保持两台设备在同一 Wi-Fi。",
+                "Turn on Sync Host in Settings -> LAN Full Sync on your other device on the same Wi-Fi."
             ),
             spacing: 10
         ) {

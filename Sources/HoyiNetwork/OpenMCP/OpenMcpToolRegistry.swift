@@ -185,12 +185,12 @@ private enum McpSchema {
     }
 }
 
-// MARK: - OpenMcpToolRegistry Actor (All 26 Tools)
+// MARK: - OpenMcpToolRegistry Actor (All 28 Tools)
 
-/// Complete 26-tool Open MCP registry reusing `HoyiData/DomainBridge/` with zero duplication:
+/// Complete 28-tool Open MCP registry reusing `HoyiData/DomainBridge/` with zero duplication:
 /// - 13 `read` tools
 /// - 5 `propose` tools (4 queued into `OpenMcpProposalInbox` with `saved: false`, + `get_proposal_status`)
-/// - 6 direct `write:*` tools (`write:notes`, `write:beans`, `write:curves`)
+/// - 8 direct `write:*` tools (`write:notes`, `write:beans` including `set_default_bean` & `delete_bean_batch`, `write:curves`)
 /// - 2 gated `control:*` tools (`disconnect_device`, `sleep_coffee_machine`)
 ///
 /// Tracks `inFlightWriteCount` and enforces `acceptingWrites` for backup export/restore and background drain.
@@ -203,6 +203,7 @@ public actor OpenMcpToolRegistry {
     private var beanInventory: BeanInventoryStore
     private var beanMetadata: BeanMetadataStore
     private var beanPreparation: BeanPreparationStore
+    private var defaultBeanPreference: DefaultBeanPreferenceStore?
     private var shotHistory: ShotHistoryStore
     private var brewJournal: BrewJournalStore
     private var shotReviews: ShotReviewAttemptsStore
@@ -239,6 +240,7 @@ public actor OpenMcpToolRegistry {
         eventLog: OpenEventLog,
         proposalInbox: OpenMcpProposalInbox,
         auditLog: OpenMcpAuditLog,
+        defaultBeanPreference: DefaultBeanPreferenceStore? = nil,
         clock: @escaping @Sendable () -> Int64 = BeanClock.defaultEpochMs,
         onBusinessEvent: BusinessEventEmitter? = nil,
         onInboxOrAuditChanged: ChangeCallback? = nil,
@@ -248,6 +250,7 @@ public actor OpenMcpToolRegistry {
         self.beanInventory = beanInventory
         self.beanMetadata = beanMetadata
         self.beanPreparation = beanPreparation
+        self.defaultBeanPreference = defaultBeanPreference
         self.shotHistory = shotHistory
         self.brewJournal = brewJournal
         self.shotReviews = shotReviews
@@ -294,7 +297,8 @@ public actor OpenMcpToolRegistry {
         brewJournal: BrewJournalStore,
         shotReviews: ShotReviewAttemptsStore,
         customCurves: CustomCurveStore,
-        curveSequences: CurveSequenceStore
+        curveSequences: CurveSequenceStore,
+        defaultBeanPreference: DefaultBeanPreferenceStore? = nil
     ) {
         self.beanInventory = beanInventory
         self.beanMetadata = beanMetadata
@@ -304,6 +308,9 @@ public actor OpenMcpToolRegistry {
         self.shotReviews = shotReviews
         self.customCurves = customCurves
         self.curveSequences = curveSequences
+        if let defaultBeanPreference {
+            self.defaultBeanPreference = defaultBeanPreference
+        }
     }
 
     // MARK: - Write-Pause Barrier & Drain
@@ -703,6 +710,7 @@ public actor OpenMcpToolRegistry {
             let beanMeta = await beanMetadata.all()
             let batchMeta = await beanMetadata.allBatches()
             let prep = await beanPreparation.current()
+            let defaultBean = try? await defaultBeanPreference?.current()
             let curveNames = await allCurveNameMap()
             let json = DomainReadOnlyQuery.beans(
                 batches: batches,
@@ -715,6 +723,7 @@ public actor OpenMcpToolRegistry {
                 offset: offset,
                 limit: limit,
                 curveNames: curveNames,
+                defaultBean: defaultBean,
                 capturedAtEpochMs: clock()
             )
             return McpToolResult(contentText: json)
@@ -728,6 +737,7 @@ public actor OpenMcpToolRegistry {
             let beanMeta = await beanMetadata.all()
             let batchMeta = await beanMetadata.allBatches()
             let prep = await beanPreparation.current()
+            let defaultBean = try? await defaultBeanPreference?.current()
             let curveNames = await allCurveNameMap()
             let json = DomainReadOnlyQuery.beanDetail(
                 batchId: batchId,
@@ -736,6 +746,7 @@ public actor OpenMcpToolRegistry {
                 batchMetadata: batchMeta,
                 preparation: prep,
                 curveNames: curveNames,
+                defaultBean: defaultBean,
                 capturedAtEpochMs: clock()
             )
             return McpToolResult(contentText: json)
@@ -825,6 +836,12 @@ public actor OpenMcpToolRegistry {
 
         case "set_prepared_dose":
             return try await handleSetPreparedDose(args: args, context: context)
+
+        case "set_default_bean":
+            return try await handleSetDefaultBean(args: args, context: context)
+
+        case "delete_bean_batch":
+            return try await handleDeleteBeanBatch(args: args, context: context)
 
         // ---- D. Curves & Sequences ----
         case "list_curves":
@@ -1114,14 +1131,11 @@ public actor OpenMcpToolRegistry {
             guard let beanId = proposal.beanId, let batchId = proposal.batchId else {
                 return errorToolResult(status: "invalid_arguments", message: "beanId and batchId required")
             }
+            guard !(await beanMetadata.isDeleted(batchId)) else {
+                return errorToolResult(status: "invalid_arguments", message: "Batch '\(batchId)' has been deleted.")
+            }
             try await beanMetadata.setDisplayName(beanId: beanId, rawName: proposal.beanName, updatedAtMs: now)
-            try await applyBeanProposalMetadata(beanId: beanId, batchId: batchId, proposal: proposal, now: now)
-            if let roasted = proposal.roastedOn, let day = BeanCalendarDay.parseISO(roasted) {
-                try await beanMetadata.setRoastedOnOverride(batchId: batchId, epochDay: day, updatedAtMs: now)
-            }
-            if let opened = proposal.openedOn, let day = BeanCalendarDay.parseISO(opened) {
-                try await beanMetadata.setOpenedOn(batchId: batchId, epochDay: day)
-            }
+            try await applyBeanEditProposalMetadata(beanId: beanId, batchId: batchId, proposal: proposal, now: now)
             let savedCurveId = await beanMetadata.defaultCurveIdOf(beanId)
             let effectiveCurveId = (savedCurveId?.isEmpty == false) ? savedCurveId : nil
             resultObj["beanId"] = .string(beanId)
@@ -1153,6 +1167,9 @@ public actor OpenMcpToolRegistry {
         context: McpCallContext
     ) async throws -> McpToolResult {
         let batchId = try reqString(args, "batchId", hint: "Call list_beans first to get an exact batchId.")
+        guard !(await beanMetadata.isDeleted(batchId)) else {
+            return errorToolResult(status: "invalid_arguments", message: "Batch '\(batchId)' has been deleted.")
+        }
         let mode = try reqString(args, "mode", hint: "mode must be 'adjust' or 'consume'.")
         let rawReqId = try optString(args, "clientRequestId")
         let cleanReqId: String? = rawReqId.flatMap { raw in
@@ -1232,6 +1249,9 @@ public actor OpenMcpToolRegistry {
         }
 
         let batchId = try reqString(args, "batchId", hint: "Call list_beans first to get an exact batchId.")
+        guard !(await beanMetadata.isDeleted(batchId)) else {
+            return errorToolResult(status: "invalid_arguments", message: "Batch '\(batchId)' has been deleted.")
+        }
         guard let rawDose = args["doseGrams"], !rawDose.isNull else {
             return errorToolResult(status: "invalid_arguments", message: "doseGrams is required unless clear=true")
         }
@@ -1271,6 +1291,131 @@ public actor OpenMcpToolRegistry {
             "beanId": .string(dose.beanId),
             "beanName": .string(dose.beanName),
             "doseGrams": .double(Double(dose.amountMg) / 1_000.0),
+        ]).encodeString())
+    }
+
+    private func handleSetDefaultBean(
+        args: [String: OpenMcpJSONValue],
+        context: McpCallContext
+    ) async throws -> McpToolResult {
+        guard let defaultPref = defaultBeanPreference else {
+            return errorToolResult(status: "unavailable", message: "Default bean preference store is unavailable.")
+        }
+        let clear = try optBool(args, "clear", default: false)
+        if clear {
+            _ = try await BeanLifecycleOps.clearDefaultBean(defaultBean: defaultPref)
+            _ = await auditLog.record(
+                clientId: context.clientId,
+                clientName: context.clientName,
+                scope: .writeBeans,
+                toolName: "set_default_bean",
+                targetId: "default_bean",
+                summary: "cleared default bean",
+                outcome: "saved"
+            )
+            await onLocalDataMutated?("beans")
+            await onInboxOrAuditChanged?()
+            return McpToolResult(contentText: OpenMcpJSONValue.object([
+                "status": .string("cleared"),
+                "defaultBean": .null,
+            ]).encodeString())
+        }
+
+        let beanId = try reqString(args, "beanId", hint: "Call list_beans first to get an exact beanId.")
+        let preferredBatchId = try optString(args, "preferredBatchId") ?? optString(args, "batchId")
+        let doseMg: Int64?
+        if let rawDose = args["doseGrams"], !rawDose.isNull {
+            let mg = try parseSignedGramsToMg(rawDose, maxAbsGrams: Double(BeanMetadataStore.maxDoseMg) / 1_000.0)
+            guard mg > 0 else {
+                return errorToolResult(status: "invalid_arguments", message: "doseGrams must be > 0")
+            }
+            doseMg = mg
+        } else {
+            doseMg = nil
+        }
+
+        _ = try await BeanLifecycleOps.setDefaultBean(
+            beanId: beanId,
+            preferredBatchId: preferredBatchId,
+            explicitDoseMg: doseMg,
+            inventory: beanInventory,
+            metadata: beanMetadata,
+            defaultBean: defaultPref,
+            preparation: beanPreparation,
+            clock: clock
+        )
+        let saved = try? await defaultPref.current()
+        let metaName = await beanMetadata.displayNameOf(beanId)
+        let fallbackName = (await beanInventory.batches()).first(where: { $0.batch.bean.id == beanId })?.batch.bean.name ?? beanId
+        let displayName = (metaName?.isEmpty == false) ? metaName! : fallbackName
+        let resolvedDoseMg = saved?.doseMg ?? DefaultBeanResolver.fallbackDoseMg
+
+        _ = await auditLog.record(
+            clientId: context.clientId,
+            clientName: context.clientName,
+            scope: .writeBeans,
+            toolName: "set_default_bean",
+            targetId: beanId,
+            summary: "\(displayName) · \(Double(resolvedDoseMg) / 1_000.0)g",
+            outcome: "saved"
+        )
+        await onLocalDataMutated?("beans")
+        await onInboxOrAuditChanged?()
+        let prefBatchVal: OpenMcpJSONValue = saved?.preferredBatchId.map(OpenMcpJSONValue.string) ?? .null
+        let doseVal: OpenMcpJSONValue = saved?.doseMg.map { .double(Double($0) / 1_000.0) } ?? .null
+        return McpToolResult(contentText: OpenMcpJSONValue.object([
+            "status": .string("saved"),
+            "beanId": .string(beanId),
+            "beanName": .string(displayName),
+            "preferredBatchId": prefBatchVal,
+            "doseGrams": doseVal,
+        ]).encodeString())
+    }
+
+    private func handleDeleteBeanBatch(
+        args: [String: OpenMcpJSONValue],
+        context: McpCallContext
+    ) async throws -> McpToolResult {
+        let batchId = try reqString(args, "batchId", hint: "Call list_beans first to get an exact batchId.")
+        let batches = await beanInventory.batches()
+        guard let target = batches.first(where: { $0.batch.id == batchId }) else {
+            return errorToolResult(status: "invalid_arguments", message: "Unknown batchId '\(batchId)'. Call list_beans first.")
+        }
+        guard !(await beanMetadata.isDeleted(batchId)) else {
+            return errorToolResult(status: "invalid_arguments", message: "Batch '\(batchId)' is already deleted.")
+        }
+        let prep = await beanPreparation.current()
+        if let prep, prep.batchId == batchId, prep.shotId != nil && !prep.associated {
+            return errorToolResult(status: "rejected", message: "Batch '\(batchId)' is currently in an active extraction.")
+        }
+        let undo = try await BeanLifecycleOps.softDeleteBatches(
+            batchIds: [batchId],
+            inventory: beanInventory,
+            metadata: beanMetadata,
+            preparation: beanPreparation,
+            defaultBean: defaultBeanPreference,
+            clock: clock
+        )
+        let metaName = await beanMetadata.displayNameOf(target.batch.bean.id)
+        let displayName = (metaName?.isEmpty == false) ? metaName! : target.batch.bean.name
+        _ = await auditLog.record(
+            clientId: context.clientId,
+            clientName: context.clientName,
+            scope: .writeBeans,
+            toolName: "delete_bean_batch",
+            targetId: batchId,
+            summary: "soft-deleted \(displayName)",
+            outcome: "saved"
+        )
+        await onLocalDataMutated?("beans")
+        await onInboxOrAuditChanged?()
+        return McpToolResult(contentText: OpenMcpJSONValue.object([
+            "status": .string("deleted"),
+            "batchId": .string(batchId),
+            "beanId": .string(target.batch.bean.id),
+            "beanName": .string(displayName),
+            "affectedCount": .int(Int64(undo.items.count)),
+            "defaultBeanUpdated": .bool(undo.defaultBeanChanged),
         ]).encodeString())
     }
 
@@ -1473,6 +1618,7 @@ public actor OpenMcpToolRegistry {
             if let v = p.peakDays { next.peakDays = v }
             if let v = p.brewStyle { next.brewStyle = v }
             if let v = p.defaultDoseMg { next.defaultDoseMg = v }
+            if let v = p.lastGrind { next.lastGrind = v }
             if let v = p.rating { next.rating = v }
             if let v = p.brewNotes { next.brewNotes = v }
             return next
@@ -1494,6 +1640,54 @@ public actor OpenMcpToolRegistry {
         if let remark = p.remark {
             try await beanMetadata.setRemark(batchId: batchId, rawRemark: remark, updatedAtMs: now)
         }
+    }
+
+    private func applyBeanEditProposalMetadata(
+        beanId: String,
+        batchId: String,
+        proposal p: DomainBeanProposal,
+        now: Int64
+    ) async throws {
+        try await beanMetadata.editBeanProfile(beanId: beanId, updatedAtMs: now) { cur in
+            var next = cur
+            next.flavorNotes = p.flavorNotes ?? ""
+            if let curve = p.defaultCurveId {
+                next.defaultCurveId = curve
+            }
+            next.roaster = p.roaster ?? ""
+            next.country = p.country ?? ""
+            next.region = p.region ?? ""
+            next.farm = p.farm ?? ""
+            next.process = p.process ?? ""
+            next.variety = p.variety ?? ""
+            next.altitude = p.altitude ?? ""
+            next.roastLevel = p.roastLevel ?? ""
+            next.agtron = p.agtron
+            next.restDays = p.restDays
+            next.peakDays = p.peakDays
+            next.brewStyle = p.brewStyle ?? ""
+            next.defaultDoseMg = p.defaultDoseMg
+            next.lastGrind = p.lastGrind ?? ""
+            next.rating = p.rating
+            next.brewNotes = p.brewNotes ?? ""
+            return next
+        }
+        try await beanMetadata.setLotCode(batchId: batchId, rawLotCode: p.lotCode ?? "", updatedAtMs: now)
+        try await beanMetadata.setPrice(
+            batchId: batchId,
+            priceCents: p.priceCents,
+            currency: p.priceCents == nil ? "" : (p.currency ?? BeanMetadataStore.defaultCurrency),
+            updatedAtMs: now
+        )
+        if let storageStatus = p.storageStatus {
+            try await beanMetadata.setStorageStatus(batchId: batchId, rawStatus: storageStatus, updatedAtMs: now)
+        }
+        try await beanMetadata.setRemark(batchId: batchId, rawRemark: p.remark ?? "", updatedAtMs: now)
+        let roastedDay = p.roastedOn.flatMap(BeanCalendarDay.parseISO)
+        if await beanInventory.batch(id: batchId) != nil {
+            try await beanMetadata.setRoastedOnOverride(batchId: batchId, epochDay: roastedDay, updatedAtMs: now)
+        }
+        try await beanMetadata.setOpenedOn(batchId: batchId, epochDay: p.openedOn.flatMap(BeanCalendarDay.parseISO))
     }
 
     private func allCurveNameMap() async -> [String: String] {
@@ -1733,8 +1927,9 @@ public actor OpenMcpToolRegistry {
             "peakDays": McpSchema.integer("Peak window end in total days from roast date", minimum: 0, maximum: Int64(BeanMetadataStore.maxPeakDays)),
             "brewStyle": McpSchema.string("Preferred brew style", enumValues: ["ESP", "HAND", "OMNI"]),
             "defaultCurveId": McpSchema.nullableString("Default curve or sequence ID to bind (null to unbind)", maxLength: BeanMetadataStore.maxCurveIdChars),
-            "defaultDoseGrams": McpSchema.number("Default dose in grams", minimum: 0.1, maximum: Double(BeanMetadataStore.maxDoseMg) / 1_000.0),
-            "rating": McpSchema.integer("Bean rating (1..5)", minimum: 1, maximum: 5),
+            "defaultDoseGrams": McpSchema.nullableNumber("Default dose in grams (null to clear in edit_bean_batch)", minimum: 0.1, maximum: Double(BeanMetadataStore.maxDoseMg) / 1_000.0),
+            "lastGrind": McpSchema.nullableString("Last grind setting note (null to clear in edit_bean_batch)", maxLength: BeanMetadataStore.maxGrindChars),
+            "rating": McpSchema.nullableInteger("Bean rating (1..5, or null to clear in edit_bean_batch)"),
             "brewNotes": McpSchema.string("Brewing notes", maxLength: BeanMetadataStore.maxBrewNotesChars),
             "lotCode": McpSchema.string("Batch lot code", maxLength: BeanMetadataStore.maxLotCodeChars),
             "priceYuan": McpSchema.number("Batch price in major currency units", minimum: 0.01, maximum: Double(BeanMetadataStore.maxPriceCents) / 100.0),
@@ -1940,6 +2135,32 @@ public actor OpenMcpToolRegistry {
                     "doseGrams": McpSchema.number("Dose weight in grams", minimum: 0.1, maximum: 500.0),
                 ]),
                 annotations: writeAnn
+            ),
+            McpToolDescriptor(
+                name: "set_default_bean",
+                title: "Set or Clear Default Auto-Deduct Coffee Bean",
+                description: "Configure the default coffee bean (with optional preferredBatchId and doseGrams) used for automatic brew deduction, or clear when clear=true.",
+                requiredScope: .writeBeans,
+                isMutating: true,
+                inputSchema: McpSchema.object(properties: [
+                    "clear": McpSchema.boolean("Set true to clear the default bean configuration"),
+                    "beanId": McpSchema.string("Exact beanId from list_beans", maxLength: 80),
+                    "preferredBatchId": McpSchema.nullableString("Optional preferred active batchId belonging to beanId", maxLength: 80),
+                    "batchId": McpSchema.nullableString("Alias for preferredBatchId", maxLength: 80),
+                    "doseGrams": McpSchema.number("Optional default dose weight in grams", minimum: 0.1, maximum: Double(BeanMetadataStore.maxDoseMg) / 1_000.0),
+                ]),
+                annotations: writeAnn
+            ),
+            McpToolDescriptor(
+                name: "delete_bean_batch",
+                title: "Soft-Delete Coffee Bean Batch",
+                description: "Soft-delete an inactive coffee bean batch by exact batchId, preserving immutable ledger history and rolling over or clearing default bean if affected.",
+                requiredScope: .writeBeans,
+                isMutating: true,
+                inputSchema: McpSchema.object(required: ["batchId"], properties: [
+                    "batchId": McpSchema.string("Exact batchId from list_beans", maxLength: 80),
+                ]),
+                annotations: destructiveWriteAnn
             ),
             // D. Curves & Sequences (4 read + 2 propose + 2 write:curves)
             McpToolDescriptor(

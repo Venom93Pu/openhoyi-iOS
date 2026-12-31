@@ -26,6 +26,7 @@ struct BeansWorkbenchView: View {
     @State private var doseDraftGrams: String = "18"
     @State private var doseDraftBatchId: String?
     @State private var pendingRevertShotId: String?
+    @State private var pendingDeleteBalance: BatchBalance?
     @State private var actionError: String?
     @State private var statusNotice: String?
     @State private var isBusy: Bool = false
@@ -117,6 +118,9 @@ struct BeansWorkbenchView: View {
             headerBar.hoyiTypeBoundary()
 
             if layout.compactHome {
+                if store.pendingBeanLifecycleUndo != nil {
+                    feedbackBanners.hoyiTypeBoundary()
+                }
                 compactStripBar.hoyiTypeBoundary()
             } else {
                 feedbackBanners.hoyiTypeBoundary()
@@ -207,6 +211,32 @@ struct BeansWorkbenchView: View {
             }
         } message: {
             Text(strings("history_revert_bean_message"))
+        }
+        .confirmationDialog(
+            strings.bi("删除豆子批次？", "Delete bean batch?"),
+            isPresented: Binding(
+                get: { pendingDeleteBalance != nil },
+                set: { if !$0 { pendingDeleteBalance = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(strings.bi("删除批次", "Delete Batch"), role: .destructive) {
+                if let target = pendingDeleteBalance {
+                    Task { await performSoftDelete(balance: target) }
+                }
+                pendingDeleteBalance = nil
+            }
+            .accessibilityIdentifier("beans_delete_confirm_button")
+            Button(strings("beans_cancel"), role: .cancel) {
+                pendingDeleteBalance = nil
+            }
+        } message: {
+            if let target = pendingDeleteBalance {
+                Text(strings.bi(
+                    "「\(displayName(for: target.batch))」将从豆仓与默认豆列表中隐藏，历史萃取记录与库存流水完整保留，删除后 6 秒内可立即撤销。",
+                    "\(displayName(for: target.batch)) will be hidden from your inventory and default bean list while preserving brew history and ledger. You can undo within 6 seconds."
+                ))
+            }
         }
     }
 
@@ -351,7 +381,49 @@ struct BeansWorkbenchView: View {
 
     @ViewBuilder
     private var feedbackBanners: some View {
-        if let actionError {
+        if let undoItem = store.pendingBeanLifecycleUndo {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.uturn.backward.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(theme.primary)
+                Text(store.language == .chinese ? undoItem.actionLabelZh : undoItem.actionLabelEn)
+                    .hoyiTypography(.auxiliary, weightOverride: 550)
+                    .foregroundStyle(theme.ink)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Button {
+                    actionHapticTrigger &+= 1
+                    Task { await performUndoBeanLifecycle() }
+                } label: {
+                    Text(strings.bi("撤销", "Undo"))
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .padding(.horizontal, 12)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiTinted(shape: .capsule))
+                .disabled(isBusy)
+                .accessibilityIdentifier("beans_lifecycle_undo_button")
+
+                Button {
+                    store.dismissPendingBeanLifecycleUndo()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(theme.muted)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiChrome)
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 4)
+            .padding(.vertical, 4)
+            .background(isPhotoWallpaper ? theme.surface.opacity(0.95) : theme.surface)
+            .overlay(alignment: .bottom) {
+                HoyiHairlineDivider()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("beans_lifecycle_undo_banner")
+        } else if let actionError {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 15, weight: .medium))
@@ -791,15 +863,41 @@ struct BeansWorkbenchView: View {
     private var listRows: some View {
         VStack(spacing: todayMenuMode ? 10 : 8) {
             if visibleBalances.isEmpty {
-                VStack(spacing: 8) {
-                    Text(todayMenuMode ? strings("today_menu_empty_title") : strings("beans_empty"))
-                        .hoyiTypography(.action, weightOverride: 700)
-                        .foregroundStyle(theme.ink)
-                    if todayMenuMode {
-                        Text(strings("today_menu_empty_subtitle"))
-                            .hoyiTypography(.auxiliary)
+                VStack(spacing: 10) {
+                    if !todayMenuMode && hiddenCount > 0 && !showArchived {
+                        Image(systemName: "archivebox")
+                            .font(.system(size: 26, weight: .regular))
                             .foregroundStyle(theme.muted)
-                            .multilineTextAlignment(.center)
+                        Text(strings.bi("所有豆子均已归档", "All beans are archived"))
+                            .hoyiTypography(.action, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                        Text(strings.bi(
+                            "当前没有在库活跃豆子，你可以查看已归档批次或入库新豆。",
+                            "No active beans in stock right now. Show archived batches or add a new batch."
+                        ))
+                        .hoyiTypography(.auxiliary)
+                        .foregroundStyle(theme.muted)
+                        .multilineTextAlignment(.center)
+                        Button {
+                            showArchived = true
+                        } label: {
+                            Text(strings.format("beans_archived_toggle_show", hiddenCount))
+                                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                                .padding(.horizontal, 16)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .buttonStyle(.hoyiTinted(shape: .capsule))
+                        .accessibilityIdentifier("beans_show_archived_empty_button")
+                    } else {
+                        Text(todayMenuMode ? strings("today_menu_empty_title") : strings("beans_empty"))
+                            .hoyiTypography(.action, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                        if todayMenuMode {
+                            Text(strings("today_menu_empty_subtitle"))
+                                .hoyiTypography(.auxiliary)
+                                .foregroundStyle(theme.muted)
+                                .multilineTextAlignment(.center)
+                        }
                     }
                 }
                 .padding(16)
@@ -828,7 +926,7 @@ struct BeansWorkbenchView: View {
                 }
             }
 
-            if hiddenCount > 0 {
+            if hiddenCount > 0 && !(visibleBalances.isEmpty && !todayMenuMode && !showArchived) {
                 Button {
                     showArchived.toggle()
                 } label: {
@@ -1326,6 +1424,7 @@ struct BeansWorkbenchView: View {
                         isHiddenInMenu: isHiddenInMenu,
                         isHold: isHold,
                         isHoldShown: isHoldShown,
+                        isFinishedOrArchived: batchMeta.archived || status.caseInsensitiveCompare(BeanMetadataStore.statusDone) == .orderedSame,
                         brewNotes: beanMeta.brewNotes,
                         remark: batchMeta.remark,
                         photoWallpaper: isPhotoWallpaper,
@@ -1344,6 +1443,14 @@ struct BeansWorkbenchView: View {
                         },
                         onToggleHoldInMenu: {
                             Task { await toggleHold(batchId: balance.batch.id) }
+                        },
+                        onMarkDoneOrRestore: {
+                            actionHapticTrigger &+= 1
+                            let isFinished = batchMeta.archived || status.caseInsensitiveCompare(BeanMetadataStore.statusDone) == .orderedSame
+                            Task { await performMarkDoneOrRestore(balance: balance, restore: isFinished) }
+                        },
+                        onRequestDeleteBatch: {
+                            pendingDeleteBalance = balance
                         }
                     )
                     .hoyiTypeBoundary()
@@ -1538,6 +1645,55 @@ struct BeansWorkbenchView: View {
                 statusNotice = strings("history_revert_bean_already")
             case .notEligible:
                 actionError = strings("history_revert_bean_failed")
+            }
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func performMarkDoneOrRestore(balance: BatchBalance, restore: Bool) async {
+        isBusy = true
+        defer { isBusy = false }
+        let name = displayName(for: balance.batch)
+        do {
+            if restore {
+                _ = try await store.restoreBeanBatch(batchId: balance.batch.id)
+                statusNotice = strings.bi("已将「\(name)」恢复在库", "Restored \(name) to stock")
+            } else {
+                _ = try await store.markBeanBatchDone(batchId: balance.batch.id, displayName: name)
+                statusNotice = nil
+            }
+            actionError = nil
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func performSoftDelete(balance: BatchBalance) async {
+        isBusy = true
+        defer { isBusy = false }
+        let name = displayName(for: balance.batch)
+        do {
+            _ = try await store.softDeleteBeanBatch(batchId: balance.batch.id, displayName: name)
+            if selectedBatchId == balance.batch.id {
+                selectedBatchId = nil
+                showingNarrowDetail = false
+            }
+            statusNotice = nil
+            actionError = nil
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func performUndoBeanLifecycle() async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let restored = try await store.undoPendingBeanLifecycle()
+            if restored {
+                statusNotice = strings.bi("已撤销刚才的豆仓操作", "Bean action undone")
+                actionError = nil
             }
         } catch {
             actionError = error.localizedDescription

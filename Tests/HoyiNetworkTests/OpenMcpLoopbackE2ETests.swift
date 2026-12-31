@@ -187,6 +187,7 @@ private struct OpenMcpTestHarness {
     let beanInventory: BeanInventoryStore
     let beanMetadata: BeanMetadataStore
     let beanPreparation: BeanPreparationStore
+    let defaultBeanPreference: DefaultBeanPreferenceStore
     let shotHistory: ShotHistoryStore
     let brewJournal: BrewJournalStore
     let shotReviews: ShotReviewAttemptsStore
@@ -220,6 +221,7 @@ private struct OpenMcpTestHarness {
         let beanInventory = try BeanInventoryStore(sandbox: temp.sandbox, clock: { clock.now() })
         let beanMetadata = try BeanMetadataStore(sandbox: temp.sandbox, clock: { clock.now() })
         let beanPreparation = try BeanPreparationStore(sandbox: temp.sandbox, clock: { clock.now() })
+        let defaultBeanPreference = DefaultBeanPreferenceStore(sandbox: temp.sandbox)
         let shotHistory = try ShotHistoryStore(sandbox: temp.sandbox)
         let brewJournal = try BrewJournalStore(sandbox: temp.sandbox, clock: { clock.now() })
         let shotReviews = ShotReviewAttemptsStore(sandbox: temp.sandbox)
@@ -385,6 +387,7 @@ private struct OpenMcpTestHarness {
             eventLog: eventLog,
             proposalInbox: proposalInbox,
             auditLog: auditLog,
+            defaultBeanPreference: defaultBeanPreference,
             clock: { clock.now() }
         )
 
@@ -429,6 +432,7 @@ private struct OpenMcpTestHarness {
             beanInventory: beanInventory,
             beanMetadata: beanMetadata,
             beanPreparation: beanPreparation,
+            defaultBeanPreference: defaultBeanPreference,
             shotHistory: shotHistory,
             brewJournal: brewJournal,
             shotReviews: shotReviews,
@@ -723,14 +727,14 @@ struct OpenMcpLoopbackE2ETests {
         let notifResp = try await h.rpcCall(token: readToken, method: "notifications/initialized", params: [:], id: nil)
         #expect(notifResp.statusCode == 202)
 
-        // Read-only client sees 13 tools; full-scope client sees 26 tools
+        // Read-only client sees 13 tools; full-scope client sees 28 tools
         let readToolsResp = try await h.rpcCall(token: readToken, method: "tools/list")
         let readTools = try #require(((try readToolsResp.jsonObject()["result"] as? [String: Any])?["tools"]) as? [[String: Any]])
         #expect(readTools.count == 13)
 
         let fullToolsResp = try await h.rpcCall(token: fullToken, method: "tools/list")
         let fullTools = try #require(((try fullToolsResp.jsonObject()["result"] as? [String: Any])?["tools"]) as? [[String: Any]])
-        #expect(fullTools.count == 26)
+        #expect(fullTools.count == 28)
         for tool in fullTools {
             let ann = try #require(tool["annotations"] as? [String: Any])
             #expect((ann["openWorldHint"] as? Bool) == false)
@@ -999,6 +1003,44 @@ struct OpenMcpLoopbackE2ETests {
         let t22b = try await h.callTool(token: fullToken, name: "set_prepared_dose", arguments: ["clear": true])
         #expect(!t22b.isError && (t22b.toolResult?["status"] as? String) == "cleared")
         #expect(await h.beanPreparation.current() == nil)
+
+        // 22c. set_default_bean (set -> list_beans shows defaultBean/isDefaultBean -> clear)
+        let newBeanId = try #require(t20.toolResult?["beanId"] as? String)
+        let tDefaultSet = try await h.callTool(token: fullToken, name: "set_default_bean", arguments: [
+            "beanId": newBeanId,
+            "preferredBatchId": newBatchId,
+            "doseGrams": 18.5,
+        ])
+        #expect(!tDefaultSet.isError && (tDefaultSet.toolResult?["status"] as? String) == "saved")
+        let tBeansWithDefault = try await h.callTool(token: fullToken, name: "list_beans")
+        #expect(!tBeansWithDefault.isError)
+        let defaultBeanObj = try #require(tBeansWithDefault.toolResult?["defaultBean"] as? [String: Any])
+        #expect(defaultBeanObj["beanId"] as? String == newBeanId)
+        let itemsWithDefault = try #require(tBeansWithDefault.toolResult?["items"] as? [[String: Any]])
+        let matchedDefaultItem = try #require(itemsWithDefault.first(where: { ($0["batchId"] as? String) == newBatchId }))
+        #expect(matchedDefaultItem["isDefaultBean"] as? Bool == true)
+
+        let tDefaultClear = try await h.callTool(token: fullToken, name: "set_default_bean", arguments: ["clear": true])
+        #expect(!tDefaultClear.isError && (tDefaultClear.toolResult?["status"] as? String) == "cleared")
+
+        // 22d. delete_bean_batch (soft-delete hides from list_beans & get_bean_detail, blocks re-delete/adjust)
+        let tDelBatch = try await h.callTool(token: fullToken, name: "delete_bean_batch", arguments: [
+            "batchId": newBatchId,
+        ])
+        #expect(!tDelBatch.isError && (tDelBatch.toolResult?["status"] as? String) == "deleted")
+        let tBeansAfterDel = try await h.callTool(token: fullToken, name: "list_beans")
+        let itemsAfterDel = try #require(tBeansAfterDel.toolResult?["items"] as? [[String: Any]])
+        #expect(!itemsAfterDel.contains(where: { ($0["batchId"] as? String) == newBatchId }))
+        let tDetailAfterDel = try await h.callTool(token: fullToken, name: "get_bean_detail", arguments: ["batchId": newBatchId])
+        #expect(tDetailAfterDel.isError || (tDetailAfterDel.toolResult?["status"] as? String) == "not_found")
+        let tDelAgain = try await h.callTool(token: fullToken, name: "delete_bean_batch", arguments: ["batchId": newBatchId])
+        #expect(tDelAgain.isError)
+        let tAdjDeleted = try await h.callTool(token: fullToken, name: "adjust_bean_stock", arguments: [
+            "batchId": newBatchId,
+            "mode": "consume",
+            "amountGrams": 5.0,
+        ])
+        #expect(tAdjDeleted.isError)
 
         // 23. save_custom_curve (draft-* only)
         proposedCurveObj["name"] = "Direct Saved Curve"

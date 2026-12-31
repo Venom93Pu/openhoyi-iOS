@@ -12,6 +12,7 @@ public struct LanDomainStores: Sendable {
     public let beanInventory: BeanInventoryStore
     public let beanMetadata: BeanMetadataStore
     public let beanPreparation: BeanPreparationStore
+    public let defaultBeanPreference: DefaultBeanPreferenceStore?
     public let shotHistory: ShotHistoryStore
     public let brewJournal: BrewJournalStore
     public let shotReviews: ShotReviewAttemptsStore
@@ -33,6 +34,7 @@ public struct LanDomainStores: Sendable {
         curveSequences: CurveSequenceStore,
         beanSyncLinks: BeanSyncLinkStore,
         factoryCatalog: BundledFactoryCurveCatalog,
+        defaultBeanPreference: DefaultBeanPreferenceStore? = nil,
         samplesProvider: @escaping @Sendable (String) async -> [ShotPoint] = { _ in [] },
         curveMetaProvider: @escaping @Sendable (String) async -> BeanShelfCurveMeta = {
             BeanShelfCurveMeta.defaultResolve(curveId: $0)
@@ -41,6 +43,7 @@ public struct LanDomainStores: Sendable {
         self.beanInventory = beanInventory
         self.beanMetadata = beanMetadata
         self.beanPreparation = beanPreparation
+        self.defaultBeanPreference = defaultBeanPreference
         self.shotHistory = shotHistory
         self.brewJournal = brewJournal
         self.shotReviews = shotReviews
@@ -450,6 +453,7 @@ public actor LanEcosystemCoordinator {
             eventLog: self.openEventLog,
             proposalInbox: self.proposalInbox,
             auditLog: self.auditLog,
+            defaultBeanPreference: stores.defaultBeanPreference,
             clock: config.wallClockMs
         )
         self.openMcpHost = OpenMcpServerHost(
@@ -764,7 +768,8 @@ public actor LanEcosystemCoordinator {
                 brewJournal: updatedStores.brewJournal,
                 shotReviews: updatedStores.shotReviews,
                 customCurves: updatedStores.customCurves,
-                curveSequences: updatedStores.curveSequences
+                curveSequences: updatedStores.curveSequences,
+                defaultBeanPreference: updatedStores.defaultBeanPreference
             )
             rebuildBeanShelfStack(with: updatedStores)
         }

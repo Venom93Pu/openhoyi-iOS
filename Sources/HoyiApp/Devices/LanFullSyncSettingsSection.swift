@@ -133,10 +133,10 @@ private struct LanFullSyncHostControlBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HoyiGroupedRow(
-                title: strings.bi("作为同步主机（推荐 iPad）", "Act as Sync Host (Recommended on iPad)"),
+                title: strings.bi("作为同步主机", "Act as Sync Host"),
                 subtitle: host.beanShelfState.isRunning
                     ? strings.bi("前台运行中 · 另一台设备可扫码或自动发现", "Active in foreground · Discoverable on local Wi-Fi")
-                    : strings.bi("开启后允许同一 Wi-Fi 下的 iPhone / iPad 连接同步", "Allow nearby iPhone or iPad on the same Wi-Fi to sync"),
+                    : strings.bi("开启后允许同一 Wi-Fi 下的其他设备连接同步", "Allow other devices on the same Wi-Fi to sync"),
                 systemImage: "wifi.router"
             ) {
                 Toggle("", isOn: Binding(
@@ -356,7 +356,7 @@ private struct LanFullSyncClientControlBlock: View {
     private var unpairedPromptBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
             HoyiGroupedRow(
-                title: strings.bi("连接到同步主机（推荐 iPhone）", "Connect to Sync Host (Recommended on iPhone)"),
+                title: strings.bi("连接到同步主机", "Connect to Sync Host"),
                 subtitle: strings.bi("尚未配对主机，点击下方即可自动发现并连接", "Not paired yet — tap below to discover nearby hosts"),
                 systemImage: "ipad.and.iphone"
             ) {
@@ -439,7 +439,7 @@ private struct LanFullSyncClientControlBlock: View {
 
             HoyiGroupedRow(
                 title: strings.bi("同步外观与壁纸", "Sync Appearance & Wallpaper"),
-                subtitle: strings.bi("关闭后 iPad 与 iPhone 各自保留独立主题与背景图", "When off, each device keeps its own theme & wallpaper"),
+                subtitle: strings.bi("关闭后各设备各自保留独立主题与背景图", "When off, each device keeps its own theme & wallpaper"),
                 systemImage: "photo.on.rectangle.angled"
             ) {
                 Toggle("", isOn: Binding(

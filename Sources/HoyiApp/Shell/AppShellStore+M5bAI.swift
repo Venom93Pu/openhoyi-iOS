@@ -8,6 +8,20 @@ import HoyiSession
 
 // MARK: - AppShellStore M5b HOYI.AI Lifecycle, Routing & Read-Only Bridge
 
+/// In-memory lossless undo token held per applied AI direct-action card (never serialized to disk;
+/// cleared automatically on new session, profile switch, backup restore, and sandbox switch).
+enum AiDirectActionUndoToken: Sendable {
+    case stockAdjust(BeanLifecycleOps.StockAdjustUndo)
+    case beanLifecycle(BeanLifecycleOps.LifecycleUndo)
+    case defaultBean(BeanLifecycleOps.DefaultBeanUndo)
+    case beanPreparation(BeanLifecycleOps.PreparationUndo)
+    case shotCleanup(BeanLifecycleOps.ShotCleanupUndo)
+    case curveMeta(before: CustomCurveDocument, after: CustomCurveDocument)
+    case curveDeleteCurve(CustomCurveStore.Deletion)
+    case curveDeleteSequence(CurveSequenceStore.Deletion)
+    case presetSlot(slot: Int, previousCurveId: String?)
+}
+
 extension AppShellStore {
     // MARK: - UI Convenience Projections
 
@@ -217,6 +231,312 @@ extension AppShellStore {
         return saved
     }
 
+    // MARK: - Confirmed Direct-Apply & Lossless Inline Undo for AI v2 Action Cards
+
+    /// Executes a user-confirmed v2 AI action card (NEVER called automatically by AI tools;
+    /// invoked strictly when the user explicitly taps Confirm on the card or destructive dialog).
+    func applyAiDirectActionProposal(
+        _ typed: AiTypedActionProposal,
+        selectedIds: Set<String>?
+    ) async throws -> AiDirectActionUndoToken {
+        switch typed {
+        case .bean, .sequence, .brewReview:
+            throw DomainProposalValidationError.invalidArguments("Draft proposals must be confirmed in their native editor")
+
+        case .stockAdjust(let proposal):
+            guard let inventory = beanInventoryStore, let meta = beanMetadataStore else {
+                throw DomainProposalValidationError.unavailable("豆仓存储暂不可用")
+            }
+            let chosen = selectedIds.map { set in proposal.items.filter { set.contains($0.batchId) } } ?? proposal.items
+            guard !chosen.isEmpty else {
+                throw DomainProposalValidationError.invalidArguments("未选择要调整的批次")
+            }
+            let specs = chosen.map { item in
+                BeanLifecycleOps.StockAdjustSpec(
+                    batchId: item.batchId,
+                    targetMg: item.targetMg,
+                    reason: item.reason,
+                    markDone: item.markDone,
+                    expectedBalanceMg: item.currentMg
+                )
+            }
+            let undo = try await BeanLifecycleOps.adjustStock(
+                specs: specs,
+                inventory: inventory,
+                metadata: meta,
+                preparation: beanPreparationStore,
+                defaultBean: defaultBeanPreferenceStore
+            )
+            await refreshBeanAndJournalSnapshots()
+            notifyCloudDriveLocalChange(reason: "ai_stock_adjust")
+            return .stockAdjust(undo)
+
+        case .beanLifecycle(let proposal):
+            guard let inventory = beanInventoryStore, let meta = beanMetadataStore else {
+                throw DomainProposalValidationError.unavailable("豆仓存储暂不可用")
+            }
+            let chosen = selectedIds.map { set in proposal.items.filter { set.contains($0.batchId) } } ?? proposal.items
+            let ids = chosen.map(\.batchId)
+            guard !ids.isEmpty else {
+                throw DomainProposalValidationError.invalidArguments("未选择要操作的批次")
+            }
+            let undo: BeanLifecycleOps.LifecycleUndo
+            switch proposal.action {
+            case "mark_done":
+                let reason = proposal.reason ?? (language == .chinese ? "标记喝完归零" : "Marked finished")
+                undo = try await BeanLifecycleOps.markDoneBatches(
+                    batchIds: ids,
+                    zeroRemaining: proposal.zeroRemaining,
+                    zeroReason: reason,
+                    inventory: inventory,
+                    metadata: meta,
+                    preparation: beanPreparationStore,
+                    defaultBean: defaultBeanPreferenceStore
+                )
+            case "restore":
+                undo = try await BeanLifecycleOps.restoreBatches(
+                    batchIds: ids,
+                    inventory: inventory,
+                    metadata: meta
+                )
+            case "delete":
+                undo = try await BeanLifecycleOps.softDeleteBatches(
+                    batchIds: ids,
+                    inventory: inventory,
+                    metadata: meta,
+                    preparation: beanPreparationStore,
+                    defaultBean: defaultBeanPreferenceStore
+                )
+            default:
+                throw DomainProposalValidationError.invalidArguments("不支持的豆仓生命周期操作")
+            }
+            await refreshBeanAndJournalSnapshots()
+            notifyCloudDriveLocalChange(reason: "ai_bean_lifecycle")
+            return .beanLifecycle(undo)
+
+        case .defaultBean(let proposal):
+            guard let pref = defaultBeanPreferenceStore else {
+                throw DomainProposalValidationError.unavailable("默认豆设置暂不可用")
+            }
+            let undo: BeanLifecycleOps.DefaultBeanUndo
+            if proposal.clear {
+                undo = try await BeanLifecycleOps.clearDefaultBean(defaultBean: pref)
+            } else {
+                guard let inventory = beanInventoryStore,
+                      let meta = beanMetadataStore,
+                      let beanId = proposal.beanId else {
+                    throw DomainProposalValidationError.unavailable("豆仓存储暂不可用")
+                }
+                undo = try await BeanLifecycleOps.setDefaultBean(
+                    beanId: beanId,
+                    preferredBatchId: proposal.preferredBatchId,
+                    explicitDoseMg: proposal.doseMg,
+                    inventory: inventory,
+                    metadata: meta,
+                    defaultBean: pref,
+                    preparation: beanPreparationStore
+                )
+            }
+            await refreshBeanAndJournalSnapshots()
+            notifyCloudDriveLocalChange(reason: "ai_default_bean")
+            return .defaultBean(undo)
+
+        case .beanPreparation(let proposal):
+            guard let prep = beanPreparationStore else {
+                throw DomainProposalValidationError.unavailable("备豆存储暂不可用")
+            }
+            let undo: BeanLifecycleOps.PreparationUndo
+            if proposal.clear {
+                undo = try await BeanLifecycleOps.clearPreparation(preparation: prep)
+            } else {
+                guard let inventory = beanInventoryStore,
+                      let meta = beanMetadataStore,
+                      let batchId = proposal.batchId,
+                      let doseMg = proposal.doseMg else {
+                    throw DomainProposalValidationError.unavailable("豆仓存储暂不可用")
+                }
+                undo = try await BeanLifecycleOps.prepareDose(
+                    batchId: batchId,
+                    doseMg: doseMg,
+                    inventory: inventory,
+                    metadata: meta,
+                    preparation: prep
+                )
+            }
+            await refreshBeanAndJournalSnapshots()
+            notifyCloudDriveLocalChange(reason: "ai_bean_preparation")
+            return .beanPreparation(undo)
+
+        case .shotCleanup(let proposal):
+            guard let journal = brewJournalStore else {
+                throw DomainProposalValidationError.unavailable("历史存储暂不可用")
+            }
+            let chosen = selectedIds.map { set in proposal.items.filter { set.contains($0.shotId) } } ?? proposal.items
+            guard !chosen.isEmpty else {
+                throw DomainProposalValidationError.invalidArguments("未选择要清理的萃取记录")
+            }
+            let activeId = activeShotId
+            for item in chosen {
+                if activeId == item.shotId && (isShotActiveOrUnsettled || manualShotActive || isStartingExtraction) {
+                    throw DomainProposalValidationError.targetInUse("当前正在进行萃取的记录不可删除")
+                }
+            }
+            let specs = chosen.map { item in
+                BeanLifecycleOps.ShotCleanupSpec(shotId: item.shotId, revertBeans: item.revertBeans)
+            }
+            let undo = try await BeanLifecycleOps.cleanupShots(
+                specs: specs,
+                journal: journal,
+                history: shotHistoryStore,
+                inventory: beanInventoryStore,
+                preparation: beanPreparationStore,
+                defaultBean: defaultBeanPreferenceStore,
+                revertReason: strings("dose_revert_ledger_reason")
+            )
+            await refreshHistory()
+            await refreshShotReviewAttempts()
+            await refreshBeanAndJournalSnapshots()
+            notifyCloudDriveLocalChange(reason: "ai_shot_cleanup")
+            return .shotCleanup(undo)
+
+        case .curveMeta(let proposal):
+            guard let curveStore = customCurveStore else {
+                throw DomainProposalValidationError.unavailable("自定义曲线存储暂不可用")
+            }
+            let targetId = proposal.curveId
+            let busy = isStartingExtraction
+                || ((isShotActiveOrUnsettled || activeSequenceStatus != nil)
+                    && (activeShotCurveId == targetId || activeCurveId == targetId))
+            guard !busy else {
+                throw DomainProposalValidationError.targetInUse("该曲线正在萃取中，请稍后再修改")
+            }
+            let expectedDoc = try CustomCurveDocument.decode(proposal.expectedDocumentJSON)
+            let updatedDoc = CustomCurveDocument(
+                id: expectedDoc.id,
+                name: proposal.afterName,
+                temperatureC: expectedDoc.temperatureC,
+                targetHundredthsGram: expectedDoc.targetHundredthsGram,
+                controlMode: expectedDoc.controlMode,
+                stages: expectedDoc.stages,
+                totalWaterLimitMl: expectedDoc.totalWaterLimitMl,
+                configuration: expectedDoc.configuration,
+                category: proposal.afterCategory
+            )
+            try await curveStore.save(updatedDoc, expected: expectedDoc)
+            await refreshCurveLibrarySnapshots()
+            notifyCloudDriveLocalChange(reason: "ai_curve_meta")
+            return .curveMeta(before: expectedDoc, after: updatedDoc)
+
+        case .curveDelete(let proposal):
+            if proposal.isSequence {
+                let expectedDoc = try CurveSequenceDocument.decode(proposal.expectedDocumentJSON)
+                let deletion = try await deleteUserSequence(id: proposal.targetId, expected: expectedDoc)
+                notifyCloudDriveLocalChange(reason: "ai_sequence_delete")
+                return .curveDeleteSequence(deletion)
+            } else {
+                let expectedDoc = try CustomCurveDocument.decode(proposal.expectedDocumentJSON)
+                let deletion = try await deleteCustomCurve(id: proposal.targetId, expected: expectedDoc)
+                notifyCloudDriveLocalChange(reason: "ai_curve_delete")
+                return .curveDeleteCurve(deletion)
+            }
+
+        case .presetSlot(let proposal):
+            let previousId = quickSlotCurveIds[proposal.slot]
+            await bindQuickSlot(proposal.slot, toCurveId: proposal.afterCurveId)
+            notifyCloudDriveLocalChange(reason: "ai_preset_slot")
+            return .presetSlot(slot: proposal.slot, previousCurveId: previousId)
+        }
+    }
+
+    @discardableResult
+    func undoAiDirectActionProposal(_ token: AiDirectActionUndoToken) async throws -> Bool {
+        let restored: Bool
+        switch token {
+        case .stockAdjust(let undo):
+            guard let inventory = beanInventoryStore, let meta = beanMetadataStore else { return false }
+            restored = await BeanLifecycleOps.undoStockAdjust(
+                undo,
+                undoReason: language == .chinese ? "撤销库存校准" : "Undo stock adjustment",
+                inventory: inventory,
+                metadata: meta,
+                preparation: beanPreparationStore,
+                defaultBean: defaultBeanPreferenceStore
+            )
+            await refreshBeanAndJournalSnapshots()
+
+        case .beanLifecycle(let undo):
+            guard let inventory = beanInventoryStore, let meta = beanMetadataStore else { return false }
+            restored = await BeanLifecycleOps.undoLifecycle(
+                undo,
+                undoReason: language == .chinese ? "撤销豆仓操作" : "Undo bean lifecycle action",
+                inventory: inventory,
+                metadata: meta,
+                preparation: beanPreparationStore,
+                defaultBean: defaultBeanPreferenceStore
+            )
+            await refreshBeanAndJournalSnapshots()
+
+        case .defaultBean(let undo):
+            guard let pref = defaultBeanPreferenceStore, let meta = beanMetadataStore else { return false }
+            restored = await BeanLifecycleOps.undoDefaultBean(
+                undo,
+                metadata: meta,
+                defaultBean: pref
+            )
+            await refreshBeanAndJournalSnapshots()
+
+        case .beanPreparation(let undo):
+            guard let prep = beanPreparationStore, let inventory = beanInventoryStore else { return false }
+            restored = await BeanLifecycleOps.undoPreparation(
+                undo,
+                inventory: inventory,
+                preparation: prep
+            )
+            await refreshBeanAndJournalSnapshots()
+
+        case .shotCleanup(let undo):
+            guard let journal = brewJournalStore else { return false }
+            restored = await BeanLifecycleOps.undoShotCleanup(
+                undo,
+                undoReason: language == .chinese ? "撤销删除萃取记录" : "Undo shot cleanup",
+                journal: journal,
+                history: shotHistoryStore,
+                inventory: beanInventoryStore
+            )
+            await refreshHistory()
+            await refreshShotReviewAttempts()
+            await refreshBeanAndJournalSnapshots()
+
+        case .curveMeta(let before, let after):
+            guard let curveStore = customCurveStore else { return false }
+            try await curveStore.save(before, expected: after)
+            await refreshCurveLibrarySnapshots()
+            restored = true
+
+        case .curveDeleteCurve(let deletion):
+            guard let curveStore = customCurveStore else { return false }
+            restored = try await curveStore.undo(deletion)
+            stopPendingDeletionCountdown()
+            pendingDeletionBanner = nil
+            await refreshCurveLibrarySnapshots()
+
+        case .curveDeleteSequence(let deletion):
+            guard let seqStore = curveSequenceStore else { return false }
+            restored = try await seqStore.undo(deletion)
+            stopPendingDeletionCountdown()
+            pendingDeletionBanner = nil
+            await refreshCurveLibrarySnapshots()
+
+        case .presetSlot(let slot, let previousCurveId):
+            await bindQuickSlot(slot, toCurveId: previousCurveId)
+            restored = true
+        }
+        if restored {
+            notifyCloudDriveLocalChange(reason: "ai_direct_action_undo")
+        }
+        return restored
+    }
+
     // MARK: - Automatic Shot Review & Post-Shot Trigger
 
     @discardableResult
@@ -281,6 +601,16 @@ extension AppShellStore {
             onAiSessionDidChange: { [weak self] in
                 guard let self else { return }
                 self.notifyCloudDriveLocalChange(reason: "ai_session_updated")
+            },
+            onExecuteDirectAction: { [weak self] typed, selectedIds in
+                guard let self else {
+                    throw DomainProposalValidationError.unavailable("Store unavailable")
+                }
+                return try await self.applyAiDirectActionProposal(typed, selectedIds: selectedIds)
+            },
+            onUndoDirectAction: { [weak self] token in
+                guard let self else { return false }
+                return try await self.undoAiDirectActionProposal(token)
             },
             loadShotRecordForReview: { [weak self] shotId in
                 guard let self,
@@ -593,6 +923,7 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
                     nil as BeanInventoryStore?,
                     nil as BeanMetadataStore?,
                     nil as BeanPreparationStore?,
+                    nil as DefaultBeanPreferenceStore?,
                     [String: String]()
                 )
             }
@@ -609,13 +940,21 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
             for seq in store.userSequences + store.presetSequences where names[seq.id] == nil {
                 names[seq.id] = seq.name
             }
-            return (store.beanInventoryStore, store.beanMetadataStore, store.beanPreparationStore, names)
+            return (
+                store.beanInventoryStore,
+                store.beanMetadataStore,
+                store.beanPreparationStore,
+                store.defaultBeanPreferenceStore,
+                names
+            )
         }
 
         let batches = await handles.0?.batches() ?? []
+        let events = await handles.0?.events() ?? []
         let beanMeta = await handles.1?.all() ?? [:]
         let batchMeta = await handles.1?.allBatches() ?? [:]
         let prep = await handles.2?.current()
+        let defaultBean = try? await handles.3?.current()
 
         return AiBeansReadOnlySnapshot(
             batches: batches,
@@ -625,8 +964,57 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
             todayEpochDay: BeanCalendarDay.todayEpochDay(),
             metadataAvailable: handles.1 != nil,
             preparationAvailable: handles.2 != nil,
-            curveNames: handles.3
+            curveNames: handles.4,
+            defaultBean: defaultBean,
+            events: events
         )
+    }
+
+    func isBatchInActiveExtraction(batchId: String) async -> Bool {
+        let (isActive, prepStore) = await MainActor.run {
+            guard let store = box.store, store.sandbox == expectedSandbox else {
+                return (false, nil as BeanPreparationStore?)
+            }
+            let active = store.isShotActiveOrUnsettled || store.manualShotActive || store.isStartingExtraction
+            return (active, store.beanPreparationStore)
+        }
+        if let prepStore,
+           await BeanLifecycleOps.isBatchInActiveExtraction(batchId: batchId, preparation: prepStore) {
+            return true
+        }
+        if isActive {
+            let prep = await prepStore?.current()
+            if prep?.batchId == batchId { return true }
+        }
+        return false
+    }
+
+    func isShotActive(shotId: String) async -> Bool {
+        let (activeId, isRunning, historyStore) = await MainActor.run {
+            guard let store = box.store, store.sandbox == expectedSandbox else {
+                return (nil as String?, false, nil as ShotHistoryStore?)
+            }
+            let running = store.isShotActiveOrUnsettled || store.manualShotActive || store.isStartingExtraction
+            return (store.activeShotId, running, store.shotHistoryStore)
+        }
+        if isRunning && activeId == shotId {
+            return true
+        }
+        if let historyStore, await historyStore.isActive(id: shotId) {
+            return true
+        }
+        return false
+    }
+
+    func isCurveInUse(id: String) async -> Bool {
+        await MainActor.run {
+            guard let store = box.store, store.sandbox == expectedSandbox else { return false }
+            let busy = store.isStartingExtraction || store.isShotActiveOrUnsettled || store.activeSequenceStatus != nil
+            guard busy else { return false }
+            return store.activeShotCurveId == id
+                || store.activeCurveId == id
+                || store.activeShotSequenceDoc?.id == id
+        }
     }
 
     func curveSequencesSnapshot() async -> AiCurveSequencesReadOnlySnapshot {

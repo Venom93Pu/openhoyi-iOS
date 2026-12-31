@@ -661,10 +661,10 @@ struct M5bShotReviewAndMockTests {
         let profiles = await engine.allProfiles()
         #expect(profiles.count == 4)
 
-        // Verify all 4 demo protocols and exact 16 vs 15 tool matrix
+        // Verify all 4 demo protocols and exact 24 vs 23 tool matrix
         let deepSeek = try await engine.selectProfile(id: AiMockDemoEngine.deepSeekDemoProfileId)
         #expect(deepSeek.protocolKind == .deepseekOfficial)
-        #expect(AiMockDemoEngine.availableToolNames(for: deepSeek).count == 16)
+        #expect(AiMockDemoEngine.availableToolNames(for: deepSeek).count == 24)
         #expect(AiMockDemoEngine.availableToolNames(for: deepSeek).contains("web_search"))
 
         for otherId in [
@@ -674,7 +674,7 @@ struct M5bShotReviewAndMockTests {
         ] {
             let other = try await engine.selectProfile(id: otherId)
             let tools = AiMockDemoEngine.availableToolNames(for: other)
-            #expect(tools.count == 15)
+            #expect(tools.count == 23)
             #expect(!tools.contains("web_search"))
         }
 

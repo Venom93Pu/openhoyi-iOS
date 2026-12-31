@@ -11,7 +11,34 @@ public enum DomainProposalStatus: String, Equatable, Sendable {
     case unavailable = "unavailable"
 
     public var jsonString: String {
-        "{\"status\":\"\(rawValue)\",\"saved\":false}"
+        jsonString(error: nil)
+    }
+
+    public func jsonString(error: String?) -> String {
+        let sanitized: String?
+        if self != .awaitingEditor, let raw = error {
+            let cleaned = raw
+                .replacingOccurrences(of: "\r", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                sanitized = String(cleaned.prefix(240))
+            } else {
+                sanitized = nil
+            }
+        } else {
+            sanitized = nil
+        }
+        guard let sanitized else {
+            return "{\"status\":\"\(rawValue)\",\"saved\":false}"
+        }
+        guard let encodedError = try? JSONSerialization.data(withJSONObject: [sanitized], options: [.withoutEscapingSlashes]),
+              let arrText = String(data: encodedError, encoding: .utf8),
+              arrText.count >= 2 else {
+            return "{\"status\":\"\(rawValue)\",\"saved\":false}"
+        }
+        let jsonStringLiteral = String(arrText.dropFirst().dropLast())
+        return "{\"status\":\"\(rawValue)\",\"saved\":false,\"error\":\(jsonStringLiteral)}"
     }
 }
 
@@ -114,7 +141,7 @@ public struct DomainCustomCurveProposal: Equatable, Sendable {
     }
 }
 
-/// Complete 25-field baseline snapshot for `edit_bean_batch` anti-ABA validation.
+/// Complete 26-field baseline snapshot for `edit_bean_batch` anti-ABA validation.
 public struct DomainBeanEditSnapshot: Equatable, Sendable {
     public let beanName: String
     public let flavorNotes: String
@@ -131,6 +158,7 @@ public struct DomainBeanEditSnapshot: Equatable, Sendable {
     public let peakDays: Int?
     public let brewStyle: String
     public let defaultDoseMg: Int64?
+    public let lastGrind: String
     public let rating: Int?
     public let brewNotes: String
     public let lotCode: String
@@ -158,6 +186,7 @@ public struct DomainBeanEditSnapshot: Equatable, Sendable {
         peakDays: Int? = nil,
         brewStyle: String = "",
         defaultDoseMg: Int64? = nil,
+        lastGrind: String = "",
         rating: Int? = nil,
         brewNotes: String = "",
         lotCode: String = "",
@@ -184,6 +213,7 @@ public struct DomainBeanEditSnapshot: Equatable, Sendable {
         self.peakDays = peakDays
         self.brewStyle = brewStyle
         self.defaultDoseMg = defaultDoseMg
+        self.lastGrind = lastGrind
         self.rating = rating
         self.brewNotes = brewNotes
         self.lotCode = lotCode
@@ -224,6 +254,7 @@ public struct DomainBeanEditSnapshot: Equatable, Sendable {
             peakDays: beanMeta.peakDays,
             brewStyle: beanMeta.brewStyle,
             defaultDoseMg: beanMeta.defaultDoseMg.flatMap { $0 > 0 ? $0 : nil },
+            lastGrind: beanMeta.lastGrind,
             rating: beanMeta.rating,
             brewNotes: beanMeta.brewNotes,
             lotCode: batchMeta.lotCode,
@@ -264,6 +295,7 @@ public struct DomainBeanProposal: Equatable, Sendable {
     public let peakDays: Int?
     public let brewStyle: String?
     public let defaultDoseMg: Int64?
+    public let lastGrind: String?
     public let rating: Int?
     public let brewNotes: String?
     public let lotCode: String?
@@ -298,6 +330,7 @@ public struct DomainBeanProposal: Equatable, Sendable {
         peakDays: Int? = nil,
         brewStyle: String? = nil,
         defaultDoseMg: Int64? = nil,
+        lastGrind: String? = nil,
         rating: Int? = nil,
         brewNotes: String? = nil,
         lotCode: String? = nil,
@@ -331,6 +364,7 @@ public struct DomainBeanProposal: Equatable, Sendable {
         self.peakDays = peakDays
         self.brewStyle = brewStyle
         self.defaultDoseMg = defaultDoseMg
+        self.lastGrind = lastGrind
         self.rating = rating
         self.brewNotes = brewNotes
         self.lotCode = lotCode
@@ -345,7 +379,7 @@ public struct DomainBeanProposal: Equatable, Sendable {
     public var hasV3RoastFields: Bool {
         !(roaster?.isEmpty ?? true) || !(roastLevel?.isEmpty ?? true)
             || agtron != nil || !(brewStyle?.isEmpty ?? true)
-            || defaultDoseMg != nil || defaultCurveId != nil
+            || defaultDoseMg != nil || !(lastGrind?.isEmpty ?? true) || defaultCurveId != nil
     }
 
     public var hasV3OriginFields: Bool {
@@ -409,6 +443,278 @@ public struct DomainBrewReviewProposal: Equatable, Sendable {
     }
 }
 
+// MARK: - V2 Direct-Apply & Destructive Proposal Models
+
+public struct DomainStockAdjustItem: Equatable, Sendable {
+    public let batchId: String
+    public let beanId: String
+    public let beanName: String
+    public let currentMg: Int64
+    public let targetMg: Int64
+    public let reason: String
+    public let markDone: Bool
+    public let previousArchived: Bool
+    public let previousStatus: String
+
+    public var deltaMg: Int64 { targetMg - currentMg }
+
+    public init(
+        batchId: String,
+        beanId: String,
+        beanName: String,
+        currentMg: Int64,
+        targetMg: Int64,
+        reason: String,
+        markDone: Bool,
+        previousArchived: Bool,
+        previousStatus: String
+    ) {
+        self.batchId = batchId
+        self.beanId = beanId
+        self.beanName = beanName
+        self.currentMg = currentMg
+        self.targetMg = targetMg
+        self.reason = reason
+        self.markDone = markDone
+        self.previousArchived = previousArchived
+        self.previousStatus = previousStatus
+    }
+}
+
+public struct DomainStockAdjustProposal: Equatable, Sendable {
+    public static let maxItems = 10
+    public let items: [DomainStockAdjustItem]
+
+    public init(items: [DomainStockAdjustItem]) {
+        self.items = items
+    }
+}
+
+public struct DomainBeanLifecycleItem: Equatable, Sendable {
+    public let batchId: String
+    public let beanId: String
+    public let beanName: String
+    public let balanceMg: Int64
+    public let shotCount: Int
+    public let isDefaultBean: Bool
+    public let previousArchived: Bool
+    public let previousStatus: String
+    public let previousDeleted: Bool
+
+    public init(
+        batchId: String,
+        beanId: String,
+        beanName: String,
+        balanceMg: Int64,
+        shotCount: Int,
+        isDefaultBean: Bool,
+        previousArchived: Bool,
+        previousStatus: String,
+        previousDeleted: Bool
+    ) {
+        self.batchId = batchId
+        self.beanId = beanId
+        self.beanName = beanName
+        self.balanceMg = balanceMg
+        self.shotCount = shotCount
+        self.isDefaultBean = isDefaultBean
+        self.previousArchived = previousArchived
+        self.previousStatus = previousStatus
+        self.previousDeleted = previousDeleted
+    }
+}
+
+public struct DomainBeanLifecycleProposal: Equatable, Sendable {
+    public static let maxItems = 20
+    public let action: String // "mark_done" | "restore" | "delete"
+    public let zeroRemaining: Bool
+    public let reason: String?
+    public let items: [DomainBeanLifecycleItem]
+
+    public init(
+        action: String,
+        zeroRemaining: Bool,
+        reason: String?,
+        items: [DomainBeanLifecycleItem]
+    ) {
+        self.action = action
+        self.zeroRemaining = zeroRemaining
+        self.reason = reason
+        self.items = items
+    }
+}
+
+public struct DomainDefaultBeanProposal: Equatable, Sendable {
+    public let clear: Bool
+    public let beanId: String?
+    public let beanName: String?
+    public let preferredBatchId: String?
+    public let doseMg: Int64?
+    public let previousBeanId: String?
+    public let previousBeanName: String?
+    public let previousBatchId: String?
+    public let previousDoseMg: Int64?
+
+    public init(
+        clear: Bool,
+        beanId: String?,
+        beanName: String?,
+        preferredBatchId: String?,
+        doseMg: Int64?,
+        previousBeanId: String?,
+        previousBeanName: String?,
+        previousBatchId: String?,
+        previousDoseMg: Int64?
+    ) {
+        self.clear = clear
+        self.beanId = beanId
+        self.beanName = beanName
+        self.preferredBatchId = preferredBatchId
+        self.doseMg = doseMg
+        self.previousBeanId = previousBeanId
+        self.previousBeanName = previousBeanName
+        self.previousBatchId = previousBatchId
+        self.previousDoseMg = previousDoseMg
+    }
+}
+
+public struct DomainBeanPreparationProposal: Equatable, Sendable {
+    public let clear: Bool
+    public let batchId: String?
+    public let beanId: String?
+    public let beanName: String?
+    public let doseMg: Int64?
+    public let previousBatchId: String?
+    public let previousBeanName: String?
+    public let previousDoseMg: Int64?
+
+    public init(
+        clear: Bool,
+        batchId: String?,
+        beanId: String?,
+        beanName: String?,
+        doseMg: Int64?,
+        previousBatchId: String?,
+        previousBeanName: String?,
+        previousDoseMg: Int64?
+    ) {
+        self.clear = clear
+        self.batchId = batchId
+        self.beanId = beanId
+        self.beanName = beanName
+        self.doseMg = doseMg
+        self.previousBatchId = previousBatchId
+        self.previousBeanName = previousBeanName
+        self.previousDoseMg = previousDoseMg
+    }
+}
+
+public struct DomainShotCleanupItem: Equatable, Sendable {
+    public let shotId: String
+    public let curveId: String
+    public let curveName: String
+    public let startedAtMs: Int64
+    public let beanName: String?
+    public let revertBeans: Bool
+    public let refundableMg: Int64
+
+    public init(
+        shotId: String,
+        curveId: String,
+        curveName: String,
+        startedAtMs: Int64,
+        beanName: String?,
+        revertBeans: Bool,
+        refundableMg: Int64
+    ) {
+        self.shotId = shotId
+        self.curveId = curveId
+        self.curveName = curveName
+        self.startedAtMs = startedAtMs
+        self.beanName = beanName
+        self.revertBeans = revertBeans
+        self.refundableMg = refundableMg
+    }
+}
+
+public struct DomainShotCleanupProposal: Equatable, Sendable {
+    public static let maxItems = 10
+    public let items: [DomainShotCleanupItem]
+
+    public init(items: [DomainShotCleanupItem]) {
+        self.items = items
+    }
+}
+
+public struct DomainCurveMetaProposal: Equatable, Sendable {
+    public let curveId: String
+    public let beforeName: String
+    public let afterName: String
+    public let beforeCategory: String?
+    public let afterCategory: String?
+    public let expectedDocumentJSON: String
+
+    public init(
+        curveId: String,
+        beforeName: String,
+        afterName: String,
+        beforeCategory: String?,
+        afterCategory: String?,
+        expectedDocumentJSON: String
+    ) {
+        self.curveId = curveId
+        self.beforeName = beforeName
+        self.afterName = afterName
+        self.beforeCategory = beforeCategory
+        self.afterCategory = afterCategory
+        self.expectedDocumentJSON = expectedDocumentJSON
+    }
+}
+
+public struct DomainCurveDeleteProposal: Equatable, Sendable {
+    public let targetId: String
+    public let isSequence: Bool
+    public let name: String
+    public let affectedSlots: [Int]
+    public let expectedDocumentJSON: String
+
+    public init(
+        targetId: String,
+        isSequence: Bool,
+        name: String,
+        affectedSlots: [Int],
+        expectedDocumentJSON: String
+    ) {
+        self.targetId = targetId
+        self.isSequence = isSequence
+        self.name = name
+        self.affectedSlots = affectedSlots
+        self.expectedDocumentJSON = expectedDocumentJSON
+    }
+}
+
+public struct DomainPresetSlotProposal: Equatable, Sendable {
+    public let slot: Int
+    public let beforeCurveId: String?
+    public let beforeCurveName: String?
+    public let afterCurveId: String?
+    public let afterCurveName: String?
+
+    public init(
+        slot: Int,
+        beforeCurveId: String?,
+        beforeCurveName: String?,
+        afterCurveId: String?,
+        afterCurveName: String?
+    ) {
+        self.slot = slot
+        self.beforeCurveId = beforeCurveId
+        self.beforeCurveName = beforeCurveName
+        self.afterCurveId = afterCurveId
+        self.afterCurveName = afterCurveName
+    }
+}
+
 // MARK: - Persisted Display-Only Action Card (SHA-256 Fingerprinted, Zero Write Authority)
 
 public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
@@ -416,6 +722,8 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
         case bean = "BEAN"
         case sequence = "SEQUENCE"
         case brewReview = "BREW_REVIEW"
+        case curve = "CURVE"
+        case presetSlot = "PRESET_SLOT"
     }
 
     public enum Kind: String, Equatable, Sendable {
@@ -423,21 +731,63 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
         case beanAddBatch = "BEAN_ADD_BATCH"
         case beanFlavor = "BEAN_FLAVOR"
         case beanEdit = "BEAN_EDIT"
+        case beanStockAdjust = "BEAN_STOCK_ADJUST"
+        case beanMarkDone = "BEAN_MARK_DONE"
+        case beanRestore = "BEAN_RESTORE"
+        case beanDelete = "BEAN_DELETE"
+        case beanDefault = "BEAN_DEFAULT"
+        case beanPreparation = "BEAN_PREPARATION"
         case sequenceCreate = "SEQUENCE_CREATE"
         case sequenceReplace = "SEQUENCE_REPLACE"
         case sequenceCopyPreset = "SEQUENCE_COPY_PRESET"
         case brewReview = "BREW_REVIEW"
+        case shotCleanup = "SHOT_CLEANUP"
+        case curveMeta = "CURVE_META"
+        case curveDelete = "CURVE_DELETE"
+        case presetSlot = "PRESET_SLOT"
 
         public var domain: Domain {
             switch self {
-            case .beanCreate, .beanAddBatch, .beanFlavor, .beanEdit: return .bean
-            case .sequenceCreate, .sequenceReplace, .sequenceCopyPreset: return .sequence
-            case .brewReview: return .brewReview
+            case .beanCreate, .beanAddBatch, .beanFlavor, .beanEdit,
+                 .beanStockAdjust, .beanMarkDone, .beanRestore, .beanDelete,
+                 .beanDefault, .beanPreparation:
+                return .bean
+            case .sequenceCreate, .sequenceReplace, .sequenceCopyPreset:
+                return .sequence
+            case .brewReview, .shotCleanup:
+                return .brewReview
+            case .curveMeta, .curveDelete:
+                return .curve
+            case .presetSlot:
+                return .presetSlot
             }
+        }
+
+        public var isLightweightDirectApply: Bool {
+            switch self {
+            case .beanStockAdjust, .beanMarkDone, .beanRestore, .beanDefault,
+                 .beanPreparation, .curveMeta, .presetSlot:
+                return true
+            default:
+                return false
+            }
+        }
+
+        public var isDangerConfirm: Bool {
+            switch self {
+            case .beanDelete, .shotCleanup, .curveDelete:
+                return true
+            default:
+                return false
+            }
+        }
+
+        public var supportsInlineUndo: Bool {
+            isLightweightDirectApply || isDangerConfirm
         }
     }
 
-    public static let maxCardsPerTurn = 2
+    public static let maxCardsPerTurn = 6
     public static let maxPayloadBytes = 48 * 1_024
     public static let maxBaselineBytes = 48 * 1_024
     public static let maxEncodedBytes = 96 * 1_024
@@ -492,6 +842,7 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
         if let v = proposal.peakDays { payloadObj["peakDays"] = v }
         if let v = proposal.brewStyle { payloadObj["brewStyle"] = v }
         if let v = proposal.defaultDoseMg { payloadObj["defaultDoseMg"] = v }
+        if let v = proposal.lastGrind { payloadObj["lastGrind"] = v }
         if let v = proposal.rating { payloadObj["rating"] = v }
         if let v = proposal.brewNotes { payloadObj["brewNotes"] = v }
         if let v = proposal.lotCode { payloadObj["lotCode"] = v }
@@ -565,6 +916,53 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
         return try make(kind: .brewReview, payload: payload, baseline: baseline)
     }
 
+    public static func stockAdjust(_ proposal: DomainStockAdjustProposal) throws -> DomainActionCard {
+        let (payload, baseline) = try encodeStockAdjust(proposal)
+        return try make(kind: .beanStockAdjust, payload: payload, baseline: baseline)
+    }
+
+    public static func beanLifecycle(_ proposal: DomainBeanLifecycleProposal) throws -> DomainActionCard {
+        let kind: Kind
+        switch proposal.action {
+        case "mark_done": kind = .beanMarkDone
+        case "restore": kind = .beanRestore
+        case "delete": kind = .beanDelete
+        default: throw DomainProposalValidationError.invalidArguments("Unsupported lifecycle action: \(proposal.action)")
+        }
+        let (payload, baseline) = try encodeBeanLifecycle(proposal)
+        return try make(kind: kind, payload: payload, baseline: baseline)
+    }
+
+    public static func defaultBean(_ proposal: DomainDefaultBeanProposal) throws -> DomainActionCard {
+        let (payload, baseline) = encodeDefaultBean(proposal)
+        return try make(kind: .beanDefault, payload: payload, baseline: baseline)
+    }
+
+    public static func beanPreparation(_ proposal: DomainBeanPreparationProposal) throws -> DomainActionCard {
+        let (payload, baseline) = encodeBeanPreparation(proposal)
+        return try make(kind: .beanPreparation, payload: payload, baseline: baseline)
+    }
+
+    public static func shotCleanup(_ proposal: DomainShotCleanupProposal) throws -> DomainActionCard {
+        let (payload, baseline) = try encodeShotCleanup(proposal)
+        return try make(kind: .shotCleanup, payload: payload, baseline: baseline)
+    }
+
+    public static func curveMeta(_ proposal: DomainCurveMetaProposal) throws -> DomainActionCard {
+        let (payload, baseline) = encodeCurveMeta(proposal)
+        return try make(kind: .curveMeta, payload: payload, baseline: baseline)
+    }
+
+    public static func curveDelete(_ proposal: DomainCurveDeleteProposal) throws -> DomainActionCard {
+        let (payload, baseline) = encodeCurveDelete(proposal)
+        return try make(kind: .curveDelete, payload: payload, baseline: baseline)
+    }
+
+    public static func presetSlot(_ proposal: DomainPresetSlotProposal) throws -> DomainActionCard {
+        let (payload, baseline) = try encodePresetSlot(proposal)
+        return try make(kind: .presetSlot, payload: payload, baseline: baseline)
+    }
+
     public func encode() throws -> String {
         let encoded = DomainReadOnlyQuery.serializeObject([
             "schema": 1,
@@ -609,7 +1007,7 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
     }
 
     public func beanProposal() throws -> DomainBeanProposal? {
-        guard domain == .bean else { return nil }
+        guard kind == .beanCreate || kind == .beanAddBatch || kind == .beanFlavor || kind == .beanEdit else { return nil }
         return try Self.decodeBean(kind: kind, payload: payloadJSON, baseline: baselineJSON)
     }
 
@@ -619,8 +1017,54 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
     }
 
     public func reviewProposal() throws -> DomainBrewReviewProposal? {
-        guard domain == .brewReview else { return nil }
+        guard kind == .brewReview else { return nil }
         return try Self.decodeReview(payload: payloadJSON, baseline: baselineJSON)
+    }
+
+    public func stockAdjustProposal() throws -> DomainStockAdjustProposal? {
+        guard kind == .beanStockAdjust else { return nil }
+        return try Self.decodeStockAdjust(payload: payloadJSON, baseline: baselineJSON)
+    }
+
+    public func beanLifecycleProposal() throws -> DomainBeanLifecycleProposal? {
+        let expectedAction: String
+        switch kind {
+        case .beanMarkDone: expectedAction = "mark_done"
+        case .beanRestore: expectedAction = "restore"
+        case .beanDelete: expectedAction = "delete"
+        default: return nil
+        }
+        return try Self.decodeBeanLifecycle(expectedAction: expectedAction, payload: payloadJSON, baseline: baselineJSON)
+    }
+
+    public func defaultBeanProposal() throws -> DomainDefaultBeanProposal? {
+        guard kind == .beanDefault else { return nil }
+        return try Self.decodeDefaultBean(payload: payloadJSON, baseline: baselineJSON)
+    }
+
+    public func beanPreparationProposal() throws -> DomainBeanPreparationProposal? {
+        guard kind == .beanPreparation else { return nil }
+        return try Self.decodeBeanPreparation(payload: payloadJSON, baseline: baselineJSON)
+    }
+
+    public func shotCleanupProposal() throws -> DomainShotCleanupProposal? {
+        guard kind == .shotCleanup else { return nil }
+        return try Self.decodeShotCleanup(payload: payloadJSON, baseline: baselineJSON)
+    }
+
+    public func curveMetaProposal() throws -> DomainCurveMetaProposal? {
+        guard kind == .curveMeta else { return nil }
+        return try Self.decodeCurveMeta(payload: payloadJSON, baseline: baselineJSON)
+    }
+
+    public func curveDeleteProposal() throws -> DomainCurveDeleteProposal? {
+        guard kind == .curveDelete else { return nil }
+        return try Self.decodeCurveDelete(payload: payloadJSON, baseline: baselineJSON)
+    }
+
+    public func presetSlotProposal() throws -> DomainPresetSlotProposal? {
+        guard kind == .presetSlot else { return nil }
+        return try Self.decodePresetSlot(payload: payloadJSON, baseline: baselineJSON)
     }
 
     // MARK: - Internal Verification & Codec
@@ -634,15 +1078,16 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
     ]
     private static let optionalBeanV3Keys: Set<String> = [
         "batchId", "roaster", "country", "region", "farm", "process", "variety", "altitude",
-        "roastLevel", "agtron", "restDays", "peakDays", "brewStyle", "defaultDoseMg", "rating",
-        "brewNotes", "lotCode", "priceCents", "currency", "storageStatus", "remark", "defaultCurveId",
+        "roastLevel", "agtron", "restDays", "peakDays", "brewStyle", "defaultDoseMg", "lastGrind",
+        "rating", "brewNotes", "lotCode", "priceCents", "currency", "storageStatus", "remark",
+        "defaultCurveId",
     ]
     private static let allowedBeanKeys: Set<String> = requiredBeanKeys.union(optionalBeanV3Keys)
     private static let allowedEditSnapshotKeys: Set<String> = [
         "beanName", "flavorNotes", "roaster", "country", "region", "farm", "process", "variety",
         "altitude", "roastLevel", "agtron", "restDays", "peakDays", "brewStyle", "defaultDoseMg",
-        "rating", "brewNotes", "lotCode", "priceCents", "currency", "storageStatus", "remark",
-        "roastedOn", "openedOn", "defaultCurveId",
+        "lastGrind", "rating", "brewNotes", "lotCode", "priceCents", "currency", "storageStatus",
+        "remark", "roastedOn", "openedOn", "defaultCurveId",
     ]
 
     private static func make(kind: Kind, payload: String, baseline: String?) throws -> DomainActionCard {
@@ -652,13 +1097,33 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
         if let baseline, baseline.utf8.count > maxBaselineBytes {
             throw DomainProposalValidationError.payloadTooLarge(maxBytes: maxBaselineBytes)
         }
-        switch kind.domain {
-        case .bean:
+        switch kind {
+        case .beanCreate, .beanAddBatch, .beanFlavor, .beanEdit:
             _ = try decodeBean(kind: kind, payload: payload, baseline: baseline)
-        case .sequence:
+        case .beanStockAdjust:
+            _ = try decodeStockAdjust(payload: payload, baseline: baseline)
+        case .beanMarkDone:
+            _ = try decodeBeanLifecycle(expectedAction: "mark_done", payload: payload, baseline: baseline)
+        case .beanRestore:
+            _ = try decodeBeanLifecycle(expectedAction: "restore", payload: payload, baseline: baseline)
+        case .beanDelete:
+            _ = try decodeBeanLifecycle(expectedAction: "delete", payload: payload, baseline: baseline)
+        case .beanDefault:
+            _ = try decodeDefaultBean(payload: payload, baseline: baseline)
+        case .beanPreparation:
+            _ = try decodeBeanPreparation(payload: payload, baseline: baseline)
+        case .sequenceCreate, .sequenceReplace, .sequenceCopyPreset:
             _ = try decodeSequence(kind: kind, payload: payload, baseline: baseline, expectedRevision: 0)
         case .brewReview:
             _ = try decodeReview(payload: payload, baseline: baseline)
+        case .shotCleanup:
+            _ = try decodeShotCleanup(payload: payload, baseline: baseline)
+        case .curveMeta:
+            _ = try decodeCurveMeta(payload: payload, baseline: baseline)
+        case .curveDelete:
+            _ = try decodeCurveDelete(payload: payload, baseline: baseline)
+        case .presetSlot:
+            _ = try decodePresetSlot(payload: payload, baseline: baseline)
         }
         let hashInput = "\(kind.rawValue)\n\(payload)\n\(baseline ?? "")"
         let digest = SHA256.hash(data: Data(hashInput.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -735,6 +1200,7 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
         if let v = s.peakDays { obj["peakDays"] = v }
         if !s.brewStyle.isEmpty { obj["brewStyle"] = s.brewStyle }
         if let v = s.defaultDoseMg { obj["defaultDoseMg"] = v }
+        if !s.lastGrind.isEmpty { obj["lastGrind"] = s.lastGrind }
         if let v = s.rating { obj["rating"] = v }
         if !s.brewNotes.isEmpty { obj["brewNotes"] = s.brewNotes }
         if !s.lotCode.isEmpty { obj["lotCode"] = s.lotCode }
@@ -781,6 +1247,7 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
         if let defaultDoseMg, !(1...BeanMetadataStore.maxDoseMg).contains(defaultDoseMg) {
             throw DomainProposalValidationError.invalidArguments("Invalid defaultDoseMg")
         }
+        let lastGrind = try optString(obj, "lastGrind") ?? ""
         let rating = try optInt64(obj, "rating").map { v -> Int in
             guard (1...5).contains(v) else { throw DomainProposalValidationError.invalidArguments("Invalid rating") }
             return Int(v)
@@ -820,6 +1287,7 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
             peakDays: peakDays,
             brewStyle: brewStyle,
             defaultDoseMg: defaultDoseMg,
+            lastGrind: lastGrind,
             rating: rating,
             brewNotes: brewNotes,
             lotCode: lotCode,
@@ -872,6 +1340,7 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
         }
         let brewStyle = try optString(p, "brewStyle")
         let defaultDoseMg = try optInt64(p, "defaultDoseMg")
+        let lastGrind = try optString(p, "lastGrind")
         let rating = try optInt64(p, "rating").map { v -> Int in
             guard (1...5).contains(v) else { throw DomainProposalValidationError.invalidArguments("Invalid rating") }
             return Int(v)
@@ -899,7 +1368,7 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
         let hasAnyV3 = batchId != nil || roaster != nil || country != nil || region != nil
             || farm != nil || process != nil || variety != nil || altitude != nil
             || roastLevel != nil || agtron != nil || restDays != nil || peakDays != nil
-            || brewStyle != nil || defaultDoseMg != nil || rating != nil || brewNotes != nil
+            || brewStyle != nil || defaultDoseMg != nil || lastGrind != nil || rating != nil || brewNotes != nil
             || lotCode != nil || priceCents != nil || currency != nil || storageStatus != nil
             || remark != nil || defaultCurveId != nil
 
@@ -976,6 +1445,7 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
             peakDays: peakDays,
             brewStyle: brewStyle,
             defaultDoseMg: defaultDoseMg,
+            lastGrind: lastGrind,
             rating: rating,
             brewNotes: brewNotes,
             lotCode: lotCode,
@@ -1083,6 +1553,591 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
             before: before,
             after: after
         )
+    }
+
+    // MARK: - V2 Action Card Codecs
+
+    private static func encodeStockAdjust(_ proposal: DomainStockAdjustProposal) throws -> (String, String) {
+        guard (1...DomainStockAdjustProposal.maxItems).contains(proposal.items.count) else {
+            throw DomainProposalValidationError.invalidArguments("Stock adjust requires 1..\(DomainStockAdjustProposal.maxItems) items")
+        }
+        var itemsArr: [[String: Any]] = []
+        var baseArr: [[String: Any]] = []
+        for item in proposal.items {
+            itemsArr.append([
+                "batchId": item.batchId,
+                "beanId": item.beanId,
+                "beanName": item.beanName,
+                "currentMg": item.currentMg,
+                "targetMg": item.targetMg,
+                "reason": item.reason,
+                "markDone": item.markDone,
+            ])
+            baseArr.append([
+                "batchId": item.batchId,
+                "balanceMg": item.currentMg,
+                "archived": item.previousArchived,
+                "storageStatus": item.previousStatus,
+            ])
+        }
+        return (
+            DomainReadOnlyQuery.serializeObject(["items": itemsArr]),
+            DomainReadOnlyQuery.serializeObject(["before": baseArr])
+        )
+    }
+
+    private static func decodeStockAdjust(payload: String, baseline: String?) throws -> DomainStockAdjustProposal {
+        let p = try parseJSONObject(payload)
+        guard let baseline, Set(p.keys) == Set(["items"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid stock adjust card")
+        }
+        let b = try parseJSONObject(baseline)
+        guard Set(b.keys) == Set(["before"]),
+              let arr = p["items"] as? [[String: Any]],
+              let baseArr = b["before"] as? [[String: Any]],
+              (1...DomainStockAdjustProposal.maxItems).contains(arr.count),
+              arr.count == baseArr.count else {
+            throw DomainProposalValidationError.invalidArguments("Malformed stock adjust items")
+        }
+        var seen = Set<String>()
+        var items: [DomainStockAdjustItem] = []
+        for idx in 0..<arr.count {
+            let o = arr[idx]
+            let bo = baseArr[idx]
+            let batchId = try reqBoundedString(o, "batchId", maxChars: 256)
+            guard seen.insert(batchId).inserted,
+                  try reqBoundedString(bo, "batchId", maxChars: 256) == batchId else {
+                throw DomainProposalValidationError.invalidArguments("Duplicate or mismatched stock adjust batchId")
+            }
+            let currentMg = try reqInt64(o, "currentMg")
+            guard currentMg >= 0, try reqInt64(bo, "balanceMg") == currentMg else {
+                throw DomainProposalValidationError.invalidArguments("Invalid stock adjust currentMg")
+            }
+            let targetMg = try reqInt64(o, "targetMg")
+            guard (0...100_000_000).contains(targetMg) else {
+                throw DomainProposalValidationError.invalidArguments("targetMg out of range")
+            }
+            let reason = try reqBoundedString(o, "reason", maxChars: 300)
+            let markDone = try reqBool(o, "markDone")
+            items.append(DomainStockAdjustItem(
+                batchId: batchId,
+                beanId: try reqBoundedString(o, "beanId", maxChars: 256),
+                beanName: try reqBoundedString(o, "beanName", maxChars: 200),
+                currentMg: currentMg,
+                targetMg: targetMg,
+                reason: reason,
+                markDone: markDone,
+                previousArchived: try reqBool(bo, "archived"),
+                previousStatus: try reqBoundedString(bo, "storageStatus", maxChars: 16)
+            ))
+        }
+        return DomainStockAdjustProposal(items: items)
+    }
+
+    private static func encodeBeanLifecycle(_ proposal: DomainBeanLifecycleProposal) throws -> (String, String) {
+        guard ["mark_done", "restore", "delete"].contains(proposal.action),
+              (1...DomainBeanLifecycleProposal.maxItems).contains(proposal.items.count) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid bean lifecycle proposal")
+        }
+        var itemsArr: [[String: Any]] = []
+        var baseArr: [[String: Any]] = []
+        for item in proposal.items {
+            itemsArr.append([
+                "batchId": item.batchId,
+                "beanId": item.beanId,
+                "beanName": item.beanName,
+                "balanceMg": item.balanceMg,
+                "shotCount": item.shotCount,
+                "isDefaultBean": item.isDefaultBean,
+            ])
+            baseArr.append([
+                "batchId": item.batchId,
+                "balanceMg": item.balanceMg,
+                "archived": item.previousArchived,
+                "storageStatus": item.previousStatus,
+                "deleted": item.previousDeleted,
+            ])
+        }
+        let payload = DomainReadOnlyQuery.serializeObject([
+            "action": proposal.action,
+            "zeroRemaining": proposal.zeroRemaining,
+            "reason": proposal.reason ?? NSNull(),
+            "items": itemsArr,
+        ])
+        let baseline = DomainReadOnlyQuery.serializeObject(["before": baseArr])
+        return (payload, baseline)
+    }
+
+    private static func decodeBeanLifecycle(
+        expectedAction: String,
+        payload: String,
+        baseline: String?
+    ) throws -> DomainBeanLifecycleProposal {
+        let p = try parseJSONObject(payload)
+        guard let baseline,
+              Set(p.keys) == Set(["action", "zeroRemaining", "reason", "items"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid bean lifecycle card")
+        }
+        let b = try parseJSONObject(baseline)
+        guard Set(b.keys) == Set(["before"]),
+              try reqBoundedString(p, "action", maxChars: 32) == expectedAction,
+              let arr = p["items"] as? [[String: Any]],
+              let baseArr = b["before"] as? [[String: Any]],
+              (1...DomainBeanLifecycleProposal.maxItems).contains(arr.count),
+              arr.count == baseArr.count else {
+            throw DomainProposalValidationError.invalidArguments("Malformed bean lifecycle items")
+        }
+        let zeroRemaining = try reqBool(p, "zeroRemaining")
+        let reason = try optBoundedString(p, "reason", maxChars: 300)
+        var seen = Set<String>()
+        var items: [DomainBeanLifecycleItem] = []
+        for idx in 0..<arr.count {
+            let o = arr[idx]
+            let bo = baseArr[idx]
+            let batchId = try reqBoundedString(o, "batchId", maxChars: 256)
+            guard seen.insert(batchId).inserted,
+                  try reqBoundedString(bo, "batchId", maxChars: 256) == batchId else {
+                throw DomainProposalValidationError.invalidArguments("Duplicate or mismatched lifecycle batchId")
+            }
+            let balanceMg = try reqInt64(o, "balanceMg")
+            guard balanceMg >= 0, try reqInt64(bo, "balanceMg") == balanceMg else {
+                throw DomainProposalValidationError.invalidArguments("Invalid lifecycle balanceMg")
+            }
+            let shotCount = try reqInt64(o, "shotCount")
+            guard (0...1_000_000).contains(shotCount) else {
+                throw DomainProposalValidationError.invalidArguments("Invalid lifecycle shotCount")
+            }
+            items.append(DomainBeanLifecycleItem(
+                batchId: batchId,
+                beanId: try reqBoundedString(o, "beanId", maxChars: 256),
+                beanName: try reqBoundedString(o, "beanName", maxChars: 200),
+                balanceMg: balanceMg,
+                shotCount: Int(shotCount),
+                isDefaultBean: try reqBool(o, "isDefaultBean"),
+                previousArchived: try reqBool(bo, "archived"),
+                previousStatus: try reqBoundedString(bo, "storageStatus", maxChars: 16),
+                previousDeleted: try reqBool(bo, "deleted")
+            ))
+        }
+        return DomainBeanLifecycleProposal(
+            action: expectedAction,
+            zeroRemaining: zeroRemaining,
+            reason: reason,
+            items: items
+        )
+    }
+
+    private static func encodeDefaultBean(_ proposal: DomainDefaultBeanProposal) -> (String, String) {
+        let payload = DomainReadOnlyQuery.serializeObject([
+            "clear": proposal.clear,
+            "beanId": proposal.beanId ?? NSNull(),
+            "beanName": proposal.beanName ?? NSNull(),
+            "preferredBatchId": proposal.preferredBatchId ?? NSNull(),
+            "doseMg": proposal.doseMg ?? NSNull(),
+        ])
+        let baseline = DomainReadOnlyQuery.serializeObject([
+            "beanId": proposal.previousBeanId ?? NSNull(),
+            "beanName": proposal.previousBeanName ?? NSNull(),
+            "preferredBatchId": proposal.previousBatchId ?? NSNull(),
+            "doseMg": proposal.previousDoseMg ?? NSNull(),
+        ])
+        return (payload, baseline)
+    }
+
+    private static func decodeDefaultBean(payload: String, baseline: String?) throws -> DomainDefaultBeanProposal {
+        let p = try parseJSONObject(payload)
+        guard let baseline,
+              Set(p.keys) == Set(["clear", "beanId", "beanName", "preferredBatchId", "doseMg"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid default bean card")
+        }
+        let b = try parseJSONObject(baseline)
+        guard Set(b.keys) == Set(["beanId", "beanName", "preferredBatchId", "doseMg"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid default bean baseline")
+        }
+        let clear = try reqBool(p, "clear")
+        let beanId = try optBoundedString(p, "beanId", maxChars: 256)
+        let beanName = try optBoundedString(p, "beanName", maxChars: 200)
+        let preferredBatchId = try optBoundedString(p, "preferredBatchId", maxChars: 256)
+        let doseMg = try optInt64(p, "doseMg")
+        if let doseMg, !(1...BeanMetadataStore.maxDoseMg).contains(doseMg) {
+            throw DomainProposalValidationError.invalidArguments("Invalid default bean doseMg")
+        }
+        if clear {
+            guard beanId == nil else {
+                throw DomainProposalValidationError.invalidArguments("clear default bean cannot include beanId")
+            }
+        } else {
+            guard let beanId, !beanId.isEmpty, let beanName, !beanName.isEmpty else {
+                throw DomainProposalValidationError.invalidArguments("Default bean requires beanId and beanName")
+            }
+        }
+        let prevDoseMg = try optInt64(b, "doseMg")
+        if let prevDoseMg, !(1...BeanMetadataStore.maxDoseMg).contains(prevDoseMg) {
+            throw DomainProposalValidationError.invalidArguments("Invalid baseline default bean doseMg")
+        }
+        return DomainDefaultBeanProposal(
+            clear: clear,
+            beanId: beanId,
+            beanName: beanName,
+            preferredBatchId: preferredBatchId,
+            doseMg: doseMg,
+            previousBeanId: try optBoundedString(b, "beanId", maxChars: 256),
+            previousBeanName: try optBoundedString(b, "beanName", maxChars: 200),
+            previousBatchId: try optBoundedString(b, "preferredBatchId", maxChars: 256),
+            previousDoseMg: prevDoseMg
+        )
+    }
+
+    private static func encodeBeanPreparation(_ proposal: DomainBeanPreparationProposal) -> (String, String) {
+        let payload = DomainReadOnlyQuery.serializeObject([
+            "clear": proposal.clear,
+            "batchId": proposal.batchId ?? NSNull(),
+            "beanId": proposal.beanId ?? NSNull(),
+            "beanName": proposal.beanName ?? NSNull(),
+            "doseMg": proposal.doseMg ?? NSNull(),
+        ])
+        let baseline = DomainReadOnlyQuery.serializeObject([
+            "batchId": proposal.previousBatchId ?? NSNull(),
+            "beanName": proposal.previousBeanName ?? NSNull(),
+            "doseMg": proposal.previousDoseMg ?? NSNull(),
+        ])
+        return (payload, baseline)
+    }
+
+    private static func decodeBeanPreparation(payload: String, baseline: String?) throws -> DomainBeanPreparationProposal {
+        let p = try parseJSONObject(payload)
+        guard let baseline,
+              Set(p.keys) == Set(["clear", "batchId", "beanId", "beanName", "doseMg"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid bean preparation card")
+        }
+        let b = try parseJSONObject(baseline)
+        guard Set(b.keys) == Set(["batchId", "beanName", "doseMg"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid bean preparation baseline")
+        }
+        let clear = try reqBool(p, "clear")
+        let batchId = try optBoundedString(p, "batchId", maxChars: 256)
+        let beanId = try optBoundedString(p, "beanId", maxChars: 256)
+        let beanName = try optBoundedString(p, "beanName", maxChars: 200)
+        let doseMg = try optInt64(p, "doseMg")
+        if let doseMg, !(1...BeanMetadataStore.maxDoseMg).contains(doseMg) {
+            throw DomainProposalValidationError.invalidArguments("Invalid preparation doseMg")
+        }
+        if clear {
+            guard batchId == nil else {
+                throw DomainProposalValidationError.invalidArguments("clear preparation cannot include batchId")
+            }
+        } else {
+            guard let batchId, !batchId.isEmpty,
+                  let beanId, !beanId.isEmpty,
+                  let beanName, !beanName.isEmpty,
+                  doseMg != nil else {
+                throw DomainProposalValidationError.invalidArguments("Preparation requires batchId, beanId, beanName, doseMg")
+            }
+        }
+        let prevDoseMg = try optInt64(b, "doseMg")
+        if let prevDoseMg, !(1...BeanMetadataStore.maxDoseMg).contains(prevDoseMg) {
+            throw DomainProposalValidationError.invalidArguments("Invalid baseline preparation doseMg")
+        }
+        return DomainBeanPreparationProposal(
+            clear: clear,
+            batchId: batchId,
+            beanId: beanId,
+            beanName: beanName,
+            doseMg: doseMg,
+            previousBatchId: try optBoundedString(b, "batchId", maxChars: 256),
+            previousBeanName: try optBoundedString(b, "beanName", maxChars: 200),
+            previousDoseMg: prevDoseMg
+        )
+    }
+
+    private static func encodeShotCleanup(_ proposal: DomainShotCleanupProposal) throws -> (String, String) {
+        guard (1...DomainShotCleanupProposal.maxItems).contains(proposal.items.count) else {
+            throw DomainProposalValidationError.invalidArguments("Shot cleanup requires 1..\(DomainShotCleanupProposal.maxItems) items")
+        }
+        var itemsArr: [[String: Any]] = []
+        var baseArr: [[String: Any]] = []
+        for item in proposal.items {
+            itemsArr.append([
+                "shotId": item.shotId,
+                "curveId": item.curveId,
+                "curveName": item.curveName,
+                "startedAtMs": item.startedAtMs,
+                "beanName": item.beanName ?? NSNull(),
+                "revertBeans": item.revertBeans,
+                "refundableMg": item.refundableMg,
+            ])
+            baseArr.append([
+                "shotId": item.shotId,
+                "refundableMg": item.refundableMg,
+            ])
+        }
+        return (
+            DomainReadOnlyQuery.serializeObject(["items": itemsArr]),
+            DomainReadOnlyQuery.serializeObject(["before": baseArr])
+        )
+    }
+
+    private static func decodeShotCleanup(payload: String, baseline: String?) throws -> DomainShotCleanupProposal {
+        let p = try parseJSONObject(payload)
+        guard let baseline, Set(p.keys) == Set(["items"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid shot cleanup card")
+        }
+        let b = try parseJSONObject(baseline)
+        guard Set(b.keys) == Set(["before"]),
+              let arr = p["items"] as? [[String: Any]],
+              let baseArr = b["before"] as? [[String: Any]],
+              (1...DomainShotCleanupProposal.maxItems).contains(arr.count),
+              arr.count == baseArr.count else {
+            throw DomainProposalValidationError.invalidArguments("Malformed shot cleanup items")
+        }
+        var seen = Set<String>()
+        var items: [DomainShotCleanupItem] = []
+        for idx in 0..<arr.count {
+            let o = arr[idx]
+            let bo = baseArr[idx]
+            let shotId = try reqBoundedString(o, "shotId", maxChars: 64)
+            guard ExtractionSamplesProjection.isValidShotId(shotId),
+                  seen.insert(shotId).inserted,
+                  try reqBoundedString(bo, "shotId", maxChars: 64) == shotId else {
+                throw DomainProposalValidationError.invalidArguments("Invalid or duplicate shotId in cleanup card")
+            }
+            let refundableMg = try reqInt64(o, "refundableMg")
+            guard refundableMg >= 0, try reqInt64(bo, "refundableMg") == refundableMg else {
+                throw DomainProposalValidationError.invalidArguments("Invalid shot cleanup refundableMg")
+            }
+            let startedAtMs = try reqInt64(o, "startedAtMs")
+            guard startedAtMs >= 0 else {
+                throw DomainProposalValidationError.invalidArguments("Invalid shot cleanup startedAtMs")
+            }
+            items.append(DomainShotCleanupItem(
+                shotId: shotId,
+                curveId: try reqBoundedString(o, "curveId", maxChars: 256),
+                curveName: try reqBoundedString(o, "curveName", maxChars: 200),
+                startedAtMs: startedAtMs,
+                beanName: try optBoundedString(o, "beanName", maxChars: 200),
+                revertBeans: try reqBool(o, "revertBeans"),
+                refundableMg: refundableMg
+            ))
+        }
+        return DomainShotCleanupProposal(items: items)
+    }
+
+    private static func encodeCurveMeta(_ proposal: DomainCurveMetaProposal) -> (String, String) {
+        let payload = DomainReadOnlyQuery.serializeObject([
+            "curveId": proposal.curveId,
+            "afterName": proposal.afterName,
+            "afterCategory": proposal.afterCategory ?? NSNull(),
+        ])
+        let baseline = DomainReadOnlyQuery.serializeObject([
+            "beforeName": proposal.beforeName,
+            "beforeCategory": proposal.beforeCategory ?? NSNull(),
+            "expectedDocument": proposal.expectedDocumentJSON,
+        ])
+        return (payload, baseline)
+    }
+
+    private static func decodeCurveMeta(payload: String, baseline: String?) throws -> DomainCurveMetaProposal {
+        let p = try parseJSONObject(payload)
+        guard let baseline,
+              Set(p.keys) == Set(["curveId", "afterName", "afterCategory"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid curve meta card")
+        }
+        let b = try parseJSONObject(baseline)
+        guard Set(b.keys) == Set(["beforeName", "beforeCategory", "expectedDocument"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid curve meta baseline")
+        }
+        let curveId = try reqBoundedString(p, "curveId", maxChars: 80)
+        guard DomainProposalTextPolicy.isValidDraftCurveId(curveId) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid draft curveId")
+        }
+        let afterName = try reqBoundedString(p, "afterName", maxChars: 100)
+        guard DomainProposalTextPolicy.isSafeSingleLine(afterName, maxChars: 100) else {
+            throw DomainProposalValidationError.invalidArguments("Unsafe afterName")
+        }
+        let afterCategory = try optBoundedString(p, "afterCategory", maxChars: 40)
+        if let afterCategory, !CustomCurveDocument.allowedCategories.contains(afterCategory) {
+            throw DomainProposalValidationError.invalidArguments("Unsupported afterCategory")
+        }
+        let beforeName = try reqBoundedString(b, "beforeName", maxChars: 100)
+        let beforeCategory = try optBoundedString(b, "beforeCategory", maxChars: 40)
+        let expectedDoc = try reqBoundedString(b, "expectedDocument", maxChars: 16_384)
+        let decodedDoc: CustomCurveDocument
+        do {
+            decodedDoc = try CustomCurveDocument.decode(expectedDoc)
+        } catch {
+            throw DomainProposalValidationError.invalidArguments("Invalid curve meta expectedDocument")
+        }
+        guard decodedDoc.id == curveId,
+              beforeName != afterName || beforeCategory != afterCategory else {
+            throw DomainProposalValidationError.invalidArguments("Curve meta card has no change or ID mismatch")
+        }
+        return DomainCurveMetaProposal(
+            curveId: curveId,
+            beforeName: beforeName,
+            afterName: afterName,
+            beforeCategory: beforeCategory,
+            afterCategory: afterCategory,
+            expectedDocumentJSON: expectedDoc
+        )
+    }
+
+    private static func encodeCurveDelete(_ proposal: DomainCurveDeleteProposal) -> (String, String) {
+        let payload = DomainReadOnlyQuery.serializeObject([
+            "targetId": proposal.targetId,
+            "isSequence": proposal.isSequence,
+            "name": proposal.name,
+            "affectedSlots": proposal.affectedSlots,
+        ])
+        let baseline = DomainReadOnlyQuery.serializeObject([
+            "expectedDocument": proposal.expectedDocumentJSON,
+        ])
+        return (payload, baseline)
+    }
+
+    private static func decodeCurveDelete(payload: String, baseline: String?) throws -> DomainCurveDeleteProposal {
+        let p = try parseJSONObject(payload)
+        guard let baseline,
+              Set(p.keys) == Set(["targetId", "isSequence", "name", "affectedSlots"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid curve delete card")
+        }
+        let b = try parseJSONObject(baseline)
+        guard Set(b.keys) == Set(["expectedDocument"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid curve delete baseline")
+        }
+        let targetId = try reqBoundedString(p, "targetId", maxChars: 80)
+        let isSequence = try reqBool(p, "isSequence")
+        if isSequence {
+            guard CurveSequenceDocument.isUserId(targetId) else {
+                throw DomainProposalValidationError.invalidArguments("Invalid user sequence id")
+            }
+        } else {
+            guard DomainProposalTextPolicy.isValidDraftCurveId(targetId) else {
+                throw DomainProposalValidationError.invalidArguments("Invalid draft curve id")
+            }
+        }
+        let name = try reqBoundedString(p, "name", maxChars: 120)
+        guard let rawSlots = p["affectedSlots"] as? [Any] else {
+            throw DomainProposalValidationError.invalidArguments("Invalid affectedSlots")
+        }
+        var slots: [Int] = []
+        for raw in rawSlots {
+            let val: Int64
+            do {
+                val = try StrictJSON.requireExactInt64(raw, label: "affectedSlots")
+            } catch {
+                throw DomainProposalValidationError.invalidArguments("Invalid affectedSlot value")
+            }
+            guard PresetSlots.userFacingSlots.contains(Int(val)) else {
+                throw DomainProposalValidationError.invalidArguments("affectedSlot out of range")
+            }
+            slots.append(Int(val))
+        }
+        let sortedUniqueSlots = Array(Set(slots)).sorted()
+        let expectedDoc = try reqBoundedString(b, "expectedDocument", maxChars: 32_768)
+        do {
+            if isSequence {
+                guard try CurveSequenceDocument.decode(expectedDoc).id == targetId else {
+                    throw DomainProposalValidationError.invalidArguments("Sequence delete id mismatch")
+                }
+            } else {
+                guard try CustomCurveDocument.decode(expectedDoc).id == targetId else {
+                    throw DomainProposalValidationError.invalidArguments("Curve delete id mismatch")
+                }
+            }
+        } catch let err as DomainProposalValidationError {
+            throw err
+        } catch {
+            throw DomainProposalValidationError.invalidArguments("Invalid expectedDocument in delete card")
+        }
+        return DomainCurveDeleteProposal(
+            targetId: targetId,
+            isSequence: isSequence,
+            name: name,
+            affectedSlots: sortedUniqueSlots,
+            expectedDocumentJSON: expectedDoc
+        )
+    }
+
+    private static func encodePresetSlot(_ proposal: DomainPresetSlotProposal) throws -> (String, String) {
+        guard PresetSlots.userFacingSlots.contains(proposal.slot) else {
+            throw DomainProposalValidationError.invalidArguments("Preset slot must be 1..4")
+        }
+        let payload = DomainReadOnlyQuery.serializeObject([
+            "slot": proposal.slot,
+            "afterCurveId": proposal.afterCurveId ?? NSNull(),
+            "afterCurveName": proposal.afterCurveName ?? NSNull(),
+        ])
+        let baseline = DomainReadOnlyQuery.serializeObject([
+            "beforeCurveId": proposal.beforeCurveId ?? NSNull(),
+            "beforeCurveName": proposal.beforeCurveName ?? NSNull(),
+        ])
+        return (payload, baseline)
+    }
+
+    private static func decodePresetSlot(payload: String, baseline: String?) throws -> DomainPresetSlotProposal {
+        let p = try parseJSONObject(payload)
+        guard let baseline,
+              Set(p.keys) == Set(["slot", "afterCurveId", "afterCurveName"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid preset slot card")
+        }
+        let b = try parseJSONObject(baseline)
+        guard Set(b.keys) == Set(["beforeCurveId", "beforeCurveName"]) else {
+            throw DomainProposalValidationError.invalidArguments("Invalid preset slot baseline")
+        }
+        let slot64 = try reqInt64(p, "slot")
+        guard PresetSlots.userFacingSlots.contains(Int(slot64)) else {
+            throw DomainProposalValidationError.invalidArguments("Preset slot out of range")
+        }
+        let afterId = try optBoundedString(p, "afterCurveId", maxChars: 80)
+        let afterName = try optBoundedString(p, "afterCurveName", maxChars: 120)
+        let beforeId = try optBoundedString(b, "beforeCurveId", maxChars: 80)
+        let beforeName = try optBoundedString(b, "beforeCurveName", maxChars: 120)
+        guard beforeId != afterId else {
+            throw DomainProposalValidationError.invalidArguments("Preset slot card requires change")
+        }
+        return DomainPresetSlotProposal(
+            slot: Int(slot64),
+            beforeCurveId: beforeId,
+            beforeCurveName: beforeName,
+            afterCurveId: afterId,
+            afterCurveName: afterName
+        )
+    }
+
+    private static func reqBoundedString(_ obj: [String: Any], _ key: String, maxChars: Int) throws -> String {
+        guard let raw = obj[key], !(raw is NSNull), let str = raw as? String,
+              !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              str.utf16.count <= maxChars else {
+            throw DomainProposalValidationError.invalidArguments("Invalid \(key)")
+        }
+        return str
+    }
+
+    private static func optBoundedString(_ obj: [String: Any], _ key: String, maxChars: Int) throws -> String? {
+        guard let raw = obj[key], !(raw is NSNull) else { return nil }
+        guard let str = raw as? String, str.utf16.count <= maxChars else {
+            throw DomainProposalValidationError.invalidArguments("Invalid \(key)")
+        }
+        return str.isEmpty ? nil : str
+    }
+
+    private static func reqInt64(_ obj: [String: Any], _ key: String) throws -> Int64 {
+        guard let val = try optInt64(obj, key) else {
+            throw DomainProposalValidationError.invalidArguments("Missing integer \(key)")
+        }
+        return val
+    }
+
+    private static func reqBool(_ obj: [String: Any], _ key: String) throws -> Bool {
+        guard let raw = obj[key], !(raw is NSNull), let num = raw as? NSNumber else {
+            throw DomainProposalValidationError.invalidArguments("\(key) must be boolean")
+        }
+        #if canImport(CoreFoundation)
+        guard CFGetTypeID(num) == CFBooleanGetTypeID() else {
+            throw DomainProposalValidationError.invalidArguments("\(key) must be boolean")
+        }
+        #endif
+        return num.boolValue
     }
 
     private static func parseJSONObject(_ raw: String) throws -> [String: Any] {

@@ -145,24 +145,8 @@ public actor AiMockDemoEngine {
     public static let claudeDemoProfileId = "mock-claude-native"
     public static let geminiDemoProfileId = "mock-gemini-native"
 
-    /// Exact 15 read-only / card / proposal local tools shared by all 4 protocols.
-    public static let localToolNames: [String] = [
-        "current_status",
-        "machine_context",
-        "curves",
-        "custom_curve_document",
-        "present_curve_cards",
-        "bean_inventory",
-        "bean_detail",
-        "curve_sequences",
-        "curve_sequence_document",
-        "extraction_history",
-        "extraction_samples",
-        "propose_custom_curve",
-        "propose_bean_entry",
-        "propose_curve_sequence",
-        "propose_brew_review",
-    ]
+    /// Exact 23 read-only / card / proposal local tools shared by all 4 protocols.
+    public static let localToolNames: [String] = AiToolName.localToolNames.map(\.rawValue)
 
     public static let webSearchToolName = "web_search"
 

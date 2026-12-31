@@ -174,6 +174,9 @@ public struct BatchMetadata: Equatable, Sendable {
     public var remark: String
     public var coverHash: String
     public var updatedAt: [String: Int64]
+    // v4 soft-delete fields (never mutates immutable BeanInventory ledger)
+    public var deleted: Bool
+    public var deletedAtMs: Int64?
 
     public init(
         openedOn: String = "",
@@ -187,7 +190,9 @@ public struct BatchMetadata: Equatable, Sendable {
         storageStatus: String = "",
         remark: String = "",
         coverHash: String = "",
-        updatedAt: [String: Int64] = [:]
+        updatedAt: [String: Int64] = [:],
+        deleted: Bool = false,
+        deletedAtMs: Int64? = nil
     ) {
         self.openedOn = openedOn
         self.archived = archived
@@ -201,16 +206,22 @@ public struct BatchMetadata: Equatable, Sendable {
         self.remark = remark
         self.coverHash = coverHash
         self.updatedAt = updatedAt
+        self.deleted = deleted
+        self.deletedAtMs = deleted ? deletedAtMs : nil
     }
 
     public var isEmpty: Bool {
-        openedOn.isEmpty && !archived && !openedOnCleared && isV2Only
+        openedOn.isEmpty && !archived && !openedOnCleared && isV2Only && isV3Only
     }
 
     public var isV2Only: Bool {
         lotCode.isEmpty && roastedOnOverride.isEmpty && !roastedOnCleared
             && priceCents == nil && currency.isEmpty && storageStatus.isEmpty
-            && remark.isEmpty && coverHash.isEmpty && updatedAt.isEmpty
+            && remark.isEmpty && coverHash.isEmpty && updatedAt.isEmpty && isV3Only
+    }
+
+    public var isV3Only: Bool {
+        !deleted && deletedAtMs == nil
     }
 }
 
@@ -233,7 +244,8 @@ public actor BeanMetadataStore {
 
     public static let schemaVersionV1 = 1
     public static let schemaVersionV2 = 2
-    public static let schemaVersion = 3
+    public static let schemaVersionV3 = 3
+    public static let schemaVersion = 4
 
     public static let maxBeanIdChars = 256
     public static let maxFlavorChars = 300
@@ -287,6 +299,9 @@ public actor BeanMetadataStore {
     private static let allowedBatchKeysV3: Set<String> = allowedBatchKeysV2.union([
         "lotCode", "roastedOnOverride", "roastedOnCleared", "priceCents", "currency",
         "storageStatus", "remark", "coverHash", "updatedAt",
+    ])
+    private static let allowedBatchKeysV4: Set<String> = allowedBatchKeysV3.union([
+        "deleted", "deletedAtMs",
     ])
     private static let whitespaceCollapseRegex = try! NSRegularExpression(pattern: #"\s+"#)
 
@@ -397,6 +412,10 @@ public actor BeanMetadataStore {
 
     public func isArchived(_ batchId: String?) -> Bool {
         nonBlank(batchId).flatMap { batchEntries[$0]?.archived } == true
+    }
+
+    public func isDeleted(_ batchId: String?) -> Bool {
+        nonBlank(batchId).flatMap { batchEntries[$0]?.deleted } == true
     }
 
     public func effectiveRoastedOn(batch: BeanBatch) -> Int64? {
@@ -577,6 +596,80 @@ public actor BeanMetadataStore {
             var next = cur
             next.storageStatus = normalized
             next.archived = archived
+            next.updatedAt = try Self.touch(cur.updatedAt, key: "storageStatus", ts: updatedAtMs)
+            return next
+        }
+    }
+
+    // MARK: - v4 Soft-Delete & Lifecycle Helpers
+
+    /// Marks a batch soft-deleted (or restores it) while preserving the immutable `BeanInventoryStore` ledger.
+    public func setDeleted(batchId: String, deleted: Bool) throws {
+        let now = clock()
+        try setDeleted(
+            batchId: batchId,
+            deleted: deleted,
+            deletedAtMs: deleted ? now : nil,
+            updatedAtMs: now
+        )
+    }
+
+    public func setDeleted(
+        batchId: String,
+        deleted: Bool,
+        deletedAtMs: Int64?,
+        updatedAtMs: Int64?
+    ) throws {
+        if let deletedAtMs, deletedAtMs < 0 {
+            throw BeanMetadataError.invalidArgument("deletedAtMs must be non-negative")
+        }
+        try updateBatch(batchId) { cur in
+            var next = cur
+            if deleted {
+                next.deleted = true
+                next.deletedAtMs = deletedAtMs ?? clock()
+                next.archived = true
+                next.storageStatus = Self.statusDone
+            } else {
+                next.deleted = false
+                next.deletedAtMs = nil
+                next.archived = false
+                next.storageStatus = Self.statusStock
+            }
+            next.updatedAt = try Self.touch(cur.updatedAt, key: "storageStatus", ts: updatedAtMs)
+            return next
+        }
+    }
+
+    /// Atomically marks a batch finished (`DONE`) and archived without soft-deleting it.
+    public func markDoneAndArchive(batchId: String) throws {
+        try markDoneAndArchive(batchId: batchId, updatedAtMs: clock())
+    }
+
+    public func markDoneAndArchive(batchId: String, updatedAtMs: Int64?) throws {
+        try updateBatch(batchId) { cur in
+            var next = cur
+            next.deleted = false
+            next.deletedAtMs = nil
+            next.archived = true
+            next.storageStatus = Self.statusDone
+            next.updatedAt = try Self.touch(cur.updatedAt, key: "storageStatus", ts: updatedAtMs)
+            return next
+        }
+    }
+
+    /// Restores an archived, done, frozen, or soft-deleted batch back to active `STOCK`.
+    public func restore(batchId: String) throws {
+        try restore(batchId: batchId, updatedAtMs: clock())
+    }
+
+    public func restore(batchId: String, updatedAtMs: Int64?) throws {
+        try updateBatch(batchId) { cur in
+            var next = cur
+            next.deleted = false
+            next.deletedAtMs = nil
+            next.archived = false
+            next.storageStatus = Self.statusStock
             next.updatedAt = try Self.touch(cur.updatedAt, key: "storageStatus", ts: updatedAtMs)
             return next
         }
@@ -997,6 +1090,9 @@ public actor BeanMetadataStore {
         if let price = meta.priceCents, !(0...maxPriceCents).contains(price) {
             throw BeanMetadataError.invalidArgument("Invalid priceCents")
         }
+        if let deletedAtMs = meta.deletedAtMs, deletedAtMs < 0 {
+            throw BeanMetadataError.invalidArgument("Invalid deletedAtMs")
+        }
         for (k, v) in meta.updatedAt {
             guard !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   k.utf16.count <= 64,
@@ -1016,7 +1112,9 @@ public actor BeanMetadataStore {
             storageStatus: try normalizeStorageStatus(meta.storageStatus),
             remark: try cleanMultiLine(meta.remark, maxChars: maxRemarkChars, label: "Remark"),
             coverHash: try cleanSingleLine(meta.coverHash, maxChars: maxCoverHashChars, label: "Cover hash"),
-            updatedAt: meta.updatedAt
+            updatedAt: meta.updatedAt,
+            deleted: meta.deleted,
+            deletedAtMs: meta.deleted ? meta.deletedAtMs : nil
         )
     }
 
@@ -1083,12 +1181,13 @@ public actor BeanMetadataStore {
         revision += 1
     }
 
-    // MARK: - JSON Codec (Schema v1 / v2 / v3 + UTF-16 Canonical SHA-256)
+    // MARK: - JSON Codec (Schema v1 / v2 / v3 / v4 + UTF-16 Canonical SHA-256)
 
     private static func encode(beans: [String: BeanMetadata], batches: [String: BatchMetadata]) throws -> Data {
         let useV1 = batches.isEmpty && beans.values.allSatisfy(\.isV1Only)
         let useV2 = !useV1 && beans.values.allSatisfy(\.isV2Only) && batches.values.allSatisfy(\.isV2Only)
-        let schema = useV1 ? schemaVersionV1 : (useV2 ? schemaVersionV2 : schemaVersion)
+        let useV3 = !useV1 && !useV2 && batches.values.allSatisfy(\.isV3Only)
+        let schema = useV1 ? schemaVersionV1 : (useV2 ? schemaVersionV2 : (useV3 ? schemaVersionV3 : schemaVersion))
 
         var beansObject: [String: Any] = [:]
         beansObject.reserveCapacity(beans.count)
@@ -1102,7 +1201,7 @@ public actor BeanMetadataStore {
                 if !meta.defaultCurveId.isEmpty { item["defaultCurveId"] = meta.defaultCurveId }
                 if let dose = meta.defaultDoseMg { item["defaultDoseMg"] = NSNumber(value: dose) }
                 if !meta.lastGrind.isEmpty { item["lastGrind"] = meta.lastGrind }
-                if schema >= schemaVersion {
+                if schema >= schemaVersionV3 {
                     if !meta.roaster.isEmpty { item["roaster"] = meta.roaster }
                     if !meta.country.isEmpty { item["country"] = meta.country }
                     if !meta.region.isEmpty { item["region"] = meta.region }
@@ -1141,7 +1240,7 @@ public actor BeanMetadataStore {
             if !meta.openedOn.isEmpty { item["openedOn"] = meta.openedOn }
             if meta.openedOnCleared && meta.openedOn.isEmpty { item["openedOnCleared"] = true }
             if meta.archived { item["archived"] = true }
-            if schema >= schemaVersion {
+            if schema >= schemaVersionV3 {
                 if !meta.lotCode.isEmpty { item["lotCode"] = meta.lotCode }
                 if !meta.roastedOnOverride.isEmpty { item["roastedOnOverride"] = meta.roastedOnOverride }
                 if meta.roastedOnCleared && meta.roastedOnOverride.isEmpty { item["roastedOnCleared"] = true }
@@ -1151,6 +1250,12 @@ public actor BeanMetadataStore {
                 if !meta.remark.isEmpty { item["remark"] = meta.remark }
                 if !meta.coverHash.isEmpty { item["coverHash"] = meta.coverHash }
                 if !meta.updatedAt.isEmpty { item["updatedAt"] = encodeUpdatedAt(meta.updatedAt) }
+            }
+            if schema >= schemaVersion {
+                if meta.deleted { item["deleted"] = true }
+                if meta.deleted, let deletedAtMs = meta.deletedAtMs {
+                    item["deletedAtMs"] = NSNumber(value: deletedAtMs)
+                }
             }
             batchesObject[batchId] = item
         }
@@ -1202,7 +1307,8 @@ public actor BeanMetadataStore {
             switch schema {
             case Int64(schemaVersionV1): return try decodeV1(root)
             case Int64(schemaVersionV2): return try decodeV2(root)
-            case Int64(schemaVersion): return try decodeV3(root)
+            case Int64(schemaVersionV3): return try decodeV3OrV4(root, allowV4: false)
+            case Int64(schemaVersion): return try decodeV3OrV4(root, allowV4: true)
             default: throw BeanMetadataError.corruptedStore("Unsupported bean metadata schema: \(schema)")
             }
         } catch let error as BeanMetadataError {
@@ -1266,7 +1372,7 @@ public actor BeanMetadataStore {
         return Snapshot(beans: beanResult, batches: batchResult)
     }
 
-    private static func decodeV3(_ root: [String: Any]) throws -> Snapshot {
+    private static func decodeV3OrV4(_ root: [String: Any], allowV4: Bool) throws -> Snapshot {
         let (beansObj, batchesObj) = try verifyPayloadChecksum(root)
         var beanResult: [String: BeanMetadata] = [:]
         for (beanId, rawItem) in beansObj {
@@ -1307,12 +1413,13 @@ public actor BeanMetadataStore {
             if !meta.isEmpty { beanResult[beanId] = meta }
         }
 
+        let allowedBatchKeys = allowV4 ? allowedBatchKeysV4 : allowedBatchKeysV3
         var batchResult: [String: BatchMetadata] = [:]
         for (batchId, rawItem) in batchesObj {
             guard isValidId(batchId),
                   let item = rawItem as? [String: Any],
-                  Set(item.keys).isSubset(of: allowedBatchKeysV3) else {
-                throw BeanMetadataError.corruptedStore("Unexpected v3 batch metadata keys")
+                  Set(item.keys).isSubset(of: allowedBatchKeys) else {
+                throw BeanMetadataError.corruptedStore("Unexpected batch metadata keys")
             }
             var meta = try decodeBatchV2Fields(item)
             let roastedOnOverride: String
@@ -1336,6 +1443,18 @@ public actor BeanMetadataStore {
             meta.remark = try optString(item, "remark").map { try cleanMultiLine($0, maxChars: maxRemarkChars, label: "Remark") } ?? ""
             meta.coverHash = try optString(item, "coverHash").map { try cleanSingleLine($0, maxChars: maxCoverHashChars, label: "Cover hash") } ?? ""
             meta.updatedAt = try decodeUpdatedAt(item)
+            let deleted = allowV4 ? (try optBool(item, "deleted") ?? false) : false
+            let deletedAtMs: Int64?
+            if allowV4 && deleted, let rawDeletedAt = try optExactInt64(item, "deletedAtMs") {
+                guard rawDeletedAt >= 0 else {
+                    throw BeanMetadataError.corruptedStore("deletedAtMs must be non-negative")
+                }
+                deletedAtMs = rawDeletedAt
+            } else {
+                deletedAtMs = nil
+            }
+            meta.deleted = deleted
+            meta.deletedAtMs = deletedAtMs
             if !meta.isEmpty { batchResult[batchId] = meta }
         }
         return Snapshot(beans: beanResult, batches: batchResult)

@@ -49201,13 +49201,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show Scale"
+            "value": "Show Devices"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "显示「称重」"
+            "value": "显示「设备」"
           }
         }
       }
@@ -54689,13 +54689,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scale"
+            "value": "Devices"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "秤"
+            "value": "设备"
           }
         }
       }
@@ -54705,13 +54705,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scale"
+            "value": "Devices"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "称重"
+            "value": "设备"
           }
         }
       }

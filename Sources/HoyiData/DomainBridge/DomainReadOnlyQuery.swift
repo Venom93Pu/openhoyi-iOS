@@ -507,6 +507,7 @@ public enum DomainReadOnlyQuery {
         metadataAvailable: Bool = true,
         preparationAvailable: Bool = true,
         curveNames: [String: String] = [:],
+        defaultBean: DefaultBeanConfig? = nil,
         capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
     ) -> String {
         guard validQuery(query), validStorageStatus(storageStatus) else {
@@ -516,8 +517,9 @@ public enum DomainReadOnlyQuery {
         let statusFilter = storageStatus?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let activeStatuses: Set<String> = [BeanMetadataStore.statusStock, BeanMetadataStore.statusChilled]
 
-        // Preserve newest-first reversal then stable-sort pinned beans to front.
-        let reversed = Array(batches.reversed())
+        // Exclude soft-deleted batches; preserve newest-first reversal then stable-sort pinned beans to front.
+        let nonDeleted = batches.filter { batchMetadata[$0.batch.id]?.deleted != true }
+        let reversed = Array(nonDeleted.reversed())
         let pinned = reversed.filter { beanMetadata[$0.batch.bean.id]?.pinned == true }
         let regular = reversed.filter { beanMetadata[$0.batch.bean.id]?.pinned != true }
         let ordered = pinned + regular
@@ -553,6 +555,7 @@ public enum DomainReadOnlyQuery {
 
         var extra: [String: Any] = [
             "currentPreparation": preparationObject(preparation, beanMetadata: beanMetadata),
+            "defaultBean": defaultBeanObject(defaultBean, nonDeletedBatches: nonDeleted, beanMetadata: beanMetadata),
             "includeEmpty": includeEmpty,
             "metadataAvailable": metadataAvailable,
             "preparationAvailable": preparationAvailable,
@@ -576,7 +579,8 @@ public enum DomainReadOnlyQuery {
                 bMeta: batchMetadata[item.batch.id],
                 todayEpochDay: todayEpochDay,
                 fullText: false,
-                curveNames: curveNames
+                curveNames: curveNames,
+                defaultBeanId: defaultBean?.beanId
             )
         }
     }
@@ -591,12 +595,17 @@ public enum DomainReadOnlyQuery {
         metadataAvailable: Bool = true,
         preparationAvailable: Bool = true,
         curveNames: [String: String] = [:],
+        defaultBean: DefaultBeanConfig? = nil,
         capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
     ) -> String {
         guard !batchId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, validBeanId(batchId) else {
             return invalidArgumentsJSON()
         }
-        guard let item = batches.first(where: { $0.batch.id == batchId }) else {
+        if batchMetadata[batchId]?.deleted == true {
+            return serializeObject(["status": "not_found", "dataOnly": true])
+        }
+        let nonDeleted = batches.filter { batchMetadata[$0.batch.id]?.deleted != true }
+        guard let item = nonDeleted.first(where: { $0.batch.id == batchId }) else {
             return serializeObject(["status": "not_found", "dataOnly": true])
         }
         let detail = projectBeanBatch(
@@ -605,18 +614,107 @@ public enum DomainReadOnlyQuery {
             bMeta: batchMetadata[item.batch.id],
             todayEpochDay: todayEpochDay,
             fullText: true,
-            curveNames: curveNames
+            curveNames: curveNames,
+            defaultBeanId: defaultBean?.beanId
         )
         let text = serializeObject([
             "status": "available",
             "capturedAtEpochMs": capturedAtEpochMs,
             "bean": detail,
             "currentPreparation": preparationObject(preparation, beanMetadata: beanMetadata),
+            "defaultBean": defaultBeanObject(defaultBean, nonDeletedBatches: nonDeleted, beanMetadata: beanMetadata),
             "metadataAvailable": metadataAvailable,
             "preparationAvailable": preparationAvailable,
             "dataOnly": true,
         ])
         return text.utf16.count <= maxBeanDetailChars ? text : unavailableJSON()
+    }
+
+    public static func beanLedger(
+        batches: [BatchBalance],
+        events: [InventoryEvent],
+        beanMetadata: [String: BeanMetadata] = [:],
+        batchMetadata: [String: BatchMetadata] = [:],
+        batchId: String? = nil,
+        beanId: String? = nil,
+        shotId: String? = nil,
+        offset: Int = 0,
+        limit: Int = 25,
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
+    ) -> String {
+        guard validBeanId(batchId), validBeanId(beanId),
+              shotId == nil || ExtractionSamplesProjection.isValidShotId(shotId!) else {
+            return invalidArgumentsJSON()
+        }
+        if let batchId, batchMetadata[batchId]?.deleted == true {
+            return serializeObject(["status": "not_found", "dataOnly": true])
+        }
+        var byBatch: [String: BeanBatch] = [:]
+        byBatch.reserveCapacity(batches.count)
+        for item in batches {
+            byBatch[item.batch.id] = item.batch
+        }
+        let expectedConsumeId = shotId.map { BeanPreparationStore.consumeEventId(shotId: $0) }
+        let expectedRevertId = shotId.map { BeanPreparationStore.revertEventId(shotId: $0) }
+        let matching = events.reversed().filter { ev in
+            if let batchId, ev.batchId != batchId {
+                return false
+            }
+            if batchId == nil && batchMetadata[ev.batchId]?.deleted == true {
+                return false
+            }
+            if let beanId, byBatch[ev.batchId]?.bean.id != beanId {
+                return false
+            }
+            if let expectedConsumeId, let expectedRevertId,
+               ev.eventId != expectedConsumeId && ev.eventId != expectedRevertId {
+                return false
+            }
+            return true
+        }
+        return pagedJSON(
+            rows: matching,
+            requestedOffset: offset,
+            requestedLimit: limit,
+            maxLimit: 50,
+            maxChars: maxBeanDetailChars,
+            capturedAtEpochMs: capturedAtEpochMs
+        ) { ev in
+            let batch = byBatch[ev.batchId]
+            let displayName: String? = batch.map { b in
+                let display = beanMetadata[b.bean.id]?.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (display?.isEmpty == false) ? display! : b.bean.name
+            }
+            let kindName: String
+            switch ev.kind {
+            case .add: kindName = "ADD"
+            case .consume: kindName = "CONSUME"
+            case .adjust: kindName = "ADJUST"
+            }
+            let extractedShotId: String?
+            if ev.eventId.hasPrefix("shot-dose:") {
+                extractedShotId = String(ev.eventId.dropFirst("shot-dose:".count))
+            } else if ev.eventId.hasPrefix("shot-revert:") {
+                extractedShotId = String(ev.eventId.dropFirst("shot-revert:".count))
+            } else {
+                extractedShotId = nil
+            }
+            var row: [String: Any] = [
+                "eventId": prefixUTF16(ev.eventId, 80),
+                "batchId": prefixUTF16(ev.batchId, 80),
+                "beanId": batch.map { prefixUTF16($0.bean.id, 80) } ?? NSNull(),
+                "beanName": displayName.map { prefixUTF16($0, 100) } ?? NSNull(),
+                "kind": kindName,
+                "deltaGrams": Double(ev.deltaMg) / 1_000.0,
+                "balanceGrams": Double(ev.balanceMg) / 1_000.0,
+                "reason": ev.reason.map { prefixUTF16($0, 200) } ?? NSNull(),
+                "occurredAtEpochMs": ev.occurredAtEpochMs ?? NSNull(),
+            ]
+            if let extractedShotId {
+                row["shotId"] = prefixUTF16(extractedShotId, 80)
+            }
+            return row
+        }
     }
 
     // MARK: - Curve Sequences & Sequence Documents
@@ -757,6 +855,7 @@ public enum DomainReadOnlyQuery {
         curveDisplayNames: [String: String] = [:],
         physicsDiagnosticsByShotId: [String: ShotPhysicsSummary] = [:],
         sinceMs: Int64? = nil,
+        untilMs: Int64? = nil,
         updatedSinceMs: Int64? = nil,
         selectedHistoryId: String? = nil,
         capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
@@ -765,6 +864,8 @@ public enum DomainReadOnlyQuery {
               validBeanId(beanId),
               validQuery(beanQuery ?? ""),
               (sinceMs == nil || sinceMs! >= 0),
+              (untilMs == nil || untilMs! >= 0),
+              (sinceMs == nil || untilMs == nil || untilMs! >= sinceMs!),
               (updatedSinceMs == nil || updatedSinceMs! >= 0) else {
             return invalidArgumentsJSON()
         }
@@ -815,6 +916,7 @@ public enum DomainReadOnlyQuery {
             return (curveId == nil || obs.curveId == curveId)
                 && (beanId == nil || notes.beanId == beanId)
                 && (sinceMs == nil || obs.startedAtMs >= sinceMs!)
+                && (untilMs == nil || obs.startedAtMs <= untilMs!)
                 && (updatedSinceMs == nil || effectiveUpdatedTs >= updatedSinceMs!)
                 && (query.isEmpty
                     || effectiveName?.localizedCaseInsensitiveContains(query) == true
@@ -1157,13 +1259,33 @@ public enum DomainReadOnlyQuery {
         ] as [String: Any]
     }
 
+    private static func defaultBeanObject(
+        _ defaultBean: DefaultBeanConfig?,
+        nonDeletedBatches: [BatchBalance],
+        beanMetadata: [String: BeanMetadata]
+    ) -> Any {
+        guard let defaultBean,
+              let match = nonDeletedBatches.first(where: { $0.batch.bean.id == defaultBean.beanId }) else {
+            return NSNull()
+        }
+        let display = beanMetadata[defaultBean.beanId]?.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (display?.isEmpty == false) ? display! : match.batch.bean.name
+        return [
+            "beanId": prefixUTF16(defaultBean.beanId, 80),
+            "beanName": prefixUTF16(name, 100),
+            "preferredBatchId": defaultBean.preferredBatchId.map { prefixUTF16($0, 80) } ?? NSNull(),
+            "doseGrams": defaultBean.doseMg.map { Double($0) / 1_000.0 } ?? NSNull(),
+        ] as [String: Any]
+    }
+
     private static func projectBeanBatch(
         item: BatchBalance,
         meta: BeanMetadata?,
         bMeta: BatchMetadata?,
         todayEpochDay: Int64,
         fullText: Bool,
-        curveNames: [String: String]
+        curveNames: [String: String],
+        defaultBeanId: String? = nil
     ) -> [String: Any] {
         let batch = item.batch
         let effectiveName = (meta?.displayName.isEmpty == false) ? meta!.displayName : batch.bean.name
@@ -1185,6 +1307,7 @@ public enum DomainReadOnlyQuery {
             "balanceGrams": Double(item.balanceMg) / 1_000.0,
             "initialGrams": Double(batch.initialMg) / 1_000.0,
             "archived": archived,
+            "isDefaultBean": defaultBeanId != nil && batch.bean.id == defaultBeanId,
             "storageStatus": effectiveStatus,
             "flavorNotes": flavor ?? NSNull(),
             "purchasedOn": batch.purchasedOnEpochDay.map { BeanCalendarDay.formatISO(epochDay: $0) } ?? NSNull(),

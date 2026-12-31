@@ -506,7 +506,7 @@ struct AdaptiveRootShell: View {
                     Circle()
                         .fill(connected ? theme.success : theme.muted)
                         .frame(width: 7, height: 7)
-                    Text(strings("task_scale_studio_tab"))
+                    Text(strings.bi("电子秤", "Scale"))
                         .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .foregroundStyle(theme.ink)
                         .lineLimit(1)
@@ -541,7 +541,7 @@ struct AdaptiveRootShell: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
             connected
-                ? "\(strings("task_scale_studio_tab")) \(store.freshWeightText)"
+                ? "\(strings.bi("电子秤", "Scale")) \(store.freshWeightText)"
                 : "\(strings("scale_disconnected")) · \(strings.bi("点击连接", "Tap to link"))"
         )
         .accessibilityIdentifier("nav_rail_scale_status_card")
@@ -839,7 +839,7 @@ struct AdaptiveRootShell: View {
         case .curves: return "waveform.path.ecg"
         case .history: return "clock.arrow.circlepath"
         case .beans: return active ? "leaf.fill" : "leaf"
-        case .scale: return active ? "scalemass.fill" : "scalemass"
+        case .scale: return active ? "cpu.fill" : "cpu"
         case .settings: return active ? "gearshape.fill" : "gearshape"
         }
     }

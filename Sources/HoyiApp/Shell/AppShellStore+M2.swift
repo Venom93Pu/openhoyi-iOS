@@ -113,6 +113,7 @@ extension AppShellStore {
         lastBeanSettlementReport = nil
         defaultBeanConfig = nil
         defaultBeanSkipNextShot = false
+        dismissPendingBeanLifecycleUndo()
         defaultBeanRevision = 0
         effectiveBeanState = .none
         resolvedDefaultBadgeBatchId = nil
@@ -1154,13 +1155,6 @@ extension AppShellStore {
     // MARK: - Beans, Default Bean, Cup Estimates & Brew Journal API (Task 10 + M5a)
 
     func refreshBeanAndJournalSnapshots() async {
-        if let inventory = beanInventoryStore {
-            beanBalances = await inventory.batches()
-            beanInventoryEvents = await inventory.events()
-        } else {
-            beanBalances = []
-            beanInventoryEvents = []
-        }
         if let meta = beanMetadataStore {
             beanMetadataSnapshot = BeanMetadataSnapshot(
                 beans: await meta.all(),
@@ -1168,6 +1162,14 @@ extension AppShellStore {
             )
         } else {
             beanMetadataSnapshot = BeanMetadataSnapshot()
+        }
+        if let inventory = beanInventoryStore {
+            let allBatches = await inventory.batches()
+            beanBalances = allBatches.filter { beanMetadataSnapshot.batches[$0.batch.id]?.deleted != true }
+            beanInventoryEvents = await inventory.events()
+        } else {
+            beanBalances = []
+            beanInventoryEvents = []
         }
         if let menu = todayBeanMenuStore, let snap = try? await menu.snapshot() {
             todayMenuSnapshot = snap
@@ -1482,6 +1484,130 @@ extension AppShellStore {
         }
         try await meta.editBatchProfile(batchId: batchId, edit)
         await refreshBeanAndJournalSnapshots()
+    }
+
+    // MARK: - Manual Bean Lifecycle Transactions & 6s Lossless Undo
+
+    @discardableResult
+    func markBeanBatchDone(
+        batchId: String,
+        displayName: String,
+        zeroRemaining: Bool = true,
+        reason: String? = nil
+    ) async throws -> BeanLifecycleOps.LifecycleUndo {
+        guard let inventory = beanInventoryStore, let meta = beanMetadataStore else {
+            throw BeanLifecycleError.invalidState("豆仓存储暂不可用")
+        }
+        let effectiveReason = reason ?? (language == .chinese ? "标记喝完归零" : "Marked finished")
+        let undo = try await BeanLifecycleOps.markDoneBatches(
+            batchIds: [batchId],
+            zeroRemaining: zeroRemaining,
+            zeroReason: effectiveReason,
+            inventory: inventory,
+            metadata: meta,
+            preparation: beanPreparationStore,
+            defaultBean: defaultBeanPreferenceStore
+        )
+        await refreshBeanAndJournalSnapshots()
+        notifyCloudDriveLocalChange(reason: "bean_mark_done")
+        armPendingBeanLifecycleUndo(
+            labelZh: "已标记「\(displayName)」喝完",
+            labelEn: "Marked \(displayName) as finished",
+            token: undo
+        )
+        return undo
+    }
+
+    @discardableResult
+    func restoreBeanBatch(batchId: String) async throws -> BeanLifecycleOps.LifecycleUndo {
+        guard let inventory = beanInventoryStore, let meta = beanMetadataStore else {
+            throw BeanLifecycleError.invalidState("豆仓存储暂不可用")
+        }
+        let undo = try await BeanLifecycleOps.restoreBatches(
+            batchIds: [batchId],
+            inventory: inventory,
+            metadata: meta
+        )
+        await refreshBeanAndJournalSnapshots()
+        notifyCloudDriveLocalChange(reason: "bean_restore")
+        return undo
+    }
+
+    @discardableResult
+    func softDeleteBeanBatch(
+        batchId: String,
+        displayName: String
+    ) async throws -> BeanLifecycleOps.LifecycleUndo {
+        guard let inventory = beanInventoryStore, let meta = beanMetadataStore else {
+            throw BeanLifecycleError.invalidState("豆仓存储暂不可用")
+        }
+        let undo = try await BeanLifecycleOps.softDeleteBatches(
+            batchIds: [batchId],
+            inventory: inventory,
+            metadata: meta,
+            preparation: beanPreparationStore,
+            defaultBean: defaultBeanPreferenceStore
+        )
+        await refreshBeanAndJournalSnapshots()
+        notifyCloudDriveLocalChange(reason: "bean_soft_delete")
+        armPendingBeanLifecycleUndo(
+            labelZh: "已删除「\(displayName)」批次",
+            labelEn: "Deleted batch \(displayName)",
+            token: undo
+        )
+        return undo
+    }
+
+    @discardableResult
+    func undoPendingBeanLifecycle() async throws -> Bool {
+        guard let pending = pendingBeanLifecycleUndo,
+              let inventory = beanInventoryStore,
+              let meta = beanMetadataStore else {
+            return false
+        }
+        dismissPendingBeanLifecycleUndo()
+        let restored = await BeanLifecycleOps.undoLifecycle(
+            pending.token,
+            undoReason: language == .chinese ? "撤销豆仓操作" : "Undo bean lifecycle action",
+            inventory: inventory,
+            metadata: meta,
+            preparation: beanPreparationStore,
+            defaultBean: defaultBeanPreferenceStore
+        )
+        await refreshBeanAndJournalSnapshots()
+        if restored {
+            notifyCloudDriveLocalChange(reason: "bean_lifecycle_undo")
+        }
+        return restored
+    }
+
+    func dismissPendingBeanLifecycleUndo() {
+        pendingBeanUndoExpiryTask?.cancel()
+        pendingBeanUndoExpiryTask = nil
+        pendingBeanLifecycleUndo = nil
+    }
+
+    private func armPendingBeanLifecycleUndo(
+        labelZh: String,
+        labelEn: String,
+        token: BeanLifecycleOps.LifecycleUndo
+    ) {
+        pendingBeanUndoExpiryTask?.cancel()
+        let item = PendingBeanLifecycleUndo(
+            actionLabelZh: labelZh,
+            actionLabelEn: labelEn,
+            token: token
+        )
+        pendingBeanLifecycleUndo = item
+        let itemId = item.id
+        pendingBeanUndoExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, let self else { return }
+            if self.pendingBeanLifecycleUndo?.id == itemId {
+                self.pendingBeanLifecycleUndo = nil
+                self.pendingBeanUndoExpiryTask = nil
+            }
+        }
     }
 
     func toggleTodayMenuHidden(batchId: String) async throws {
@@ -1952,6 +2078,7 @@ extension AppShellStore {
         stopPendingDeletionCountdown()
         pendingCurveDeletionState.clear()
         pendingDeletionBanner = nil
+        dismissPendingBeanLifecycleUndo()
         setShotHistoryStoreInternal(try? ShotHistoryStore(sandbox: sandbox))
         await instantiateM2Stores(sandbox: sandbox)
         try? await beanSyncLinkStore?.reloadFromDisk()

@@ -1127,4 +1127,97 @@ struct BeanShelfLoopbackE2ETests {
         #expect(hostSnap.acceptingWrites)
         #expect(hostSnap.inFlightWriteCount == 0)
     }
+
+    @Test("BeanShelf soft-delete isolation: unlinked deleted omitted, linked deleted exports 0g DONE archived and is never resurrected")
+    func beanShelfSoftDeleteIsolationAndTombstonePreservation() async throws {
+        let h = try await makeHarness()
+        defer { Task { await h.stopAndCleanup() } }
+
+        // Seed 2 batches: one unlinked soft-deleted, one linked soft-deleted.
+        let unlinkedBatch = BeanBatch(id: "batch-del-unlinked", bean: Bean(id: "bean-del-1", name: "Unlinked Deleted"), initialMg: 250_000)
+        let linkedBatch = BeanBatch(id: "batch-del-linked", bean: Bean(id: "bean-del-2", name: "Linked Deleted"), initialMg: 200_000)
+        _ = try await h.inventory.addBatch(eventId: "ev-u1", batch: unlinkedBatch, occurredAtEpochMs: h.clock.nowMs())
+        _ = try await h.inventory.addBatch(eventId: "ev-l1", batch: linkedBatch, occurredAtEpochMs: h.clock.nowMs())
+
+        // Pair a BeanShelf client with PIN.
+        let pin = await h.host.rotatePin().pin
+        let pairResp = try SyncDTOCodec.decode(
+            PairResponse.self,
+            from: (try await LoopbackHTTPClient.send(
+                port: h.port,
+                method: "POST",
+                path: SyncProtocol.pathPairRequest,
+                headers: ["Content-Type": "application/json"],
+                body: try SyncDTOCodec.encode(PairRequest(clientId: "cli-softdel", pin: pin))
+            )).body
+        )
+        let token = try #require(pairResp.authToken)
+
+        // Link ONLY linkedBatch to external BeanShelf ID "del-99".
+        try await h.linkStore.upsertLink(
+            BeanSyncLink(
+                linkId: "bs:del-99",
+                localBeanId: linkedBatch.bean.id,
+                localBatchId: linkedBatch.id,
+                externalBeanId: "del-99",
+                peerId: "cli-softdel",
+                linkedAtMs: h.clock.nowMs()
+            )
+        )
+
+        // Soft-delete both batches locally.
+        try await h.metadata.setDeleted(batchId: unlinkedBatch.id, deleted: true, deletedAtMs: h.clock.nowMs(), updatedAtMs: h.clock.nowMs())
+        try await h.metadata.setDeleted(batchId: linkedBatch.id, deleted: true, deletedAtMs: h.clock.nowMs(), updatedAtMs: h.clock.nowMs())
+
+        let s1 = try SyncDTOCodec.decode(
+            SessionBeginResponse.self,
+            from: (try await signedPost(
+                port: h.port,
+                path: SyncProtocol.pathSessionBegin,
+                clientId: "cli-softdel",
+                authToken: token,
+                timestampMs: h.clock.nowMs(),
+                payload: SessionBeginRequest(peerId: "cli-softdel")
+            )).body
+        )
+
+        // Client tries to send an active update for bs:del-99 -> must NOT resurrect local soft-deleted tombstone!
+        var inboundActive = BeanSnapshotDto(
+            linkId: "bs:del-99",
+            externalBeanId: "del-99",
+            name: "Linked Deleted",
+            initialMg: 200_000,
+            balanceMg: 150_000,
+            storageStatus: SyncProtocol.statusStock,
+            archived: false
+        )
+        inboundActive.fieldUpdatedAtMs = ["storageStatus": h.clock.nowMs() + 10_000]
+        let beansResp = try SyncDTOCodec.decode(
+            SyncBeansResponse.self,
+            from: (try await signedPost(
+                port: h.port,
+                path: SyncProtocol.pathSyncBeans,
+                clientId: "cli-softdel",
+                authToken: token,
+                timestampMs: h.clock.nowMs(),
+                payload: SyncBeansRequest(
+                    peerId: "cli-softdel",
+                    sessionId: s1.sessionId,
+                    sinceMs: 0,
+                    beans: [inboundActive]
+                )
+            )).body
+        )
+
+        // Unlinked soft-deleted batch MUST NOT appear in server export!
+        let allExported = beansResp.mergedBeans + beansResp.newFromServer
+        #expect(!allExported.contains(where: { $0.linkId == "hy:\(unlinkedBatch.id)" }))
+        // Linked soft-deleted batch MUST export as 0g / DONE / archived=true!
+        let exportedLinked = try #require(allExported.first(where: { $0.linkId == "bs:del-99" }))
+        #expect(exportedLinked.balanceMg == 0)
+        #expect(exportedLinked.storageStatus == SyncProtocol.statusDone)
+        #expect(exportedLinked.archived == true)
+        // Local tombstone MUST remain intact!
+        #expect(await h.metadata.isDeleted(linkedBatch.id) == true)
+    }
 }

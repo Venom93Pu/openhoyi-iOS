@@ -462,6 +462,20 @@ public actor BrewJournalStore {
         return true
     }
 
+    /// Restores a previously deleted entry snapshot if its shot ID does not already exist.
+    @discardableResult
+    public func restore(_ entry: BrewJournalEntry) throws -> Bool {
+        try Self.validate(entry.observation)
+        try Self.validate(entry.notes)
+        guard records[entry.observation.id] == nil else { return false }
+        var nextOrder = recordOrder
+        var nextRecords = records
+        nextOrder.append(entry.observation.id)
+        nextRecords[entry.observation.id] = entry
+        try commit(order: nextOrder, records: nextRecords)
+        return true
+    }
+
     @discardableResult
     public func importRecent(_ values: [BrewJournalObservation]) throws -> Int {
         var nextOrder = recordOrder

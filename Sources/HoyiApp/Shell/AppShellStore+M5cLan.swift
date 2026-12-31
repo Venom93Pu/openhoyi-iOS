@@ -514,6 +514,7 @@ extension AppShellStore {
             curveSequences: curveSequences,
             beanSyncLinks: beanSyncLinks,
             factoryCatalog: resolvedCatalog,
+            defaultBeanPreference: defaultBeanPreferenceStore,
             samplesProvider: { shotId in
                 (try? await shotHistory.loadSamples(id: shotId)) ?? []
             },
