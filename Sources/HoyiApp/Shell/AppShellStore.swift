@@ -212,6 +212,7 @@ final class AppShellStore {
     private(set) var scaleDeviceAddress: String?
     private(set) var savedCoffeePasswordAddresses: Set<String> = []
     private(set) var coffeeAuthFailureAddress: String?
+    private(set) var coffeeLastFailure: CoffeeSessionFailure?
     private(set) var bleScanMessage: String?
     private(set) var rememberedDevices: RememberedDevicePreferences = RememberedDevicePreferences()
     private(set) var coffeeAutoConnectPausedRemainingSec: Int?
@@ -933,6 +934,7 @@ final class AppShellStore {
         coffeeDeviceAddress = nil
         pendingCoffeePasswordToPersist = nil
         coffeeAuthFailureAddress = nil
+        coffeeLastFailure = nil
     }
 
     func clearScaleDeviceAddressForMcpDisconnectInternal() {
@@ -2319,6 +2321,7 @@ final class AppShellStore {
             coffeeDeviceAddress = address
             refreshSavedPasswordPresence(for: address)
             coffeeAuthFailureAddress = nil
+            coffeeLastFailure = nil
             if let resolvedName = deviceName ?? discoveredName(for: address) {
                 rememberedDevices.coffeeName = resolvedName
             }
@@ -2394,6 +2397,7 @@ final class AppShellStore {
             coffeeDeviceAddress = nil
             pendingCoffeePasswordToPersist = nil
             coffeeAuthFailureAddress = nil
+            coffeeLastFailure = nil
             await refreshLiveSnapshot(triggerTick: false)
         } catch {
             guard ownsLiveBridge(bridge) else { return }
@@ -2811,6 +2815,9 @@ final class AppShellStore {
         appInForeground = isActive
         syncIdleTimer()
         if isActive && runtimeMode == .live {
+            let now = Self.monotonicNowMs()
+            coffeeAutoConnectPolicy.requestSoon(nowMs: now)
+            scaleAutoConnectPolicy.requestSoon(nowMs: now)
             Task { [weak self] in
                 await self?.evaluateAutoConnectIfEligible(reason: "foreground_active")
             }
@@ -2856,6 +2863,7 @@ final class AppShellStore {
         lastAppliedBridgeMessageSeq = 0
         pendingCoffeePasswordToPersist = nil
         coffeeAuthFailureAddress = nil
+        coffeeLastFailure = nil
         activeShotObservedRunning = false
         emergencyStopRequestedDuringStart = false
         activeCurveId = nil
@@ -3201,6 +3209,7 @@ final class AppShellStore {
         lastObservedMonotonicMs = snap.nowMs
         coffeeState = snap.coffeeState
         coffeeDeviceAddress = snap.coffeeAddress
+        coffeeLastFailure = snap.coffeeLastFailure
         if snap.coffeeAddress != previousCoffeeAddress {
             refreshSavedPasswordPresence(for: snap.coffeeAddress)
         }
@@ -3255,9 +3264,16 @@ final class AppShellStore {
 
         // Remember connected coffee machine & scale locally (outside backup ZIPs; passwords remain in Keychain).
         var rememberedChanged = false
+        let coffeeFailureDecision: CoffeeAutoConnectFailureDecision? = snap.coffeeState == .failed
+            ? CoffeeAutoConnectFailurePolicy.evaluate(
+                failure: snap.coffeeLastFailure,
+                hasPendingNewPassword: pendingCoffeePasswordToPersist != nil
+            )
+            : nil
         if snap.coffeeState == .ready, let addr = snap.coffeeAddress {
             if previousCoffeeState != .ready {
                 coffeeAutoConnectPolicy.recordConnected()
+                scaleAutoConnectPolicy.requestSoon(nowMs: snap.nowMs)
             }
             if rememberedDevices.coffeeAddress?.caseInsensitiveCompare(addr) != .orderedSame {
                 rememberedDevices.coffeeAddress = addr
@@ -3268,12 +3284,17 @@ final class AppShellStore {
                 rememberedChanged = true
             }
         } else if snap.coffeeState == .failed && previousCoffeeState != .failed {
-            coffeeAutoConnectPolicy.recordFailure(nowMs: snap.nowMs)
+            if coffeeFailureDecision?.retryKind == .connectTimeout {
+                coffeeAutoConnectPolicy.recordConnectTimeout(nowMs: snap.nowMs)
+            } else {
+                coffeeAutoConnectPolicy.recordFailure(nowMs: snap.nowMs)
+            }
         }
 
         if snap.scaleState == .ready, let addr = snap.scaleAddress, let proto = snap.scaleProtocolId {
             if previousScaleState != .ready {
                 scaleAutoConnectPolicy.recordConnected()
+                coffeeAutoConnectPolicy.requestSoon(nowMs: snap.nowMs)
             }
             if rememberedDevices.scaleAddress?.caseInsensitiveCompare(addr) != .orderedSame
                 || rememberedDevices.scaleProtocolId != proto {
@@ -3286,7 +3307,11 @@ final class AppShellStore {
                 rememberedChanged = true
             }
         } else if snap.scaleState == .failed && previousScaleState != .failed {
-            scaleAutoConnectPolicy.recordFailure(nowMs: snap.nowMs)
+            if previousScaleState == .connecting {
+                scaleAutoConnectPolicy.recordConnectTimeout(nowMs: snap.nowMs)
+            } else {
+                scaleAutoConnectPolicy.recordFailure(nowMs: snap.nowMs)
+            }
         }
 
         if rememberedChanged {
@@ -3322,7 +3347,7 @@ final class AppShellStore {
         } else if snap.coffeeState == .failed {
             let failedAddr = snap.coffeeAddress ?? pendingCoffeePasswordToPersist?.address ?? previousCoffeeAddress
             pendingCoffeePasswordToPersist = nil
-            if let failedAddr {
+            if coffeeFailureDecision?.blocksAutoConnectForAuth == true, let failedAddr {
                 coffeeAuthFailureAddress = failedAddr
             }
         }

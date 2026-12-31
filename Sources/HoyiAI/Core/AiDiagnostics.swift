@@ -24,6 +24,8 @@ public enum AiDiagnosticEvent: String, Equatable, Hashable, Sendable {
     case shotReviewReserved = "ai.shot_review_reserved"
     case shotReviewCompleted = "ai.shot_review_completed"
     case shotReviewFailed = "ai.shot_review_failed"
+    case toolExecuted = "ai.tool_executed"
+    case toolBudgetFinalizing = "ai.tool_budget_finalizing"
 }
 
 /// Sanitized closed-set trace recorder forwarding only enum/numeric metadata to `TraceStore`.
@@ -43,7 +45,9 @@ public struct AiDiagnosticRecorder: Sendable {
         httpStatus: Int? = nil,
         attempt: Int? = nil,
         bytes: Int? = nil,
-        tokens: Int? = nil
+        tokens: Int? = nil,
+        toolName: AiToolName? = nil,
+        isError: Bool? = nil
     ) {
         guard let traceStore else { return }
         var fields: [String: String] = [:]
@@ -70,6 +74,12 @@ public struct AiDiagnosticRecorder: Sendable {
         }
         if let tokens {
             fields["tokens"] = String(tokens)
+        }
+        if let toolName {
+            fields["tool"] = toolName.rawValue
+        }
+        if let isError {
+            fields["isError"] = isError ? "true" : "false"
         }
         traceStore.record(kind: event.rawValue, fields: fields)
     }

@@ -1,6 +1,9 @@
 import HoyiData
 import HoyiPresentation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Unified 60fps SwiftUI `Canvas` multi-curve chart for both live extraction and historical replay:
 /// - 6 user-selectable curves (`PRESSURE` bar, `TEMPERATURE` °C, `WATER_FLOW` cyan mL/s, `FLOW` green g/s,
@@ -1402,8 +1405,6 @@ private struct SingleShotScrubPlotOverlay: View {
     let chartTokens: ChartThemeTokens
     let onSelectPointIndex: (Int) -> Void
 
-    @State private var isScrubDragActive: Bool = false
-
     @Environment(\.hoyiTheme) private var theme
 
     var body: some View {
@@ -1416,39 +1417,25 @@ private struct SingleShotScrubPlotOverlay: View {
             )
 
             ZStack(alignment: .topLeading) {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 10)
-                            .onChanged { value in
-                                if !isScrubDragActive {
-                                    let dx = abs(value.translation.width)
-                                    let dy = abs(value.translation.height)
-                                    guard dx > dy else { return }
-                                    isScrubDragActive = true
-                                }
-                                let rawMs = ChartScrubMath.timeForX(
-                                    Double(value.location.x),
-                                    plotLeft: Double(plot.minX),
-                                    plotRight: Double(plot.maxX),
-                                    timeStartMs: timeStartMs,
-                                    timeEndMs: timeEndMs
-                                )
-                                if let snapped = SingleShotScrubProjection.snap(
-                                    rawTimeMs: rawMs,
-                                    in: rawPoints,
-                                    visibleMetrics: effectiveVisible,
-                                    leverAvailable: leverAvailable,
-                                    timeStartMs: timeStartMs,
-                                    timeEndMs: timeEndMs
-                                ) {
-                                    onSelectPointIndex(snapped.pointIndex)
-                                }
-                            }
-                            .onEnded { _ in
-                                isScrubDragActive = false
-                            }
+                HorizontalChartScrubOverlay { locationX in
+                    let rawMs = ChartScrubMath.timeForX(
+                        Double(locationX),
+                        plotLeft: Double(plot.minX),
+                        plotRight: Double(plot.maxX),
+                        timeStartMs: timeStartMs,
+                        timeEndMs: timeEndMs
                     )
+                    if let snapped = SingleShotScrubProjection.snap(
+                        rawTimeMs: rawMs,
+                        in: rawPoints,
+                        visibleMetrics: effectiveVisible,
+                        leverAvailable: leverAvailable,
+                        timeStartMs: timeStartMs,
+                        timeEndMs: timeEndMs
+                    ) {
+                        onSelectPointIndex(snapped.pointIndex)
+                    }
+                }
 
                 if let snapshot = activeSnapshot {
                     let rawX = ChartScrubMath.xForTime(
@@ -1831,3 +1818,83 @@ private struct SingleShotScrubControlBar: View {
         .accessibilityIdentifier("history_chart_scrub_bar")
     }
 }
+
+#if canImport(UIKit)
+/// UIKit-backed horizontal-only pan overlay that yields vertical drags immediately to an
+/// enclosing `ScrollView` via `gestureRecognizerShouldBegin`, preventing SwiftUI `DragGesture`
+/// from stalling vertical scrolling when a touch starts over a chart on iOS 26.
+struct HorizontalChartScrubOverlay: UIViewRepresentable {
+    let onDragX: (CGFloat) -> Void
+    var onEnd: () -> Void = {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onDragX: onDragX, onEnd: onEnd)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        let pan = UIPanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handlePan(_:))
+        )
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        view.addGestureRecognizer(pan)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onDragX = onDragX
+        context.coordinator.onEnd = onEnd
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onDragX: (CGFloat) -> Void
+        var onEnd: () -> Void
+
+        init(onDragX: @escaping (CGFloat) -> Void, onEnd: @escaping () -> Void) {
+            self.onDragX = onDragX
+            self.onEnd = onEnd
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let view = pan.view else { return false }
+            let v = pan.velocity(in: view)
+            return abs(v.x) > abs(v.y) * 1.15 && abs(v.x) > 1
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard let view = pan.view else { return }
+            switch pan.state {
+            case .began, .changed:
+                onDragX(pan.location(in: view).x)
+            case .ended, .cancelled, .failed:
+                onEnd()
+            default:
+                break
+            }
+        }
+    }
+}
+#else
+struct HorizontalChartScrubOverlay: View {
+    let onDragX: (CGFloat) -> Void
+    var onEnd: () -> Void = {}
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        guard abs(value.translation.width) > abs(value.translation.height) * 1.15 else { return }
+                        onDragX(value.location.x)
+                    }
+                    .onEnded { _ in onEnd() }
+            )
+    }
+}
+#endif

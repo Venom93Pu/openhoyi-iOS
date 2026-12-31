@@ -472,8 +472,9 @@ public actor AiChatEngine {
         var finalReasoningText: String?
         var finalIsPartial = false
         var turnWebSearchesUsed: Int64 = 0
+        var toolBudgetExhausted = (await budget.remainingToolCalls()) == 0
 
-        // 5. Bounded multi-step tool loop.
+        // 5. Bounded multi-step tool loop with graceful final synthesis pass when tool budget is reached.
         while true {
             try checkNotCancelled()
             try await budget.consumeModelRequest()
@@ -485,12 +486,15 @@ public actor AiChatEngine {
             preview = currentPreview
             onPreview?(currentPreview)
 
+            let effectiveSystemPrompt = toolBudgetExhausted
+                ? Self.appendToolBudgetFinalizationNotice(to: systemPrompt, localeIsZh: input.localeIsZh)
+                : systemPrompt
             let turnRequest = AiCanonicalTurnRequest(
                 profile: profile,
                 modelId: profile.modelId,
-                systemPrompt: systemPrompt,
+                systemPrompt: effectiveSystemPrompt,
                 messages: workingHistory.messages,
-                tools: toolDeclarations,
+                tools: toolBudgetExhausted ? [] : toolDeclarations,
                 thinkingEnabled: input.thinkingEnabled && capabilities.supportsReasoningEffort,
                 reasoningEffort: input.reasoningEffort,
                 maxTokens: AiChatPolicy.defaultChatMaxTokens,
@@ -564,6 +568,11 @@ public actor AiChatEngine {
                 guard !completion.toolCalls.isEmpty else {
                     throw AiFailure(kind: .protocol)
                 }
+                // Hard safety fuse: if tools were already disabled for final synthesis yet the
+                // provider still returned tool calls, stop immediately without executing more tools.
+                guard !toolBudgetExhausted else {
+                    throw AiFailure(kind: .toolLimit)
+                }
                 let assistantMsg = AiCanonicalMessage(
                     role: .assistant,
                     text: completion.text,
@@ -576,10 +585,24 @@ public actor AiChatEngine {
 
                 var results: [AiToolResult] = []
                 results.reserveCapacity(completion.toolCalls.count)
+                var hitToolBudgetInBatch = false
 
                 for call in completion.toolCalls {
                     try checkNotCancelled()
-                    try await budget.consumeToolCall()
+                    let allowed = try await budget.tryConsumeToolCall()
+                    guard allowed else {
+                        hitToolBudgetInBatch = true
+                        let overflowResult = AiToolResult(
+                            toolCallId: call.id,
+                            providerCallId: call.providerCallId,
+                            name: call.name,
+                            contentJSON: Self.toolBudgetReachedJSON,
+                            isError: false
+                        )
+                        try await budget.recordToolOutputBytes(overflowResult.contentJSON.utf8.count)
+                        results.append(overflowResult)
+                        continue
+                    }
 
                     let stepIndex = currentPreview.toolSteps.count + 1
                     currentPreview.phase = .runningTool
@@ -603,6 +626,13 @@ public actor AiChatEngine {
 
                     let result = await toolExecutor.execute(call: call, context: toolContext)
                     try checkNotCancelled()
+                    diagnostics.record(
+                        .toolExecuted,
+                        protocolKind: profile.protocolKind,
+                        attempt: stepIndex,
+                        toolName: AiToolName(rawValue: call.name),
+                        isError: result.isError
+                    )
                     try await budget.recordToolOutputBytes(result.contentJSON.utf8.count)
                     results.append(result)
 
@@ -623,6 +653,16 @@ public actor AiChatEngine {
                     toolResults: results
                 )
                 try workingHistory.append(toolMsg)
+                let remainingTools = await budget.remainingToolCalls()
+                if hitToolBudgetInBatch || remainingTools == 0 {
+                    toolBudgetExhausted = true
+                    let usedTools = (await budget.snapshot()).toolCallsUsed
+                    diagnostics.record(
+                        .toolBudgetFinalizing,
+                        protocolKind: profile.protocolKind,
+                        attempt: usedTools
+                    )
+                }
                 continue
             }
 
@@ -801,6 +841,15 @@ public actor AiChatEngine {
             parts.append("<attached_text index=\"\(idx + 1)\" untrusted=\"true\">\n\(content)\n</attached_text>")
         }
         return parts.joined(separator: "\n\n")
+    }
+
+    private static let toolBudgetReachedJSON = #"{"status":"tool_budget_reached","message":"Per-turn tool budget reached. Do not call additional tools; synthesize a complete final answer now from all gathered evidence.","dataOnly":true}"#
+
+    private static func appendToolBudgetFinalizationNotice(to basePrompt: String, localeIsZh: Bool) -> String {
+        let notice = localeIsZh
+            ? "【本轮工具调用额度已满】请不再尝试调用任何工具，直接基于前面已经查询到的全部数据与曲线/豆子信息，为用户整理并输出完整、清晰、可落地的分析结论与调整建议。"
+            : "[Per-turn tool budget reached] Tools are now disabled for this final pass. Synthesize and output a complete, concrete, actionable final answer immediately from the evidence already gathered above."
+        return basePrompt.isEmpty ? notice : "\(basePrompt)\n\n\(notice)"
     }
 
     private static func prefixUTF16(_ value: String, maxUnits: Int) -> String {

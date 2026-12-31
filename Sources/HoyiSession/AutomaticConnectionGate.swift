@@ -67,10 +67,63 @@ public enum AutomaticConnectionGate {
     }
 }
 
+/// Retry cadence selected after a coffee machine failure.
+public enum CoffeeAutoConnectRetryKind: Equatable, Sendable {
+    /// Machine appears powered off or out of range (connect timeout); use snappy foreground listening cadence.
+    case connectTimeout
+    /// Protocol, GATT, or unexpected failure; use exponential failure backoff.
+    case standardBackoff
+}
+
+/// Pure policy decision separating genuine authentication failures from transient/unreachable failures
+/// so a powered-off coffee machine NEVER permanently locks out automatic reconnection.
+public struct CoffeeAutoConnectFailureDecision: Equatable, Sendable {
+    public let blocksAutoConnectForAuth: Bool
+    public let retryKind: CoffeeAutoConnectRetryKind
+
+    public init(blocksAutoConnectForAuth: Bool, retryKind: CoffeeAutoConnectRetryKind) {
+        self.blocksAutoConnectForAuth = blocksAutoConnectForAuth
+        self.retryKind = retryKind
+    }
+}
+
+public enum CoffeeAutoConnectFailurePolicy: Sendable {
+    public static func evaluate(
+        failure: CoffeeSessionFailure?,
+        hasPendingNewPassword: Bool
+    ) -> CoffeeAutoConnectFailureDecision {
+        switch failure {
+        case .auth:
+            return CoffeeAutoConnectFailureDecision(
+                blocksAutoConnectForAuth: true,
+                retryKind: .standardBackoff
+            )
+        case .protocolTimeout:
+            // A newly entered unpersisted password timing out without `0x83` likely indicates a wrong password.
+            // An already-verified Keychain password hitting a transient sync timeout must keep retrying.
+            return CoffeeAutoConnectFailureDecision(
+                blocksAutoConnectForAuth: hasPendingNewPassword,
+                retryKind: .standardBackoff
+            )
+        case .connect:
+            return CoffeeAutoConnectFailureDecision(
+                blocksAutoConnectForAuth: false,
+                retryKind: .connectTimeout
+            )
+        case .other, nil:
+            return CoffeeAutoConnectFailureDecision(
+                blocksAutoConnectForAuth: false,
+                retryKind: .standardBackoff
+            )
+        }
+    }
+}
+
 /// Per-role pause and exponential-like retry backoff state for automatic BLE reconnection.
 public struct AutoConnectRolePolicy: Equatable, Sendable {
     public static let manualDisconnectPauseMs: Int64 = 5 * 60 * 1_000
     public static let retryBackoffScheduleMs: [Int64] = [5_000, 15_000, 30_000]
+    public static let unreachableRetryDelayMs: Int64 = 3_000
 
     public private(set) var pausedUntilMs: Int64?
     public private(set) var consecutiveFailures: Int
@@ -122,11 +175,27 @@ public struct AutoConnectRolePolicy: Equatable, Sendable {
         clearPauseAndBackoff()
     }
 
+    /// Records a connect timeout while waiting for a powered-off / out-of-range device in the foreground.
+    /// Keeps a short cooldown between 22s hardware-offloaded connect windows instead of escalating to a 30s blind gap.
+    public mutating func recordConnectTimeout(nowMs: Int64) {
+        consecutiveFailures = 0
+        nextAllowedAttemptAtMs = nowMs + Self.unreachableRetryDelayMs
+    }
+
     public mutating func recordFailure(nowMs: Int64) {
         consecutiveFailures += 1
         let schedule = Self.retryBackoffScheduleMs
         let index = min(max(consecutiveFailures - 1, 0), schedule.count - 1)
         nextAllowedAttemptAtMs = nowMs + schedule[index]
+    }
+
+    /// Shortens any pending backoff window (e.g. on foreground return or sibling device becoming ready)
+    /// without EVER bypassing an active manual disconnect pause.
+    public mutating func requestSoon(nowMs: Int64) {
+        guard !isPaused(nowMs: nowMs) else { return }
+        if let next = nextAllowedAttemptAtMs, next > nowMs {
+            nextAllowedAttemptAtMs = nowMs
+        }
     }
 
     public func canAttemptNow(nowMs: Int64) -> Bool {

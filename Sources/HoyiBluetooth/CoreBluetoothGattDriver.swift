@@ -453,9 +453,18 @@ public final class CoreBluetoothCentralBackend: NSObject, CBCentralManagerDelega
             guard let handle = self.retainedPeripherals[peripheralID] else { return }
             handle.peripheral.delegate = nil
             handle.clearCaches()
-            // Only track local cancellation for peripherals that actually started connecting.
+            // Only track local cancellation in `disconnectTracker` when CoreBluetooth will actually emit
+            // `didDisconnectPeripheral` (`.connected` / `.disconnecting`). Cancelling a pending `.connecting`
+            // peripheral (e.g. powered-off machine timeout) does not fire `didDisconnectPeripheral`, so avoid
+            // leaking `pendingLocalCancels` and evict the stale handle so retries do a clean retrieval.
             if self.connectAttemptedPeripherals.remove(peripheralID) != nil {
-                self.disconnectTracker.recordLocalDisconnect(for: peripheralID)
+                let willEmitDidDisconnect = handle.peripheral.state == .connected
+                    || handle.peripheral.state == .disconnecting
+                if willEmitDidDisconnect {
+                    self.disconnectTracker.recordLocalDisconnect(for: peripheralID)
+                } else {
+                    self.retainedPeripherals.removeValue(forKey: peripheralID)
+                }
                 self.centralManager.cancelPeripheralConnection(handle.peripheral)
             }
         }

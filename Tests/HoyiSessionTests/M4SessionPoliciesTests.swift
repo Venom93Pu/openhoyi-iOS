@@ -360,4 +360,82 @@ struct M4SessionPoliciesTests {
         #expect(policy.nextAllowedAttemptAtMs == nil)
         #expect(policy.canAttemptNow(nowMs: 480_001) == true)
     }
+
+    @Test("autoConnectRolePolicySupportsConnectTimeoutFastRetryAndRequestSoonWithoutBypassingPause")
+    func autoConnectRolePolicySupportsConnectTimeoutFastRetryAndRequestSoonWithoutBypassingPause() {
+        #expect(AutoConnectRolePolicy.unreachableRetryDelayMs == 3_000)
+
+        var policy = AutoConnectRolePolicy()
+
+        // Repeated unreachable connect timeouts (machine powered off) stay at crisp 3s foreground cadence
+        // instead of escalating to a 30s blind gap.
+        policy.recordConnectTimeout(nowMs: 22_000)
+        #expect(policy.consecutiveFailures == 0)
+        #expect(policy.canAttemptNow(nowMs: 24_999) == false)
+        #expect(policy.canAttemptNow(nowMs: 25_000) == true)
+
+        policy.recordConnectTimeout(nowMs: 47_000)
+        policy.recordConnectTimeout(nowMs: 72_000)
+        policy.recordConnectTimeout(nowMs: 97_000)
+        #expect(policy.consecutiveFailures == 0)
+        #expect(policy.canAttemptNow(nowMs: 99_999) == false)
+        #expect(policy.canAttemptNow(nowMs: 100_000) == true)
+
+        // General failure backoff still escalates to 30s, but foreground / sibling wakeup (`requestSoon`)
+        // shortens backoff immediately while NEVER overriding the 5-minute manual disconnect pause.
+        policy.recordFailure(nowMs: 200_000)
+        policy.recordFailure(nowMs: 205_000)
+        policy.recordFailure(nowMs: 220_000)
+        #expect(policy.canAttemptNow(nowMs: 225_000) == false)
+
+        policy.requestSoon(nowMs: 225_000)
+        #expect(policy.canAttemptNow(nowMs: 225_000) == true)
+
+        // Manual disconnect pause MUST remain intact even if `requestSoon` is called.
+        policy.pauseForManualDisconnect(nowMs: 300_000)
+        policy.requestSoon(nowMs: 305_000)
+        #expect(policy.isPaused(nowMs: 305_000) == true)
+        #expect(policy.canAttemptNow(nowMs: 305_000) == false)
+        #expect(policy.canAttemptNow(nowMs: 600_000) == true)
+    }
+
+    @Test("coffeeAutoConnectFailurePolicyDistinguishesAuthFromConnectTimeoutAndSavedKeychainTimeout")
+    func coffeeAutoConnectFailurePolicyDistinguishesAuthFromConnectTimeoutAndSavedKeychainTimeout() {
+        // Machine powered off (connect timeout) MUST NEVER block auto-reconnect and uses fast 3s retry.
+        let offSaved = CoffeeAutoConnectFailurePolicy.evaluate(failure: .connect, hasPendingNewPassword: false)
+        #expect(offSaved.blocksAutoConnectForAuth == false)
+        #expect(offSaved.retryKind == .connectTimeout)
+
+        let offNewPwd = CoffeeAutoConnectFailurePolicy.evaluate(failure: .connect, hasPendingNewPassword: true)
+        #expect(offNewPwd.blocksAutoConnectForAuth == false)
+        #expect(offNewPwd.retryKind == .connectTimeout)
+
+        // Genuine auth failure ALWAYS blocks auto-connect so wrong password is not hammered.
+        let authSaved = CoffeeAutoConnectFailurePolicy.evaluate(failure: .auth, hasPendingNewPassword: false)
+        #expect(authSaved.blocksAutoConnectForAuth == true)
+        #expect(authSaved.retryKind == .standardBackoff)
+
+        let authNew = CoffeeAutoConnectFailurePolicy.evaluate(failure: .auth, hasPendingNewPassword: true)
+        #expect(authNew.blocksAutoConnectForAuth == true)
+        #expect(authNew.retryKind == .standardBackoff)
+
+        // Protocol timeout with a newly entered password indicates likely wrong password -> block & prompt.
+        let protoNew = CoffeeAutoConnectFailurePolicy.evaluate(failure: .protocolTimeout, hasPendingNewPassword: true)
+        #expect(protoNew.blocksAutoConnectForAuth == true)
+        #expect(protoNew.retryKind == .standardBackoff)
+
+        // Protocol timeout with an already-verified Keychain password -> transient radio/boot glitch, keep retrying.
+        let protoSaved = CoffeeAutoConnectFailurePolicy.evaluate(failure: .protocolTimeout, hasPendingNewPassword: false)
+        #expect(protoSaved.blocksAutoConnectForAuth == false)
+        #expect(protoSaved.retryKind == .standardBackoff)
+
+        // Other / nil failure -> never permanently blocks auto-connect.
+        let other = CoffeeAutoConnectFailurePolicy.evaluate(failure: .other, hasPendingNewPassword: false)
+        #expect(other.blocksAutoConnectForAuth == false)
+        #expect(other.retryKind == .standardBackoff)
+
+        let unknown = CoffeeAutoConnectFailurePolicy.evaluate(failure: nil, hasPendingNewPassword: false)
+        #expect(unknown.blocksAutoConnectForAuth == false)
+        #expect(unknown.retryKind == .standardBackoff)
+    }
 }

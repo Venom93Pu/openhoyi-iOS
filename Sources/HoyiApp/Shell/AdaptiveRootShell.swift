@@ -471,7 +471,7 @@ struct AdaptiveRootShell: View {
         }
     }
 
-    /// Fixed-height (`84pt`) compact scale telemetry card docked below `PreheatShellStatusCard` on wide Rail.
+    /// Fixed-height (`80pt`) compact scale telemetry card docked below `PreheatShellStatusCard` on wide Rail.
     private var railScaleStatusCard: some View {
         let connected = store.scaleState == .ready
         let cardShape = RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
@@ -484,23 +484,26 @@ struct AdaptiveRootShell: View {
                 showingScaleConnectionSheet = true
             }
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .center, spacing: 4) {
                 HStack(spacing: 5) {
                     Circle()
                         .fill(connected ? theme.success : theme.muted)
                         .frame(width: 7, height: 7)
                     Text(strings("task_scale_studio_tab"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
-                        .foregroundStyle(theme.muted)
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.ink)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.75)
+                        .allowsTightening(true)
                 }
+                .frame(maxWidth: .infinity, alignment: .center)
 
-                Text(connected ? store.freshWeightText : strings("scale_disconnected"))
+                Text(connected ? store.freshWeightText : strings.bi("未连接", "Offline"))
                     .hoyiNumericReadout(.auxiliary, weightOverride: 700, rounded: true)
                     .foregroundStyle(connected ? theme.weight : theme.muted)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
+                    .allowsTightening(true)
 
                 Text(connected
                     ? (store.latestScaleBatteryPercent.map { "\($0)%" } ?? strings("home_connected"))
@@ -511,15 +514,19 @@ struct AdaptiveRootShell: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: Self.railScaleCardHeight, maxHeight: Self.railScaleCardHeight, alignment: .leading)
+            .padding(7)
+            .frame(maxWidth: .infinity, minHeight: Self.railScaleCardHeight, maxHeight: Self.railScaleCardHeight, alignment: .center)
             .background(cardShape.fill(theme.surface))
             .overlay(cardShape.strokeBorder(theme.cardBorderStroke, lineWidth: 0.5))
         }
         .buttonStyle(.hoyiChrome)
         .disabled(store.isNavigationLocked)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+            connected
+                ? "\(strings("task_scale_studio_tab")) \(store.freshWeightText)"
+                : "\(strings("scale_disconnected")) · \(strings.bi("点击连接", "Tap to link"))"
+        )
         .accessibilityIdentifier("nav_rail_scale_status_card")
     }
 

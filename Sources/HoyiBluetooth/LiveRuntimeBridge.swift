@@ -46,6 +46,7 @@ public struct LiveRuntimeSnapshot: Sendable {
     public let nowMs: Int64
     public let coffeeState: DeviceState
     public let coffeeAddress: String?
+    public let coffeeLastFailure: CoffeeSessionFailure?
     public let scaleState: DeviceState
     public let scaleAddress: String?
     public let scaleProtocolId: String?
@@ -115,6 +116,7 @@ public struct LiveRuntimeSnapshot: Sendable {
         nowMs: Int64,
         coffeeState: DeviceState,
         coffeeAddress: String?,
+        coffeeLastFailure: CoffeeSessionFailure? = nil,
         scaleState: DeviceState,
         scaleAddress: String?,
         scaleProtocolId: String?,
@@ -163,6 +165,7 @@ public struct LiveRuntimeSnapshot: Sendable {
         self.nowMs = nowMs
         self.coffeeState = coffeeState
         self.coffeeAddress = coffeeAddress
+        self.coffeeLastFailure = coffeeLastFailure
         self.scaleState = scaleState
         self.scaleAddress = scaleAddress
         self.scaleProtocolId = scaleProtocolId
@@ -1158,6 +1161,7 @@ public final class LiveRuntimeBridge {
             nowMs: nowMs,
             coffeeState: coffeeSession.state,
             coffeeAddress: coffeeSession.address,
+            coffeeLastFailure: coffeeSession.lastFailure,
             scaleState: scaleSession.state,
             scaleAddress: scaleSession.address,
             scaleProtocolId: activeScaleProtocolId,
@@ -1182,7 +1186,7 @@ public final class LiveRuntimeBridge {
             shotRecoveryUnknown: genuineShotUnknown,
             preheatRecoveryUnknown: preheatUnknown,
             tareStatus: standaloneTare.state,
-            machineWritePendingBusy: isAnyControlWriteInFlight(),
+            machineWritePendingBusy: isAnyImmediateWriteInFlight(),
             canResyncUnknownWrite: canResyncUnknown,
             lastStopReason: extractionController.stopReason,
             lastMessage: lastMessage,
@@ -1205,7 +1209,11 @@ public final class LiveRuntimeBridge {
         )
     }
 
-    private func isAnyControlWriteInFlight() -> Bool {
+    /// True ONLY while a BLE command write or immediate protocol readback is actually in flight.
+    /// Excludes normal thermal preheat waiting (`brewPreparation.state == .waitingTemp`), which
+    /// can span minutes while warming/cooling and MUST NOT trigger false "waiting for readback"
+    /// alerts or block in-band extraction starts.
+    private func isAnyImmediateWriteInFlight() -> Bool {
         interPourPreheatInFlight
             || interPourCancelInFlight
             || staleSettingRefreshInFlight
@@ -1215,8 +1223,11 @@ public final class LiveRuntimeBridge {
             || MachineRecoveryActivity.isBusy(sleepNowTracker.state)
             || MachineRecoveryActivity.isBusy(sleepScheduleTracker.state)
             || brewPreparation.state == .writing
-            || brewPreparation.state == .waitingTemp
             || brewPreparation.state == .cancelling
+    }
+
+    private func isAnyControlWriteInFlight() -> Bool {
+        isAnyImmediateWriteInFlight() || brewPreparation.state == .waitingTemp
     }
 
     private var ongoingMachineWrite: Bool {
@@ -1250,6 +1261,16 @@ public final class LiveRuntimeBridge {
         guard let kind = machineWriteRecovery.kind else { return false }
         if MachineRecoveryWarningPolicy.isQuietNonSafety(kind) {
             return ongoingMachineWrite
+        }
+        if kind == .brewWait {
+            if brewRecoveryClearFailed {
+                return true
+            }
+            return MachineRecoveryWarningPolicy.warningKind(
+                kind: .brewWait,
+                preparation: brewPreparation.state,
+                consumedByActiveShot: brewWaitConsumedByActiveShot
+            ) != nil
         }
         return true
     }
@@ -1481,7 +1502,7 @@ public final class LiveRuntimeBridge {
             throw BluetoothCoordinatorError.extractionInProgress(extractionController.state)
         }
         if machineWriteRecovery.pending && !machineWriteRecovery.matchesDevice(identity.canonical) {
-            if hasBlockingMachineWriteRecovery {
+            if hasBlockingMachineWriteRecovery || machineWriteRecovery.kind == .brewWait {
                 traceStore?.record(kind: "machine_write.device_mismatch", fields: [
                     "requested": identity.canonical,
                     "kind": machineWriteRecovery.kind?.rawValue ?? "unknown",
@@ -1719,7 +1740,7 @@ public final class LiveRuntimeBridge {
         if let unknownKind = computeGenuineUnknownWriteKind() {
             return ("unknown_write_\(unknownKind.rawValue)", "Unresolved \(unknownKind.rawValue) write recovery requires confirmation before starting")
         }
-        if isAnyControlWriteInFlight() || hasBlockingMachineWriteRecovery {
+        if isAnyImmediateWriteInFlight() || hasBlockingMachineWriteRecovery {
             let kind = machineWriteRecovery.kind?.rawValue ?? "pending"
             return ("machine_write_pending_\(kind)", "Machine write (\(kind)) is still waiting for readback confirmation")
         }
@@ -1900,7 +1921,7 @@ public final class LiveRuntimeBridge {
                 return self.shotRecovery.owns(owner)
                     && self.coffeeSession.state == .ready
                     && !self.manualShotActive
-                    && !self.isAnyControlWriteInFlight()
+                    && !self.isAnyImmediateWriteInFlight()
                     && !self.hasBlockingMachineWriteRecovery
             }
         )
@@ -2115,7 +2136,7 @@ public final class LiveRuntimeBridge {
                     && self.shotRecovery.owns(owner)
                     && self.coffeeSession.state == .ready
                     && !self.manualShotActive
-                    && !self.isAnyControlWriteInFlight()
+                    && !self.isAnyImmediateWriteInFlight()
                     && !self.hasBlockingMachineWriteRecovery
                     && !self.hasBlockingAlarmNow(nowMs: self.clock())
             }
@@ -2198,7 +2219,14 @@ public final class LiveRuntimeBridge {
         guard !manualShotActive, !isShotUnsettled(currentEffectiveShotState()), activeSequence == nil else {
             return "萃取进行中，暂不可预热 / Extraction active blocks preheat"
         }
-        if isAnyControlWriteInFlight() {
+        if brewPreparation.state == .waitingTemp {
+            if brewPreparation.targetC == targetC {
+                _ = brewPreparation.adoptProfile(profileId, target: targetC)
+                return nil
+            }
+            return "正在预热中，请先取消当前预热 / Preheat is already in progress; cancel first"
+        }
+        if isAnyImmediateWriteInFlight() {
             return "上一条机器指令正在等待回读，请稍候 / Previous machine write is in flight; please wait"
         }
         guard !hasBlockingMachineWriteRecovery else {
@@ -2649,6 +2677,7 @@ public final class LiveRuntimeBridge {
                         && !self.shotRecovery.pending
                         && !self.manualShotActive
                         && !self.hasBlockingMachineWriteRecovery
+                        && self.brewPreparation.state != .waitingTemp
                     if permitted {
                         self.noteSettingsReadbackGap(atMs: self.clock())
                     }
@@ -4378,6 +4407,8 @@ public final class LiveRuntimeBridge {
                 generation: coffeeSession.generation,
                 isExpectedReconnectTransition: expectedReconnectInFlight
             )
+            let coord = coordinator
+            Task { await coord.syncConnectFallbackScanState() }
         }
         notifyStateChanged()
     }
@@ -4405,6 +4436,8 @@ public final class LiveRuntimeBridge {
                     extractionController.manualStop()
                 }
             }
+            let coord = coordinator
+            Task { await coord.syncConnectFallbackScanState() }
         }
         notifyStateChanged()
     }

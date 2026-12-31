@@ -207,6 +207,12 @@ class HoyiAppUITestBase: XCTestCase {
         start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: hold)
     }
 
+    /// Controlled medium-velocity drag with end-hold (minimal momentum fling) used when fine-homing
+    /// after an overshoot so 440pt short landscape viewports land on target without ping-ponging.
+    func fineDrag(from start: XCUICoordinate, to end: XCUICoordinate, hold: TimeInterval = 0.08) {
+        start.press(forDuration: 0.01, thenDragTo: end, withVelocity: XCUIGestureVelocity(360), thenHoldForDuration: hold)
+    }
+
     func viewportPositionAndFrame(of element: XCUIElement, in winFrame: CGRect) -> (ViewportPosition, CGRect?) {
         guard element.exists else { return (.missing, nil) }
         let f = element.frame
@@ -304,8 +310,8 @@ class HoyiAppUITestBase: XCTestCase {
         let safeDownStart = container.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: max(effTopY, 0.34)))
         let safeDownEnd = container.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: min(effBottomY, 0.70)))
         // Half-step fine-homing bounds after an overshoot flip so we never ping-pong past a target.
-        let fineTopPt = container.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: 0.40))
-        let fineBottomPt = container.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: 0.62))
+        let fineTopPt = container.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: 0.35))
+        let fineBottomPt = container.coordinate(withNormalizedOffset: CGVector(dx: xNormalized, dy: 0.65))
 
         let firstScrollUp: Bool
         switch pos {
@@ -331,13 +337,13 @@ class HoyiAppUITestBase: XCTestCase {
         for _ in 0..<(maxSwipes + 2) {
             if scrollingUp {
                 if flippedOnce {
-                    fastDrag(from: fineTopPt, to: fineBottomPt, hold: 0.05)
+                    fineDrag(from: fineTopPt, to: fineBottomPt)
                 } else {
                     fastDrag(from: safeDownStart, to: safeDownEnd, hold: 0.06)
                 }
             } else {
                 if flippedOnce {
-                    fastDrag(from: fineBottomPt, to: fineTopPt, hold: 0.04)
+                    fineDrag(from: fineBottomPt, to: fineTopPt)
                 } else {
                     fastDrag(from: bottomPt, to: topPt, hold: 0.03)
                 }

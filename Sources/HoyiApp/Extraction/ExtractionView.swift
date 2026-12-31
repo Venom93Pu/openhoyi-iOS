@@ -1160,6 +1160,9 @@ private struct ExtractionBottomActionDockView: View {
                 return strings("extraction_start_button_blocked_downlink")
             }
             if liveStudioBlocked, let targetC = studioInfo?.targetC {
+                if store.preheatSnapshot.isWarming {
+                    return strings.bi("正在预热至 \(targetC)°C…", "Preheating to \(targetC)°C…")
+                }
                 return strings.bi("需先预热至 \(targetC)°C", "Preheat to \(targetC)°C First")
             }
             return strings("extraction_start")
@@ -1183,11 +1186,32 @@ private struct ExtractionBottomActionDockView: View {
     ) -> some View {
         let amberButtonInk = Color(red: 0.10, green: 0.10, blue: 0.10)
         let isBlockingAlarm = blockedReason != nil && store.hasBlockingAlarm
+        let isActivelyWarming = blockedReason == nil && store.preheatSnapshot.isWarming
+        let statusIconName: String = {
+            if blockedReason != nil {
+                return "exclamationmark.triangle.fill"
+            }
+            return isActivelyWarming ? "flame.fill" : "thermometer.medium"
+        }()
+        let statusMessage: String = {
+            if let blockedReason {
+                return blockedReason
+            }
+            if isActivelyWarming, let info = studioInfo {
+                let targetC = store.preheatTargetC ?? info.targetC
+                let currentText = String(format: "%.1f", info.currentC)
+                return strings.bi(
+                    "正在预热至 \(targetC)°C（当前 \(currentText)°C），达温后即可启动萃取。",
+                    "Preheating to \(targetC)°C (currently \(currentText)°C); ready to start once in range."
+                )
+            }
+            return store.studioTemperatureMismatchReason ?? ""
+        }()
         HStack(spacing: 10) {
-            Image(systemName: blockedReason != nil ? "exclamationmark.triangle.fill" : "thermometer.medium")
+            Image(systemName: statusIconName)
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(isBlockingAlarm ? theme.alarm : theme.preheatAmber)
-            Text(blockedReason ?? store.studioTemperatureMismatchReason ?? "")
+            Text(statusMessage)
                 .hoyiTypography(.auxiliary, weightOverride: 500)
                 .foregroundStyle(theme.ink)
                 .fixedSize(horizontal: false, vertical: true)

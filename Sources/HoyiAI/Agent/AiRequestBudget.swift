@@ -54,11 +54,11 @@ public struct AiRequestBudgetSnapshot: Equatable, Sendable {
 }
 
 /// Per-turn actor enforcing exact hard resource caps:
-/// - `<= 16` tool calls (`.toolLimit`)
+/// - `<= 32` tool calls (soft finalization with `tools: []`; hard `.toolLimit` if provider ignores empty tools)
 /// - `<= 4` DeepSeek web searches (recoverable `false` -> `search_budget_exhausted`)
 /// - `<= 50` model requests / `<= 104` loop steps (`.requestLimit`)
 /// - `<= 16 MiB` cumulative tool output bytes (`.requestLimit`)
-/// - `<= 120s` total turn wall-clock timeout (`.timeout`)
+/// - `<= 240s` total turn wall-clock timeout (`.timeout`)
 public actor AiRequestBudget {
     public let configuration: AiRequestBudgetConfiguration
 
@@ -101,15 +101,29 @@ public actor AiRequestBudget {
     }
 
     public func consumeToolCall() throws {
+        guard try tryConsumeToolCall() else {
+            throw AiFailure(kind: .toolLimit)
+        }
+    }
+
+    /// Consumes one tool call slot if under `configuration.maxToolCalls`.
+    /// Returns `false` instead of throwing `.toolLimit` so `AiChatEngine` can issue a final
+    /// `tools: []` synthesis pass without discarding evidence already gathered in the turn.
+    public func tryConsumeToolCall() throws -> Bool {
         _ = try remainingWallTimeoutSeconds()
         guard toolCallsUsed < configuration.maxToolCalls else {
-            throw AiFailure(kind: .toolLimit)
+            return false
         }
         guard loopStepsUsed < configuration.maxLoopSteps else {
             throw AiFailure(kind: .requestLimit)
         }
         toolCallsUsed += 1
         loopStepsUsed += 1
+        return true
+    }
+
+    public func remainingToolCalls() -> Int {
+        max(0, configuration.maxToolCalls - toolCallsUsed)
     }
 
     /// Consumes one DeepSeek web search slot if under cap (`<= 4`).

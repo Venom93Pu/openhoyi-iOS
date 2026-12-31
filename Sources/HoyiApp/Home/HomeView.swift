@@ -141,7 +141,7 @@ struct HomeView: View {
         return VStack(alignment: .leading, spacing: decision.compactHome ? 12 : 16) {
             HStack(alignment: .top, spacing: paneGap) {
                 VStack(alignment: .leading, spacing: decision.compactHome ? 8 : 12) {
-                    landscapeBrandHeader
+                    landscapeBrandHeader(availableWidth: leftWidth)
                     activeCurveHeroCard(compact: decision.compactHome).hoyiTypeBoundary()
                 }
                 .frame(width: leftWidth, alignment: .topLeading)
@@ -151,7 +151,7 @@ struct HomeView: View {
                         staleTelemetryNoticeBar
                     }
                     dualBoilerSection(readings: readings, availableWidth: rightWidth).hoyiTypeBoundary()
-                    utilityActionBar(compact: decision.compactHome).hoyiTypeBoundary()
+                    utilityActionBar(compact: decision.compactHome, includeStandbyButton: true).hoyiTypeBoundary()
                 }
                 .frame(width: rightWidth, alignment: .topLeading)
             }
@@ -160,18 +160,24 @@ struct HomeView: View {
         }
     }
 
-    private var landscapeBrandHeader: some View {
-        HStack(spacing: 6) {
+    private func landscapeBrandHeader(availableWidth: CGFloat) -> some View {
+        let showThemeBadge = !decision.compactHome && availableWidth >= 350
+        let showConnectionLabel = !decision.compactHome && availableWidth >= 320
+        return HStack(spacing: 8) {
             Text("OpenHOYI")
                 .hoyiTypography(decision.compactHome ? .section : .title, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.ink)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
 
-            if !decision.compactHome {
+            if showThemeBadge {
                 Text(theme.isStudio ? "Studio" : "Classic")
                     .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                     .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Capsule(style: .continuous).fill(theme.innerCellFill))
@@ -183,15 +189,17 @@ struct HomeView: View {
                 Circle()
                     .fill(store.coffeeState == .ready ? theme.success : theme.muted)
                     .frame(width: 7, height: 7)
-                if !decision.compactHome {
+                if showConnectionLabel {
                     Text(store.coffeeState == .ready ? strings("home_connected") : strings("task_shell_machine_unavailable"))
                         .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                        .allowsTightening(true)
                 }
             }
+            .layoutPriority(1)
 
-            homeOpenStandbyButton(compactIconOnly: decision.compactHome)
             homeOpenAiButton
         }
     }
@@ -208,11 +216,14 @@ struct HomeView: View {
                     Text(strings.bi("吧台看板", "Bar Board"))
                         .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .padding(.horizontal, compactIconOnly ? 10 : 11)
+            .padding(.horizontal, compactIconOnly ? 10 : 12)
             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
         }
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(2)
         .buttonStyle(.hoyiSubtle(shape: .capsule))
         .accessibilityLabel(strings.bi("吧台看板", "Bar Board"))
         .accessibilityIdentifier("home_open_standby_button")
@@ -229,10 +240,13 @@ struct HomeView: View {
                 Text("HOYI.AI")
                     .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 12)
             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
         }
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(2)
         .buttonStyle(.hoyiTinted(shape: .capsule))
         .accessibilityLabel(strings.bi("打开 HOYI.AI 顾问", "Open HOYI.AI Advisor"))
         .accessibilityIdentifier("home_open_ai_button")
@@ -268,7 +282,7 @@ struct HomeView: View {
 
             presetStripSection(columns: 2).hoyiTypeBoundary()
 
-            utilityActionBar(compact: true).hoyiTypeBoundary()
+            utilityActionBar(compact: true, includeStandbyButton: false).hoyiTypeBoundary()
         }
     }
 
@@ -675,12 +689,13 @@ struct HomeView: View {
         .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
     }
 
-    // MARK: - Compact Utility Action Bar (Sleep, Retarget Preheat if Holding, Device Manager)
+    // MARK: - Compact Utility Action Bar (Sleep, Bar Standby in Landscape, Retarget Preheat, Device Manager)
 
-    private func utilityActionBar(compact: Bool) -> some View {
+    private func utilityActionBar(compact: Bool, includeStandbyButton: Bool) -> some View {
         let needsRetarget = store.preheatSnapshot.holdingReady
             && store.preheatTargetC != nil
             && store.preheatTargetC != activeTargetC
+        let horizontalButtonPadding: CGFloat = compact ? 8 : 12
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -694,14 +709,38 @@ struct HomeView: View {
                         Text(strings("task_shell_action_sleep"))
                             .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.78)
+                            .allowsTightening(true)
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, horizontalButtonPadding)
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }
                 .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                 .disabled(machineActionBlocked)
+
+                if includeStandbyButton {
+                    Button {
+                        softHapticTrigger &+= 1
+                        onOpenStandbyDashboard()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "display")
+                                .font(.system(size: 13, weight: .medium))
+                            Text(strings.bi("吧台看板", "Bar Board"))
+                                .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                                .allowsTightening(true)
+                        }
+                        .padding(.horizontal, horizontalButtonPadding)
+                        .frame(maxWidth: .infinity)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityLabel(strings.bi("吧台看板", "Bar Board"))
+                    .accessibilityIdentifier("home_open_standby_button")
+                }
 
                 Button {
                     softHapticTrigger &+= 1
@@ -719,9 +758,10 @@ struct HomeView: View {
                         Text(strings("scale_connection_manager"))
                             .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.78)
+                            .minimumScaleFactor(0.72)
+                            .allowsTightening(true)
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, horizontalButtonPadding)
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }

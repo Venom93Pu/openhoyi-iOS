@@ -22,9 +22,9 @@ struct PreheatShellStatusCard: View {
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
-    private static let railCardHeight: CGFloat = 128
+    private static let railCardHeight: CGFloat = 90
     private static let compactRailCardHeight: CGFloat = 82
-    private static let actionSlotHeight: CGFloat = 52
+    private static let actionSlotHeight: CGFloat = 48
     private static let compactActionSlotHeight: CGFloat = 48
 
     private var statusDotColor: Color {
@@ -88,28 +88,33 @@ struct PreheatShellStatusCard: View {
     private var railCard: some View {
         let cardHeight = compact ? Self.compactRailCardHeight : Self.railCardHeight
         let buttonHeight = compact ? Self.compactActionSlotHeight : Self.actionSlotHeight
+        let statusRowHeight: CGFloat = compact ? 18 : 20
+        let cardInset: CGFloat = compact ? 6 : 7
         let cardShape = RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
-        let actionShape = RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
-        return VStack(alignment: .leading, spacing: compact ? 3 : 6) {
-            HStack(spacing: 6) {
+        let actionRadius = max(8, theme.cardRadius - cardInset)
+        let actionShape = RoundedRectangle(cornerRadius: actionRadius, style: .continuous)
+        return VStack(alignment: .center, spacing: compact ? 4 : 8) {
+            HStack(spacing: 5) {
                 Circle()
                     .fill(statusDotColor)
-                    .frame(width: 8, height: 8)
+                    .frame(width: 7, height: 7)
                 Text(statusLabel)
-                    .hoyiTypography(compact ? .navBottomLabel : .auxiliary, weightOverride: 500)
+                    .hoyiTypography(compact ? .navBottomLabel : .caption, weightOverride: 550, singleLine: true)
                     .foregroundStyle(theme.ink)
-                    .lineLimit(compact ? 1 : 2)
-                    .minimumScaleFactor(0.78)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .allowsTightening(true)
             }
+            .frame(maxWidth: .infinity, minHeight: statusRowHeight, maxHeight: statusRowHeight, alignment: .center)
 
             Button(action: onAction) {
                 Text(actionLabel)
-                    .hoyiTypography(compact ? .navBottomLabel : .navRailCompactLabel, weightOverride: 500)
+                    .hoyiTypography(compact ? .navBottomLabel : .navRailCompactLabel, weightOverride: 550, singleLine: true)
                     .foregroundStyle(actionDisabled ? theme.onDisabled : theme.ink)
                     .multilineTextAlignment(.center)
-                    .lineLimit(compact ? 1 : 2)
-                    .minimumScaleFactor(0.8)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .allowsTightening(true)
                     .padding(.horizontal, 4)
                     .frame(maxWidth: .infinity, minHeight: buttonHeight, maxHeight: buttonHeight)
                     .background(
@@ -121,9 +126,8 @@ struct PreheatShellStatusCard: View {
             .accessibilityLabel(actionLabel)
             .accessibilityIdentifier("preheat_rail_action")
         }
-        .padding(.horizontal, compact ? 6 : 8)
-        .padding(.vertical, compact ? 4 : 8)
-        .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight)
+        .padding(cardInset)
+        .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight, alignment: .center)
         .background(cardShape.fill(theme.surface))
         .overlay(cardShape.strokeBorder(theme.cardBorderStroke, lineWidth: 0.5))
         .accessibilityElement(children: .contain)

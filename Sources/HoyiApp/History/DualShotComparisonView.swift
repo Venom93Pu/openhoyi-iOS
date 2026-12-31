@@ -782,31 +782,23 @@ struct DualShotComparisonView: View {
                             .foregroundStyle(theme.muted)
                             .padding(.horizontal, 12)
                     }
+
+                    HorizontalChartScrubOverlay { locationX in
+                        let rawMs = ChartScrubMath.timeForX(
+                            Double(locationX),
+                            plotLeft: plotLeft,
+                            plotRight: plotRight,
+                            timeStartMs: timeStartMs,
+                            timeEndMs: timeEndMs
+                        )
+                        let snapped = ChartScrubMath.snapComparisonTime(
+                            first: alignedA,
+                            second: alignedB,
+                            targetMs: rawMs
+                        )
+                        applyScrubbedTime(snapped ?? rawMs)
+                    }
                 }
-                .contentShape(Rectangle())
-                // Simultaneous horizontal-intent drag lets vertical ScrollView scroll unimpeded
-                // while still allowing direct horizontal chart scrubbing.
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 12)
-                        .onChanged { value in
-                            let dx = abs(value.translation.width)
-                            let dy = abs(value.translation.height)
-                            guard dx > dy * 1.2 else { return }
-                            let rawMs = ChartScrubMath.timeForX(
-                                Double(value.location.x),
-                                plotLeft: plotLeft,
-                                plotRight: plotRight,
-                                timeStartMs: timeStartMs,
-                                timeEndMs: timeEndMs
-                            )
-                            let snapped = ChartScrubMath.snapComparisonTime(
-                                first: alignedA,
-                                second: alignedB,
-                                targetMs: rawMs
-                            )
-                            applyScrubbedTime(snapped ?? rawMs)
-                        }
-                )
             }
             .frame(height: 132)
         }

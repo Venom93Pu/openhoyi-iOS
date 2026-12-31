@@ -892,11 +892,11 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 {
                   "type": "object",
                   "properties": {
-                    "query": {"type": "string"},
-                    "includeEmpty": {"type": "boolean"},
+                    "query": {"type": "string", "description": "Optional bean name or roaster filter."},
+                    "includeEmpty": {"type": "boolean", "description": "Include depleted batches (default false)."},
                     "storageStatus": {"type": "string", "enum": ["STOCK", "CHILLED", "FROZEN", "TRANSIT", "DONE"]},
-                    "offset": {"type": "integer"},
-                    "limit": {"type": "integer"}
+                    "offset": {"type": "integer", "description": "Pagination offset (default 0)."},
+                    "limit": {"type": "integer", "description": "Page size (1..50, default 10)."}
                   }
                 }
                 """#)
@@ -960,8 +960,8 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                     "curveId": {"type": "string"},
                     "beanId": {"type": "string"},
                     "beanQuery": {"type": "string"},
-                    "offset": {"type": "integer"},
-                    "limit": {"type": "integer"},
+                    "offset": {"type": "integer", "description": "Pagination offset (default 0)."},
+                    "limit": {"type": "integer", "description": "Page size (1..50, default 10)."},
                     "sinceMs": {"type": "integer"},
                     "updatedSinceMs": {"type": "integer"}
                   }
@@ -972,14 +972,14 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .extractionSamples:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Read stored 12-column in-shot (0x80) time-series telemetry samples for a saved extraction shot (`shotId`). Check `extraction_history` for authoritative completion `status`, `stopReason`, `curveId`, and `slotLabel`.",
+                description: "Read stored 12-column in-shot (0x80) time-series telemetry samples for a saved extraction shot (`shotId`). Returns up to 500 rows per call (default limit=500; omit limit or pass 500 to read a full shot in one call instead of small pages). Check `extraction_history` for authoritative completion `status`, `stopReason`, `curveId`, and `slotLabel`.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
-                    "shotId": {"type": "string"},
-                    "offset": {"type": "integer"},
-                    "limit": {"type": "integer"}
+                    "shotId": {"type": "string", "description": "Saved extraction shot ID."},
+                    "offset": {"type": "integer", "description": "Row offset into stored telemetry samples (default 0)."},
+                    "limit": {"type": "integer", "description": "Rows per page (1..500, default 500; omit or pass 500 to fetch a full shot in 1 call)."}
                   },
                   "required": ["shotId"]
                 }

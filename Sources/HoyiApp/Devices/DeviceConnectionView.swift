@@ -580,16 +580,15 @@ struct DeviceCoffeeConnectionCardView: View {
             }
 
             if store.runtimeMode == .live,
-               (store.coffeeState == .failed || store.coffeeAuthFailureAddress != nil),
-               let failedAddr = store.coffeeAuthFailureAddress ?? store.coffeeDeviceAddress {
+               let failedAddr = store.coffeeAuthFailureAddress {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(theme.alarm)
                         Text(strings.bi(
-                            "咖啡机连接或密码认证失败，请核对 6 位密码后重试。",
-                            "Coffee machine connection or password authentication failed. Verify the 6-digit password and try again."
+                            "咖啡机密码认证失败，请核对 6 位密码后重试。",
+                            "Coffee machine password authentication failed. Verify the 6-digit password and try again."
                         ))
                         .hoyiTypography(.auxiliary, weightOverride: 500)
                         .foregroundStyle(theme.alarm)
@@ -611,6 +610,20 @@ struct DeviceCoffeeConnectionCardView: View {
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .hoyiSurface(.semanticAlarm, cornerRadius: theme.innerCellRadius)
+            } else if store.runtimeMode == .live,
+                      store.coffeeState == .failed,
+                      store.rememberedDevices.coffeeAddress != nil {
+                HoyiInlineFooterNote(
+                    text: store.rememberedDevices.coffeeAutoConnect
+                        ? strings.bi(
+                            "未检测到咖啡机，打开咖啡机电源后将自动连接。",
+                            "Coffee machine not found yet; it will connect automatically once powered on."
+                        )
+                        : strings.bi(
+                            "咖啡机未连接，请打开咖啡机后点击下方「立即重连」。",
+                            "Coffee machine unreachable; power it on and tap Reconnect below."
+                        )
+                )
             }
 
             if store.coffeeState == .ready {

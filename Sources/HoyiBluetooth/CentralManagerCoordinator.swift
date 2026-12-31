@@ -581,6 +581,16 @@ public actor CentralManagerCoordinator {
         startConnectFallbackScanIfNeeded()
     }
 
+    /// Reconciles `connectFallbackScanActive` with attached drivers after a session transitions to
+    /// `.disconnected` / `.failed`, preventing leaked scans from stalling future discovery retries.
+    public func syncConnectFallbackScanState() {
+        if runtimeMode == .live && !closed && hasWaitingConnectScan {
+            startConnectFallbackScanIfNeeded()
+        } else {
+            stopConnectFallbackScanIfIdle()
+        }
+    }
+
     public func connectCoffee(
         address: String,
         generation: UInt64,

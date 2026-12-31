@@ -215,7 +215,8 @@ struct M5aLiveBridgeSafetyAndPassiveTests {
 
     private func makeBridge(
         dir: URL,
-        clock: M5aFakeClock
+        clock: M5aFakeClock,
+        customCurveStartPermit: @escaping @Sendable (StartParameters) -> Bool = { _ in false }
     ) async throws -> (LiveRuntimeBridge, M5aDriverBox) {
         let box = M5aDriverBox()
         let backend = M5aFakeCentralBackend()
@@ -229,7 +230,8 @@ struct M5aLiveBridgeSafetyAndPassiveTests {
                 let d = M5aScriptedDriver(role: .coffee, events: events)
                 box.setCoffee(d)
                 return d
-            }
+            },
+            customCurveStartPermit: customCurveStartPermit
         )
         return (bridge, box)
     }
@@ -707,6 +709,118 @@ struct M5aLiveBridgeSafetyAndPassiveTests {
         let cleared = await waitUntil(bridge) { $0.unknownWriteKind == nil }
         #expect(cleared.unknownWriteKind == nil)
         #expect(cleared.preheatRecoveryUnknown == false)
+        try await bridge.shutdown()
+    }
+
+    @Test("M6d: Studio preheat .waitingTemp clears machineWritePendingBusy without false readback warning while preserving write/remote-sleep safety gates")
+    func preheatWaitingTempDecouplesMachineWritePendingBusyAndPreservesSafetyGates() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = M5aFakeClock()
+        let (bridge, box) = try await makeBridge(dir: dir, clock: clock, customCurveStartPermit: { _ in true })
+        try await connectCoffeeReady(bridge: bridge, box: box, clock: clock, brewTempC: 93)
+
+        // 1. Trigger Studio preheat to 91°C (while boiler is 93.0°C -> out of ±1°C band).
+        #expect(await bridge.startPreheat(targetC: 91, profileId: "factory-v3-001") == nil)
+        let writingSnap = await bridge.snapshot()
+        #expect(writingSnap.brewPreparationState == .writing)
+        #expect(writingSnap.machineWritePendingBusy == true)
+
+        // 2. Once 0x11 GATT write succeeds, `.waitingTemp` is normal thermal preheat, NOT awaiting BLE readback!
+        box.coffee?.completeNextWrite(.succeeded())
+        let warmingSnap = await waitUntil(bridge) { $0.brewPreparationState == .waitingTemp }
+        #expect(warmingSnap.brewPreparationState == .waitingTemp)
+        #expect(warmingSnap.machineWritePendingBusy == false)
+        #expect(warmingSnap.unknownWriteKind == nil)
+        #expect(warmingSnap.preheatRecoveryUnknown == false)
+
+        // 3. Re-invoking startPreheat with same target is idempotent; different target returns clear preheat message (not waiting readback).
+        #expect(await bridge.startPreheat(targetC: 91, profileId: "factory-v3-002") == nil)
+        let diffTargetErr = await bridge.startPreheat(targetC: 95, profileId: "factory-v3-003")
+        #expect(diffTargetErr?.contains("预热") == true)
+        #expect(diffTargetErr?.contains("回读") == false)
+
+        // 4. Non-extraction writes and remote Open MCP sleep MUST remain blocked during `.waitingTemp`.
+        #expect(await bridge.canAcceptRemoteSleepCommand() == false)
+        let settingErr = await bridge.writeSetting(.steamHeating(false))
+        #expect(settingErr != nil)
+
+        // 5. Out-of-band extraction start MUST still be blocked by Studio temperature mismatch (NOT waiting readback).
+        let profile91 = CurveProfile(
+            id: "factory-v3-001",
+            name: "Ristretto 91C",
+            endMode: "water",
+            targetHundredthsGram: 0,
+            parameters: StartParameters(
+                pressureLogic: true,
+                variableFlowLogic: false,
+                segmentCount: 3,
+                slot: 7,
+                temperatureC: 91,
+                maximumWaterMl: 52,
+                firstSegmentFlowMode: false,
+                preinfusionSeconds: 5,
+                target1: 20,
+                target2: 90,
+                target3: 60,
+                target4: 0,
+                firstFlowTenths: 20,
+                firstDurationSeconds: 5,
+                secondFlowTenths: 40,
+                thirdFlowTenths: 30,
+                fourthFlowTenths: 0
+            )
+        )
+        let mismatchErr = await bridge.startExtraction(profile: profile91)
+        #expect(mismatchErr?.contains("91") == true)
+        #expect(mismatchErr?.contains("readback") == false)
+
+        // 6. Cancel preheat cleanly restores idle state.
+        #expect(await bridge.cancelPreheat() == nil)
+        let cancellingSnap = await bridge.snapshot()
+        #expect(cancellingSnap.brewPreparationState == .cancelling)
+        #expect(cancellingSnap.machineWritePendingBusy == true)
+        box.coffee?.completeNextWrite(.succeeded())
+        let idleAfterCancel = await waitUntil(bridge) { $0.brewPreparationState == .idle }
+        #expect(idleAfterCancel.machineWritePendingBusy == false)
+        #expect(await bridge.canAcceptRemoteSleepCommand() == true)
+
+        // 7. In-band extraction start while `.waitingTemp` (e.g. 93°C boiler, 93°C preheat/curve) succeeds & consumes preheat.
+        #expect(await bridge.startPreheat(targetC: 93, profileId: "factory-v3-002") == nil)
+        box.coffee?.completeNextWrite(.succeeded())
+        let warming93 = await waitUntil(bridge) { $0.brewPreparationState == .waitingTemp }
+        #expect(warming93.machineWritePendingBusy == false)
+        let profile93 = CurveProfile(
+            id: "factory-v3-002",
+            name: "Slayer 93C",
+            endMode: "water",
+            targetHundredthsGram: 0,
+            parameters: StartParameters(
+                pressureLogic: true,
+                variableFlowLogic: false,
+                segmentCount: 3,
+                slot: 7,
+                temperatureC: 93,
+                maximumWaterMl: 52,
+                firstSegmentFlowMode: false,
+                preinfusionSeconds: 5,
+                target1: 20,
+                target2: 90,
+                target3: 60,
+                target4: 0,
+                firstFlowTenths: 20,
+                firstDurationSeconds: 5,
+                secondFlowTenths: 40,
+                thirdFlowTenths: 30,
+                fourthFlowTenths: 0
+            )
+        )
+        let startErr = await bridge.startExtraction(profile: profile93)
+        #expect(startErr == nil)
+        let startedSnap = await bridge.snapshot()
+        #expect(startedSnap.brewPreparationState == .idle)
+        #expect(startedSnap.shotState == .starting)
+
         try await bridge.shutdown()
     }
 }

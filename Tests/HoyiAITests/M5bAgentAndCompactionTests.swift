@@ -841,14 +841,14 @@ struct M5bAgentAndCompactionTests {
             }
         }
 
-        // D. Hard 120s wall timeout -> .timeout (deterministic injected clock!)
+        // D. Hard turn wall timeout -> .timeout (deterministic injected clock!)
         do {
             let fx = try makeFixture(prefix: "m5b-lim-timeout")
             defer { try? FileManager.default.removeItem(at: fx.base) }
             let clock = AtomicBox<TimeInterval>(1_000.0)
             let adapter = FakeWireAdapter(protocolKind: .deepseekOfficial) { _, _, _, _ in
-                // Simulate 121 seconds elapsing during the first request!
-                clock.set(1_121.0)
+                // Simulate wall timeout elapsing during the first request!
+                clock.set(1_000.0 + AiChatPolicy.turnWallTimeoutSeconds + 1.0)
                 return AiCanonicalCompletion(
                     finishReason: .toolCalls,
                     text: "",
@@ -1204,5 +1204,102 @@ struct M5bAgentAndCompactionTests {
             #expect(body2Str.contains("gem_sig_e2e_99"))
             #expect(body2Str.contains("functionResponse"))
         }
+    }
+
+    // MARK: - 10. M6d: Graceful Tool-Budget Finalization, Pagination Hints & Sanitized Tool Diagnostics
+
+    @Test("chatEngineGracefullyFinalizesWithEmptyToolsWhenToolBudgetIsReachedIncludingMidBatchOverflow")
+    func chatEngineGracefullyFinalizesWithEmptyToolsWhenToolBudgetIsReachedIncludingMidBatchOverflow() async throws {
+        let fx = try makeFixture(prefix: "m6d-graceful-budget")
+        defer { try? FileManager.default.removeItem(at: fx.base) }
+        let toolExec = FakeToolExecutor()
+        let recordedToolCounts = AtomicBox<[Int]>([])
+        let sawBudgetToolOutput = AtomicBox<Bool>(false)
+        let sawFinalizationPrompt = AtomicBox<Bool>(false)
+
+        let adapter = FakeWireAdapter(protocolKind: .openAICompatible) { req, _, _, _ in
+            let reqNum = recordedToolCounts.modify { list -> Int in
+                list.append(req.tools.count)
+                return list.count
+            }
+            if reqNum == 1 {
+                return AiCanonicalCompletion(
+                    finishReason: .toolCalls,
+                    text: "",
+                    toolCalls: [
+                        AiToolCall(id: "tc-1", name: "extraction_history", argumentsJSON: "{}"),
+                        AiToolCall(id: "tc-2", name: "extraction_samples", argumentsJSON: #"{"shotId":"s1"}"#),
+                    ]
+                )
+            } else if reqNum == 2 {
+                // Batch of 2 when only 1 tool call slot remains (maxToolCalls == 3):
+                // tc-3 executes; tc-4 receives recoverable tool_budget_reached without executing.
+                return AiCanonicalCompletion(
+                    finishReason: .toolCalls,
+                    text: "",
+                    toolCalls: [
+                        AiToolCall(id: "tc-3", name: "custom_curve_document", argumentsJSON: #"{"id":"factory-v3-001"}"#),
+                        AiToolCall(id: "tc-4", name: "machine_context", argumentsJSON: "{}"),
+                    ]
+                )
+            } else {
+                if req.systemPrompt?.contains("工具调用额度已满") == true {
+                    sawFinalizationPrompt.set(true)
+                }
+                let lastToolMsg = req.messages.last(where: { $0.role == .tool })
+                if let res4 = lastToolMsg?.toolResults.first(where: { $0.toolCallId == "tc-4" }),
+                   res4.contentJSON.contains("tool_budget_reached") {
+                    sawBudgetToolOutput.set(true)
+                }
+                return AiCanonicalCompletion(
+                    finishReason: .stop,
+                    text: "已根据前 3 次工具结果完成单杯萃取复盘，建议下次将研磨调粗半格。"
+                )
+            }
+        }
+
+        let engine = AiChatEngine(
+            profileStore: fx.profileStore,
+            keyStore: fx.keyStore,
+            sessionStore: fx.sessionStore,
+            usageStore: fx.usageStore,
+            transport: fx.transport,
+            toolExecutor: toolExec,
+            budgetConfiguration: AiRequestBudgetConfiguration(
+                maxToolCalls: 3,
+                maxModelRequests: 10,
+                maxLoopSteps: 20
+            ),
+            adapterProvider: { _ in adapter }
+        )
+
+        let outcome = try await engine.sendTurn(AiTurnInput(text: "帮我深入复盘这杯萃取", localeIsZh: true))
+        #expect(outcome.assistantMessage.text.contains("完成单杯萃取复盘"))
+        #expect(outcome.assistantMessage.toolCallCount == 3)
+        #expect(await toolExec.recordedCalls().map(\.id) == ["tc-1", "tc-2", "tc-3"])
+        // Third (final synthesis) model request MUST pass tools: [] and finalization guidance!
+        let toolCounts = recordedToolCounts.get()
+        #expect(toolCounts.count == 3)
+        #expect(toolCounts[0] > 0)
+        #expect(toolCounts[1] > 0)
+        #expect(toolCounts[2] == 0)
+        #expect(sawBudgetToolOutput.get() == true)
+        #expect(sawFinalizationPrompt.get() == true)
+
+        // Verify extraction_samples tool schema explicitly documents default=500 to prevent small-page loops.
+        let openAICaps = AiProviderCapabilities(
+            supportsVision: true,
+            supportsReasoningEffort: true,
+            supportsWebSearch: false,
+            supportsCloudOcr: false,
+            contextWindowTokens: 200_000
+        )
+        let sampleDecl = AiToolRegistry.toolDeclarations(for: openAICaps)
+            .first(where: { $0.name == AiToolName.extractionSamples.rawValue })
+        #expect(sampleDecl?.description.contains("500") == true)
+        #expect(sampleDecl?.parametersJSONSchema.contains("500") == true)
+        #expect(AiChatPolicy.maxToolCallsPerTurn == 32)
+        #expect(AiChatPolicy.turnWallTimeoutSeconds == 240)
+        #expect(AiChatPolicy.readTimeoutSeconds == 60)
     }
 }
