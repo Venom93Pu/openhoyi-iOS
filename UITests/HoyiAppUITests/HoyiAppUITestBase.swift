@@ -534,14 +534,31 @@ class HoyiAppUITestBase: XCTestCase {
 
     func setSwitch(_ sw: XCUIElement, to desired: Bool) {
         let targetVal = desired ? "1" : "0"
+        let winFrame = currentWindowFrame()
         if !isSafelyHittableInViewport(sw) {
-            let winFrame = currentWindowFrame()
             let f = sw.exists ? sw.frame : .zero
             if f.width > 1 && winFrame.width > 1 {
                 let xNorm = min(0.80, max(0.24, f.midX / winFrame.width))
                 _ = scrollAxisToElement(sw, in: app.windows.firstMatch, windowFrame: winFrame, xNormalized: xNorm, maxSwipes: 4)
             } else {
                 _ = scrollCenterToElement(sw, maxSwipes: 4)
+            }
+        }
+        // Keep switches away from bottom Home Indicator / top bezel safe margins on short 440pt landscape screens.
+        if sw.exists && winFrame.height > 1 {
+            let f = sw.frame
+            let xNorm = f.width > 1 && winFrame.width > 1 ? min(0.80, max(0.24, f.midX / winFrame.width)) : 0.5
+            let win = app.windows.firstMatch
+            if f.maxY > winFrame.maxY - 36 {
+                fineDrag(
+                    from: win.coordinate(withNormalizedOffset: CGVector(dx: xNorm, dy: 0.65)),
+                    to: win.coordinate(withNormalizedOffset: CGVector(dx: xNorm, dy: 0.35))
+                )
+            } else if f.minY < winFrame.minY + 24 {
+                fineDrag(
+                    from: win.coordinate(withNormalizedOffset: CGVector(dx: xNorm, dy: 0.35)),
+                    to: win.coordinate(withNormalizedOffset: CGVector(dx: xNorm, dy: 0.65))
+                )
             }
         }
         let nestedSwitch = sw.switches.firstMatch
@@ -552,28 +569,67 @@ class HoyiAppUITestBase: XCTestCase {
         let reachedTarget: () -> Bool = {
             (target.value as? String) == targetVal || (sw.value as? String) == targetVal
         }
+        let targetFrame = target.frame
+        let isCompactSwitch = targetFrame.width > 1 && targetFrame.width <= 96
 
         // Tier 1: Direct XCTest `.tap()` (auto-scrolls into view if clipped and works for
-        // compact `.labelsHidden()` switches like `beans_default_bean_toggle` & standard Toggle rows).
+        // standard Toggle rows and compact `.labelsHidden()` switches).
         target.tap()
-        if waitUntil(timeout: 2.5, condition: reachedTarget) {
+        if waitUntil(timeout: 1.8, condition: reachedTarget) {
             return
         }
 
-        // Tier 2: Tap exact trailing 51pt UISwitch thumb center (`width - 26pt`) for wide SwiftUI Toggle rows.
-        target.coordinate(withNormalizedOffset: CGVector(dx: 1.0, dy: 0.5))
-            .withOffset(CGVector(dx: -26, dy: 0))
-            .tap()
-        if waitUntil(timeout: 2.5, condition: reachedTarget) {
-            return
-        }
+        if isCompactSwitch {
+            // Tier 2 (compact Liquid Glass UISwitch): tap opposite half from current thumb position.
+            let oppositeX: CGFloat = desired ? 0.80 : 0.20
+            target.coordinate(withNormalizedOffset: CGVector(dx: oppositeX, dy: 0.5)).tap()
+            if waitUntil(timeout: 1.8, condition: reachedTarget) {
+                return
+            }
 
-        // Tier 3: Fallback normalized trailing offset (`dx: 0.92`) for medium-width rows.
-        target.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        _ = waitUntil(timeout: 2.5, condition: reachedTarget)
+            // Tier 3 (compact UISwitch): slow thumb drag past UIScrollView.delaysContentTouches (150ms).
+            let dragStart = target.coordinate(withNormalizedOffset: CGVector(dx: desired ? 0.14 : 0.86, dy: 0.5))
+            let dragEnd = target.coordinate(withNormalizedOffset: CGVector(dx: desired ? 0.90 : 0.10, dy: 0.5))
+            dragStart.press(forDuration: 0.16, thenDragTo: dragEnd, withVelocity: .slow, thenHoldForDuration: 0.05)
+            if waitUntil(timeout: 1.8, condition: reachedTarget) {
+                return
+            }
+
+            // Tier 4: tap & slow-drag outer SwiftUI Toggle container if nested switch differed.
+            if nestedSwitch.exists {
+                let swStart = sw.coordinate(withNormalizedOffset: CGVector(dx: desired ? 0.14 : 0.86, dy: 0.5))
+                let swEnd = sw.coordinate(withNormalizedOffset: CGVector(dx: desired ? 0.90 : 0.10, dy: 0.5))
+                swStart.press(forDuration: 0.16, thenDragTo: swEnd, withVelocity: .slow, thenHoldForDuration: 0.05)
+                _ = waitUntil(timeout: 1.8, condition: reachedTarget)
+            }
+        } else {
+            // Tier 2 (wide SwiftUI Toggle row): tap exact trailing UISwitch thumb center (`width - 26pt`).
+            target.coordinate(withNormalizedOffset: CGVector(dx: 1.0, dy: 0.5))
+                .withOffset(CGVector(dx: -26, dy: 0))
+                .tap()
+            if waitUntil(timeout: 1.8, condition: reachedTarget) {
+                return
+            }
+
+            // Tier 3 (wide row): slow drag across trailing UISwitch track past delaysContentTouches.
+            let startXOffset: CGFloat = desired ? -48 : -10
+            let endXOffset: CGFloat = desired ? -10 : -48
+            let dragStart = target.coordinate(withNormalizedOffset: CGVector(dx: 1.0, dy: 0.5))
+                .withOffset(CGVector(dx: startXOffset, dy: 0))
+            let dragEnd = target.coordinate(withNormalizedOffset: CGVector(dx: 1.0, dy: 0.5))
+                .withOffset(CGVector(dx: endXOffset, dy: 0))
+            dragStart.press(forDuration: 0.16, thenDragTo: dragEnd, withVelocity: .slow, thenHoldForDuration: 0.05)
+            if waitUntil(timeout: 1.8, condition: reachedTarget) {
+                return
+            }
+
+            // Tier 4: Fallback normalized trailing offset (`dx: 0.92`) for medium-width rows.
+            target.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            _ = waitUntil(timeout: 1.8, condition: reachedTarget)
+        }
         XCTAssertTrue(
             reachedTarget(),
-            "Expected switch to transition to \(targetVal) (got target=\(String(describing: target.value)), sw=\(String(describing: sw.value)))"
+            "Expected switch to transition to \(targetVal) (got target=\(String(describing: target.value)), sw=\(String(describing: sw.value)), targetFrame=\(target.frame), swFrame=\(sw.frame), winFrame=\(winFrame))"
         )
     }
 
