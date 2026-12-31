@@ -135,6 +135,11 @@ final class AppShellStore {
     var beanSyncLinkStore: BeanSyncLinkStore?
     @ObservationIgnored var lanShotUpdatedDebounceTasks: [String: Task<Void, Never>] = [:]
 
+    // M7 Zero-Entitlement iCloud Drive Incremental Sync Coordinator
+    let cloudDriveSyncCoordinator = CloudDriveSyncCoordinator()
+    @ObservationIgnored var isApplyingCloudDriveSyncReload: Bool = false
+    @ObservationIgnored var cloudDriveObservationArmed: Bool = false
+
     // Live / mock hardware telemetry projections driving shell status, Home, Extraction & locks
     private(set) var shotState: ExtractionState = .idle
     private(set) var manualShotActive: Bool = false
@@ -599,6 +604,9 @@ final class AppShellStore {
         isBootstrapped = true
         syncIslandState()
         syncIdleTimer()
+        Task { [weak self] in
+            await self?.bootstrapCloudDriveSync()
+        }
     }
 
     // MARK: - Runtime Mode Switch (`.live` <-> `.mock`)
@@ -616,6 +624,7 @@ final class AppShellStore {
             isSwitchingMode = false
             syncIslandState()
             syncIdleTimer()
+            handleCloudDriveSyncRuntimeModeChanged()
         }
 
         if targetMode == .mock {
@@ -2009,6 +2018,7 @@ final class AppShellStore {
                 )
             }
         }
+        notifyCloudDriveShotSettled()
     }
 
     // MARK: - History
@@ -2117,6 +2127,7 @@ final class AppShellStore {
             _ = try await history.delete(id: id)
             try? await history.deleteSamples(id: id)
             await refreshHistory()
+            notifyCloudDriveLocalChange(reason: "delete_history")
         } catch {
             statusBannerMessage = error.localizedDescription
         }
@@ -2814,6 +2825,7 @@ final class AppShellStore {
     func handleForegroundStateChange(isActive: Bool) {
         appInForeground = isActive
         syncIdleTimer()
+        handleCloudDriveSyncForegroundChange(isActive: isActive)
         if isActive && runtimeMode == .live {
             let now = Self.monotonicNowMs()
             coffeeAutoConnectPolicy.requestSoon(nowMs: now)
