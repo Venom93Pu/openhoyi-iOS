@@ -22,6 +22,8 @@ struct AiAutoShotReviewCardView: View {
     var hasShareableReport: Bool = false
     var hasShotVideo: Bool = false
     var activeModelSupportsVision: Bool = true
+    var isVisualAutoReviewAuthorized: Bool = false
+    var autoAttachVideoInDeepReview: Bool = true
     var showVideoHandoffHint: Bool = false
     let onOpenDeepAnalysis: () -> Void
     var onShareReport: (() -> Void)? = nil
@@ -41,13 +43,17 @@ struct AiAutoShotReviewCardView: View {
         return false
     }
 
-    private var includesVisualContext: Bool {
-        hasShotVideo && activeModelSupportsVision
+    private var autoReviewIncludesVisualContext: Bool {
+        hasShotVideo && isVisualAutoReviewAuthorized
+    }
+
+    private var deepReviewIncludesVisualContext: Bool {
+        hasShotVideo && activeModelSupportsVision && autoAttachVideoInDeepReview
     }
 
     private var sourcePillText: String {
-        let modalityZh = includesVisualContext ? "曲线 + 无底画面" : "仅曲线"
-        let modalityEn = includesVisualContext ? "Curve + Video" : "Curve Only"
+        let modalityZh = autoReviewIncludesVisualContext ? "曲线 + 无底画面" : "仅曲线"
+        let modalityEn = autoReviewIncludesVisualContext ? "Curve + Video" : "Curve Only"
         if isMockMode {
             return strings.bi("模拟演示 · \(modalityZh)", "Demo · \(modalityEn)")
         }
@@ -58,10 +64,16 @@ struct AiAutoShotReviewCardView: View {
     }
 
     private var deepAnalysisButtonTitle: String {
-        if hasShotVideo && activeModelSupportsVision {
+        if hasShotVideo && activeModelSupportsVision && autoAttachVideoInDeepReview {
             return strings.bi(
                 "用 HOYI.AI 深度复盘（含无底画面）",
                 "Deep Review with HOYI.AI (Curve + Video)"
+            )
+        }
+        if hasShotVideo && activeModelSupportsVision && !autoAttachVideoInDeepReview {
+            return strings.bi(
+                "用 HOYI.AI 深度复盘（仅曲线）",
+                "Deep Review with HOYI.AI (Curve Only)"
             )
         }
         if hasShotVideo && !activeModelSupportsVision {
@@ -73,6 +85,25 @@ struct AiAutoShotReviewCardView: View {
         return strings.bi(
             "用 HOYI.AI 深度复盘",
             "Deep Review with HOYI.AI"
+        )
+    }
+
+    private var videoHandoffHintText: String {
+        if !activeModelSupportsVision {
+            return strings.bi(
+                "本杯已保存无底录像 · 当前模型不支持看图，本次仅基于曲线复盘",
+                "Video saved · Active model is text-only, analyzing curve only"
+            )
+        }
+        if !autoAttachVideoInDeepReview {
+            return strings.bi(
+                "本杯已保存无底录像 · 已关闭深度复盘自动附带画面，本次仅基于曲线复盘（可在「设置 → HOYI.AI 顾问」开启）",
+                "Video saved · Auto-attach is off, analyzing curve only (enable in Settings → HOYI.AI)"
+            )
+        }
+        return strings.bi(
+            "本杯已保存无底录像 · 点下方深入复盘将自动附带 3×3 关键帧拼图",
+            "Bottomless video saved · Deep review auto-attaches a 3×3 keyframe sheet"
         )
     }
 
@@ -88,12 +119,12 @@ struct AiAutoShotReviewCardView: View {
                 Spacer(minLength: 4)
                 Text(sourcePillText)
                     .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
-                    .foregroundStyle(includesVisualContext ? theme.success : theme.muted)
+                    .foregroundStyle(autoReviewIncludesVisualContext ? theme.success : theme.muted)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(includesVisualContext
+                            .fill(autoReviewIncludesVisualContext
                                 ? theme.success.opacity(theme.isDark ? 0.20 : 0.12)
                                 : theme.surface)
                     )
@@ -104,29 +135,23 @@ struct AiAutoShotReviewCardView: View {
 
             if showVideoHandoffHint && hasShotVideo {
                 HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: activeModelSupportsVision ? "film.stack" : "info.circle.fill")
+                    Image(systemName: deepReviewIncludesVisualContext ? "film.stack" : "info.circle.fill")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(activeModelSupportsVision ? theme.pressure : theme.preheatAmber)
+                        .foregroundStyle(
+                            deepReviewIncludesVisualContext
+                                ? theme.pressure
+                                : (!activeModelSupportsVision ? theme.preheatAmber : theme.muted)
+                        )
                         .padding(.top, 2)
-                    Text(
-                        activeModelSupportsVision
-                            ? strings.bi(
-                                "本杯已保存无底录像 · 点下方深入复盘将自动附带 3×3 关键帧拼图",
-                                "Bottomless video saved · Deep review auto-attaches a 3×3 keyframe sheet"
-                            )
-                            : strings.bi(
-                                "本杯已保存无底录像 · 当前模型不支持看图，本次仅基于曲线复盘",
-                                "Video saved · Active model is text-only, analyzing curve only"
-                            )
-                    )
-                    .hoyiTypography(.caption, weightOverride: 500)
-                    .foregroundStyle(theme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
+                    Text(videoHandoffHintText)
+                        .hoyiTypography(.caption, weightOverride: 500)
+                        .foregroundStyle(theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .hoyiSurface(
-                    activeModelSupportsVision ? .card : .semanticWarning,
+                    !activeModelSupportsVision ? .semanticWarning : .card,
                     cornerRadius: theme.innerCellRadius,
                     photoWallpaper: photoWallpaper
                 )
@@ -136,7 +161,7 @@ struct AiAutoShotReviewCardView: View {
             HStack(spacing: 10) {
                 Button(action: onOpenDeepAnalysis) {
                     HStack(spacing: 6) {
-                        Image(systemName: includesVisualContext ? "sparkles.rectangle.stack" : "bubble.left.and.text.bubble.right")
+                        Image(systemName: deepReviewIncludesVisualContext ? "sparkles.rectangle.stack" : "bubble.left.and.text.bubble.right")
                             .font(.system(size: 14, weight: .semibold))
                         Text(deepAnalysisButtonTitle)
                             .hoyiTypography(.action, weightOverride: 700)
