@@ -154,6 +154,9 @@ public struct HoyiLocalizationCatalog: Sendable {
         if let exact = entries[key]?[language.rawValue] {
             return exact
         }
+        if let v011Exact = HoyiV011Strings.builtInEntries[key]?[language.rawValue] {
+            return v011Exact
+        }
         if let builtInExact = HoyiV010Strings.builtInEntries[key]?[language.rawValue] {
             return builtInExact
         }
@@ -162,6 +165,12 @@ public struct HoyiLocalizationCatalog: Sendable {
         }
         if let english = entries[key]?[AppLanguage.english.rawValue] {
             return english
+        }
+        if let v011Chinese = HoyiV011Strings.builtInEntries[key]?[AppLanguage.chinese.rawValue] {
+            return v011Chinese
+        }
+        if let v011English = HoyiV011Strings.builtInEntries[key]?[AppLanguage.english.rawValue] {
+            return v011English
         }
         if let builtInChinese = HoyiV010Strings.builtInEntries[key]?[AppLanguage.chinese.rawValue] {
             return builtInChinese
@@ -518,6 +527,451 @@ public enum HoyiV010Strings: Sendable {
         "share_csv_extended_columns_hint": [
             AppLanguage.chinese.rawValue: "已按本次数据自动附带扩展列",
             AppLanguage.english.rawValue: "Extra recorded columns included automatically",
+        ],
+    ]
+
+    public static func string(_ key: String, language: AppLanguage, fallback: String? = nil) -> String {
+        if let exact = builtInEntries[key]?[language.rawValue] {
+            return exact
+        }
+        if let chinese = builtInEntries[key]?[AppLanguage.chinese.rawValue] {
+            return chinese
+        }
+        if let english = builtInEntries[key]?[AppLanguage.english.rawValue] {
+            return english
+        }
+        return fallback ?? key
+    }
+
+    public static func format(_ key: String, language: AppLanguage, _ arguments: CVarArg...) -> String {
+        let pattern = string(key, language: language)
+        return HoyiStringFormatter.format(pattern, language: language, arguments: arguments)
+    }
+}
+
+/// Shared v0.11.0 bilingual (`zh-Hans` / `en`) natural copy table for Barista Presence
+/// (preheat ETA, optional soak, ready alerts, acoustic radar, OLED dim standby, cup wake)
+/// and upstream-aligned Advanced Curve Editor wording.
+public enum HoyiV011Strings: Sendable {
+    public static let builtInEntries: [String: [String: String]] = [
+        // MARK: - Module A: Preheat ETA, Soak & Ready Alert
+        "preheat_phase_cooling": [
+            AppLanguage.chinese.rawValue: "降温中 · 当前 %1$@°C → %2$d°C",
+            AppLanguage.english.rawValue: "Cooling · %1$@°C → %2$d°C",
+        ],
+        "preheat_phase_estimating": [
+            AppLanguage.chinese.rawValue: "预热中 · 估算中",
+            AppLanguage.english.rawValue: "Heating · Estimating",
+        ],
+        "preheat_phase_heating": [
+            AppLanguage.chinese.rawValue: "预热中 · 约 %1$@ 到温",
+            AppLanguage.english.rawValue: "Heating · ~%1$@",
+        ],
+        "preheat_phase_stabilizing": [
+            AppLanguage.chinese.rawValue: "锅炉稳温中 · 剩 %1$ds",
+            AppLanguage.english.rawValue: "Stabilizing · %1$ds",
+        ],
+        "preheat_phase_soaking": [
+            AppLanguage.chinese.rawValue: "锅炉已稳 · 冲煮头热透 %1$@",
+            AppLanguage.english.rawValue: "Boiler Ready · Soak %1$@",
+        ],
+        "preheat_phase_ready": [
+            AppLanguage.chinese.rawValue: "已就绪 · %1$@°C",
+            AppLanguage.english.rawValue: "Ready · %1$@°C",
+        ],
+        "preheat_secondary_rate": [
+            AppLanguage.chinese.rawValue: "· 约 %1$@°C/分",
+            AppLanguage.english.rawValue: "· ~%1$@°C/min",
+        ],
+        "preheat_secondary_stabilizing": [
+            AppLanguage.chinese.rawValue: "· 温度正在收稳",
+            AppLanguage.english.rawValue: "· Settling at target",
+        ],
+        "preheat_secondary_soaking": [
+            AppLanguage.chinese.rawValue: "· 可随时跳过直接冲",
+            AppLanguage.english.rawValue: "· Skip anytime to brew",
+        ],
+        "preheat_secondary_ready_boiler_only": [
+            AppLanguage.chinese.rawValue: "· 锅炉温稳（冲煮头未另计热透）",
+            AppLanguage.english.rawValue: "· Boiler stable (grouphead soak off)",
+        ],
+        "preheat_secondary_ready_soaked": [
+            AppLanguage.chinese.rawValue: "· 锅炉已稳且热透完成",
+            AppLanguage.english.rawValue: "· Boiler stable & soak complete",
+        ],
+        "preheat_soak_skip": [
+            AppLanguage.chinese.rawValue: "跳过",
+            AppLanguage.english.rawValue: "Skip",
+        ],
+        "preheat_soak_setting_title": [
+            AppLanguage.chinese.rawValue: "冲煮头热透计时",
+            AppLanguage.english.rawValue: "Grouphead Soak Timer",
+        ],
+        "preheat_soak_off": [
+            AppLanguage.chinese.rawValue: "关闭",
+            AppLanguage.english.rawValue: "Off",
+        ],
+        "preheat_soak_minutes_format": [
+            AppLanguage.chinese.rawValue: "%1$d 分钟",
+            AppLanguage.english.rawValue: "%1$d min",
+        ],
+        "preheat_alert_setting_title": [
+            AppLanguage.chinese.rawValue: "到点提醒",
+            AppLanguage.english.rawValue: "Ready Alert",
+        ],
+        "preheat_alert_chime": [
+            AppLanguage.chinese.rawValue: "轻音风铃",
+            AppLanguage.english.rawValue: "Soft Chime",
+        ],
+        "preheat_alert_chime_voice": [
+            AppLanguage.chinese.rawValue: "风铃 + 轻声语音",
+            AppLanguage.english.rawValue: "Chime + Voice",
+        ],
+        "preheat_alert_off": [
+            AppLanguage.chinese.rawValue: "关闭",
+            AppLanguage.english.rawValue: "Off",
+        ],
+        "preheat_alert_preview": [
+            AppLanguage.chinese.rawValue: "试听提醒音",
+            AppLanguage.english.rawValue: "Preview Chime",
+        ],
+        "preheat_notification_denied_note": [
+            AppLanguage.chinese.rawValue: "系统通知未开启，后台将不会推送提醒",
+            AppLanguage.english.rawValue: "System notifications are off; background alerts will not be delivered.",
+        ],
+        "preheat_notification_title": [
+            AppLanguage.chinese.rawValue: "OpenHOYI · 预热已就绪",
+            AppLanguage.english.rawValue: "OpenHOYI · Ready to Brew",
+        ],
+        "preheat_notification_body_boiler": [
+            AppLanguage.chinese.rawValue: "冲煮锅炉已稳定在 %1$@°C，可以开始萃取",
+            AppLanguage.english.rawValue: "Brew boiler is stable at %1$@°C and ready to brew.",
+        ],
+        "preheat_notification_body_soaked": [
+            AppLanguage.chinese.rawValue: "冲煮锅炉已稳定在 %1$@°C 且热透完成，可以开始萃取",
+            AppLanguage.english.rawValue: "Brew boiler is stable at %1$@°C with soak complete. Ready to brew.",
+        ],
+        "preheat_voice_ready": [
+            AppLanguage.chinese.rawValue: "冲煮锅炉 %1$@ 度已就绪",
+            AppLanguage.english.rawValue: "Brew boiler at %1$@ degrees is ready",
+        ],
+
+        // MARK: - Module B: Brew Acoustic Radar
+        "radar_setting_title": [
+            AppLanguage.chinese.rawValue: "听音辨萃",
+            AppLanguage.english.rawValue: "Acoustic Radar",
+        ],
+        "radar_pill_key_events": [
+            AppLanguage.chinese.rawValue: "雷达 · 关键点",
+            AppLanguage.english.rawValue: "Radar · Key",
+        ],
+        "radar_pill_full": [
+            AppLanguage.chinese.rawValue: "雷达 · 完整",
+            AppLanguage.english.rawValue: "Radar · Full",
+        ],
+        "radar_pill_off": [
+            AppLanguage.chinese.rawValue: "雷达 · 静音",
+            AppLanguage.english.rawValue: "Radar · Off",
+        ],
+        "radar_mode_key_events": [
+            AppLanguage.chinese.rawValue: "仅关键点",
+            AppLanguage.english.rawValue: "Key Events",
+        ],
+        "radar_mode_full": [
+            AppLanguage.chinese.rawValue: "完整提示",
+            AppLanguage.english.rawValue: "Full Radar",
+        ],
+        "radar_mode_off": [
+            AppLanguage.chinese.rawValue: "静音",
+            AppLanguage.english.rawValue: "Muted",
+        ],
+
+        // MARK: - Module C: OLED Dim Standby & Cup Wake
+        "bar_presence_settings_section": [
+            AppLanguage.chinese.rawValue: "吧台体验与提醒",
+            AppLanguage.english.rawValue: "Bar Presence & Audio",
+        ],
+        "bar_standby_dim_button": [
+            AppLanguage.chinese.rawValue: "暗屏",
+            AppLanguage.english.rawValue: "Dim",
+        ],
+        "bar_standby_dim_timeout_title": [
+            AppLanguage.chinese.rawValue: "吧台看板自动暗屏",
+            AppLanguage.english.rawValue: "Standby Auto-Dim",
+        ],
+        "bar_standby_dim_off": [
+            AppLanguage.chinese.rawValue: "关闭",
+            AppLanguage.english.rawValue: "Off",
+        ],
+        "bar_standby_dim_minutes_format": [
+            AppLanguage.chinese.rawValue: "%1$d 分钟",
+            AppLanguage.english.rawValue: "%1$d min",
+        ],
+        "bar_standby_cup_wake_title": [
+            AppLanguage.chinese.rawValue: "蓝牙秤放杯唤醒",
+            AppLanguage.english.rawValue: "Scale Cup-Drop Wake",
+        ],
+        "bar_standby_cup_wake_destination_title": [
+            AppLanguage.chinese.rawValue: "放杯唤醒去向",
+            AppLanguage.english.rawValue: "Cup-Wake Destination",
+        ],
+        "bar_standby_cup_wake_dest_home": [
+            AppLanguage.chinese.rawValue: "首页中控",
+            AppLanguage.english.rawValue: "Home Dashboard",
+        ],
+        "bar_standby_cup_wake_dest_extraction": [
+            AppLanguage.chinese.rawValue: "萃取页",
+            AppLanguage.english.rawValue: "Extraction View",
+        ],
+        "bar_standby_dim_scale_online": [
+            AppLanguage.chinese.rawValue: "电子秤在线",
+            AppLanguage.english.rawValue: "Scale Ready",
+        ],
+
+        // MARK: - Module D: Advanced Curve Editor Copy (Upstream Aligned)
+        "curve_editor_mode_traditional": [
+            AppLanguage.chinese.rawValue: "传统",
+            AppLanguage.english.rawValue: "Classic",
+        ],
+        "curve_editor_mode_advanced": [
+            AppLanguage.chinese.rawValue: "高级",
+            AppLanguage.english.rawValue: "Advanced",
+        ],
+        "curve_editor_uncategorized": [
+            AppLanguage.chinese.rawValue: "未分类",
+            AppLanguage.english.rawValue: "Uncategorized",
+        ],
+        "curve_editor_apply_template_pill": [
+            AppLanguage.chinese.rawValue: "套用模板 ▾",
+            AppLanguage.english.rawValue: "Templates ▾",
+        ],
+        "curve_editor_app_only_badge": [
+            AppLanguage.chinese.rawValue: "仅 App",
+            AppLanguage.english.rawValue: "App Only",
+        ],
+        "curve_editor_app_only_pill": [
+            AppLanguage.chinese.rawValue: "仅 App ⓘ",
+            AppLanguage.english.rawValue: "App Only ⓘ",
+        ],
+        "curve_editor_app_only_title": [
+            AppLanguage.chinese.rawValue: "仅支持 App 实时运行",
+            AppLanguage.english.rawValue: "App-Only Live Control",
+        ],
+        "curve_editor_app_only_body": [
+            AppLanguage.chinese.rawValue: "高级曲线由 App 按液重、时长或水量实时切换阶段，不会写入咖啡机本机档位，也不支持物理拨杆直接启动。",
+            AppLanguage.english.rawValue: "Advanced profiles switch stages live from the app by weight, time, or water. They are never written to the machine lever and cannot be started from the physical lever.",
+        ],
+        "curve_editor_lever_blocked_hint": [
+            AppLanguage.chinese.rawValue: "高级曲线仅支持在 App 内启动，不支持物理拨杆直启",
+            AppLanguage.english.rawValue: "Advanced profiles run from the app only and cannot start from the physical lever.",
+        ],
+        "curve_editor_template_replace_title": [
+            AppLanguage.chinese.rawValue: "套用内置模板",
+            AppLanguage.english.rawValue: "Apply Preset Template",
+        ],
+        "curve_editor_template_replace_message": [
+            AppLanguage.chinese.rawValue: "套用「%1$@」将替换当前全部阶段，是否继续？",
+            AppLanguage.english.rawValue: "Applying \"%1$@\" will replace all current stages. Continue?",
+        ],
+        "curve_editor_template_replace_confirm": [
+            AppLanguage.chinese.rawValue: "确认替换",
+            AppLanguage.english.rawValue: "Replace Stages",
+        ],
+        "curve_editor_bento_temperature": [
+            AppLanguage.chinese.rawValue: "设定温度",
+            AppLanguage.english.rawValue: "Brew Temp",
+        ],
+        "curve_editor_bento_single_temp_note": [
+            AppLanguage.chinese.rawValue: "咖啡机硬件整杯共用唯一水温，萃取中途不切温",
+            AppLanguage.english.rawValue: "The machine uses one brew temperature for the whole shot; temperature does not change mid-shot.",
+        ],
+        "curve_editor_bento_stage_count": [
+            AppLanguage.chinese.rawValue: "阶段数",
+            AppLanguage.english.rawValue: "Stages",
+        ],
+        "curve_editor_bento_cut_mode": [
+            AppLanguage.chinese.rawValue: "切段方式",
+            AppLanguage.english.rawValue: "Stage Cuts",
+        ],
+        "curve_editor_cut_mode_weight_first": [
+            AppLanguage.chinese.rawValue: "液重优先",
+            AppLanguage.english.rawValue: "Weight-First",
+        ],
+        "curve_editor_cut_mode_time_water": [
+            AppLanguage.chinese.rawValue: "时间/水量",
+            AppLanguage.english.rawValue: "Time / Water",
+        ],
+        "curve_editor_bento_shot_target": [
+            AppLanguage.chinese.rawValue: "本杯目标",
+            AppLanguage.english.rawValue: "Shot Target",
+        ],
+        "curve_editor_target_final_time": [
+            AppLanguage.chinese.rawValue: "末段 %1$d s",
+            AppLanguage.english.rawValue: "Final %1$d s",
+        ],
+        "curve_editor_target_final_water": [
+            AppLanguage.chinese.rawValue: "末段 %1$d mL",
+            AppLanguage.english.rawValue: "Final %1$d mL",
+        ],
+        "curve_editor_stage_header": [
+            AppLanguage.chinese.rawValue: "第 %1$d / %2$d 段",
+            AppLanguage.english.rawValue: "Stage %1$d / %2$d",
+        ],
+        "curve_editor_duplicate_stage": [
+            AppLanguage.chinese.rawValue: "复制本段",
+            AppLanguage.english.rawValue: "Duplicate",
+        ],
+        "curve_editor_delete_stage": [
+            AppLanguage.chinese.rawValue: "删除本段",
+            AppLanguage.english.rawValue: "Delete",
+        ],
+        "curve_editor_stage_action_label": [
+            AppLanguage.chinese.rawValue: "本段动作",
+            AppLanguage.english.rawValue: "Stage Action",
+        ],
+        "curve_editor_action_pressure_constant": [
+            AppLanguage.chinese.rawValue: "恒压",
+            AppLanguage.english.rawValue: "Constant",
+        ],
+        "curve_editor_action_pressure_follow": [
+            AppLanguage.chinese.rawValue: "跟随",
+            AppLanguage.english.rawValue: "Follow",
+        ],
+        "curve_editor_action_flow": [
+            AppLanguage.chinese.rawValue: "恒流",
+            AppLanguage.english.rawValue: "Flow",
+        ],
+        "curve_editor_action_bloom": [
+            AppLanguage.chinese.rawValue: "闷蒸",
+            AppLanguage.english.rawValue: "Bloom",
+        ],
+        "curve_editor_action_meta_pressure_constant": [
+            AppLanguage.chinese.rawValue: "压力闭环恒定",
+            AppLanguage.english.rawValue: "Closed-loop constant pressure",
+        ],
+        "curve_editor_action_meta_pressure_follow": [
+            AppLanguage.chinese.rawValue: "平滑线性过渡",
+            AppLanguage.english.rawValue: "Smooth linear pressure ramp",
+        ],
+        "curve_editor_action_meta_flow": [
+            AppLanguage.chinese.rawValue: "泵流速闭环恒定",
+            AppLanguage.english.rawValue: "Closed-loop constant pump flow",
+        ],
+        "curve_editor_action_meta_bloom": [
+            AppLanguage.chinese.rawValue: "停泵静置排气",
+            AppLanguage.english.rawValue: "Pump paused for degassing",
+        ],
+        "curve_editor_target_pressure": [
+            AppLanguage.chinese.rawValue: "目标压力",
+            AppLanguage.english.rawValue: "Target Pressure",
+        ],
+        "curve_editor_target_flow": [
+            AppLanguage.chinese.rawValue: "目标流速",
+            AppLanguage.english.rawValue: "Target Flow",
+        ],
+        "curve_editor_target_bloom_paused": [
+            AppLanguage.chinese.rawValue: "停泵静置",
+            AppLanguage.english.rawValue: "Pump Paused",
+        ],
+        "curve_editor_bloom_notice": [
+            AppLanguage.chinese.rawValue: "停水静置闷蒸：水泵暂停且三通阀不泄压，按设定时长自动进入下一段。",
+            AppLanguage.english.rawValue: "Bloom soak: pump pauses while the 3-way valve stays closed, advancing automatically when the timer ends.",
+        ],
+        "curve_editor_exit_header_next": [
+            AppLanguage.chinese.rawValue: "满足以下条件切入下一段",
+            AppLanguage.english.rawValue: "Advance to next stage when",
+        ],
+        "curve_editor_exit_header_final": [
+            AppLanguage.chinese.rawValue: "满足以下条件结束萃取",
+            AppLanguage.english.rawValue: "End extraction when",
+        ],
+        "curve_editor_exit_type_weight": [
+            AppLanguage.chinese.rawValue: "出液重 g",
+            AppLanguage.english.rawValue: "Weight g",
+        ],
+        "curve_editor_exit_type_time": [
+            AppLanguage.chinese.rawValue: "时长 s",
+            AppLanguage.english.rawValue: "Time s",
+        ],
+        "curve_editor_exit_type_water": [
+            AppLanguage.chinese.rawValue: "注水量 mL",
+            AppLanguage.english.rawValue: "Water mL",
+        ],
+        "curve_editor_stepper_stop_target": [
+            AppLanguage.chinese.rawValue: "停机目标",
+            AppLanguage.english.rawValue: "Stop Target",
+        ],
+        "curve_editor_stepper_cumulative_weight": [
+            AppLanguage.chinese.rawValue: "累计出液重",
+            AppLanguage.english.rawValue: "Cumulative Weight",
+        ],
+        "curve_editor_stepper_duration": [
+            AppLanguage.chinese.rawValue: "持续时长",
+            AppLanguage.english.rawValue: "Stage Duration",
+        ],
+        "curve_editor_stepper_bloom_duration": [
+            AppLanguage.chinese.rawValue: "闷蒸静置时长",
+            AppLanguage.english.rawValue: "Bloom Hold Time",
+        ],
+        "curve_editor_stepper_stage_water": [
+            AppLanguage.chinese.rawValue: "本段注水",
+            AppLanguage.english.rawValue: "Stage Water",
+        ],
+        "curve_editor_hint_final_weight": [
+            AppLanguage.chinese.rawValue: "末段出液重即本杯自动停机目标，避免双重冲突",
+            AppLanguage.english.rawValue: "Final stage weight serves as the shot stop target to avoid conflicting limits.",
+        ],
+        "curve_editor_hint_first_drop": [
+            AppLanguage.chinese.rawValue: "≤ 2.0g 作为首滴/见液触发，润湿后自动转入主萃取",
+            AppLanguage.english.rawValue: "≤ 2.0g triggers on first drops, shifting into main extraction once wet.",
+        ],
+        "curve_editor_hint_monotonic_floor": [
+            AppLanguage.chinese.rawValue: "累计出液重自动大于前段（最低 %1$@g）",
+            AppLanguage.english.rawValue: "Cumulative weight stays above the previous stage (min %1$@g).",
+        ],
+        "curve_editor_safety_status_auto": [
+            AppLanguage.chinese.rawValue: "自动兜底",
+            AppLanguage.english.rawValue: "Auto",
+        ],
+        "curve_editor_safety_status_adjusted": [
+            AppLanguage.chinese.rawValue: "已微调",
+            AppLanguage.english.rawValue: "Adjusted",
+        ],
+        "curve_editor_safety_summary": [
+            AppLanguage.chinese.rawValue: "安全兜底：超时 %1$ds / 上限 %2$dmL（%3$@） · 微调 ▾",
+            AppLanguage.english.rawValue: "Safety Fallback: Timeout %1$ds / Cap %2$dmL (%3$@) · Tune ▾",
+        ],
+        "curve_editor_safety_summary_with_comp": [
+            AppLanguage.chinese.rawValue: "安全兜底：超时 %1$ds / 上限 %2$dmL / 补偿 %3$@（%4$@） · 微调 ▾",
+            AppLanguage.english.rawValue: "Safety Fallback: Timeout %1$ds / Cap %2$dmL / Offset %3$@ (%4$@) · Tune ▾",
+        ],
+        "curve_editor_safety_timeout_label": [
+            AppLanguage.chinese.rawValue: "单段安全超时",
+            AppLanguage.english.rawValue: "Stage Safety Timeout",
+        ],
+        "curve_editor_safety_water_label": [
+            AppLanguage.chinese.rawValue: "单段安全水量上限",
+            AppLanguage.english.rawValue: "Stage Safety Water Cap",
+        ],
+        "curve_editor_safety_reset_auto": [
+            AppLanguage.chinese.rawValue: "恢复自动推算",
+            AppLanguage.english.rawValue: "Reset to Auto",
+        ],
+        "curve_editor_final_compensation_label": [
+            AppLanguage.chinese.rawValue: "末段液重补偿",
+            AppLanguage.english.rawValue: "Final Weight Offset",
+        ],
+        "curve_editor_action_create": [
+            AppLanguage.chinese.rawValue: "创建曲线",
+            AppLanguage.english.rawValue: "Create Curve",
+        ],
+        "curve_editor_action_save": [
+            AppLanguage.chinese.rawValue: "保存",
+            AppLanguage.english.rawValue: "Save",
+        ],
+        "curve_editor_action_save_and_use": [
+            AppLanguage.chinese.rawValue: "保存并使用 →",
+            AppLanguage.english.rawValue: "Save & Use →",
         ],
     ]
 
