@@ -181,6 +181,7 @@ struct AppSettingsM1View: View {
                             diagnosticsCard
                             LanFullSyncSettingsSection(store: store, photoWallpaper: isPhotoWallpaper)
                             CloudDriveSyncSettingsSection(store: store, photoWallpaper: isPhotoWallpaper)
+                            BaristaPresenceSettingsSection(store: store, photoWallpaper: isPhotoWallpaper)
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -202,6 +203,7 @@ struct AppSettingsM1View: View {
                         diagnosticsCard
                         LanFullSyncSettingsSection(store: store, photoWallpaper: isPhotoWallpaper)
                         CloudDriveSyncSettingsSection(store: store, photoWallpaper: isPhotoWallpaper)
+                        BaristaPresenceSettingsSection(store: store, photoWallpaper: isPhotoWallpaper)
                     }
                 }
             }
@@ -2045,5 +2047,368 @@ struct LanEcosystemSettingsShortcutCard: View {
         }
         .hoyiHaptic(.selection, trigger: hapticTick)
         .hoyiTypeBoundary()
+    }
+}
+
+/// Device-local v0.11.0 Barista Presence & Audio settings section mounted in `AppSettingsM1View`.
+/// Preserves the 23-group cross-device backup boundary, uses zero `LazyVGrid`, meets `>= 48×48pt`
+/// touch targets on every control, and isolates view depth with `.hoyiTypeBoundary()`.
+struct BaristaPresenceSettingsSection: View {
+    @Bindable var store: AppShellStore
+    var photoWallpaper: Bool = false
+
+    @State private var selectionHapticTick: Int = 0
+    @State private var softImpactHapticTick: Int = 0
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private var alertOptions: [PreheatReadyAlertMode] {
+        [.chime, .chimeVoice, .off]
+    }
+
+    private var radarOptions: [BrewAcousticRadarMode] {
+        [.keyEvents, .full, .off]
+    }
+
+    private var dimFirstRowMinutes: [Int] { [0, 3, 5] }
+    private var dimSecondRowMinutes: [Int] { [10, 15] }
+
+    var body: some View {
+        let lang = strings.language
+        let settings = store.baristaPresenceSettings
+
+        HoyiGroupedSection(
+            title: HoyiV011Strings.string("bar_presence_settings_section", language: lang),
+            footer: strings.bi(
+                "以上偏好仅保存在当前设备（不随 23 组跨端备份覆盖其他设备），便于桌面 iPad 与随身 iPhone 各自独立设置。",
+                "Stored locally on this device outside cross-device backup so a desktop iPad and pocket iPhone stay independent."
+            ),
+            photoWallpaper: photoWallpaper,
+            spacing: 12,
+            titleAccessibilityIdentifier: "settings_bar_presence_section"
+        ) {
+            soakDurationBlock(currentMinutes: settings.preheatSoakMinutes, lang: lang)
+                .hoyiTypeBoundary()
+
+            HoyiHairlineDivider()
+
+            readyAlertBlock(currentMode: settings.preheatReadyAlertMode, lang: lang)
+                .hoyiTypeBoundary()
+
+            HoyiHairlineDivider()
+
+            acousticRadarBlock(currentMode: settings.brewAcousticRadarMode, lang: lang)
+                .hoyiTypeBoundary()
+
+            HoyiHairlineDivider()
+
+            standbyDimTimeoutBlock(currentMinutes: settings.barStandbyDimAfterMinutes, lang: lang)
+                .hoyiTypeBoundary()
+
+            HoyiHairlineDivider()
+
+            cupWakeBlock(settings: settings, lang: lang)
+                .hoyiTypeBoundary()
+        }
+        .task {
+            await store.refreshPreheatNotificationStatus()
+        }
+        .hoyiHaptic(.selection, trigger: selectionHapticTick)
+        .hoyiHaptic(.softImpact, trigger: softImpactHapticTick)
+        .hoyiTypeBoundary()
+    }
+
+    private func soakDurationBlock(currentMinutes: Int, lang: AppLanguage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(HoyiV011Strings.string("preheat_soak_setting_title", language: lang))
+                .hoyiTypography(.auxiliary, weightOverride: 550)
+                .foregroundStyle(theme.ink)
+
+            HStack(spacing: 6) {
+                ForEach(BaristaPresenceSettings.allowedPreheatSoakMinutes, id: \.self) { minutes in
+                    let selected = currentMinutes == minutes
+                    let title = minutes == 0
+                        ? HoyiV011Strings.string("preheat_soak_off", language: lang)
+                        : HoyiV011Strings.format("preheat_soak_minutes_format", language: lang, minutes)
+                    Button {
+                        selectionHapticTick &+= 1
+                        Task { await store.updatePreheatSoakMinutes(minutes) }
+                    } label: {
+                        Text(title)
+                            .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(
+                        selected
+                            ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                            : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+                    )
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("settings_bar_presence_soak_\(minutes)")
+                }
+            }
+
+            HoyiInlineFooterNote(
+                text: strings.bi(
+                    "锅炉稳温后附加习惯热透计时（不代表冲煮头实测温度），随时可点跳过直接冲煮。",
+                    "Optional habit timer after boiler stabilizes (not measured grouphead temp). Skip anytime."
+                )
+            )
+        }
+    }
+
+    private func readyAlertBlock(currentMode: PreheatReadyAlertMode, lang: AppLanguage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(HoyiV011Strings.string("preheat_alert_setting_title", language: lang))
+                .hoyiTypography(.auxiliary, weightOverride: 550)
+                .foregroundStyle(theme.ink)
+
+            VStack(spacing: 6) {
+                ForEach(alertOptions, id: \.self) { mode in
+                    let selected = currentMode == mode
+                    Button {
+                        selectionHapticTick &+= 1
+                        Task { await store.updatePreheatReadyAlertMode(mode) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: alertModeIcon(mode))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(selected ? theme.onPrimary : theme.muted)
+                                .frame(width: 20)
+                            Text(alertModeLabel(mode, lang: lang))
+                                .hoyiTypography(.auxiliary, weightOverride: selected ? 700 : 500, singleLine: true)
+                                .foregroundStyle(selected ? theme.onPrimary : theme.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if selected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(theme.onPrimary)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(
+                        selected
+                            ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                            : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+                    )
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("settings_bar_presence_alert_\(mode.rawValue)")
+                }
+            }
+
+            Button {
+                softImpactHapticTick &+= 1
+                store.previewPreheatReadyChime()
+            } label: {
+                Label(
+                    HoyiV011Strings.string("preheat_alert_preview", language: lang),
+                    systemImage: "bell.and.waves.left.and.right"
+                )
+                .hoyiTypography(.action, weightOverride: 550, singleLine: true)
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+            .accessibilityIdentifier("settings_bar_presence_preview_chime_button")
+
+            if store.preheatNotificationDenied && currentMode != .off {
+                HoyiInlineFooterNote(
+                    text: HoyiV011Strings.string("preheat_notification_denied_note", language: lang)
+                )
+                .accessibilityIdentifier("settings_bar_presence_notification_denied_note")
+            }
+        }
+    }
+
+    private func acousticRadarBlock(currentMode: BrewAcousticRadarMode, lang: AppLanguage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(HoyiV011Strings.string("radar_setting_title", language: lang))
+                .hoyiTypography(.auxiliary, weightOverride: 550)
+                .foregroundStyle(theme.ink)
+
+            HStack(spacing: 6) {
+                ForEach(radarOptions, id: \.self) { mode in
+                    let selected = currentMode == mode
+                    Button {
+                        selectionHapticTick &+= 1
+                        Task { await store.setBrewAcousticRadarMode(mode) }
+                    } label: {
+                        Text(radarModeLabel(mode, lang: lang))
+                            .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .padding(.horizontal, 8)
+                            .frame(maxWidth: .infinity)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(
+                        selected
+                            ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                            : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+                    )
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("settings_bar_presence_radar_\(mode.rawValue)")
+                }
+            }
+
+            HoyiInlineFooterNote(
+                text: strings.bi(
+                    "萃取时以轻音与触觉播报首滴、热切切段与最后 3g 倒数；完整模式额外提示流速偏离与通道风险，不打断背景音乐。",
+                    "Plays gentle cues for first drop, hot-switch stages, and final 3g countdown without interrupting music; Full adds flow/channeling alerts."
+                )
+            )
+        }
+    }
+
+    private func standbyDimTimeoutBlock(currentMinutes: Int, lang: AppLanguage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(HoyiV011Strings.string("bar_standby_dim_timeout_title", language: lang))
+                .hoyiTypography(.auxiliary, weightOverride: 550)
+                .foregroundStyle(theme.ink)
+
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    ForEach(dimFirstRowMinutes, id: \.self) { minutes in
+                        dimTimeoutButton(minutes: minutes, selected: currentMinutes == minutes, lang: lang)
+                    }
+                }
+                HStack(spacing: 6) {
+                    ForEach(dimSecondRowMinutes, id: \.self) { minutes in
+                        dimTimeoutButton(minutes: minutes, selected: currentMinutes == minutes, lang: lang)
+                    }
+                }
+            }
+
+            HoyiInlineFooterNote(
+                text: strings.bi(
+                    "吧台看板闲置满设定时长后自动切入纯黑 5×7 点阵护眼暗屏并降低亮度；轻点屏幕或退出即恢复原亮度。",
+                    "Automatically enters pure-black 5×7 OLED dim standby after idle timeout; tapping or leaving restores original brightness."
+                )
+            )
+        }
+    }
+
+    private func dimTimeoutButton(minutes: Int, selected: Bool, lang: AppLanguage) -> some View {
+        let title = minutes == 0
+            ? HoyiV011Strings.string("bar_standby_dim_off", language: lang)
+            : HoyiV011Strings.format("bar_standby_dim_minutes_format", language: lang, minutes)
+        return Button {
+            selectionHapticTick &+= 1
+            Task { await store.updateBarStandbyDimAfterMinutes(minutes) }
+        } label: {
+            Text(title)
+                .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(
+            selected
+                ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+        )
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("settings_bar_presence_dim_\(minutes)")
+    }
+
+    private func cupWakeBlock(settings: BaristaPresenceSettings, lang: AppLanguage) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HoyiGroupedRow(
+                title: HoyiV011Strings.string("bar_standby_cup_wake_title", language: lang),
+                subtitle: strings.bi(
+                    "在吧台看板（含暗屏）放上咖啡杯即自动退看板进入备萃，忽略磨豆机短时震动。",
+                    "Placing a cup on the scale exits standby (bright or dimmed) to brew while ignoring brief vibrations."
+                ),
+                systemImage: "cup.and.saucer.fill"
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { settings.barStandbyCupWakeEnabled },
+                    set: { enabled in
+                        softImpactHapticTick &+= 1
+                        Task { await store.updateBarStandbyCupWakeEnabled(enabled) }
+                    }
+                ))
+                .labelsHidden()
+                .tint(theme.switchOn)
+                .accessibilityLabel(HoyiV011Strings.string("bar_standby_cup_wake_title", language: lang))
+                .accessibilityIdentifier("settings_bar_presence_cup_wake_toggle")
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(HoyiV011Strings.string("bar_standby_cup_wake_destination_title", language: lang))
+                    .hoyiTypography(.caption, weightOverride: 550)
+                    .foregroundStyle(settings.barStandbyCupWakeEnabled ? theme.ink : theme.muted)
+
+                HStack(spacing: 8) {
+                    ForEach(CupWakeDestination.allCases, id: \.self) { destination in
+                        let selected = settings.barStandbyCupWakeDestination == destination
+                        let title = destination == .home
+                            ? HoyiV011Strings.string("bar_standby_cup_wake_dest_home", language: lang)
+                            : HoyiV011Strings.string("bar_standby_cup_wake_dest_extraction", language: lang)
+                        Button {
+                            selectionHapticTick &+= 1
+                            Task { await store.updateBarStandbyCupWakeDestination(destination) }
+                        } label: {
+                            Text(title)
+                                .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                                .padding(.horizontal, 8)
+                                .frame(maxWidth: .infinity)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .buttonStyle(
+                            selected
+                                ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                                : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+                        )
+                        .disabled(!settings.barStandbyCupWakeEnabled)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("settings_bar_presence_cup_wake_dest_\(destination.rawValue)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func alertModeLabel(_ mode: PreheatReadyAlertMode, lang: AppLanguage) -> String {
+        switch mode {
+        case .chime:
+            return HoyiV011Strings.string("preheat_alert_chime", language: lang)
+        case .chimeVoice:
+            return HoyiV011Strings.string("preheat_alert_chime_voice", language: lang)
+        case .off:
+            return HoyiV011Strings.string("preheat_alert_off", language: lang)
+        }
+    }
+
+    private func alertModeIcon(_ mode: PreheatReadyAlertMode) -> String {
+        switch mode {
+        case .chime: return "bell.fill"
+        case .chimeVoice: return "waveform.and.mic"
+        case .off: return "bell.slash"
+        }
+    }
+
+    private func radarModeLabel(_ mode: BrewAcousticRadarMode, lang: AppLanguage) -> String {
+        switch mode {
+        case .keyEvents:
+            return HoyiV011Strings.string("radar_mode_key_events", language: lang)
+        case .full:
+            return HoyiV011Strings.string("radar_mode_full", language: lang)
+        case .off:
+            return HoyiV011Strings.string("radar_mode_off", language: lang)
+        }
     }
 }

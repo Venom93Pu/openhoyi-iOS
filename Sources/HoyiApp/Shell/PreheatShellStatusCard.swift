@@ -17,6 +17,7 @@ struct PreheatShellStatusCard: View {
     let isBrewing: Bool
     let variant: LayoutVariant
     var compact: Bool = false
+    var etaInlineText: String? = nil
     let onAction: () -> Void
 
     @Environment(\.hoyiTheme) private var theme
@@ -43,9 +44,17 @@ struct PreheatShellStatusCard: View {
         return theme.muted
     }
 
+    private var normalizedEtaInlineText: String? {
+        guard let raw = etaInlineText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
     private var statusLabel: String {
         if snapshot.isWarming {
-            return strings("preheat_nav_status_warming")
+            return normalizedEtaInlineText ?? strings("preheat_nav_status_warming")
         }
         if isBrewing {
             return strings("task_shell_machine_extraction")
@@ -54,7 +63,7 @@ struct PreheatShellStatusCard: View {
             return strings("task_shell_machine_asleep")
         }
         if coffeeState == .ready {
-            return strings("task_shell_machine_awake")
+            return normalizedEtaInlineText ?? strings("task_shell_machine_awake")
         }
         return strings("task_shell_machine_unavailable")
     }
@@ -101,6 +110,7 @@ struct PreheatShellStatusCard: View {
                 Text(statusLabel)
                     .hoyiTypography(compact ? .navBottomLabel : .caption, weightOverride: 550, singleLine: true)
                     .foregroundStyle(theme.ink)
+                    .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .allowsTightening(true)
@@ -146,6 +156,7 @@ struct PreheatShellStatusCard: View {
                     Text(statusLabel)
                         .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.ink)
+                        .monospacedDigit()
                         .lineLimit(1)
                     Text("· \(strings("preheat_nav_cancel"))")
                         .hoyiTypography(.caption, weightOverride: 500, singleLine: true)

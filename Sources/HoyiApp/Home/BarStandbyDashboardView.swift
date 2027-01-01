@@ -17,14 +17,39 @@ import SwiftUI
 struct BarStandbyDashboardView: View {
     @Bindable var store: AppShellStore
     let decision: TaskLayoutDecision
+    let displayMode: BarStandbyDisplayMode
+    let mustDismiss: Bool
+    let isForegroundActive: Bool
+    let idleResetNonce: Int
+    let onRequestEnterDim: () -> Void
+    let onWakeTrigger: (BarStandbyWakeTrigger) -> Void
     let onExit: () -> Void
 
+    @State private var lastInteractionAt: Date = Date()
     @State private var softHapticTrigger: Int = 0
     @State private var mediumHapticTrigger: Int = 0
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
     @Environment(\.hoyiIsPortrait) private var isPortrait
+
+    private struct IdleDimTimerKey: Equatable {
+        let displayMode: BarStandbyDisplayMode
+        let dimAfterMinutes: Int
+        let mustDismiss: Bool
+        let isForegroundActive: Bool
+        let idleResetNonce: Int
+    }
+
+    private var idleDimTimerKey: IdleDimTimerKey {
+        IdleDimTimerKey(
+            displayMode: displayMode,
+            dimAfterMinutes: store.baristaPresenceSettings.barStandbyDimAfterMinutes,
+            mustDismiss: mustDismiss,
+            isForegroundActive: isForegroundActive,
+            idleResetNonce: idleResetNonce
+        )
+    }
 
     private var machineActionBlocked: Bool {
         store.coffeeState != .ready
@@ -76,6 +101,7 @@ struct BarStandbyDashboardView: View {
                     BarStandbyTopHeader(
                         curveName: store.activeCurveDisplayName,
                         preheatSnapshot: store.preheatSnapshot,
+                        preheatEtaSnapshot: store.preheatEtaSnapshot,
                         isMock: store.runtimeMode == .mock,
                         isAsleep: store.sleepRaw == 1,
                         compact: compactHeight || !wideLandscape
@@ -153,6 +179,7 @@ struct BarStandbyDashboardView: View {
                         cancelPreheatDisabled: cancelPreheatDisabled,
                         compact: compactHeight || !wideLandscape,
                         onStartPreheat: {
+                            lastInteractionAt = Date()
                             mediumHapticTrigger &+= 1
                             Task {
                                 await store.startPreheat(
@@ -162,12 +189,18 @@ struct BarStandbyDashboardView: View {
                             }
                         },
                         onCancelPreheat: {
+                            lastInteractionAt = Date()
                             mediumHapticTrigger &+= 1
                             Task { await store.cancelPreheat() }
                         },
                         onSleep: {
+                            lastInteractionAt = Date()
                             softHapticTrigger &+= 1
                             Task { await store.sleepNow() }
+                        },
+                        onEnterDim: {
+                            softHapticTrigger &+= 1
+                            onRequestEnterDim()
                         },
                         onExit: {
                             softHapticTrigger &+= 1
@@ -180,6 +213,76 @@ struct BarStandbyDashboardView: View {
                 .padding(.top, compactHeight ? 8 : 14)
                 .padding(.bottom, compactHeight ? 8 : 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .opacity(displayMode == .dimmed ? 0 : 1)
+                .allowsHitTesting(displayMode == .bright)
+                .accessibilityHidden(displayMode == .dimmed)
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        if displayMode == .bright {
+                            lastInteractionAt = Date()
+                        }
+                    }
+                )
+
+                if displayMode == .dimmed {
+                    BarStandbyDimOverlayView(
+                        readings: readings,
+                        isWithinReadbackGrace: store.isWithinReadbackTelemetryGrace,
+                        preheatEtaSnapshot: store.preheatEtaSnapshot,
+                        isAsleep: store.sleepRaw == 1,
+                        scaleConnected: store.scaleState == .ready,
+                        cupWakeEnabled: store.baristaPresenceSettings.barStandbyCupWakeEnabled,
+                        beanDisplay: standbyBeanDisplay,
+                        onTapScreen: {
+                            lastInteractionAt = Date()
+                            softHapticTrigger &+= 1
+                            onWakeTrigger(.screenTap)
+                        }
+                    )
+                    .transition(.opacity)
+                    .zIndex(10)
+                }
+            }
+        }
+        .onAppear {
+            lastInteractionAt = Date()
+        }
+        .onDisappear {
+            store.screenBrightnessController.restoreIfNeeded()
+        }
+        .onChange(of: idleResetNonce) { _, _ in
+            lastInteractionAt = Date()
+        }
+        .onChange(of: isForegroundActive) { _, active in
+            if active {
+                lastInteractionAt = Date()
+            }
+        }
+        .onChange(of: displayMode) { oldMode, newMode in
+            if oldMode == .dimmed && newMode == .bright {
+                lastInteractionAt = Date()
+            }
+        }
+        .task(id: idleDimTimerKey) {
+            guard displayMode == .bright,
+                  !mustDismiss,
+                  isForegroundActive,
+                  store.baristaPresenceSettings.barStandbyDimAfterMinutes > 0 else {
+                return
+            }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                let idleSeconds = Date().timeIntervalSince(lastInteractionAt)
+                if BarStandbyDimPolicy.shouldEnterDim(
+                    isStandbyVisible: true,
+                    dimAfterMinutes: store.baristaPresenceSettings.barStandbyDimAfterMinutes,
+                    idleDurationSeconds: idleSeconds,
+                    mustDismiss: mustDismiss
+                ) {
+                    onRequestEnterDim()
+                    return
+                }
             }
         }
         .hoyiTypeBoundary()
@@ -335,7 +438,7 @@ struct BarStandbyDashboardView: View {
 
 // MARK: - Subviews (Isolated with `.hoyiTypeBoundary()` for 1 MB Real-Device Stack Safety)
 
-private struct BarStandbyBeanDisplay: Equatable {
+struct BarStandbyBeanDisplay: Equatable {
     let name: String
     let gramsText: String?
     let cupsDisplay: String?
@@ -346,6 +449,7 @@ private struct BarStandbyBeanDisplay: Equatable {
 private struct BarStandbyTopHeader: View {
     let curveName: String?
     let preheatSnapshot: PreheatShellSnapshot
+    let preheatEtaSnapshot: PreheatEtaSnapshot
     let isMock: Bool
     let isAsleep: Bool
     let compact: Bool
@@ -353,91 +457,183 @@ private struct BarStandbyTopHeader: View {
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
+    private var etaStatusText: String? {
+        preheatEtaSnapshot.primaryStatusText(language: strings.language)
+    }
+
+    private var etaIndicatorColor: Color {
+        switch preheatEtaSnapshot.phase {
+        case .heating, .estimating, .stabilizing, .soaking:
+            return theme.preheatAmber
+        case .ready:
+            return theme.success
+        case .cooling:
+            return theme.water
+        case .unavailable:
+            return theme.muted
+        }
+    }
+
+    private var etaUsesWarningSurface: Bool {
+        switch preheatEtaSnapshot.phase {
+        case .heating, .soaking:
+            return true
+        default:
+            return preheatSnapshot.isWarming
+        }
+    }
+
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+        if compact {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Text("OpenHOYI")
-                        .hoyiTypography(compact ? .section : .title, weightOverride: 700, singleLine: true)
-                        .foregroundStyle(theme.ink)
-
-                    Text(strings.bi("吧台看板", "Bar Standby"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
-                        .foregroundStyle(theme.muted)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+                    brandTitleGroup
+                    Spacer(minLength: 6)
+                    if isMock {
+                        mockBadge
+                    }
                 }
 
-                if let curveName, !curveName.isEmpty {
-                    Text(curveName)
-                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
-                        .foregroundStyle(theme.muted)
-                        .lineLimit(1)
+                if (curveName != nil && !(curveName?.isEmpty ?? true)) || hasPrimaryStatusPill {
+                    HStack(spacing: 8) {
+                        if let curveName, !curveName.isEmpty {
+                            Text(curveName)
+                                .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                                .foregroundStyle(theme.muted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 6)
+                        primaryStatusPill
+                    }
                 }
             }
+        } else {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    brandTitleGroup
+                    if let curveName, !curveName.isEmpty {
+                        Text(curveName)
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(1)
+                    }
+                }
 
-            Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-            if preheatSnapshot.isWarming {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(theme.preheatAmber)
-                        .frame(width: 7, height: 7)
-                    Text(strings.bi(
-                        "预热 \(preheatSnapshot.targetC.map { "\($0)°C" } ?? "")",
-                        "Warming \(preheatSnapshot.targetC.map { "\($0)°C" } ?? "")"
-                    ))
-                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
-                    .foregroundStyle(theme.ink)
+                primaryStatusPill
+
+                if isMock {
+                    mockBadge
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule(style: .continuous).fill(theme.warningSurface))
-                .overlay(Capsule(style: .continuous).strokeBorder(theme.warningBorder, lineWidth: 0.75))
-            } else if preheatSnapshot.holdingReady {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(theme.success)
-                        .frame(width: 7, height: 7)
-                    Text(strings.bi(
-                        "保温就绪 \(preheatSnapshot.targetC.map { "\($0)°C" } ?? "")",
-                        "Ready \(preheatSnapshot.targetC.map { "\($0)°C" } ?? "")"
-                    ))
-                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
-                    .foregroundStyle(theme.ink)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule(style: .continuous).fill(theme.innerCellFill))
-            } else if isAsleep {
-                HStack(spacing: 5) {
-                    Image(systemName: "moon.zzz.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.muted)
-                    Text(strings.bi("休眠中", "Asleep"))
-                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                        .foregroundStyle(theme.muted)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule(style: .continuous).fill(theme.innerCellFill))
             }
+        }
+    }
 
-            if isMock {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(theme.preheatAmber)
-                        .frame(width: 6, height: 6)
-                    Text(strings.bi("模拟沙盒", "Demo"))
-                        .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
-                        .foregroundStyle(theme.ink)
-                }
+    private var hasPrimaryStatusPill: Bool {
+        etaStatusText != nil || preheatSnapshot.isWarming || preheatSnapshot.holdingReady || isAsleep
+    }
+
+    private var brandTitleGroup: some View {
+        HStack(spacing: 8) {
+            Text("OpenHOYI")
+                .hoyiTypography(compact ? .section : .title, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.ink)
+
+            Text(strings.bi("吧台看板", "Bar Standby"))
+                .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.muted)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Capsule(style: .continuous).fill(theme.warningSurface))
-                .overlay(Capsule(style: .continuous).strokeBorder(theme.warningBorder.opacity(0.75), lineWidth: 0.5))
+                .padding(.vertical, 3)
+                .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+        }
+    }
+
+    private var mockBadge: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(theme.preheatAmber)
+                .frame(width: 6, height: 6)
+            Text(strings.bi("模拟沙盒", "Demo"))
+                .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.ink)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule(style: .continuous).fill(theme.warningSurface))
+        .overlay(Capsule(style: .continuous).strokeBorder(theme.warningBorder.opacity(0.75), lineWidth: 0.5))
+    }
+
+    @ViewBuilder
+    private var primaryStatusPill: some View {
+        if let etaStatusText {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(etaIndicatorColor)
+                    .frame(width: 7, height: 7)
+                Text(etaStatusText)
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.ink)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(etaUsesWarningSurface ? theme.warningSurface : theme.innerCellFill)
+            )
+            .overlay {
+                if etaUsesWarningSurface {
+                    Capsule(style: .continuous)
+                        .strokeBorder(theme.warningBorder, lineWidth: 0.75)
+                }
+            }
+            .accessibilityIdentifier("bar_standby_preheat_eta_pill")
+        } else if preheatSnapshot.isWarming {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(theme.preheatAmber)
+                    .frame(width: 7, height: 7)
+                Text(strings.bi(
+                    "预热 \(preheatSnapshot.targetC.map { "\($0)°C" } ?? "")",
+                    "Warming \(preheatSnapshot.targetC.map { "\($0)°C" } ?? "")"
+                ))
+                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.ink)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule(style: .continuous).fill(theme.warningSurface))
+            .overlay(Capsule(style: .continuous).strokeBorder(theme.warningBorder, lineWidth: 0.75))
+        } else if preheatSnapshot.holdingReady {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(theme.success)
+                    .frame(width: 7, height: 7)
+                Text(strings.bi(
+                    "保温就绪 \(preheatSnapshot.targetC.map { "\($0)°C" } ?? "")",
+                    "Ready \(preheatSnapshot.targetC.map { "\($0)°C" } ?? "")"
+                ))
+                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.ink)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+        } else if isAsleep {
+            HStack(spacing: 5) {
+                Image(systemName: "moon.zzz.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.muted)
+                Text(strings.bi("休眠中", "Asleep"))
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.muted)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule(style: .continuous).fill(theme.innerCellFill))
         }
     }
 }
@@ -748,18 +944,20 @@ private struct BarStandbyBottomActionBar: View {
     let onStartPreheat: () -> Void
     let onCancelPreheat: () -> Void
     let onSleep: () -> Void
+    let onEnterDim: () -> Void
     let onExit: () -> Void
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
     var body: some View {
-        HStack(spacing: compact ? 8 : 12) {
+        let horizontalInset: CGFloat = compact ? 8 : 14
+        HStack(spacing: compact ? 6 : 12) {
             if preheatSnapshot.isWarming || preheatSnapshot.holdingReady {
                 Button(action: onCancelPreheat) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Image(systemName: "flame.fill")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(cancelPreheatDisabled ? theme.onDisabled : theme.preheatAmber)
                         Text(preheatSnapshot.isWarming
                             ? strings("preheat_nav_cancel")
@@ -767,9 +965,9 @@ private struct BarStandbyBottomActionBar: View {
                             .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
                             .foregroundStyle(cancelPreheatDisabled ? theme.onDisabled : theme.ink)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.72)
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, horizontalInset)
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                     .hoyiSurface(.semanticWarning, cornerRadius: theme.controlRadius, photoWallpaper: false)
@@ -779,15 +977,15 @@ private struct BarStandbyBottomActionBar: View {
                 .accessibilityIdentifier("bar_standby_cancel_preheat_button")
             } else {
                 Button(action: onStartPreheat) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Image(systemName: "flame")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                         Text("\(strings("extraction_notice_cta_preheat")) \(activeTargetC)°C")
                             .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.72)
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, horizontalInset)
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }
@@ -797,15 +995,15 @@ private struct BarStandbyBottomActionBar: View {
             }
 
             Button(action: onSleep) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: "moon.zzz")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                     Text(strings("task_shell_action_sleep"))
                         .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.72)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, horizontalInset)
                 .frame(maxWidth: .infinity)
                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             }
@@ -813,16 +1011,33 @@ private struct BarStandbyBottomActionBar: View {
             .disabled(machineActionBlocked)
             .accessibilityIdentifier("bar_standby_sleep_button")
 
+            Button(action: onEnterDim) {
+                HStack(spacing: 5) {
+                    Image(systemName: "moon.stars.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(HoyiV011Strings.string("bar_standby_dim_button", language: strings.language))
+                        .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                }
+                .padding(.horizontal, horizontalInset)
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiSubtle(shape: .rounded(theme.controlRadius)))
+            .accessibilityLabel(strings.bi("进入护眼暗屏", "Enter OLED Dim Standby"))
+            .accessibilityIdentifier("bar_standby_dim_button")
+
             Button(action: onExit) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 13, weight: .bold))
                     Text(strings.bi("退出看板", "Exit"))
                         .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.72)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, horizontalInset)
                 .frame(maxWidth: .infinity)
                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             }

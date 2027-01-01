@@ -199,11 +199,15 @@ struct HomeView: View {
                         staleTelemetryNoticeBar
                     }
                     dualBoilerSection(readings: readings, availableWidth: rightWidth).hoyiTypeBoundary()
-                    if store.boilerStabilityAssessment.status != .unavailable {
+                    if store.preheatEtaSnapshot.phase != .unavailable
+                        || store.boilerStabilityAssessment.status != .unavailable {
                         BoilerStabilityBadgeView(
                             assessment: store.boilerStabilityAssessment,
-                            compact: decision.compactHome
+                            compact: decision.compactHome,
+                            etaSnapshot: store.preheatEtaSnapshot,
+                            store: store
                         )
+                        .hoyiTypeBoundary()
                     }
                     utilityActionBar(compact: decision.compactHome, includeStandbyButton: true).hoyiTypeBoundary()
                 }
@@ -484,11 +488,15 @@ struct HomeView: View {
 
             dualBoilerSection(readings: readings, availableWidth: effectiveWidth).hoyiTypeBoundary()
 
-            if store.boilerStabilityAssessment.status != .unavailable {
+            if store.preheatEtaSnapshot.phase != .unavailable
+                || store.boilerStabilityAssessment.status != .unavailable {
                 BoilerStabilityBadgeView(
                     assessment: store.boilerStabilityAssessment,
-                    compact: false
+                    compact: false,
+                    etaSnapshot: store.preheatEtaSnapshot,
+                    store: store
                 )
+                .hoyiTypeBoundary()
             }
 
             presetStripSection(columns: 2).hoyiTypeBoundary()
