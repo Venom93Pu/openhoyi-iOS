@@ -1,6 +1,6 @@
 # OpenHOYI iOS / iPadOS 项目协作规则（AGENTS.md）
 
-本仓库为个人私有纯 Swift / SwiftUI 仓库（`openhoyi-ipad`），面向 **iPad（横屏桌面中控主力）+ iPhone（Universal 全适配，主力实机含 iPhone 18 Pro Max）**，采用个人 Apple ID 单 Target 自签安装。
+本仓库为个人开源纯 Swift / SwiftUI 仓库（`Venom93Pu/openhoyi-iOS`，GPL-2.0），面向 **iPad（横屏桌面中控主力）+ iPhone（Universal 全适配，主力实机含 iPhone 18 Pro Max）**，采用个人 Apple ID 单 Target 自签安装。
 
 ## 1. OpenSpec（SDD）强制规范
 
@@ -33,6 +33,8 @@
 - **Mock 沙盒物理隔离与本机设备边界**：内置 Mock 沙盒强制落盘 `Application Support/mock-sandbox/`，开启时强制断开真实 BLE、严禁写入正式目录 `live/`，且严禁在 Mock 下触发自动重连；本机已记忆 BLE 设备身份（UUID/名称/协议）仅存于非备份本地分组 `"devices"`，严禁并入 22 组跨设备备份枚举 `PreferenceGroup`。
 - **Xcode 工程与 SwiftUI/UIKit 布局避坑**：凡在 `Sources/HoyiApp/` 或 `UITests/HoyiAppUITests/` 新增或移动 `.swift` 文件，必须运行 `xcodegen generate` 同步 `OpenHOYI.xcodeproj`（不提交 `.xcodeproj`）；持久 `ZStack` Tab 内的 `LazyVStack` 必须绑定显式主题/模式 `.id(...)`（或小列表改用 `VStack`），避免 iOS 26 切换主题时单元格缓存冻结；440pt 横屏灵动岛下的固定小按钮组禁止用 `LazyVGrid`（改非懒加载 `VStack`/`HStack`）；`UIViewRepresentable` 包装 `isScrollEnabled = false` 的 `UITextView` 必须覆盖 `intrinsicContentSize.width = UIView.noIntrinsicMetric` 与 `sizeThatFits` 防止撑爆 iPad Sheet 宽度；`ScrollView` 内水平拖动图表（单杯回放 / 双杯对比）必须复用 UIKit `HorizontalChartScrubOverlay`（`gestureRecognizerShouldBegin` 首帧放行纵滑），禁止退回 SwiftUI `.simultaneousGesture(DragGesture)`；横屏左 40% 顶栏须控制胶囊数量避免省略号截断，左侧导航 Rail 底卡须与上方 Tab 统一居中轴、同心内边距及 `0pt` 几何不变式；端口/编号/ID 一律用 `Text(verbatim:)` 禁止千分位逗号格式化；AI 表格表头/单元格与键值卡必须复用 `AiMarkdownInlineTextView` 并透传外链弹窗确认。
 - **明确产品范围边界**：排除实体打印机集成（不引入 Supvan/AirPrint）；仓库已公开开源（GPL-2.0），GitHub Pages 由 `.github/workflows/pages.yml` 自动部署 `website/`。
+- **跨设备同步与第三方重签边界**：在免费自签及第三方重签环境下，iOS `UIDocumentPickerViewController` / `.fileImporter` / 文件夹拖拽对 iCloud Drive 目录极易被系统 FileProvider 隐藏或静默拦截；严禁将系统目录选择器作为唯一跨端同步依赖。**局域网 Wi-Fi 全量增量同步**（`NWListener` + Bonjour + 6 位 PIN/QR/主机放行，零额外 Entitlements）为主通道，iCloud 云盘与 ZIP 为可选兜底；同步与 AI 分析优先传输结构化原始采样/配方/文本报告，禁止用渲染曲线截图替代原始数据；所有密钥、密码与配对令牌永不出本机。
+- **用户文案与导航语义底线**：所有用户可见界面、`README` 与官网文案必须使用自然人话，严禁残留内部调试/协议词（如 `OBSERVE`、`TARGET`）、未完成占位标签（如 `待验证`）、生硬 AI 腔措辞或未经要求的设备推荐标语（如「推荐 iPad/iPhone」）；导航 Tab 职责扩展后必须同步更新标题与图标（如第 5 Tab 统一命名为「设备 / Devices」，底栏独立电子秤卡保留「电子秤 / Scale」）。
 
 ## 4. 硬件安全与 UI 不变量
 
@@ -41,7 +43,9 @@
 - **Mock 与单测不等于真机硬件验收**：任何真实硬件控制路径必须在文档与提交记录中如实区分「单测 / Mock / 真机已验 / 待真机验收」。
 - **视觉与字号底线**：4 阶段曲线色、4 实时指标色、告警红与急停红严禁随品牌色板变化；应用三档字号（`small 0.9x` / `medium 1.0x` / `large 1.1x`）独立于系统 Dynamic Type，字重仅允许 `300 / 400 / 500 / 550 / 700`；所有可点击区域实测 `>= 48×48pt`；跨页预热导航卡保持 `0pt` 几何不变式；首页锅炉调温原位回读无额外确认行/Toast；安全与阻塞提醒禁用瞬态 Toast。
 - **曲线统一渲染与编辑器直输底线**：工厂曲线与自定义曲线必须共用统一平滑渲染链路（`CurveStageSplinePlanner` + `CurveStageSparklineView`，同逻辑 Fritsch–Carlson 单调三次样条 + 混合压力/流速段 C¹ 渐变过渡桥与双单位轴标），禁止维护第二套折线画布；曲线与序列编辑器所有数值参数统一使用 `HoyiNumericStepperRow`（同时支持 `>=48×48pt` 步进与键盘直接键入、范围钳位与非法回滚）。
-- **出液净重与多协议 AI 不变量**：`BeverageWeightEstimator` 严格纯展示/记录，严禁触发去皮、停泵或授控机许可，禁止跨 `beverageSegmentId` 插值，老记录无 sidecar 时不伪造净液重；OpenAI `gpt-6*`/`gpt-7*`/`*-codex*`/`o3-pro*`/`o4-pro*` 走无状态（`store: false`）`/v1/responses` 且不发 `reasoning.effort = "none"`，`api.openai.com` 使用 `max_completion_tokens`，非 DeepSeek 不发 `reasoning_content`，连接测试预留 `>= 256` tokens；Gemini 3/4 使用 `thinkingLevel`（Gemini 2.5 保留 `thinkingBudget`）；AI 单杯分析须引导交叉查阅 `custom_curve_document`（同时支持 `factory-v3-*` 工厂曲线与 `draft-*` 自定义曲线），`extraction_samples` schema 须显式声明 `limit` 默认 `500` 防小分页翻页；`AiChatEngine` 每轮工具软上限 `32`（`240s` 总超时 / `60s` 读超时），触顶时对超额调用返回 `tool_budget_reached` 并以 `tools: []` 优雅收尾输出结论，仅在无视空工具列表仍调工具时触发 `.toolLimit` 硬熔断，诊断仅记闭集非敏感 `ai.tool_executed` / `ai.tool_budget_finalizing`。
+- **出液净重与多协议 AI 不变量**：`BeverageWeightEstimator` 严格纯展示/记录，严禁触发去皮、停泵或授控机许可，禁止跨 `beverageSegmentId` 插值，老记录无 sidecar 时不伪造净液重；OpenAI `gpt-6*`/`gpt-7*`/`*-codex*`/`o3-pro*`/`o4-pro*` 走无状态（`store: false`）`/v1/responses` 且不发 `reasoning.effort = "none"`，`api.openai.com` 使用 `max_completion_tokens`，非 DeepSeek 不发 `reasoning_content`，连接测试预留 `>= 256` tokens；Gemini 3/4 使用 `thinkingLevel`（Gemini 2.5 保留 `thinkingBudget`）；AI 单杯分析须引导交叉查阅 `custom_curve_document`（同时支持 `factory-v3-*` 工厂曲线与 `draft-*` 自定义曲线），`extraction_samples` schema 须显式声明 `limit` 默认 `500` 防小分页翻页；`AiChatEngine` 默认采用不限工具步数与总时长配置（`AiRequestBudgetConfiguration.unlimited`，单次请求读超时 `180s`，随时支持人工即时取消）；仅当显式配置工具额度且触顶时，对超额调用返回 `tool_budget_reached` 并以 `tools: []` 优雅收尾（无视空列表仍调工具时触发 `.toolLimit` 硬熔断），诊断仅记闭集非敏感 `ai.tool_executed` / `ai.tool_budget_finalizing`。AI 写入提案须遵守同轮先读后改（Read-Before-Mutate）、单轮最多 6 张确认卡片与风险分级撤销，严禁静默改库或控制硬件；豆仓采用 v4 软删除模型（无删除时自动降级 v3 兼容旧版），`BeanShelf` 同步绝不复活已删豆子。
+- **AI 语言跟随界面设置**：自动 AI 单杯三行点评（`ShotReviewWire`、离线 Mock `AiMockDemoEngine`）与 HOYI.AI 交互对话提示词（`AiPromptTemplates`）必须显式绑定当前 App 显示语言（`localeIsZh`：简体中文 / English），保持固定 ASCII JSON 键名同时明确约束输出正文语言，严禁硬编码英文提示词依赖模型猜测语言。
+- **连秤停泵余滴终重与非阻塞回写**：连秤萃取（含预测提前停泵）结束瞬间立即落盘结束态并释放待机/交互，同时由 `PostStopDripObserver` 在非阻塞只读窗口观察余滴稳定（零 BLE 写指令，与 `machineWritePendingBusy` / 控机互斥完全解耦）；余滴落定后通过 `ShotHistoryStore.updateFinalWeight` / `BrewJournalStore.updateFinalWeight` 与尾端 `brewing: false` 采样点原子回写最终成杯净重，严禁篡改 `elapsedMs` 或用户品鉴笔记；保留严格滞后自学习防污染门禁（提前拿杯保留拿杯前峰值写入历史但绝不污染 `AdaptiveStopLagStore`；`> +15.0 g` 碰秤跳变与 `scaleEpoch` 切换直接放弃覆写），并在有界余滴窗口结束后再触发自动 AI 点评与跨端同步。
 - **历史对账、AI/MCP 元数据与测试时钟**：`AppShellStore.refreshHistory()` 必须将非 `.notStarted` 的 `ShotHistoryStore` 记录对账至 `BrewJournalStore`（保留用户品鉴笔记），HOYI.AI 与 Open MCP 只读历史查询均须走 `BrewJournalStore.mergedWithShotHistory` 兜底并输出 `curveName`/`slot`/`slotLabel`/`stopReason`；AI 提示词引用字段名必须与 `DomainReadOnlyQuery` 实际 JSON 键 1:1 一致，且须明确萃取结束判定以 `extraction_history` 为准（不把 `0x80` 末行 `brewing: true` 误判为未结束）；单测写入 `ShotHistoryStore` 须注入确定性 `nowMs` 或使用相对当前时间 180 天内时间戳（避免被 `trimEntries` 裁剪）。
 
 ## 5. 真机栈深度防闪退与举一反三排查红线
