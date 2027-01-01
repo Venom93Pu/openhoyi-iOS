@@ -34,29 +34,80 @@ struct OneShotOverrideSheet: View {
     private let canWriteBackTemplate: Bool
     private let linkedDoseGrams: Double
     private let linkedDoseBeanName: String?
+    private let activeAdvancedDocument: CustomCurveDocument?
+    private let advancedFinalWeightBounds: ClosedRange<Int>?
+    private let advancedPriorWeightCutHundredthsGram: Int
+
+    private var isAdvancedCurve: Bool {
+        activeAdvancedDocument != nil
+    }
+
+    private var weightStepperRangeTenths: ClosedRange<Int> {
+        if let bounds = advancedFinalWeightBounds {
+            let lower = max(5, (bounds.lowerBound + 9) / 10)
+            let upper = max(lower, bounds.upperBound / 10)
+            return lower...upper
+        }
+        return 50...2_000
+    }
 
     init(store: AppShellStore) {
         self.store = store
         let id = store.activeCurveId ?? ""
-        let name = store.activeCurveDisplayName ?? ""
+        let localizedName = store.activeCurveItem.map {
+            CurveLibraryFilterPolicy.displayName(for: $0, language: store.language)
+        } ?? store.activeCurveDisplayName ?? ""
         let baseTemp = store.activeCurveTemperatureC ?? 93
         let baseTarget = store.baseActiveCurveTargetHundredthsGram
         let existing = store.activeOneShotOverrideForCurrentCurve
         let dose = existing?.effectiveDoseGrams ?? store.currentDefaultDoseGrams
+        let advDoc = store.activeAdvancedCurveDocument.flatMap { $0.id == id ? $0 : nil }
+        let advBounds = advDoc != nil ? store.activeAdvancedFinalWeightOverrideBounds : nil
+        let advPriorCut: Int = {
+            guard let profile = advDoc?.advancedProfile, !profile.stages.isEmpty else { return 0 }
+            return profile.previousWeightExitBefore(profile.stages.count - 1)
+        }()
 
         self.curveId = id
-        self.curveName = name
+        self.curveName = localizedName
         self.baseTemperatureC = baseTemp
         self.baseTargetHundredthsGram = baseTarget
-        self.canWriteBackTemplate = (store.activeCustomCurve?.id == id && store.activeCustomCurve?.isEditable == true)
+        // Built-in `adv-preset-*` templates are strictly read-only even though `isEditable` checks flowRaw.
+        self.canWriteBackTemplate = (
+            store.activeCustomCurve?.id == id
+            && store.activeCustomCurve?.isEditable == true
+            && store.activeCustomCurve?.isBuiltInPreset == false
+            && !AdvancedCurveProfile.isPresetId(id)
+        )
         self.linkedDoseGrams = dose
         self.linkedDoseBeanName = store.currentDefaultDoseBeanName
+        self.activeAdvancedDocument = advDoc
+        self.advancedFinalWeightBounds = advBounds
+        self.advancedPriorWeightCutHundredthsGram = advPriorCut
 
         let initialTemp = existing?.temperatureC ?? baseTemp
         let initialDisableBBW: Bool
         let initialTargetTenths: Int
         let initialRatio: Double?
-        if let mode = existing?.yieldMode {
+
+        if let advDoc, let advBounds {
+            let lowerTenths = max(5, (advBounds.lowerBound + 9) / 10)
+            let upperTenths = max(lowerTenths, advBounds.upperBound / 10)
+            initialDisableBBW = false
+            let activeOverrideCg = store.effectiveAdvancedFinalWeightOverrideHundredthsGram(for: advDoc)
+            let seedCg = activeOverrideCg ?? baseTarget
+            let clampedTenths = min(max((seedCg + 5) / 10, lowerTenths), upperTenths)
+            initialTargetTenths = clampedTenths
+            if case .ratio(_, let r) = existing?.yieldMode {
+                initialRatio = r
+            } else {
+                initialRatio = nil
+            }
+        } else if advDoc != nil {
+            initialDisableBBW = false
+            initialTargetTenths = 360
+            initialRatio = nil
+        } else if let mode = existing?.yieldMode {
             switch mode {
             case .disabledManualStop:
                 initialDisableBBW = true
@@ -143,7 +194,7 @@ struct OneShotOverrideSheet: View {
                         .hoyiTypeBoundary()
                     }
 
-                    if let preview = previewResult, preview.waterLimitRelaxed, let notice = preview.notices.first {
+                    if !isAdvancedCurve, let preview = previewResult, preview.waterLimitRelaxed, let notice = preview.notices.first {
                         infoNoticeBanner(
                             icon: "drop.degreesign.fill",
                             text: notice
@@ -161,7 +212,9 @@ struct OneShotOverrideSheet: View {
 
                     temperatureSection.hoyiTypeBoundary()
                     yieldTargetSection.hoyiTypeBoundary()
-                    predictiveStopSection.hoyiTypeBoundary()
+                    if !isAdvancedCurve {
+                        predictiveStopSection.hoyiTypeBoundary()
+                    }
                     actionButtonsSection.hoyiTypeBoundary()
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
@@ -218,6 +271,25 @@ struct OneShotOverrideSheet: View {
                         .foregroundStyle(theme.muted)
                         .monospacedDigit()
                 }
+                if let advDoc = activeAdvancedDocument {
+                    let pres = CurveLibraryFilterPolicy.recipePresentation(for: advDoc)
+                    let stagesText = pres.stageCount == 1
+                        ? HoyiV010Strings.string("curve_stage_single", language: store.language)
+                        : HoyiV010Strings.format("curve_stage_count_format", language: store.language, pres.stageCount)
+                    Text(verbatim: "· \(stagesText)")
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
+                }
+            }
+            if activeAdvancedDocument?.isBuiltInPreset == true {
+                Text(strings.bi(
+                    "内置高级预设为只读模板，微调仅对本次萃取生效。",
+                    "Built-in advanced presets are read-only; adjustments apply to this shot only."
+                ))
+                .hoyiTypography(.navBottomLabel, weightOverride: 500)
+                .foregroundStyle(theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(12)
@@ -271,44 +343,117 @@ struct OneShotOverrideSheet: View {
                 }
             }
 
-            Toggle(isOn: $disableBBW) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(strings.bi("本次关闭按重停机", "Disable Stop-by-Weight This Shot"))
-                        .hoyiTypography(.auxiliary, weightOverride: 550)
-                        .foregroundStyle(theme.ink)
-                    Text(strings.bi(
-                        "开启后按水量上限或手动停止结束，不依赖电子秤停机。",
-                        "Ends by curve water limit or manual stop instead of scale weight."
-                    ))
-                    .hoyiTypography(.caption, weightOverride: 400)
-                    .foregroundStyle(theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .tint(theme.switchOn)
-            .frame(minHeight: 48)
-            .accessibilityIdentifier("oneshot_disable_bbw_toggle")
-
-            if !disableBBW {
-                HoyiHairlineDivider()
-
-                ratioQuickCapsules
-
-                HoyiNumericStepperRow(
-                    title: strings.bi("目标液重", "Target Weight"),
-                    value: Binding(
-                        get: { targetTenthsGram },
-                        set: { newValue in
-                            targetTenthsGram = newValue
-                            selectedRatio = nil
+            if isAdvancedCurve {
+                if let bounds = advancedFinalWeightBounds {
+                    if advancedPriorWeightCutHundredthsGram > 0 {
+                        let prevText = CurveLibraryFilterPolicy.formatGramsCompact(
+                            hundredthsGram: advancedPriorWeightCutHundredthsGram
+                        )
+                        let minText = CurveLibraryFilterPolicy.formatGramsCompact(
+                            hundredthsGram: bounds.lowerBound
+                        )
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "arrow.up.to.line")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.preheatAmber)
+                                .padding(.top, 2)
+                            Text(verbatim: strings.bi(
+                                "前序阶段含 \(prevText) g 液重切段，末段目标液重下限为 \(minText) g（至少高出 0.5 g）。",
+                                "Prior stage cuts at \(prevText) g; final target weight floor is \(minText) g (+0.5 g)."
+                            ))
+                            .hoyiTypography(.caption, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
-                    ),
-                    range: 50...2_000,
-                    step: 5,
-                    format: .tenths(unit: "g"),
-                    accent: theme.weight,
-                    accessibilityId: "oneshot_weight_stepper"
-                )
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: false)
+                        .accessibilityIdentifier("oneshot_advanced_weight_floor_hint")
+                    }
+
+                    ratioQuickCapsules
+
+                    HoyiNumericStepperRow(
+                        title: strings.bi("末段目标液重", "Final Target Weight"),
+                        value: Binding(
+                            get: { targetTenthsGram },
+                            set: { newValue in
+                                targetTenthsGram = min(
+                                    max(newValue, weightStepperRangeTenths.lowerBound),
+                                    weightStepperRangeTenths.upperBound
+                                )
+                                selectedRatio = nil
+                            }
+                        ),
+                        range: weightStepperRangeTenths,
+                        step: 5,
+                        format: .tenths(unit: "g"),
+                        accent: theme.weight,
+                        accessibilityId: "oneshot_weight_stepper"
+                    )
+                } else {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "timer")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(theme.muted)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(HoyiV010Strings.string("curve_advanced_end_by_stage", language: store.language))
+                                .hoyiTypography(.auxiliary, weightOverride: 550)
+                                .foregroundStyle(theme.ink)
+                            Text(strings.bi(
+                                "当前高级曲线末段按时间或水量结束，不支持按重停机微调；仍可微调本次水温。",
+                                "This advanced profile finishes by time or water volume, so final weight override is unavailable. Temperature can still be adjusted."
+                            ))
+                            .hoyiTypography(.caption, weightOverride: 400)
+                            .foregroundStyle(theme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: false)
+                }
+            } else {
+                Toggle(isOn: $disableBBW) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(strings.bi("本次关闭按重停机", "Disable Stop-by-Weight This Shot"))
+                            .hoyiTypography(.auxiliary, weightOverride: 550)
+                            .foregroundStyle(theme.ink)
+                        Text(strings.bi(
+                            "开启后按水量上限或手动停止结束，不依赖电子秤停机。",
+                            "Ends by curve water limit or manual stop instead of scale weight."
+                        ))
+                        .hoyiTypography(.caption, weightOverride: 400)
+                        .foregroundStyle(theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(theme.switchOn)
+                .frame(minHeight: 48)
+                .accessibilityIdentifier("oneshot_disable_bbw_toggle")
+
+                if !disableBBW {
+                    HoyiHairlineDivider()
+
+                    ratioQuickCapsules
+
+                    HoyiNumericStepperRow(
+                        title: strings.bi("目标液重", "Target Weight"),
+                        value: Binding(
+                            get: { targetTenthsGram },
+                            set: { newValue in
+                                targetTenthsGram = newValue
+                                selectedRatio = nil
+                            }
+                        ),
+                        range: weightStepperRangeTenths,
+                        step: 5,
+                        format: .tenths(unit: "g"),
+                        accent: theme.weight,
+                        accessibilityId: "oneshot_weight_stepper"
+                    )
+                }
             }
         }
         .padding(14)
@@ -346,12 +491,15 @@ struct OneShotOverrideSheet: View {
         let targetLabel = String(format: "%.1fg", locale: Locale(identifier: "en_US_POSIX"), targetGrams)
         let idSuffix = String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), ratio)
             .replacingOccurrences(of: ".", with: "_")
+        let ratioHundredths = OneShotYieldMode.ratio(doseGrams: linkedDoseGrams, ratio: ratio).targetHundredthsGram
+        let ratioTenths = (ratioHundredths + 5) / 10
+        let isOutOfAdvancedFloor = isAdvancedCurve && ratioTenths < weightStepperRangeTenths.lowerBound
 
         return Button {
             hapticTrigger &+= 1
-            selectedRatio = ratio
-            let hundredths = OneShotYieldMode.ratio(doseGrams: linkedDoseGrams, ratio: ratio).targetHundredthsGram
-            targetTenthsGram = min(max((hundredths + 5) / 10, 50), 2_000)
+            let clamped = min(max(ratioTenths, weightStepperRangeTenths.lowerBound), weightStepperRangeTenths.upperBound)
+            targetTenthsGram = clamped
+            selectedRatio = (clamped == ratioTenths) ? ratio : nil
         } label: {
             VStack(spacing: 1) {
                 Text(verbatim: ratioLabel)
@@ -367,6 +515,7 @@ struct OneShotOverrideSheet: View {
             .hoyiTouchTarget(minWidth: 48, minHeight: 48)
         }
         .buttonStyle(isSelected ? .hoyiPrimary(shape: .capsule) : .hoyiSubtle(shape: .capsule))
+        .disabled(isOutOfAdvancedFloor)
         .accessibilityIdentifier("oneshot_ratio_\(idSuffix)")
     }
 
@@ -459,10 +608,28 @@ struct OneShotOverrideSheet: View {
             Button {
                 hapticTrigger &+= 1
                 Task {
-                    await store.setPredictiveStopEnabled(predictiveEnabled)
-                    let next = draftOverride
-                    store.applyOneShotOverride(next.isEmpty ? nil : next)
-                    dismiss()
+                    if let advDoc = activeAdvancedDocument {
+                        let tempOverride: Int? = (temperatureC != baseTemperatureC) ? temperatureC : nil
+                        let baseOverride = OneShotBrewOverride(
+                            curveId: curveId,
+                            temperatureC: tempOverride,
+                            yieldMode: nil,
+                            estimatedDoseGrams: linkedDoseGrams,
+                            predictiveStopEnabled: nil
+                        )
+                        store.applyOneShotOverride(baseOverride.isEmpty ? nil : baseOverride)
+                        if advancedFinalWeightBounds != nil {
+                            let candidateCg = targetTenthsGram * 10
+                            let overrideCg: Int? = (candidateCg != baseTargetHundredthsGram) ? candidateCg : nil
+                            store.setAdvancedFinalTargetWeightOverride(overrideCg, for: advDoc)
+                        }
+                        dismiss()
+                    } else {
+                        await store.setPredictiveStopEnabled(predictiveEnabled)
+                        let next = draftOverride
+                        store.applyOneShotOverride(next.isEmpty ? nil : next)
+                        dismiss()
+                    }
                 }
             } label: {
                 HStack(spacing: 8) {
@@ -484,16 +651,25 @@ struct OneShotOverrideSheet: View {
                     isWritingTemplate = true
                     inlineErrorMessage = nil
                     Task {
-                        await store.setPredictiveStopEnabled(predictiveEnabled)
+                        if !isAdvancedCurve {
+                            await store.setPredictiveStopEnabled(predictiveEnabled)
+                        }
+                        let yieldForWriteback: OneShotYieldMode? = {
+                            if isAdvancedCurve {
+                                return advancedFinalWeightBounds != nil
+                                    ? .weightGrams(Double(targetTenthsGram) / 10.0)
+                                    : nil
+                            }
+                            if disableBBW { return .disabledManualStop }
+                            return selectedRatio.map { .ratio(doseGrams: linkedDoseGrams, ratio: $0) }
+                                ?? .weightGrams(Double(targetTenthsGram) / 10.0)
+                        }()
                         let candidate = OneShotBrewOverride(
                             curveId: curveId,
                             temperatureC: temperatureC,
-                            yieldMode: disableBBW
-                                ? .disabledManualStop
-                                : (selectedRatio.map { .ratio(doseGrams: linkedDoseGrams, ratio: $0) }
-                                    ?? .weightGrams(Double(targetTenthsGram) / 10.0)),
+                            yieldMode: yieldForWriteback,
                             estimatedDoseGrams: linkedDoseGrams,
-                            predictiveStopEnabled: predictiveEnabled
+                            predictiveStopEnabled: isAdvancedCurve ? nil : predictiveEnabled
                         )
                         let err = await store.writeBackOneShotOverrideToCustomTemplate(candidate)
                         isWritingTemplate = false

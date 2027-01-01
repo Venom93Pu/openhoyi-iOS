@@ -22,6 +22,8 @@ struct AddBeanBatchSheet: View {
     @State private var roastedDateISO: String
     @State private var purchasedDateISO: String
     @State private var openedDateISO: String
+    @State private var initialGrind: String
+    @State private var initialGrindBaseline: String
     @State private var errorMessage: String?
     @State private var isSaving: Bool = false
 
@@ -38,6 +40,7 @@ struct AddBeanBatchSheet: View {
 
         let isAddToExisting = prefillProposal?.operation == "add_batch_to_bean"
             && !(prefillProposal?.beanId?.isEmpty ?? true)
+        let prefillGrind = InitialReferenceGrindFieldView.sanitize(prefillProposal?.lastGrind ?? "")
         _useExistingBean = State(initialValue: isAddToExisting)
         _selectedExistingBeanId = State(initialValue: prefillProposal?.beanId ?? "")
         _beanName = State(initialValue: prefillProposal?.beanName ?? "")
@@ -46,6 +49,8 @@ struct AddBeanBatchSheet: View {
         _roastedDateISO = State(initialValue: prefillProposal?.roastedOn ?? "")
         _purchasedDateISO = State(initialValue: prefillProposal?.purchasedOn ?? "")
         _openedDateISO = State(initialValue: prefillProposal?.openedOn ?? "")
+        _initialGrind = State(initialValue: prefillGrind)
+        _initialGrindBaseline = State(initialValue: prefillGrind)
     }
 
     private var existingBeans: [Bean] {
@@ -155,6 +160,16 @@ struct AddBeanBatchSheet: View {
                         dateFieldRow(label: strings("beans_purchased"), text: $purchasedDateISO)
                         dateFieldRow(label: strings("beans_opened"), text: $openedDateISO)
                     }
+                    .hoyiTypeBoundary()
+
+                    HoyiGroupedSection(title: HoyiV010Strings.string("bean_initial_reference_grind_label", language: strings.language)) {
+                        InitialReferenceGrindFieldView(
+                            text: $initialGrind,
+                            language: strings.language,
+                            identifier: "beans_add_initial_grind_field"
+                        )
+                    }
+                    .hoyiTypeBoundary()
                 }
                 .padding(16)
                 .hoyiReadableContentWidth(enabled: true)
@@ -179,6 +194,34 @@ struct AddBeanBatchSheet: View {
             .onAppear {
                 if selectedExistingBeanId.isEmpty, let first = existingBeans.first {
                     selectedExistingBeanId = first.id
+                }
+                if useExistingBean, !selectedExistingBeanId.isEmpty, initialGrind.isEmpty {
+                    let existingGrind = InitialReferenceGrindFieldView.sanitize(
+                        store.beanMetadataSnapshot.beans[selectedExistingBeanId]?.lastGrind ?? ""
+                    )
+                    initialGrind = existingGrind
+                    initialGrindBaseline = existingGrind
+                }
+            }
+            .onChange(of: selectedExistingBeanId) { _, nextId in
+                guard useExistingBean, !nextId.isEmpty else { return }
+                let existingGrind = InitialReferenceGrindFieldView.sanitize(
+                    store.beanMetadataSnapshot.beans[nextId]?.lastGrind ?? ""
+                )
+                initialGrind = existingGrind
+                initialGrindBaseline = existingGrind
+            }
+            .onChange(of: useExistingBean) { _, existing in
+                if existing, !selectedExistingBeanId.isEmpty {
+                    let existingGrind = InitialReferenceGrindFieldView.sanitize(
+                        store.beanMetadataSnapshot.beans[selectedExistingBeanId]?.lastGrind ?? ""
+                    )
+                    initialGrind = existingGrind
+                    initialGrindBaseline = existingGrind
+                } else if !existing {
+                    let prefillGrind = InitialReferenceGrindFieldView.sanitize(prefillProposal?.lastGrind ?? "")
+                    initialGrind = prefillGrind
+                    initialGrindBaseline = prefillGrind
                 }
             }
         }
@@ -273,13 +316,36 @@ struct AddBeanBatchSheet: View {
             openedOnEpochDay: opened
         )
 
+        let cleanedInitialGrind = InitialReferenceGrindFieldView.sanitize(initialGrind)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldPersistGrind: Bool = {
+            if useExistingBean || customCommitAction != nil {
+                return cleanedInitialGrind != initialGrindBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return !cleanedInitialGrind.isEmpty
+        }()
+
         isSaving = true
         defer { isSaving = false }
         do {
             if let customCommitAction {
                 try await customCommitAction(batch)
+                if shouldPersistGrind {
+                    try await store.updateBeanMetadata(beanId: bean.id) { current in
+                        var next = current
+                        next.lastGrind = cleanedInitialGrind
+                        return next
+                    }
+                }
             } else {
                 _ = try await store.addBeanBatch(batch: batch)
+                if shouldPersistGrind {
+                    try await store.updateBeanMetadata(beanId: bean.id) { current in
+                        var next = current
+                        next.lastGrind = cleanedInitialGrind
+                        return next
+                    }
+                }
             }
             onSaved(batchId)
             dismiss()
@@ -653,10 +719,13 @@ struct EditBeanMetadataSheet: View {
                     labeledTextField(label: strings("bean_v3_rest_days"), placeholder: "7", text: $restDaysText, keyboard: .numberPad)
                     labeledTextField(label: strings("bean_v3_peak_days"), placeholder: "30", text: $peakDaysText, keyboard: .numberPad)
                 }
-                HStack(spacing: 10) {
-                    labeledTextField(label: strings("bean_v3_default_dose"), placeholder: "18", text: $defaultDoseText, keyboard: .decimalPad)
-                    labeledTextField(label: strings("bean_v3_last_grind"), placeholder: "3.2", text: $lastGrind)
-                }
+                labeledTextField(label: strings("bean_v3_default_dose"), placeholder: "18", text: $defaultDoseText, keyboard: .decimalPad)
+
+                InitialReferenceGrindFieldView(
+                    text: $lastGrind,
+                    language: strings.language,
+                    identifier: "beans_edit_initial_grind_field"
+                )
 
                 if let editEstimate = computedEditCupEstimate {
                     BeanCupEstimatePreviewRow(
@@ -1095,6 +1164,9 @@ struct EditBeanMetadataSheet: View {
             return
         }
 
+        let sanitizedLastGrind = InitialReferenceGrindFieldView.sanitize(lastGrind)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
         let captured = (
             displayName: displayName,
             roaster: roaster,
@@ -1110,7 +1182,7 @@ struct EditBeanMetadataSheet: View {
             peakDays: peakDays,
             brewStyle: brewStyle,
             defaultDoseMg: defaultDoseMg,
-            lastGrind: lastGrind,
+            lastGrind: sanitizedLastGrind,
             flavorNotes: flavorNotes,
             rating: rating,
             brewNotes: brewNotes,
@@ -1745,6 +1817,69 @@ private struct LabeledSheetField: View {
                 .frame(minHeight: 48)
                 .hoyiSurface(.inputField)
                 .accessibilityIdentifier(identifier ?? "")
+        }
+    }
+}
+
+/// Shared single-line (max 80 chars) input for「起始参考研磨度 / Initial reference grind」
+/// used in both Add Bean and Edit Bean sheets (PR #385).
+struct InitialReferenceGrindFieldView: View {
+    @Binding var text: String
+    let language: AppLanguage
+    var identifier: String? = nil
+
+    @Environment(\.hoyiTheme) private var theme
+
+    static func sanitize(_ raw: String) -> String {
+        let singleLine = raw
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+        if singleLine.count <= BeanMetadataStore.maxGrindChars {
+            return singleLine
+        }
+        return String(singleLine.prefix(BeanMetadataStore.maxGrindChars))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(HoyiV010Strings.string("bean_initial_reference_grind_label", language: language))
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                Spacer(minLength: 4)
+                if !text.isEmpty {
+                    Text(verbatim: "\(text.count)/\(BeanMetadataStore.maxGrindChars)")
+                        .hoyiTypography(.navBottomLabel, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
+                }
+            }
+
+            TextField(
+                HoyiV010Strings.string("bean_initial_reference_grind_placeholder", language: language),
+                text: $text,
+                axis: .horizontal
+            )
+            .textFieldStyle(.plain)
+            .hoyiTypography(.body)
+            .foregroundStyle(theme.ink)
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 48)
+            .hoyiSurface(.inputField)
+            .accessibilityIdentifier(identifier ?? "beans_initial_reference_grind_field")
+            .onChange(of: text) { _, newValue in
+                let sanitized = Self.sanitize(newValue)
+                if sanitized != newValue {
+                    text = sanitized
+                }
+            }
+
+            Text(HoyiV010Strings.string("bean_initial_reference_grind_hint", language: language))
+                .hoyiTypography(.caption, weightOverride: 400)
+                .foregroundStyle(theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

@@ -430,6 +430,8 @@ struct BeanFreshnessCard: View {
     let phase: BeanPhaseInfo
     let compact: Bool
     let photoWallpaper: Bool
+    var grindEvaluation: BeanGrindRecommendation.EvaluationResult? = nil
+    var defaultCurveName: String? = nil
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -508,8 +510,14 @@ struct BeanFreshnessCard: View {
         if !roast.isEmpty {
             rows.append((strings("bean_v3_roast_level"), roast))
         }
-        if !beanMeta.lastGrind.isEmpty {
-            rows.append((strings("bean_v3_last_grind"), beanMeta.lastGrind))
+        if let defaultCurveName, !defaultCurveName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rows.append((strings.bi("默认曲线", "Default Curve"), defaultCurveName))
+        }
+        if grindEvaluation == nil && !beanMeta.lastGrind.isEmpty {
+            rows.append((
+                HoyiV010Strings.string("bean_initial_reference_grind_label", language: strings.language),
+                beanMeta.lastGrind
+            ))
         }
         return rows
     }
@@ -624,6 +632,21 @@ struct BeanFreshnessCard: View {
                     }
                 }
             }
+
+            if let grindEvaluation,
+               TodayBeanMenuPresentation.shouldShowDetailReferenceGrindCard(
+                   recommendation: grindEvaluation.recommendation,
+                   latestNextAdjustment: grindEvaluation.latestNextAdjustment
+               ) {
+                HoyiHairlineDivider()
+                BeanReferenceGrindStrip(
+                    recommendation: grindEvaluation.recommendation,
+                    latestNextAdjustment: grindEvaluation.latestNextAdjustment,
+                    language: strings.language,
+                    photoWallpaper: photoWallpaper
+                )
+                .hoyiTypeBoundary()
+            }
         }
         .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -658,6 +681,80 @@ struct BeanFreshnessCard: View {
             return String(full.dropFirst(5))
         }
         return full
+    }
+}
+
+// MARK: - Warm Light-Grey Reference Grind Strip (PR #385, shared by Detail Bento & Today Bean Menu)
+
+/// Displays the full untruncated recommended grind setting, bilingual source attribution,
+/// and up to 2 lines of the latest next-cup adjustment (`latestNextAdjustment`).
+/// Always shown whenever data exists, even if front-card grind display is toggled off.
+struct BeanReferenceGrindStrip: View {
+    let recommendation: BeanGrindRecommendation?
+    let latestNextAdjustment: String?
+    let language: AppLanguage
+    var photoWallpaper: Bool = false
+
+    @Environment(\.hoyiTheme) private var theme
+
+    private var warmFill: Color {
+        if theme.isDark {
+            return Color(.sRGB, red: 0.145, green: 0.145, blue: 0.155, opacity: photoWallpaper ? 0.88 : 1.0)
+        }
+        return Color(.sRGB, red: 0.953, green: 0.945, blue: 0.933, opacity: photoWallpaper ? 0.92 : 1.0)
+    }
+
+    var body: some View {
+        let nextCupLine = TodayBeanMenuPresentation.formattedNextCupAdjustment(
+            latestNextAdjustment,
+            language: language
+        )
+        let shape = RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(TodayBeanMenuPresentation.detailReferenceGrindTitle(language: language))
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.muted)
+
+                Spacer(minLength: 6)
+
+                if let recommendation {
+                    Text(TodayBeanMenuPresentation.sourceAttribution(for: recommendation.source, language: language))
+                        .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule(style: .continuous).fill(theme.selected))
+                        .lineLimit(1)
+                }
+            }
+
+            if let recommendation {
+                Text(verbatim: recommendation.displayText)
+                    .hoyiTypography(.action, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let nextCupLine {
+                if recommendation != nil {
+                    HoyiHairlineDivider()
+                }
+                Text(nextCupLine)
+                    .hoyiTypography(.caption, weightOverride: 500)
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(shape.fill(warmFill))
+        .overlay(shape.strokeBorder(theme.cardBorderStroke, lineWidth: 0.75))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("today_menu_detail_reference_grind_card")
     }
 }
 

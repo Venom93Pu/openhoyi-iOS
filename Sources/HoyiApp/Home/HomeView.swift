@@ -21,6 +21,7 @@ struct HomeView: View {
 
     @State private var showConnectionSheet: Bool = false
     @State private var showOneShotOverrideSheet: Bool = false
+    @State private var showTodayBeanMenuSheet: Bool = false
     @State private var softHapticTrigger: Int = 0
     @State private var mediumHapticTrigger: Int = 0
 
@@ -65,9 +66,14 @@ struct HomeView: View {
     var body: some View {
         let readings = store.machineHomeReadings
         let outerPadding: CGFloat = decision.compactHome ? 12 : CGFloat(HoyiDesignMetrics.cardPaddingPt)
+        let isWideFloatingBeanMenu = decision.twoPaneAllowed && !decision.compactHome
+        let hasTopBanner = store.primaryBlockingAlarm != nil
+            || store.controlUnresponsive
+            || store.machineRecoveryGuide != nil
+            || store.isTareUnknownActive
         let topBannerTrailingMargin = CGFloat(
             HomeTopBannerLayout.topOverlayEndMarginPt(
-                isPhonePortrait: isPortrait && !decision.twoPaneAllowed,
+                isPhonePortrait: !decision.twoPaneAllowed,
                 isCompactLandscape: decision.compactHome,
                 pageSidePt: Double(outerPadding)
             )
@@ -104,7 +110,12 @@ struct HomeView: View {
                     }
 
                     if decision.twoPaneAllowed {
-                        landscapeBentoLayout(readings: readings, contentWidth: contentWidth).hoyiTypeBoundary()
+                        landscapeBentoLayout(
+                            readings: readings,
+                            contentWidth: contentWidth,
+                            reserveTopRightOverlayLane: isWideFloatingBeanMenu && !hasTopBanner
+                        )
+                        .hoyiTypeBoundary()
                     } else {
                         portraitStackLayout(readings: readings, contentWidth: contentWidth).hoyiTypeBoundary()
                     }
@@ -113,6 +124,13 @@ struct HomeView: View {
                 .hoyiReadableContentWidth(enabled: isPortrait && !decision.twoPaneAllowed)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay(alignment: .topTrailing) {
+            if isWideFloatingBeanMenu {
+                homeBeanMenuButton
+                    .padding(.top, 6)
+                    .padding(.trailing, CGFloat(HomeTopBannerLayout.todayMenuEndMarginPt))
+            }
         }
         .hoyiTypeBoundary()
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.homePage)
@@ -133,11 +151,28 @@ struct HomeView: View {
         .sheet(isPresented: $showOneShotOverrideSheet) {
             OneShotOverrideSheet(store: store)
         }
+        .sheet(isPresented: $showTodayBeanMenuSheet) {
+            TodayBeanMenuSheetView(
+                store: store,
+                decision: decision,
+                onBrewPrepared: {
+                    softHapticTrigger &+= 1
+                },
+                onOpenBeansTab: {
+                    store.selectDestination(.beans)
+                }
+            )
+            .todayMenuPagePresentationSizing()
+        }
     }
 
     // MARK: - Wide Landscape Bento Layout (40/60 Upper Hero + Full-Width [A–D] Bottom Strip)
 
-    private func landscapeBentoLayout(readings: MachineHomeReadings, contentWidth: CGFloat) -> some View {
+    private func landscapeBentoLayout(
+        readings: MachineHomeReadings,
+        contentWidth: CGFloat,
+        reserveTopRightOverlayLane: Bool
+    ) -> some View {
         let paneGap = CGFloat(TaskLayoutMetrics.paneGapPt)
         let leftWidth = max(296, floor((contentWidth - paneGap) * 0.40))
         let rightWidth = max(340, contentWidth - paneGap - leftWidth)
@@ -151,6 +186,15 @@ struct HomeView: View {
                 .frame(width: leftWidth, alignment: .topLeading)
 
                 VStack(alignment: .leading, spacing: decision.compactHome ? 10 : 12) {
+                    if decision.compactHome {
+                        compactLandscapeRightHeader
+                    } else if reserveTopRightOverlayLane {
+                        // Align right column cleanly below the floating top-right Bean Menu overlay
+                        // whenever no top safety banner already reserves the upper lane.
+                        Color.clear
+                            .frame(height: 44)
+                            .accessibilityHidden(true)
+                    }
                     if !readings.isFresh && !store.isWithinReadbackTelemetryGrace {
                         staleTelemetryNoticeBar
                     }
@@ -170,48 +214,171 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder
     private func landscapeBrandHeader(availableWidth: CGFloat) -> some View {
-        let showThemeBadge = !decision.compactHome && availableWidth >= 350
-        let showConnectionLabel = !decision.compactHome && availableWidth >= 320
-        return HStack(spacing: 8) {
-            Text("OpenHOYI")
-                .hoyiTypography(decision.compactHome ? .section : .title, weightOverride: 700, singleLine: true)
-                .foregroundStyle(theme.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(2)
+        if decision.compactHome {
+            // Compact phone landscape: dock frameless Bean Menu at top-right of the left machine column
+            // symmetric with the Studio/Classic badge, reserving 78pt trailing space to prevent crowding.
+            ZStack(alignment: .trailing) {
+                HStack(spacing: 6) {
+                    Text("OpenHOYI")
+                        .hoyiTypography(.section, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: true, vertical: false)
 
-            if showThemeBadge {
-                Text(theme.isStudio ? "Studio" : "Classic")
-                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                    .foregroundStyle(theme.muted)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+                    Text(theme.isStudio ? "Studio" : "Classic")
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+
+                    Circle()
+                        .fill(store.coffeeState == .ready ? theme.success : theme.muted)
+                        .frame(width: 7, height: 7)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.trailing, CGFloat(TodayBeanMenuPresentation.compactLandscapeBadgeTrailingInsetPt))
+
+                homeBeanMenuButton
             }
+            .frame(minHeight: CGFloat(TodayBeanMenuPresentation.homeEntryMinHitTargetPt))
+        } else {
+            let showThemeBadge = availableWidth >= 350
+            let showConnectionLabel = availableWidth >= 320
+            HStack(spacing: 8) {
+                Text("OpenHOYI")
+                    .hoyiTypography(.title, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
 
-            Spacer(minLength: 4)
+                if showThemeBadge {
+                    Text(theme.isStudio ? "Studio" : "Classic")
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+                }
 
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(store.coffeeState == .ready ? theme.success : theme.muted)
+                        .frame(width: 7, height: 7)
+                    if showConnectionLabel {
+                        Text(store.coffeeState == .ready ? strings("home_connected") : strings("task_shell_machine_unavailable"))
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
+                            .allowsTightening(true)
+                    }
+                }
+                .layoutPriority(1)
+
+                homeOpenAiButton
+            }
+        }
+    }
+
+    private var compactLandscapeRightHeader: some View {
+        HStack(spacing: 8) {
             HStack(spacing: 5) {
                 Circle()
                     .fill(store.coffeeState == .ready ? theme.success : theme.muted)
                     .frame(width: 7, height: 7)
-                if showConnectionLabel {
-                    Text(store.coffeeState == .ready ? strings("home_connected") : strings("task_shell_machine_unavailable"))
-                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
-                        .foregroundStyle(theme.muted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.78)
-                        .allowsTightening(true)
-                }
+                Text(store.coffeeState == .ready ? strings("home_connected") : strings("task_shell_machine_unavailable"))
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            .layoutPriority(1)
-
+            Spacer(minLength: 4)
             homeOpenAiButton
         }
+        .frame(minHeight: CGFloat(TodayBeanMenuPresentation.homeEntryMinHitTargetPt))
+    }
+
+    /// Minimalist frameless Home Bean Menu entry button (PR #385):
+    /// - 17pt thin-stroke coffee-bean card icon + 5pt gap + 12pt Medium `豆单 / Menu`
+    /// - 30pt visual height (matching `HOYI.AI`), >= 48×48pt outer touch target
+    /// - High-contrast foreground (>10:1 across Studio Light/OLED Dark & Classic Light/Dark)
+    /// - Completely frameless on solid/mist/slate backgrounds; translucent capsule backing ONLY when photo wallpaper is active.
+    private var homeBeanMenuButton: some View {
+        let foreground: Color = {
+            if theme.isStudio {
+                return theme.isDark
+                    ? Color(.sRGB, red: 0xD8 / 255.0, green: 0xD8 / 255.0, blue: 0xDE / 255.0, opacity: 1.0)
+                    : Color(.sRGB, red: 0x3A / 255.0, green: 0x3A / 255.0, blue: 0x3F / 255.0, opacity: 1.0)
+            }
+            return theme.isDark
+                ? Color(.sRGB, red: 0xDC / 255.0, green: 0xE6 / 255.0, blue: 0xE5 / 255.0, opacity: 1.0)
+                : Color(.sRGB, red: 0x2E / 255.0, green: 0x3A / 255.0, blue: 0x40 / 255.0, opacity: 1.0)
+        }()
+        let scaledFontSize = TodayBeanMenuPresentation.homeEntryFontSizePt * HoyiFontPolicy.scale(for: store.fontSize)
+        let labelText = HoyiV010Strings.string("home_bean_menu_entry", language: store.language)
+        let photoBackingFill: Color = theme.isDark
+            ? Color(.sRGB, red: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x15 / 255.0, opacity: Double(0xA8) / 255.0)
+            : Color.white.opacity(Double(0xB8) / 255.0)
+        let photoBackingStroke: Color = theme.isDark
+            ? Color.white.opacity(Double(0x2E) / 255.0)
+            : Color.black.opacity(Double(0x24) / 255.0)
+
+        return Button {
+            softHapticTrigger &+= 1
+            showTodayBeanMenuSheet = true
+        } label: {
+            HStack(spacing: CGFloat(TodayBeanMenuPresentation.homeEntryIconLabelSpacingPt)) {
+                TodayMenuBeanCardIcon(
+                    color: foreground,
+                    size: CGFloat(TodayBeanMenuPresentation.homeEntryIconSizePt)
+                )
+                Text(labelText)
+                    .font(HoyiTypography.font(
+                        size: scaledFontSize,
+                        weight: TodayBeanMenuPresentation.homeEntryFontWeight,
+                        language: store.language
+                    ))
+                    .foregroundStyle(foreground)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, CGFloat(TodayBeanMenuPresentation.homeEntryHorizontalPaddingPt))
+            .frame(height: CGFloat(TodayBeanMenuPresentation.homeEntryVisualHeightPt))
+            .background {
+                if isPhotoWallpaper {
+                    Capsule(style: .continuous)
+                        .fill(photoBackingFill)
+                }
+            }
+            .overlay {
+                if isPhotoWallpaper {
+                    Capsule(style: .continuous)
+                        .strokeBorder(photoBackingStroke, lineWidth: 0.75)
+                }
+            }
+            .hoyiTouchTarget(
+                minWidth: CGFloat(TodayBeanMenuPresentation.homeEntryMinHitTargetPt),
+                minHeight: CGFloat(TodayBeanMenuPresentation.homeEntryMinHitTargetPt)
+            )
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(2)
+        .buttonStyle(.hoyiChrome)
+        .accessibilityLabel(strings("today_menu_open_cd"))
+        .accessibilityIdentifier("home_open_bean_menu_button")
     }
 
     private func homeOpenStandbyButton(compactIconOnly: Bool) -> some View {
@@ -266,7 +433,33 @@ struct HomeView: View {
 
     private func portraitStackLayout(readings: MachineHomeReadings, contentWidth: CGFloat) -> some View {
         let effectiveWidth = min(contentWidth, CGFloat(HoyiDesignMetrics.readableColumnMaxWidthPt))
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
+            // Machine header with docked top-right frameless Bean Menu (96pt badge anti-crowding inset)
+            ZStack(alignment: .trailing) {
+                HStack(spacing: 6) {
+                    Text("OpenHOYI")
+                        .hoyiTypography(.section, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    Text(theme.isStudio ? "Studio" : "Classic")
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.trailing, CGFloat(TodayBeanMenuPresentation.phonePortraitBadgeTrailingInsetPt))
+
+                homeBeanMenuButton
+            }
+            .frame(minHeight: CGFloat(TodayBeanMenuPresentation.homeEntryMinHitTargetPt))
+
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
                     Circle()
@@ -276,6 +469,7 @@ struct HomeView: View {
                         .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
                 Spacer(minLength: 4)
                 homeOpenStandbyButton(compactIconOnly: false)
@@ -404,16 +598,25 @@ struct HomeView: View {
     @ViewBuilder
     private var activeCurveTitleRow: some View {
         if let activeItem = store.activeCurveItem {
+            let localizedName = CurveLibraryFilterPolicy.displayName(for: activeItem, language: store.language)
+            let badge = CurveLibraryFilterPolicy.modeBadge(for: activeItem)
             HStack(spacing: 6) {
-                Text(activeItem.name)
+                Text(localizedName)
                     .hoyiTypography(.section, weightOverride: 700, singleLine: true)
                     .foregroundStyle(theme.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
-                if activeItem.customDocument != nil {
+                switch badge {
+                case .advancedPreset, .advancedCustom:
+                    curveKindChip(badge.label(language: store.language))
+                case .custom:
                     curveKindChip(strings.bi("自建", "Custom"))
-                } else if let seq = activeItem.sequenceDocument {
-                    curveKindChip(seq.isPreset ? strings.bi("预设序列", "Preset Seq") : strings.bi("序列", "Sequence"))
+                case .sequencePreset:
+                    curveKindChip(strings.bi("预设序列", "Preset Seq"))
+                case .sequenceCustom:
+                    curveKindChip(strings.bi("序列", "Sequence"))
+                case .factory:
+                    EmptyView()
                 }
             }
         } else if let curve = store.activeCurve {
@@ -484,14 +687,46 @@ struct HomeView: View {
                 .minimumScaleFactor(0.82)
                 .allowsTightening(true)
         } else if let custom = store.activeCurveItem?.customDocument {
-            let displayTemp = store.effectiveActiveCurveTemperatureC ?? custom.temperatureC
-            Text(verbatim: "\(displayTemp)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))")
-                .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
-                .foregroundStyle(theme.muted)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.82)
-                .allowsTightening(true)
+            if custom.isAdvancedMode {
+                let presentation = CurveLibraryFilterPolicy.recipePresentation(for: custom)
+                let displayTemp = store.effectiveActiveCurveTemperatureC ?? presentation.temperatureC
+                let effectiveTargetHg = store.effectiveActiveCurveTargetHundredthsGram
+                let stagesText = presentation.stageCount == 1
+                    ? HoyiV010Strings.string("curve_stage_single", language: store.language)
+                    : HoyiV010Strings.format("curve_stage_count_format", language: store.language, presentation.stageCount)
+                let modeText = presentation.modeLabel(language: store.language)
+                let targetOrBudget = effectiveTargetHg > 0
+                    ? "\(CurveLibraryFilterPolicy.formatGramsCompact(hundredthsGram: effectiveTargetHg)) g"
+                    : "\(presentation.totalWaterBudgetMl) mL"
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: "\(displayTemp)°C · \(stagesText) · \(modeText) · \(targetOrBudget)")
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
+                        .allowsTightening(true)
+                    if store.isAdvancedScaleRequiredBlocked {
+                        HStack(spacing: 4) {
+                            Image(systemName: "scalemass.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(HoyiV010Strings.string("curve_advanced_requires_scale", language: store.language))
+                                .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(theme.preheatAmber)
+                    }
+                }
+            } else {
+                let displayTemp = store.effectiveActiveCurveTemperatureC ?? custom.temperatureC
+                Text(verbatim: "\(displayTemp)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))")
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    .allowsTightening(true)
+            }
         } else if let seq = store.activeCurveItem?.sequenceDocument {
             let runs = seq.buildRuns()
             let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }
@@ -942,7 +1177,7 @@ struct HomeView: View {
 
     private func presetStripSection(columns: Int) -> some View {
         let slots = Array(PresetSlots.userFacingSlots)
-        let gridColumns = Array(repeating: GridItem(.flexible(), spacing: columns == 4 ? 12 : 10), count: columns)
+        let gap: CGFloat = columns == 4 ? 12 : 10
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(strings.bi("预设 A–D", "Presets A–D"))
@@ -955,9 +1190,24 @@ struct HomeView: View {
             }
             .padding(.horizontal, 2)
 
-            LazyVGrid(columns: gridColumns, spacing: columns == 4 ? 12 : 10) {
-                ForEach(slots, id: \.self) { slot in
-                    presetSlotCard(slot: slot)
+            if columns == 4 {
+                HStack(spacing: gap) {
+                    ForEach(slots, id: \.self) { slot in
+                        presetSlotCard(slot: slot)
+                    }
+                }
+            } else {
+                VStack(spacing: gap) {
+                    HStack(spacing: gap) {
+                        ForEach(Array(slots.prefix(2)), id: \.self) { slot in
+                            presetSlotCard(slot: slot)
+                        }
+                    }
+                    HStack(spacing: gap) {
+                        ForEach(Array(slots.dropFirst(2)), id: \.self) { slot in
+                            presetSlotCard(slot: slot)
+                        }
+                    }
                 }
             }
         }
@@ -970,12 +1220,21 @@ struct HomeView: View {
             store.allCurveLibraryItems.first(where: { $0.id == id })
         }
         let fallbackFactory = assignedId.flatMap { store.factoryCurveCatalog?.curve(id: $0) }
-        let curveName = matchedItem?.name ?? fallbackFactory?.name
+        let curveName = matchedItem.map {
+            CurveLibraryFilterPolicy.displayName(for: $0, language: store.language)
+        } ?? fallbackFactory?.name
         let metaText: String = {
             if let factory = matchedItem?.factoryCurve ?? fallbackFactory {
                 return "\(factory.temperatureC)°C · \(factory.flowMl) ml"
             }
             if let custom = matchedItem?.customDocument {
+                if custom.isAdvancedMode {
+                    let pres = CurveLibraryFilterPolicy.recipePresentation(for: custom)
+                    let targetOrWater = pres.targetWeightHundredthsGram > 0
+                        ? "\(CurveLibraryFilterPolicy.formatGramsCompact(hundredthsGram: pres.targetWeightHundredthsGram)) g"
+                        : "\(pres.totalWaterBudgetMl) mL"
+                    return "\(pres.temperatureC)°C · \(targetOrWater)"
+                }
                 return "\(custom.temperatureC)°C · \(custom.assignedWaterTenthsMl / 10) ml"
             }
             if let seq = matchedItem?.sequenceDocument {
@@ -989,6 +1248,10 @@ struct HomeView: View {
         let isSelected = assignedId != nil && assignedId == store.activeCurveId
         let roleTag: String = {
             if isSelected { return strings.bi("当前", "Active") }
+            if let custom = matchedItem?.customDocument, custom.isAdvancedMode {
+                let pres = CurveLibraryFilterPolicy.recipePresentation(for: custom)
+                return "\(pres.stageCount)\(strings.bi("段", " stg"))"
+            }
             if matchedItem?.customDocument != nil { return strings.bi("自建", "Custom") }
             if matchedItem?.sequenceDocument != nil { return strings.bi("序列", "Seq") }
             if let factory = matchedItem?.factoryCurve ?? fallbackFactory {

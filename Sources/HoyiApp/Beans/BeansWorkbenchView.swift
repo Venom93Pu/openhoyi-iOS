@@ -1,5 +1,6 @@
 import HoyiData
 import HoyiPresentation
+import HoyiProtocol
 import HoyiSession
 import SwiftUI
 
@@ -22,6 +23,7 @@ struct BeansWorkbenchView: View {
     @State private var preparingDoseBalance: BatchBalance?
     @State private var showingSignatureEditor: Bool = false
     @State private var showingCurationSheet: Bool = false
+    @State private var showingFullTodayMenuSheet: Bool = false
     @State private var signatureDraft: String = ""
     @State private var doseDraftGrams: String = "18"
     @State private var doseDraftBatchId: String?
@@ -137,6 +139,16 @@ struct BeansWorkbenchView: View {
         .hoyiHaptic(.softImpact, trigger: actionHapticTrigger)
         .task(id: selectedBalance?.batch.id) {
             syncDoseDraftIfNeeded()
+        }
+        .sheet(isPresented: $showingFullTodayMenuSheet) {
+            TodayBeanMenuSheetView(
+                store: store,
+                decision: layout,
+                onBrewPrepared: {
+                    store.selectDestination(.brew)
+                }
+            )
+            .todayMenuPagePresentationSizing()
         }
         .sheet(isPresented: $showingCurationSheet) {
             NavigationStack {
@@ -647,6 +659,21 @@ struct BeansWorkbenchView: View {
                     .foregroundStyle(theme.ink)
                 Spacer()
                 Button {
+                    actionHapticTrigger &+= 1
+                    showingFullTodayMenuSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        TodayMenuBeanCardIcon(color: theme.ink, size: 15)
+                        Text(strings.bi("全屏豆单", "Full Menu"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    }
+                    .padding(.horizontal, 12)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .capsule))
+                .accessibilityIdentifier("beans_open_today_menu_sheet_button")
+
+                Button {
                     if !showingSignatureEditor {
                         signatureDraft = store.todayMenuSnapshot.customBarSignature ?? store.todayMenuSnapshot.barSignature
                     }
@@ -663,6 +690,37 @@ struct BeansWorkbenchView: View {
                 }
                 .buttonStyle(.hoyiSubtle(shape: .capsule))
             }
+
+            // Persisted front-card grind toggle (`today_bean_menu/show_card_grind`)
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(HoyiV010Strings.string("today_menu_manage_show_card_grind", language: strings.language))
+                        .hoyiTypography(.caption, weightOverride: 550)
+                        .foregroundStyle(theme.ink)
+                    Text(HoyiV010Strings.string("today_menu_manage_show_card_grind_desc", language: strings.language))
+                        .hoyiTypography(.navBottomLabel)
+                        .foregroundStyle(theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Toggle(
+                    HoyiV010Strings.string("today_menu_manage_show_card_grind", language: strings.language),
+                    isOn: Binding(
+                        get: { store.todayMenuShowCardGrind },
+                        set: { nextValue in
+                            Task { await store.updateTodayMenuShowCardGrind(nextValue) }
+                        }
+                    )
+                )
+                .labelsHidden()
+                .toggleStyle(StudioMonochromeToggleStyle())
+                .accessibilityLabel(HoyiV010Strings.string("today_menu_manage_show_card_grind", language: strings.language))
+                .accessibilityIdentifier("beans_today_menu_show_card_grind_toggle")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
 
             if showingSignatureEditor {
                 HStack(spacing: 8) {
@@ -844,7 +902,7 @@ struct BeansWorkbenchView: View {
     // MARK: - List Pane
 
     private var listAppearanceIdentity: String {
-        "beans|\(todayMenuMode)|\(theme.isDark)|\(theme.isStudio)|\(theme.appearance.palette.rawValue)|\(store.language.rawValue)|\(store.fontSize.rawValue)"
+        "beans|\(todayMenuMode)|\(store.todayMenuShowCardGrind)|\(theme.isDark)|\(theme.isStudio)|\(theme.appearance.palette.rawValue)|\(store.language.rawValue)|\(store.fontSize.rawValue)"
     }
 
     private var listPane: some View {
@@ -907,17 +965,21 @@ struct BeansWorkbenchView: View {
 
             if todayMenuMode {
                 let menuEntries = Array(visibleBalances.enumerated()).map { (index: $0.offset, balance: $0.element, key: "menu-\($0.element.batch.id)-\(listAppearanceIdentity)") }
-                if layout.twoPaneAllowed {
-                    ForEach(menuEntries, id: \.key) { entry in
-                        todayMenuBeanCard(entry.balance, index: entry.index)
-                    }
-                } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12)], spacing: 12) {
-                        ForEach(menuEntries, id: \.key) { entry in
-                            todayMenuBeanCard(entry.balance, index: entry.index)
-                        }
-                    }
-                    .id("menu-grid-\(listAppearanceIdentity)")
+                let anyHasGrind = visibleBalances.contains { balance in
+                    let meta = store.beanMetadataSnapshot.beans[balance.batch.bean.id]
+                    return store.evaluateGrindRecommendation(
+                        for: balance.batch.bean.id,
+                        brewStyleCode: meta?.brewStyle,
+                        defaultCurveId: meta?.defaultCurveId,
+                        lastGrind: meta?.lastGrind
+                    ).recommendation != nil
+                }
+                ForEach(menuEntries, id: \.key) { entry in
+                    todayMenuBeanCard(
+                        entry.balance,
+                        index: entry.index,
+                        anyVisibleCardHasGrind: anyHasGrind
+                    )
                 }
             } else {
                 let listEntries = visibleBalances.map { (balance: $0, key: "list-\($0.batch.id)-\(listAppearanceIdentity)") }
@@ -1122,7 +1184,11 @@ struct BeansWorkbenchView: View {
         return nil
     }
 
-    private func todayMenuBeanCard(_ balance: BatchBalance, index: Int) -> some View {
+    private func todayMenuBeanCard(
+        _ balance: BatchBalance,
+        index: Int,
+        anyVisibleCardHasGrind: Bool = false
+    ) -> some View {
         let isSelected = layout.twoPaneAllowed && selectedBalance?.batch.id == balance.batch.id
         let beanMeta = store.beanMetadataSnapshot.beans[balance.batch.bean.id]
         let batchMeta = store.beanMetadataSnapshot.batches[balance.batch.id]
@@ -1132,6 +1198,19 @@ struct BeansWorkbenchView: View {
             batchMeta: batchMeta,
             todayEpochDay: todayEpochDay
         )
+        let grindEval = store.evaluateGrindRecommendation(
+            for: balance.batch.bean.id,
+            brewStyleCode: beanMeta?.brewStyle,
+            defaultCurveId: beanMeta?.defaultCurveId,
+            lastGrind: beanMeta?.lastGrind
+        )
+        let grindVisibility = TodayBeanMenuPresentation.cardGrindRowVisibility(
+            showCardGrind: store.todayMenuShowCardGrind,
+            hasGrind: grindEval.recommendation != nil,
+            isWideHorizontalLayout: false,
+            anyVisibleCardHasGrind: anyVisibleCardHasGrind
+        )
+        let defaultCurveName = resolvedCurveDisplayName(for: beanMeta?.defaultCurveId)
         let isPrepared = store.beanPreparationState?.batchId == balance.batch.id
         let lastCup = isLastCup(balance: balance, beanMeta: beanMeta)
         let glaze = morandiGlaze(at: index)
@@ -1275,6 +1354,27 @@ struct BeansWorkbenchView: View {
                             .foregroundStyle(theme.muted)
                             .lineLimit(2)
                     }
+
+                    if let defaultCurveName, !defaultCurveName.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform.path")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(theme.muted)
+                            Text(defaultCurveName)
+                                .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                                .foregroundStyle(theme.muted)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+                    }
+
+                    TodayMenuCardGrindRow(
+                        visibility: grindVisibility,
+                        recommendationText: grindEval.recommendation?.displayText,
+                        language: strings.language
+                    )
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
@@ -1358,6 +1458,13 @@ struct BeansWorkbenchView: View {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             let headerSubtitle = headerSubtitleParts.isEmpty ? nil : headerSubtitleParts.joined(separator: " · ")
+            let detailGrindEval = store.evaluateGrindRecommendation(
+                for: balance.batch.bean.id,
+                brewStyleCode: beanMeta.brewStyle,
+                defaultCurveId: beanMeta.defaultCurveId,
+                lastGrind: beanMeta.lastGrind
+            )
+            let detailDefaultCurveName = resolvedCurveDisplayName(for: beanMeta.defaultCurveId)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -1383,14 +1490,16 @@ struct BeansWorkbenchView: View {
                     )
                     .hoyiTypeBoundary()
 
-                    // Bento Card 2: Merged freshness progress bar + 3-col aligned dates grid
+                    // Bento Card 2: Merged freshness progress bar + 3-col aligned dates grid + Reference Grind
                     BeanFreshnessCard(
                         batch: balance.batch,
                         beanMeta: beanMeta,
                         batchMeta: batchMeta,
                         phase: phase,
                         compact: layout.compactHome || !layout.twoPaneAllowed,
-                        photoWallpaper: isPhotoWallpaper
+                        photoWallpaper: isPhotoWallpaper,
+                        grindEvaluation: detailGrindEval,
+                        defaultCurveName: detailDefaultCurveName
                     )
                     .hoyiTypeBoundary()
 
@@ -1475,6 +1584,22 @@ struct BeansWorkbenchView: View {
     private func displayName(for batch: BeanBatch) -> String {
         let custom = store.beanMetadataSnapshot.beans[batch.bean.id]?.displayName ?? ""
         return custom.isEmpty ? batch.bean.name : custom
+    }
+
+    private func resolvedCurveDisplayName(for rawCurveId: String?) -> String? {
+        guard let rawCurveId else { return nil }
+        let trimmed = rawCurveId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let item = store.allCurveLibraryItems.first(where: { $0.id == trimmed }) {
+            return CurveLibraryFilterPolicy.displayName(for: item, language: store.language)
+        }
+        if let spec = AdvancedCurveCatalog.template(for: trimmed) {
+            return spec.name(localeIsZh: store.language == .chinese)
+        }
+        if let factory = store.factoryCurveCatalog?.curve(id: trimmed) {
+            return factory.name
+        }
+        return nil
     }
 
     private func resolvedStorageStatus(for batchId: String) -> String {
