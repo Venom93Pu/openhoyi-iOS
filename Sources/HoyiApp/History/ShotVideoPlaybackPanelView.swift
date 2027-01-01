@@ -1,0 +1,1134 @@
+@preconcurrency import AVFoundation
+import Foundation
+import HoyiData
+import HoyiPresentation
+import Observation
+import Photos
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// Request emitted by `LiveExtractionCanvasChart`'s `HorizontalChartScrubOverlay` to seek
+/// `ShotVideoPlaybackPanelView` without triggering a playback-to-chart feedback loop.
+struct ShotVideoScrubSeekRequest: Equatable, Sendable {
+    let id: UInt64
+    let elapsedMs: Int64
+}
+
+/// Collapsible, curve-synchronized `AVPlayer` playback panel for bottomless-portafilter
+/// extraction clips inside `HistoryListAndDetailView` (`history_shot_video_panel`).
+///
+/// Key invariants:
+/// - Bidirectional sync with `LiveExtractionCanvasChart`:
+///   - Video playback (~30 Hz periodic observer, `0.5×` / `1×` toggle) publishes
+///     `externalCursorElapsedMs = videoTimeMs + record.effectiveVideoStartOffsetMs`.
+///   - Incoming chart scrub pauses active playback and performs throttled 100ms-tolerance
+///     `AVPlayer.seek` mapped via `max(0, elapsedMs - record.effectiveVideoStartOffsetMs)`.
+/// - Manual offset nudge (`-0.5s` / `+0.5s` + confirm) persists via `ShotMediaStore` and
+///   updates the synced cursor immediately.
+/// - Handles `.pendingDownload` / `.failed` records with a one-tap retry card, Pin/Unpin with
+///   explicit 30-day rolling-cache guidance and `pinBudgetExceeded` messaging, Photos export
+///   (`NSPhotoLibraryAddUsageDescription`), Delete Video Only, and AI visual deep review CTA.
+struct ShotVideoPlaybackPanelView: View {
+    @Bindable var store: AppShellStore
+    let shotId: String
+    let record: ShotMediaRecord
+    let videoURL: URL?
+    let compactLandscape: Bool
+    let photoWallpaper: Bool
+    let scrubSeekRequest: ShotVideoScrubSeekRequest?
+    let onPlaybackElapsedMsChanged: (Int64?) -> Void
+    let onOpenAiVisualDeepReview: () -> Void
+
+    @State private var controller = ShotVideoPlaybackController()
+    @State private var isExpanded: Bool = true
+    @State private var isWorking: Bool = false
+    @State private var isRetryingDownload: Bool = false
+    @State private var isExportingToPhotos: Bool = false
+    @State private var confirmDeleteVideo: Bool = false
+    @State private var feedbackMessage: String? = nil
+    @State private var feedbackIsError: Bool = false
+    @State private var hapticSelectionTick: Int = 0
+    @State private var hapticSuccessTick: Int = 0
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private var videoLoadKey: String {
+        "\(shotId)|\(record.transferState.rawValue)|\(videoURL?.path ?? "")|\(record.sha256)"
+    }
+
+    private var effectiveDurationMs: Int64 {
+        max(controller.durationMs, record.durationMs)
+    }
+
+    private var syncedShotElapsedMs: Int64 {
+        controller.currentVideoTimeMs + record.effectiveVideoStartOffsetMs
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            headerRow
+                .hoyiTypeBoundary()
+
+            if isExpanded {
+                if record.transferState == .ready, let videoURL {
+                    readyPlaybackBody(videoURL: videoURL)
+                        .hoyiTypeBoundary()
+                } else {
+                    pendingOrFailedBody
+                        .hoyiTypeBoundary()
+                }
+
+                if let feedbackMessage, !feedbackMessage.isEmpty {
+                    feedbackBanner(feedbackMessage, isError: feedbackIsError)
+                        .hoyiTypeBoundary()
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: photoWallpaper)
+        .hoyiTypeBoundary()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("history_shot_video_panel")
+        .hoyiHaptic(.selection, trigger: hapticSelectionTick)
+        .hoyiHaptic(.success, trigger: hapticSuccessTick)
+        .task(id: videoLoadKey) {
+            feedbackMessage = nil
+            feedbackIsError = false
+            controller.onPlaybackVideoTimeMs = { videoTimeMs in
+                let latestOffset = store.mediaRecord(forShotId: shotId)?.effectiveVideoStartOffsetMs
+                    ?? record.effectiveVideoStartOffsetMs
+                onPlaybackElapsedMsChanged(videoTimeMs + latestOffset)
+            }
+            if record.transferState == .ready, let videoURL {
+                await controller.load(url: videoURL, fallbackDurationMs: record.durationMs)
+            } else {
+                controller.teardown()
+            }
+        }
+        .onChange(of: scrubSeekRequest) { _, next in
+            guard let next, record.transferState == .ready else { return }
+            let targetVideoMs = max(Int64(0), next.elapsedMs - record.effectiveVideoStartOffsetMs)
+            controller.seekFromExternalScrub(videoTimeMs: targetVideoMs)
+        }
+        .onDisappear {
+            controller.teardown()
+        }
+        .confirmationDialog(
+            strings.bi("仅删除萃取录像？", "Delete Extraction Video Only?"),
+            isPresented: $confirmDeleteVideo,
+            titleVisibility: .visible
+        ) {
+            Button(strings.bi("删除录像（保留曲线与笔记）", "Delete Video Only"), role: .destructive) {
+                Task { await performDeleteVideoOnly() }
+            }
+            Button(strings.bi("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(strings.bi(
+                "仅移除本杯视频与关键帧缓存；萃取曲线、采样数据、AI 点评与个人品鉴笔记都会完整保留。",
+                "Removes only the recorded video and keyframe cache. Shot telemetry, AI reviews, and tasting notes remain untouched."
+            ))
+        }
+    }
+
+    // MARK: - Header Row (Collapsible)
+
+    private var headerRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: record.transferState == .ready ? "video.fill" : "arrow.down.circle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(record.transferState == .ready ? theme.pressure : theme.preheatAmber)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(strings.bi("无底萃取录像", "Bottomless Extraction Video"))
+                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(theme.ink)
+
+                    if record.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.primary)
+                    }
+
+                    if record.transferState == .ready && record.calibrationState == .uncalibrated {
+                        Text(strings.bi("待校准", "Uncalibrated"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.preheatAmber)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(theme.preheatAmber.opacity(theme.isDark ? 0.22 : 0.14))
+                            )
+                            .accessibilityIdentifier("history_video_uncalibrated_badge")
+                    }
+                }
+
+                Text(metadataSubtitle)
+                    .hoyiTypography(.navBottomLabel, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                hapticSelectionTick &+= 1
+                withAnimation(HoyiMotion.quickFade) {
+                    isExpanded.toggle()
+                }
+                if !isExpanded {
+                    controller.pause()
+                }
+            } label: {
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.muted)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiSubtle(shape: .circle))
+            .accessibilityLabel(
+                isExpanded
+                    ? strings.bi("收起录像面板", "Collapse Video Panel")
+                    : strings.bi("展开录像面板", "Expand Video Panel")
+            )
+            .accessibilityIdentifier("history_video_collapse_toggle")
+        }
+    }
+
+    private var metadataSubtitle: String {
+        var parts: [String] = []
+        if !record.sourceDisplayName.isEmpty {
+            parts.append(record.sourceDisplayName)
+        }
+        if record.durationMs > 0 {
+            parts.append(Self.formatDurationSeconds(record.durationMs))
+        }
+        if record.width > 0 && record.height > 0 {
+            parts.append("\(record.width)×\(record.height)")
+        }
+        if record.sizeBytes > 0 {
+            parts.append(ByteCountFormatter.string(fromByteCount: record.sizeBytes, countStyle: .file))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Ready Video Playback Body
+
+    @ViewBuilder
+    private func readyPlaybackBody(videoURL: URL) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            videoViewport
+                .hoyiTypeBoundary()
+
+            transportBar
+                .hoyiTypeBoundary()
+
+            alignmentSection
+                .hoyiTypeBoundary()
+
+            Button {
+                hapticSelectionTick &+= 1
+                controller.pause()
+                onOpenAiVisualDeepReview()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles.rectangle.stack")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(strings.bi("AI 结合画面深度复盘", "AI Deep Review with Shot Video"))
+                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.84)
+                }
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
+            .accessibilityIdentifier("history_video_ai_review_button")
+
+            secondaryActionsRow(videoURL: videoURL)
+                .hoyiTypeBoundary()
+
+            Text(strings.bi(
+                "收藏可在 30 天历史期内免受滚动缓存自动清理；如需永久留存，请导出到相册。",
+                "Pinning protects this clip from rolling cache eviction during the 30-day history window; export to Photos for permanent keeping."
+            ))
+            .hoyiTypography(.navBottomLabel)
+            .foregroundStyle(theme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var videoViewport: some View {
+        let viewportHeight: CGFloat = compactLandscape ? 176 : 224
+        return ZStack {
+            ShotVideoPlayerLayerView(player: controller.player)
+                .frame(maxWidth: .infinity)
+                .frame(height: viewportHeight)
+                .background(Color.black)
+
+            if !controller.isPlaying {
+                Circle()
+                    .fill(Color.black.opacity(0.46))
+                    .frame(width: 54, height: 54)
+                    .overlay(
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(Color.white)
+                            .offset(x: 1.5)
+                    )
+                    .allowsHitTesting(false)
+            }
+
+            VStack {
+                HStack {
+                    if record.calibrationState == .calibrated {
+                        Text(verbatim: Self.formatSignedSecondsLabel(
+                            prefix: strings.bi("曲线", "Shot"),
+                            ms: syncedShotElapsedMs
+                        ))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule(style: .continuous).fill(Color.black.opacity(0.58)))
+                    }
+                    Spacer()
+                    Text(verbatim: "\(Self.formatClock(controller.currentVideoTimeMs)) / \(Self.formatClock(effectiveDurationMs))")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule(style: .continuous).fill(Color.black.opacity(0.58)))
+                }
+                .padding(8)
+                Spacer()
+            }
+            .allowsHitTesting(false)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                .strokeBorder(theme.cardBorderStroke, lineWidth: 0.75)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            hapticSelectionTick &+= 1
+            controller.togglePlayPause()
+        }
+    }
+
+    private var transportBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                hapticSelectionTick &+= 1
+                controller.togglePlayPause()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(controller.isPlaying ? strings.bi("暂停", "Pause") : strings.bi("播放", "Play"))
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                }
+                .padding(.horizontal, 14)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+            .accessibilityIdentifier("history_video_play_pause_button")
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(strings.bi("拖动下方曲线可实时定位画面", "Scrub curve below to seek video"))
+                    .hoyiTypography(.navBottomLabel, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(verbatim: "\(Self.formatDurationSeconds(controller.currentVideoTimeMs)) / \(Self.formatDurationSeconds(effectiveDurationMs))")
+                    .hoyiNumericReadout(.caption, weightOverride: 700, rounded: false)
+                    .foregroundStyle(theme.ink)
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                hapticSelectionTick &+= 1
+                controller.toggleSpeed()
+            } label: {
+                Text(verbatim: controller.isHalfSpeed ? "0.5×" : "1×")
+                    .hoyiNumericReadout(.caption, weightOverride: 700, rounded: false)
+                    .padding(.horizontal, 14)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(
+                controller.isHalfSpeed
+                    ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                    : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+            )
+            .accessibilityLabel(
+                controller.isHalfSpeed
+                    ? strings.bi("当前 0.5 倍慢放，点击切换 1 倍速", "Playback speed 0.5x, tap for 1x")
+                    : strings.bi("当前 1 倍速，点击切换 0.5 倍慢放", "Playback speed 1x, tap for 0.5x")
+            )
+            .accessibilityIdentifier("history_video_speed_toggle")
+        }
+    }
+
+    private var alignmentSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if record.calibrationState == .uncalibrated {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "clock.badge.exclamationmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.preheatAmber)
+                        .padding(.top, 2)
+                    Text(strings.bi(
+                        "该片段尚未自动校准曲线时间轴，可用下方 ±0.5s 微调后点击「确认对齐」。",
+                        "This clip's timeline was not auto-calibrated. Nudge ±0.5s below and tap Confirm Sync to align."
+                    ))
+                    .hoyiTypography(.navBottomLabel)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: photoWallpaper)
+            }
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(strings.bi("时间微调", "Sync Offset"))
+                        .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                    Text(verbatim: Self.formatOffsetSeconds(record.manualOffsetAdjustMs))
+                        .hoyiNumericReadout(.caption, weightOverride: 700, rounded: false)
+                        .foregroundStyle(theme.ink)
+                }
+                .frame(minWidth: 56, alignment: .leading)
+
+                Button {
+                    Task { await nudgeManualOffset(deltaMs: -500) }
+                } label: {
+                    Text(verbatim: "-0.5s")
+                        .hoyiNumericReadout(.caption, weightOverride: 700, rounded: false)
+                        .frame(minWidth: 52)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .disabled(isWorking)
+                .accessibilityIdentifier("history_video_offset_minus")
+
+                Button {
+                    Task { await nudgeManualOffset(deltaMs: 500) }
+                } label: {
+                    Text(verbatim: "+0.5s")
+                        .hoyiNumericReadout(.caption, weightOverride: 700, rounded: false)
+                        .frame(minWidth: 52)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .disabled(isWorking)
+                .accessibilityIdentifier("history_video_offset_plus")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    Task { await confirmAlignment() }
+                } label: {
+                    Text(
+                        record.calibrationState == .calibrated
+                            ? strings.bi("已对齐", "Synced")
+                            : strings.bi("确认对齐", "Confirm Sync")
+                    )
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    .padding(.horizontal, 12)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(
+                    record.calibrationState == .uncalibrated
+                        ? .hoyiTinted(shape: .rounded(theme.innerCellRadius))
+                        : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+                )
+                .disabled(isWorking)
+                .accessibilityIdentifier("history_video_offset_confirm")
+            }
+        }
+        .padding(10)
+        .hoyiSurface(.card, cornerRadius: theme.innerCellRadius, photoWallpaper: photoWallpaper)
+    }
+
+    private func secondaryActionsRow(videoURL: URL) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                Task { await togglePinned() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: record.pinned ? "pin.fill" : "pin")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(record.pinned ? strings.bi("已收藏", "Pinned") : strings.bi("收藏保留", "Pin"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                }
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(
+                record.pinned
+                    ? .hoyiTinted(shape: .rounded(theme.innerCellRadius))
+                    : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+            )
+            .disabled(isWorking)
+            .accessibilityIdentifier("history_video_pin_button")
+
+            Button {
+                Task { await exportVideoToPhotos(videoURL: videoURL) }
+            } label: {
+                HStack(spacing: 5) {
+                    if isExportingToPhotos {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    Text(strings.bi("存相册", "Save"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                }
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+            .disabled(isExportingToPhotos || isWorking)
+            .accessibilityIdentifier("history_video_export_button")
+
+            Button(role: .destructive) {
+                hapticSelectionTick &+= 1
+                confirmDeleteVideo = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(strings.bi("删录像", "Delete"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                }
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
+            .disabled(isWorking)
+            .accessibilityIdentifier("history_video_delete_button")
+        }
+    }
+
+    // MARK: - Pending / Failed Transfer Card
+
+    private var pendingOrFailedBody: some View {
+        let isTransferring = isRetryingDownload || (store.shotCaptureCoordinator?.isTransferring == true)
+        let progress = store.shotCaptureCoordinator?.transferProgress
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: record.transferState == .pendingDownload ? "wifi.exclamationmark" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.preheatAmber)
+                    .padding(.top, 2)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(
+                        record.transferState == .pendingDownload
+                            ? strings.bi(
+                                "本杯录像尚在无线镜头端待回传，连接同一 Wi-Fi 后可一键补拉。",
+                                "This shot's video is still waiting on the wireless camera. Connect on the same Wi-Fi and tap below to download."
+                            )
+                            : strings.bi(
+                                "上次拉取录像未完成，可重新尝试拉取或移除该占位记录。",
+                                "The previous video transfer did not complete. Retry downloading or discard this pending clip."
+                            )
+                    )
+                    .hoyiTypography(.caption, weightOverride: 500)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    if let lastError = record.lastError, !lastError.isEmpty {
+                        Text(lastError)
+                            .hoyiTypography(.navBottomLabel)
+                            .foregroundStyle(theme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: photoWallpaper)
+
+            if isTransferring, let progress {
+                ProgressView(value: progress)
+                    .tint(theme.pressure)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { await retryPendingDownload() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isTransferring {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        Text(strings.bi("重新拉取录像", "Retry Video Download"))
+                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
+                .disabled(isTransferring)
+                .accessibilityIdentifier("history_video_retry_download_button")
+
+                Button(role: .destructive) {
+                    hapticSelectionTick &+= 1
+                    confirmDeleteVideo = true
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14, weight: .semibold))
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
+                .disabled(isTransferring)
+                .accessibilityLabel(strings.bi("删除待拉取录像记录", "Delete Pending Clip"))
+                .accessibilityIdentifier("history_video_delete_button")
+            }
+        }
+    }
+
+    private func feedbackBanner(_ text: String, isError: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isError ? theme.preheatAmber : theme.success)
+                .padding(.top, 2)
+            Text(text)
+                .hoyiTypography(.caption, weightOverride: 500)
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                feedbackMessage = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.muted)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiChrome())
+            .accessibilityLabel(strings.bi("关闭提示", "Dismiss Notice"))
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 2)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(isError ? .semanticWarning : .card, cornerRadius: theme.innerCellRadius, photoWallpaper: photoWallpaper)
+    }
+
+    // MARK: - Actions
+
+    private func nudgeManualOffset(deltaMs: Int64) async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        hapticSelectionTick &+= 1
+
+        let nextAdjustMs = record.manualOffsetAdjustMs + deltaMs
+        do {
+            let updated = try await store.updateShotMediaManualOffset(
+                adjustMs: nextAdjustMs,
+                markCalibrated: false,
+                forShotId: shotId
+            )
+            onPlaybackElapsedMsChanged(controller.currentVideoTimeMs + updated.effectiveVideoStartOffsetMs)
+            feedbackMessage = nil
+            feedbackIsError = false
+        } catch {
+            feedbackMessage = strings.bi(
+                "更新时间偏移失败，请重试。",
+                "Could not update timeline offset. Please try again."
+            )
+            feedbackIsError = true
+        }
+    }
+
+    private func confirmAlignment() async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        hapticSuccessTick &+= 1
+
+        do {
+            let updated = try await store.updateShotMediaManualOffset(
+                adjustMs: record.manualOffsetAdjustMs,
+                markCalibrated: true,
+                forShotId: shotId
+            )
+            onPlaybackElapsedMsChanged(controller.currentVideoTimeMs + updated.effectiveVideoStartOffsetMs)
+            feedbackMessage = strings.bi(
+                "已保存时间轴对齐，后续 AI 复盘将按校准后时刻抽取关键帧。",
+                "Timeline alignment saved. Future AI reviews will use calibrated keyframes."
+            )
+            feedbackIsError = false
+        } catch {
+            feedbackMessage = strings.bi(
+                "保存对齐失败，请重试。",
+                "Could not save alignment. Please try again."
+            )
+            feedbackIsError = true
+        }
+    }
+
+    private func togglePinned() async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        hapticSelectionTick &+= 1
+
+        let targetPinned = !record.pinned
+        do {
+            _ = try await store.setShotMediaPinned(targetPinned, forShotId: shotId)
+            hapticSuccessTick &+= 1
+            feedbackMessage = targetPinned
+                ? strings.bi(
+                    "已收藏本段录像（30 天历史期内免受滚动清理）。",
+                    "Clip pinned (protected from rolling cache eviction during the 30-day history window)."
+                )
+                : strings.bi("已取消收藏。", "Clip unpinned.")
+            feedbackIsError = false
+        } catch ShotMediaStoreError.pinBudgetExceeded {
+            feedbackMessage = strings.bi(
+                "已收藏录像空间达到配额上限，请先取消部分旧收藏、调大缓存配额或导出到相册。",
+                "Pinned clips reached your storage quota. Unpin older clips, raise the quota in Camera settings, or export to Photos."
+            )
+            feedbackIsError = true
+        } catch {
+            feedbackMessage = strings.bi(
+                "更新收藏状态失败，请重试。",
+                "Could not update pin state. Please try again."
+            )
+            feedbackIsError = true
+        }
+    }
+
+    private func exportVideoToPhotos(videoURL: URL) async {
+        guard !isExportingToPhotos else { return }
+        isExportingToPhotos = true
+        defer { isExportingToPhotos = false }
+        hapticSelectionTick &+= 1
+
+        do {
+            try await ShotVideoPhotoLibraryExporter.saveVideo(at: videoURL)
+            hapticSuccessTick &+= 1
+            feedbackMessage = strings.bi(
+                "录像已保存到系统相册，可永久留存。",
+                "Video saved to Photos for permanent keeping."
+            )
+            feedbackIsError = false
+        } catch ShotVideoPhotoLibraryExporter.ExportError.denied,
+                ShotVideoPhotoLibraryExporter.ExportError.restricted {
+            feedbackMessage = strings.bi(
+                "未获得相册写入权限，请在系统设置中允许 OpenHOYI 添加照片与视频。",
+                "Photo Library write access is denied. Allow Add Photos Only for OpenHOYI in Settings."
+            )
+            feedbackIsError = true
+        } catch ShotVideoPhotoLibraryExporter.ExportError.notDetermined {
+            feedbackMessage = strings.bi("尚未确认相册权限，请重试。", "Photo Library permission was not granted yet.")
+            feedbackIsError = true
+        } catch {
+            feedbackMessage = strings.bi(
+                "保存到相册失败：\(error.localizedDescription)",
+                "Could not save video to Photos: \(error.localizedDescription)"
+            )
+            feedbackIsError = true
+        }
+    }
+
+    private func performDeleteVideoOnly() async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        controller.teardown()
+        onPlaybackElapsedMsChanged(nil)
+        await store.deleteShotMedia(forShotId: shotId)
+        hapticSuccessTick &+= 1
+    }
+
+    private func retryPendingDownload() async {
+        guard !isRetryingDownload else { return }
+        isRetryingDownload = true
+        defer { isRetryingDownload = false }
+        hapticSelectionTick &+= 1
+
+        let ok = await store.retryPendingShotVideoDownload(forShotId: shotId)
+        if ok {
+            hapticSuccessTick &+= 1
+            feedbackMessage = strings.bi("录像已补拉完成。", "Video downloaded successfully.")
+            feedbackIsError = false
+        } else {
+            feedbackMessage = store.shotCaptureCoordinator?.lastErrorNotice ?? strings.bi(
+                "未能拉取录像，请确认无线镜头在线且处于同一局域网后重试。",
+                "Could not download video. Make sure the wireless camera is online on the same Wi-Fi and retry."
+            )
+            feedbackIsError = true
+        }
+    }
+
+    // MARK: - Formatting Helpers
+
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
+    private static func formatDurationSeconds(_ ms: Int64) -> String {
+        let clamped = max(0, ms)
+        return String(format: "%.1fs", locale: posixLocale, Double(clamped) / 1_000.0)
+    }
+
+    private static func formatClock(_ ms: Int64) -> String {
+        let clampedSec = max(0, Int((Double(max(0, ms)) / 1_000.0).rounded(.down)))
+        let mins = clampedSec / 60
+        let secs = clampedSec % 60
+        return String(format: "%02d:%02d", locale: posixLocale, mins, secs)
+    }
+
+    private static func formatOffsetSeconds(_ ms: Int64) -> String {
+        let sec = Double(ms) / 1_000.0
+        if ms > 0 {
+            return String(format: "+%.1fs", locale: posixLocale, sec)
+        }
+        return String(format: "%.1fs", locale: posixLocale, sec)
+    }
+
+    private static func formatSignedSecondsLabel(prefix: String, ms: Int64) -> String {
+        let sec = Double(ms) / 1_000.0
+        return "\(prefix) \(String(format: "%.1fs", locale: posixLocale, sec))"
+    }
+}
+
+// MARK: - MainActor AVPlayer Controller (~30 Hz Observer + Throttled 100ms Seek)
+
+@MainActor
+@Observable
+private final class ShotVideoPlaybackController {
+    private final class ObserverCleanupBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private let player: AVPlayer
+        private var timeToken: Any?
+        private var endToken: NSObjectProtocol?
+
+        init(player: AVPlayer) {
+            self.player = player
+        }
+
+        func store(timeToken: Any?, endToken: NSObjectProtocol?) {
+            let old: (Any?, NSObjectProtocol?) = lock.withLock {
+                let prev = (self.timeToken, self.endToken)
+                self.timeToken = timeToken
+                self.endToken = endToken
+                return prev
+            }
+            cleanup(timeToken: old.0, endToken: old.1)
+        }
+
+        func clear() {
+            store(timeToken: nil, endToken: nil)
+        }
+
+        private func cleanup(timeToken: Any?, endToken: NSObjectProtocol?) {
+            if let token = timeToken {
+                if Thread.isMainThread {
+                    player.removeTimeObserver(token)
+                } else {
+                    let playerRef = player
+                    nonisolated(unsafe) let tokenRef = token
+                    DispatchQueue.main.async {
+                        playerRef.removeTimeObserver(tokenRef)
+                    }
+                }
+            }
+            if let end = endToken {
+                NotificationCenter.default.removeObserver(end)
+            }
+        }
+
+        deinit {
+            clear()
+        }
+    }
+
+    let player: AVPlayer
+
+    private(set) var isPlaying: Bool = false
+    private(set) var playbackRate: Float = 1.0
+    private(set) var currentVideoTimeMs: Int64 = 0
+    private(set) var durationMs: Int64 = 0
+
+    var isHalfSpeed: Bool { playbackRate < 0.75 }
+
+    @ObservationIgnored var onPlaybackVideoTimeMs: ((Int64) -> Void)?
+    @ObservationIgnored private let observerBox: ObserverCleanupBox
+    @ObservationIgnored private var loadedURL: URL?
+    @ObservationIgnored private var isSeekInFlight: Bool = false
+    @ObservationIgnored private var pendingSeekTargetMs: Int64?
+    @ObservationIgnored private var lastSeekIssuedAt: Date = .distantPast
+    @ObservationIgnored private var seekThrottleTask: Task<Void, Never>?
+
+    private static let minSeekIntervalSeconds: TimeInterval = 0.04
+    private static let seekTolerance = CMTime(value: 100, timescale: 1_000)
+
+    init() {
+        let avPlayer = AVPlayer()
+        avPlayer.isMuted = true
+        avPlayer.actionAtItemEnd = .pause
+        avPlayer.preventsDisplaySleepDuringVideoPlayback = false
+        self.player = avPlayer
+        self.observerBox = ObserverCleanupBox(player: avPlayer)
+    }
+
+    func load(url: URL, fallbackDurationMs: Int64) async {
+        cancelPendingSeeks()
+        player.pause()
+        isPlaying = false
+        loadedURL = url
+        currentVideoTimeMs = 0
+        durationMs = max(0, fallbackDurationMs)
+
+        let asset = AVURLAsset(url: url)
+        let item = AVPlayerItem(asset: asset)
+        player.replaceCurrentItem(with: item)
+        installObservers(for: item)
+
+        if let loadedDuration = try? await asset.load(.duration) {
+            let seconds = CMTimeGetSeconds(loadedDuration)
+            if seconds.isFinite && seconds > 0 && loadedURL == url {
+                durationMs = max(durationMs, Int64((seconds * 1_000.0).rounded()))
+            }
+        }
+    }
+
+    func togglePlayPause() {
+        guard loadedURL != nil else { return }
+        if isPlaying {
+            pause()
+        } else {
+            cancelPendingSeeks()
+            let nearEnd = durationMs > 200 && currentVideoTimeMs >= (durationMs - 120)
+            if nearEnd {
+                currentVideoTimeMs = 0
+                player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.startPlaybackAtCurrentRate()
+                    }
+                }
+            } else {
+                startPlaybackAtCurrentRate()
+            }
+        }
+    }
+
+    func pause() {
+        player.pause()
+        isPlaying = false
+    }
+
+    func toggleSpeed() {
+        playbackRate = isHalfSpeed ? 1.0 : 0.5
+        if isPlaying {
+            player.rate = playbackRate
+        }
+    }
+
+    func seekFromExternalScrub(videoTimeMs: Int64) {
+        guard loadedURL != nil else { return }
+        if isPlaying {
+            pause()
+        }
+        let upper = max(durationMs, videoTimeMs)
+        let clamped = max(Int64(0), min(upper, videoTimeMs))
+        currentVideoTimeMs = clamped
+        pendingSeekTargetMs = clamped
+        scheduleNextPendingSeek()
+    }
+
+    func teardown() {
+        cancelPendingSeeks()
+        player.pause()
+        isPlaying = false
+        loadedURL = nil
+        observerBox.clear()
+        player.replaceCurrentItem(with: nil)
+    }
+
+    // MARK: - Private
+
+    private func startPlaybackAtCurrentRate() {
+        isPlaying = true
+        player.playImmediately(atRate: playbackRate)
+        onPlaybackVideoTimeMs?(currentVideoTimeMs)
+    }
+
+    private func installObservers(for item: AVPlayerItem) {
+        let interval = CMTime(value: 1, timescale: 30) // ~30 Hz
+        let timeToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
+            MainActor.assumeIsolated {
+                self?.handlePeriodicTime(cmTime)
+            }
+        }
+        let endToken = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isPlaying = false
+                if self.durationMs > 0 {
+                    self.currentVideoTimeMs = self.durationMs
+                    self.onPlaybackVideoTimeMs?(self.durationMs)
+                }
+            }
+        }
+        observerBox.store(timeToken: timeToken, endToken: endToken)
+    }
+
+    private func handlePeriodicTime(_ cmTime: CMTime) {
+        guard isPlaying else { return }
+        let seconds = CMTimeGetSeconds(cmTime)
+        guard seconds.isFinite, seconds >= 0 else { return }
+        let ms = Int64((seconds * 1_000.0).rounded())
+        currentVideoTimeMs = ms
+        onPlaybackVideoTimeMs?(ms)
+    }
+
+    private func scheduleNextPendingSeek() {
+        guard !isSeekInFlight, pendingSeekTargetMs != nil else { return }
+        let elapsed = Date().timeIntervalSince(lastSeekIssuedAt)
+        if elapsed >= Self.minSeekIntervalSeconds {
+            flushPendingSeek()
+        } else if seekThrottleTask == nil {
+            let remaining = max(0.005, Self.minSeekIntervalSeconds - elapsed)
+            seekThrottleTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                guard let self, !Task.isCancelled else { return }
+                self.seekThrottleTask = nil
+                self.flushPendingSeek()
+            }
+        }
+    }
+
+    private func flushPendingSeek() {
+        guard !isSeekInFlight, let targetMs = pendingSeekTargetMs else { return }
+        pendingSeekTargetMs = nil
+        isSeekInFlight = true
+        lastSeekIssuedAt = Date()
+
+        let cmTime = CMTime(value: targetMs, timescale: 1_000)
+        player.seek(to: cmTime, toleranceBefore: Self.seekTolerance, toleranceAfter: Self.seekTolerance) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSeekInFlight = false
+                if self.pendingSeekTargetMs != nil {
+                    self.scheduleNextPendingSeek()
+                }
+            }
+        }
+    }
+
+    private func cancelPendingSeeks() {
+        seekThrottleTask?.cancel()
+        seekThrottleTask = nil
+        pendingSeekTargetMs = nil
+        isSeekInFlight = false
+    }
+}
+
+// MARK: - Lightweight UIKit AVPlayerLayer Surface
+
+#if canImport(UIKit)
+private struct ShotVideoPlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerContainerView {
+        let view = PlayerContainerView()
+        view.backgroundColor = .black
+        view.playerLayer?.videoGravity = .resizeAspect
+        view.playerLayer?.player = player
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerContainerView, context: Context) {
+        if uiView.playerLayer?.player !== player {
+            uiView.playerLayer?.player = player
+        }
+    }
+
+    final class PlayerContainerView: UIView {
+        override class var layerClass: AnyClass {
+            AVPlayerLayer.self
+        }
+
+        var playerLayer: AVPlayerLayer? {
+            layer as? AVPlayerLayer
+        }
+    }
+}
+#else
+private struct ShotVideoPlayerLayerView: View {
+    let player: AVPlayer
+
+    var body: some View {
+        Color.black
+    }
+}
+#endif
+
+// MARK: - Photos Library Video Exporter (`NSPhotoLibraryAddUsageDescription`)
+
+private enum ShotVideoPhotoLibraryExporter {
+    enum ExportError: Error {
+        case denied
+        case restricted
+        case notDetermined
+        case failed(String)
+    }
+
+    static func saveVideo(at fileURL: URL) async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        switch status {
+        case .authorized, .limited:
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileURL)
+                }
+            } catch {
+                throw ExportError.failed(error.localizedDescription)
+            }
+        case .denied:
+            throw ExportError.denied
+        case .restricted:
+            throw ExportError.restricted
+        case .notDetermined:
+            throw ExportError.notDetermined
+        @unknown default:
+            throw ExportError.denied
+        }
+    }
+}

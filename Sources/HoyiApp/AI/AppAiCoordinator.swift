@@ -5,8 +5,25 @@ import HoyiDiagnostics
 import HoyiProtocol
 import HoyiSession
 import Observation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 // MARK: - Workbench Routing, Proposal Display & Handoff Models
+
+/// Read-only snapshot of a shot's recorded video clip and telemetry passed into `AppAiCoordinator`
+/// for lazy 3×3 contact sheet planning/rendering (strictly zero BLE or write handles).
+struct ShotVisualReviewContext: Sendable {
+    let shotId: String
+    let record: ShotMediaRecord
+    let videoURL: URL
+    let sheetCacheURL: URL?
+    let detailCacheURL: @Sendable (Int) -> URL?
+    let entry: ShotHistoryEntry?
+    let points: [ShotPoint]
+    let stageMarkers: [ShotStageMarker]
+    let physicsAnalysis: ShotPhysicsAnalysis?
+}
 
 /// Single-point root sheet request consumed by `AdaptiveRootShell`.
 struct AiWorkbenchSheetRequest: Identifiable, Equatable, Sendable {
@@ -176,6 +193,9 @@ final class AppAiCoordinator {
     private let onExecuteDirectAction: @MainActor (AiTypedActionProposal, Set<String>?) async throws -> AiDirectActionUndoToken
     private let onUndoDirectAction: @MainActor (AiDirectActionUndoToken) async throws -> Bool
     private let loadShotRecordForReview: @MainActor (String) async -> (entry: ShotHistoryEntry, points: [ShotPoint])?
+    private let isAutoAttachShotVideoInDeepReviewEnabled: @MainActor () -> Bool
+    private let loadShotVisualContext: @MainActor (String) async -> ShotVisualReviewContext?
+    private let awaitShotVisualContext: @MainActor (String, Double) async -> ShotVisualReviewContext?
     private let localeIsZhProvider: @MainActor () -> Bool
     @ObservationIgnored private var directActionUndoTokens: [String: AiDirectActionUndoToken] = [:]
 
@@ -248,6 +268,8 @@ final class AppAiCoordinator {
     /// Offline synthetic 3-line shot review toggle for Mock mode (defaults ON for zero-network demo;
     /// Live mode strictly obeys dual-gated `ShotReviewPreferences`, default OFF).
     private(set) var mockAutoShotReviewEnabled: Bool
+    /// Opt-in visual auto-review toggle for Mock mode (defaults OFF, mirroring Keychain Grant v2).
+    private(set) var mockVisualAutoShotReviewEnabled: Bool = false
     private(set) var autoShotReviewErrorBanner: String? = nil
     private(set) var completionReviewTicket: CompletionShotReviewTicket? = nil
     private(set) var completionReviewResult: ShotReviewResult? = nil
@@ -276,12 +298,28 @@ final class AppAiCoordinator {
         }
     }
 
+    private struct StagedShotVisualContext {
+        let shotId: String
+        let profileId: String
+        let signature: String
+        var attachmentIds: Set<String>
+        let metadataJSON: String
+    }
+
     private var lifecycleGeneration: UInt64 = 1
     private let keyMutationObserverBox = ObserverTokenBox()
     private var activeTurnTask: Task<Void, Never>?
     private var activeOcrTasks: [String: Task<Void, Never>] = [:]
     private var activeConnectionTestTask: Task<AiConnectionTestResult, Never>?
     private var activeShotReviewTasks: [String: Task<AutomaticShotReviewOutcome, Never>] = [:]
+    private var activeVisualStagingTask: Task<[AiPreparedAttachment], Never>?
+    private var activeVisualStagingShotId: String? = nil
+    private var visualStagingGeneration: UInt64 = 0
+    private var stagedShotVisualContext: StagedShotVisualContext? = nil
+    private var dismissedAutoVisualShotId: String? = nil
+    private var mockVisualBoundProfileId: String? = nil
+    private var mockVisualBoundBaseURL: String? = nil
+    private var mockVisualBoundEpoch: String? = nil
     private var mockTranscriptsBySlot: [String: [AiTranscriptMessage]] = [:]
     private var mockDemoDrafts: [AiPreparedAttachment] = []
     private var mockDemoExtractedTexts: [String: String] = [:]
@@ -292,7 +330,7 @@ final class AppAiCoordinator {
     var activeProfileId: String { activeProfile.id }
     var activeModelId: String { activeProfile.modelId }
     var activeCapabilities: AiProviderCapabilities { activeProfile.capabilities }
-    var supportsVision: Bool { activeProfile.capabilities.supportsVision }
+    var supportsVision: Bool { AiModelPolicy.supportsVision(for: activeProfile, modelId: activeProfile.modelId) }
     var supportsReasoningEffort: Bool { activeProfile.capabilities.supportsReasoningEffort }
     var supportsWebSearch: Bool { activeProfile.capabilities.supportsWebSearch }
     var supportsCloudOcr: Bool { activeProfile.capabilities.supportsCloudOcr }
@@ -317,6 +355,17 @@ final class AppAiCoordinator {
             return match
         }
         return activeProfile
+    }
+
+    var effectiveShotReviewModelId: String {
+        AiModelPolicy.effectiveShotReviewModelId(for: effectiveShotReviewProfile)
+    }
+
+    var effectiveShotReviewSupportsVision: Bool {
+        AiModelPolicy.supportsVision(
+            for: effectiveShotReviewProfile,
+            modelId: effectiveShotReviewModelId
+        )
     }
 
     var activeProfileHasApiKeyOrAllowedEmpty: Bool {
@@ -353,6 +402,14 @@ final class AppAiCoordinator {
     }
 
     var isAutoShotReviewRevocationUnconfirmed: Bool {
+        !isMockMode && shotReviewAuthorization.revocationUnconfirmed
+    }
+
+    var isVisualAutoShotReviewAuthorized: Bool {
+        shotReviewAuthorization.isVisualAuthorized
+    }
+
+    var visualAutoShotReviewRevocationUnconfirmed: Bool {
         !isMockMode && shotReviewAuthorization.revocationUnconfirmed
     }
 
@@ -398,6 +455,9 @@ final class AppAiCoordinator {
         },
         onUndoDirectAction: @escaping @MainActor (AiDirectActionUndoToken) async throws -> Bool = { _ in false },
         loadShotRecordForReview: @escaping @MainActor (String) async -> (entry: ShotHistoryEntry, points: [ShotPoint])?,
+        isAutoAttachShotVideoInDeepReviewEnabled: @escaping @MainActor () -> Bool = { true },
+        loadShotVisualContext: @escaping @MainActor (String) async -> ShotVisualReviewContext? = { _ in nil },
+        awaitShotVisualContext: @escaping @MainActor (String, Double) async -> ShotVisualReviewContext? = { _, _ in nil },
         localeIsZh: @escaping @MainActor () -> Bool
     ) {
         self.runtimeMode = sandbox.mode
@@ -412,6 +472,9 @@ final class AppAiCoordinator {
         self.onExecuteDirectAction = onExecuteDirectAction
         self.onUndoDirectAction = onUndoDirectAction
         self.loadShotRecordForReview = loadShotRecordForReview
+        self.isAutoAttachShotVideoInDeepReviewEnabled = isAutoAttachShotVideoInDeepReviewEnabled
+        self.loadShotVisualContext = loadShotVisualContext
+        self.awaitShotVisualContext = awaitShotVisualContext
         self.localeIsZhProvider = localeIsZh
 
         let recorder = AiDiagnosticRecorder(traceStore: traceStore)
@@ -604,12 +667,18 @@ final class AppAiCoordinator {
             await task.value
         }
 
-        // 3. Cancel any connection test.
+        // 3. Cancel any connection test & visual staging.
         activeConnectionTestTask?.cancel()
         if let testTask = activeConnectionTestTask {
             _ = await testTask.value
             activeConnectionTestTask = nil
         }
+        visualStagingGeneration &+= 1
+        activeVisualStagingTask?.cancel()
+        activeVisualStagingTask = nil
+        activeVisualStagingShotId = nil
+        stagedShotVisualContext = nil
+        dismissedAutoVisualShotId = nil
 
         // 4. Cancel all in-flight automatic shot reviews & latch restore barrier BEFORE disk swap.
         let runningReviews = activeShotReviewTasks
@@ -744,6 +813,12 @@ final class AppAiCoordinator {
             _ = await testTask.value
             activeConnectionTestTask = nil
         }
+        visualStagingGeneration &+= 1
+        activeVisualStagingTask?.cancel()
+        activeVisualStagingTask = nil
+        activeVisualStagingShotId = nil
+        stagedShotVisualContext = nil
+        dismissedAutoVisualShotId = nil
 
         let runningReviews = activeShotReviewTasks
         activeShotReviewTasks.removeAll()
@@ -827,6 +902,9 @@ final class AppAiCoordinator {
             }
             activeProfile = target
             resetTurnEphemeralUIState()
+            if stagedShotVisualContext?.profileId != target.id {
+                await clearAutoStagedShotVisualAttachments()
+            }
             loadMockSlotIntoUI()
             await refreshDraftAttachments()
             await refreshShotReviewAuthorization()
@@ -848,6 +926,9 @@ final class AppAiCoordinator {
                 profiles = await profileStore.allProfiles()
             }
             resetTurnEphemeralUIState()
+            if stagedShotVisualContext?.profileId != result.profile.id {
+                await clearAutoStagedShotVisualAttachments()
+            }
             applyLoadedSessionState(result.sessionState)
             await refreshKeyPresenceAndConsent()
             await refreshShotReviewAuthorization()
@@ -1218,11 +1299,175 @@ final class AppAiCoordinator {
     }
 
     func setContextShotScope(_ shotId: String?) {
+        let normalized: String?
         if let shotId, ExtractionSamplesProjection.isValidShotId(shotId) {
-            activeContextShotId = shotId
+            normalized = shotId
         } else {
-            activeContextShotId = nil
+            normalized = nil
         }
+        let changed = (activeContextShotId != normalized)
+        activeContextShotId = normalized
+        if changed {
+            if dismissedAutoVisualShotId != normalized {
+                dismissedAutoVisualShotId = nil
+            }
+            if stagedShotVisualContext?.shotId != normalized {
+                Task { @MainActor [weak self] in
+                    await self?.clearAutoStagedShotVisualAttachments()
+                }
+            }
+        }
+    }
+
+    // MARK: - Deep-Review Bottomless Video Visual Auto-Staging
+
+    /// Lazily plans and stages a shot's 3×3 bottomless keyframe contact sheet (plus 0–1 calibrated
+    /// peak-channel-spike close-up) into the composer draft strip (`<= AiAttachmentPolicy.maxAttachmentsPerTurn`),
+    /// storing its `dataOnly: true` frame index JSON for the scoped deep-review turn.
+    @discardableResult
+    func prepareShotVisualAttachments(
+        forShotId shotId: String,
+        resetDismissed: Bool = false
+    ) async -> [AiPreparedAttachment] {
+        guard !isBackupRestoreInFlight,
+              ExtractionSamplesProjection.isValidShotId(shotId) else {
+            return []
+        }
+        if resetDismissed && dismissedAutoVisualShotId == shotId {
+            dismissedAutoVisualShotId = nil
+        }
+        guard dismissedAutoVisualShotId != shotId else {
+            return []
+        }
+        guard isAutoAttachShotVideoInDeepReviewEnabled() else {
+            await clearAutoStagedShotVisualAttachments()
+            return []
+        }
+        guard let visualContext = await loadShotVisualContext(shotId) else {
+            if stagedShotVisualContext?.shotId != shotId {
+                await clearAutoStagedShotVisualAttachments()
+            }
+            return []
+        }
+
+        let profile = activeProfile
+        guard AiModelPolicy.supportsVision(for: profile, modelId: profile.modelId) else {
+            await clearAutoStagedShotVisualAttachments()
+            lastFailure = nil
+            lastErrorMessage = localeIsZhProvider()
+                ? "当前模型不支持视觉，本次仅分析遥测数据；切换支持视觉的模型可结合无底画面复盘"
+                : "The active model does not support vision, so this review uses telemetry only. Switch to a vision-capable model to include bottomless shot frames."
+            return []
+        }
+
+        let signature = "\(shotId)|\(visualContext.record.sha256)|\(visualContext.record.effectiveVideoStartOffsetMs)|\(visualContext.record.calibrationState.rawValue)|\(profile.id)"
+        if let existing = stagedShotVisualContext,
+           existing.signature == signature {
+            let liveIds = Set(draftAttachments.map(\.id))
+            let surviving = existing.attachmentIds.intersection(liveIds)
+            if !surviving.isEmpty {
+                return draftAttachments.filter { surviving.contains($0.id) }
+            }
+        }
+
+        await clearAutoStagedShotVisualAttachments()
+
+        let remainingSlots = max(0, AiAttachmentPolicy.maxAttachmentsPerTurn - draftAttachments.count)
+        guard remainingSlots > 0 else {
+            return []
+        }
+
+        visualStagingGeneration &+= 1
+        let capturedVisualGen = visualStagingGeneration
+        let capturedLifecycleGen = lifecycleGeneration
+        activeVisualStagingTask?.cancel()
+        activeVisualStagingShotId = shotId
+
+        let zh = localeIsZhProvider()
+        let maxDetails = remainingSlots >= 2 ? 1 : 0
+        let task = Task<[AiPreparedAttachment], Never> { @MainActor [weak self] in
+            guard let self else { return [] }
+            let rendered = await Task.detached(priority: .userInitiated) {
+                await Self.renderOrLoadShotVisualPackage(
+                    context: visualContext,
+                    maxDetailFrames: maxDetails
+                )
+            }.value
+
+            guard self.lifecycleGeneration == capturedLifecycleGen,
+                  self.visualStagingGeneration == capturedVisualGen,
+                  !self.isBackupRestoreInFlight,
+                  !Task.isCancelled,
+                  self.dismissedAutoVisualShotId != shotId,
+                  self.activeProfile.id == profile.id,
+                  AiModelPolicy.supportsVision(for: self.activeProfile, modelId: self.activeProfile.modelId),
+                  let rendered else {
+                return []
+            }
+
+            let availableSlots = max(0, AiAttachmentPolicy.maxAttachmentsPerTurn - self.draftAttachments.count)
+            guard availableSlots > 0 else { return [] }
+
+            var stagedItems: [AiPreparedAttachment] = []
+            var stagedIds: Set<String> = []
+
+            let sheetName = zh
+                ? "无底萃取 \(rendered.plan.gridColumns)×\(rendered.plan.gridRows) 关键帧.jpg"
+                : "bottomless-keyframes-\(rendered.plan.gridColumns)x\(rendered.plan.gridRows).jpg"
+            if let sheetAttachment = try? await self.attachmentConversation.stageImage(
+                data: rendered.sheetJpegData,
+                displayName: sheetName,
+                profile: self.activeProfile
+            ) {
+                stagedItems.append(sheetAttachment)
+                stagedIds.insert(sheetAttachment.id)
+            }
+
+            if availableSlots >= 2,
+               let detailData = rendered.detailJpegDatas.first,
+               stagedItems.count < availableSlots {
+                let detailName = zh ? "通道异常特写帧.jpg" : "channel-spike-closeup.jpg"
+                if let detailAttachment = try? await self.attachmentConversation.stageImage(
+                    data: detailData,
+                    displayName: detailName,
+                    profile: self.activeProfile
+                ) {
+                    stagedItems.append(detailAttachment)
+                    stagedIds.insert(detailAttachment.id)
+                }
+            }
+
+            guard !stagedIds.isEmpty else { return [] }
+            self.stagedShotVisualContext = StagedShotVisualContext(
+                shotId: shotId,
+                profileId: self.activeProfile.id,
+                signature: signature,
+                attachmentIds: stagedIds,
+                metadataJSON: rendered.metadataJSON
+            )
+            if self.lastFailure == nil {
+                self.lastErrorMessage = nil
+            }
+            await self.refreshDraftAttachments()
+            return stagedItems
+        }
+
+        activeVisualStagingTask = task
+        let result = await task.value
+        if visualStagingGeneration == capturedVisualGen {
+            activeVisualStagingTask = nil
+            activeVisualStagingShotId = nil
+        }
+        return result
+    }
+
+    private func clearAutoStagedShotVisualAttachments() async {
+        guard let existing = stagedShotVisualContext else { return }
+        stagedShotVisualContext = nil
+        for attachmentId in existing.attachmentIds {
+            await attachmentConversation.removeDraft(id: attachmentId)
+        }
+        await refreshDraftAttachments()
     }
 
     // MARK: - Session & Chat Turn Execution
@@ -1239,6 +1484,18 @@ final class AppAiCoordinator {
             activeContextShotId = contextShotId
         }
         let effectiveShotId = contextShotId ?? activeContextShotId
+
+        if let effectiveShotId {
+            if let inFlight = activeVisualStagingTask, activeVisualStagingShotId == effectiveShotId {
+                _ = await inFlight.value
+            } else if (stagedShotVisualContext?.shotId != effectiveShotId
+                       || stagedShotVisualContext?.profileId != activeProfile.id),
+                      dismissedAutoVisualShotId != effectiveShotId,
+                      isAutoAttachShotVideoInDeepReviewEnabled(),
+                      AiModelPolicy.supportsVision(for: activeProfile, modelId: activeProfile.modelId) {
+                _ = await prepareShotVisualAttachments(forShotId: effectiveShotId)
+            }
+        }
 
         if isMockMode {
             await executeMockTurn(
@@ -1272,10 +1529,17 @@ final class AppAiCoordinator {
             return
         }
 
+        var turnTextAttachments = resolvedAttachments.textBlocks.map(\.text)
+        if let visualCtx = stagedShotVisualContext,
+           visualCtx.shotId == effectiveShotId,
+           !visualCtx.attachmentIds.isDisjoint(with: Set(draftAttachments.map(\.id))) {
+            turnTextAttachments.append(visualCtx.metadataJSON)
+        }
+
         let turnInput = AiTurnInput(
             text: trimmed,
             images: resolvedAttachments.images,
-            textAttachmentContents: resolvedAttachments.textBlocks.map(\.text),
+            textAttachmentContents: turnTextAttachments,
             availableImageIds: resolvedAttachments.imageAttachmentIds,
             selectedHistoryId: effectiveShotId,
             authorizedShotId: effectiveShotId,
@@ -1315,6 +1579,7 @@ final class AppAiCoordinator {
                 self.sessionWebSearches += Int64(self.streamPreview.webSearchesUsed)
 
                 await self.syncProposalsAndCardsFromActors()
+                self.stagedShotVisualContext = nil
                 await self.attachmentConversation.clearDrafts()
                 await self.refreshDraftAttachments()
                 await self.refreshUsageSnapshot()
@@ -1667,6 +1932,10 @@ final class AppAiCoordinator {
         activeOcrTasks.removeValue(forKey: id)
         mockDemoDrafts.removeAll { $0.id == id }
         mockDemoExtractedTexts.removeValue(forKey: id)
+        if var visualCtx = stagedShotVisualContext, visualCtx.attachmentIds.remove(id) != nil {
+            dismissedAutoVisualShotId = visualCtx.shotId
+            stagedShotVisualContext = visualCtx.attachmentIds.isEmpty ? nil : visualCtx
+        }
         await attachmentConversation.removeDraft(id: id)
         isExtractingDocument = !activeOcrTasks.isEmpty
         await refreshDraftAttachments()
@@ -1678,6 +1947,11 @@ final class AppAiCoordinator {
         for task in running.values {
             task.cancel()
         }
+        visualStagingGeneration &+= 1
+        activeVisualStagingTask?.cancel()
+        activeVisualStagingTask = nil
+        activeVisualStagingShotId = nil
+        stagedShotVisualContext = nil
         mockDemoDrafts.removeAll()
         mockDemoExtractedTexts.removeAll()
         await attachmentConversation.clearDrafts()
@@ -1943,7 +2217,8 @@ final class AppAiCoordinator {
             try await setShotReviewProfile(id: profileId)
         }
         do {
-            shotReviewAuthorization = try await shotReviewPreferences.enable(forProfileId: targetId)
+            _ = try await shotReviewPreferences.enable(forProfileId: targetId)
+            await refreshShotReviewAuthorization()
         } catch let err as ShotReviewPreferencesError {
             autoShotReviewErrorBanner = localizedShotReviewError(err)
             await refreshShotReviewAuthorization()
@@ -1955,11 +2230,16 @@ final class AppAiCoordinator {
         autoShotReviewErrorBanner = nil
         if isMockMode {
             mockAutoShotReviewEnabled = false
+            mockVisualAutoShotReviewEnabled = false
+            mockVisualBoundProfileId = nil
+            mockVisualBoundBaseURL = nil
+            mockVisualBoundEpoch = nil
             await refreshShotReviewAuthorization()
             return
         }
         do {
-            shotReviewAuthorization = try await shotReviewPreferences.disable()
+            _ = try await shotReviewPreferences.disable()
+            await refreshShotReviewAuthorization()
         } catch let err as ShotReviewPreferencesError {
             await refreshShotReviewAuthorization()
             autoShotReviewErrorBanner = localizedShotReviewError(err)
@@ -1971,11 +2251,81 @@ final class AppAiCoordinator {
         autoShotReviewErrorBanner = nil
         if isMockMode {
             mockAutoShotReviewEnabled = false
+            mockVisualAutoShotReviewEnabled = false
+            mockVisualBoundProfileId = nil
+            mockVisualBoundBaseURL = nil
+            mockVisualBoundEpoch = nil
             await refreshShotReviewAuthorization()
             return
         }
         do {
-            shotReviewAuthorization = try await shotReviewPreferences.retryRevocation()
+            _ = try await shotReviewPreferences.retryRevocation()
+            await refreshShotReviewAuthorization()
+        } catch let err as ShotReviewPreferencesError {
+            await refreshShotReviewAuthorization()
+            autoShotReviewErrorBanner = localizedShotReviewError(err)
+            throw err
+        }
+    }
+
+    /// Grants opt-in Keychain Grant v2 visual auto-review authorization bound to the effective
+    /// shot-review profile's `(id, normalizedBaseURL, credentialEpoch)` and vision capability.
+    func enableVisualAutoShotReview() async throws {
+        autoShotReviewErrorBanner = nil
+        let zh = localeIsZhProvider()
+        guard !isAutoShotReviewRevocationUnconfirmed else {
+            autoShotReviewErrorBanner = zh
+                ? ShotReviewPreferences.revocationWarningZh
+                : ShotReviewPreferences.revocationWarningEn
+            throw ShotReviewPreferencesError.revocationUnconfirmedMustBeCleared
+        }
+        guard isAutoShotReviewEnabled else {
+            autoShotReviewErrorBanner = zh
+                ? "请先开启自动单杯点评，再启用附带无底画面。"
+                : "Enable Automatic Shot Review before turning on visual review."
+            throw ShotReviewPreferencesError.authorizationWriteFailed
+        }
+        guard effectiveShotReviewSupportsVision else {
+            autoShotReviewErrorBanner = zh
+                ? "当前快评模型不支持视觉，请切换支持视觉的模型后再启用。"
+                : "The effective shot-review model does not support vision. Switch to a vision-capable model first."
+            throw ShotReviewPreferencesError.authorizationWriteFailed
+        }
+
+        let targetProfile = effectiveShotReviewProfile
+        if isMockMode {
+            mockVisualAutoShotReviewEnabled = true
+            mockVisualBoundProfileId = targetProfile.id
+            mockVisualBoundBaseURL = ShotReviewPreferences.normalizedBaseURL(for: targetProfile)
+            mockVisualBoundEpoch = try? keyStore.credentialEpoch(forProfileId: targetProfile.id)
+            await refreshShotReviewAuthorization()
+            return
+        }
+
+        do {
+            shotReviewAuthorization = try await shotReviewPreferences.enableVisual(forProfile: targetProfile)
+        } catch let err as ShotReviewPreferencesError {
+            autoShotReviewErrorBanner = localizedShotReviewError(err)
+            await refreshShotReviewAuthorization()
+            throw err
+        }
+    }
+
+    /// Revokes opt-in visual auto-review authorization while preserving telemetry auto-review.
+    func disableVisualAutoShotReview() async throws {
+        autoShotReviewErrorBanner = nil
+        if isMockMode {
+            mockVisualAutoShotReviewEnabled = false
+            mockVisualBoundProfileId = nil
+            mockVisualBoundBaseURL = nil
+            mockVisualBoundEpoch = nil
+            await refreshShotReviewAuthorization()
+            return
+        }
+
+        do {
+            _ = try await shotReviewPreferences.disableVisual()
+            await refreshShotReviewAuthorization()
         } catch let err as ShotReviewPreferencesError {
             await refreshShotReviewAuthorization()
             autoShotReviewErrorBanner = localizedShotReviewError(err)
@@ -2136,7 +2486,11 @@ final class AppAiCoordinator {
         }
 
         let targetProfile = effectiveShotReviewProfile
-        guard await shotReviewPreferences.isAuthorized(forProfileId: targetProfile.id) else {
+        let authSnap = await shotReviewPreferences.snapshot(forProfile: targetProfile)
+        if lifecycleGeneration == expectedGen {
+            shotReviewAuthorization = authSnap
+        }
+        guard authSnap.isAuthorized else {
             return .skipped
         }
         guard targetProfile.allowsEmptyApiKey || keyStore.hasApiKey(forProfileId: targetProfile.id) else {
@@ -2152,6 +2506,27 @@ final class AppAiCoordinator {
             completionReviewResult = ShotReviewResult(status: .pending)
         }
 
+        // Opt-in Keychain Grant v2 visual auto-review: bounded <=10s clip readiness wait;
+        // any timeout, missing clip, or render failure silently falls back to telemetry-only.
+        let effectiveModelId = AiModelPolicy.effectiveShotReviewModelId(for: targetProfile)
+        var visualContactSheet: AiInlineImagePayload? = nil
+        var visualTimelineCalibrated: Bool = true
+        if authSnap.isVisualAuthorized
+            && AiModelPolicy.supportsVision(for: targetProfile, modelId: effectiveModelId) {
+            if let visualBundle = await prepareBoundedVisualContactSheetForAutoReview(
+                shotId: entry.id,
+                timeoutSeconds: 10.0,
+                expectedGen: expectedGen
+            ) {
+                visualContactSheet = visualBundle.payload
+                visualTimelineCalibrated = visualBundle.timelineCalibrated
+            }
+        }
+
+        guard lifecycleGeneration == expectedGen, !isBackupRestoreInFlight, !Task.isCancelled else {
+            return .cancelledForBackupRestore
+        }
+
         let outcome = await controller.reviewShotIfEligible(
             shotId: entry.id,
             status: entry.status,
@@ -2159,7 +2534,9 @@ final class AppAiCoordinator {
             machineTimingInterrupted: entry.machineTimingInterrupted,
             points: points,
             localeIsZh: localeIsZhProvider(),
-            finalSettledWeightHundredthsGram: entry.weightHundredthsGram
+            finalSettledWeightHundredthsGram: entry.weightHundredthsGram,
+            visualContactSheet: visualContactSheet,
+            visualTimelineCalibrated: visualTimelineCalibrated
         )
 
         guard lifecycleGeneration == expectedGen, !isBackupRestoreInFlight else {
@@ -2514,20 +2891,254 @@ final class AppAiCoordinator {
     }
 
     private func refreshShotReviewAuthorization() async {
+        let targetProfile = effectiveShotReviewProfile
         if isMockMode {
+            let effectiveModelId = AiModelPolicy.effectiveShotReviewModelId(for: targetProfile)
+            let visionOK = AiModelPolicy.supportsVision(for: targetProfile, modelId: effectiveModelId)
+            let liveBase = ShotReviewPreferences.normalizedBaseURL(for: targetProfile)
+            let liveEpoch = keyStore.currentCredentialEpochIfPresent(forProfileId: targetProfile.id)
+
+            if mockVisualAutoShotReviewEnabled {
+                let intact = mockAutoShotReviewEnabled
+                    && visionOK
+                    && mockVisualBoundProfileId == targetProfile.id
+                    && mockVisualBoundBaseURL == liveBase
+                    && mockVisualBoundEpoch == liveEpoch
+                if !intact {
+                    mockVisualAutoShotReviewEnabled = false
+                    mockVisualBoundProfileId = nil
+                    mockVisualBoundBaseURL = nil
+                    mockVisualBoundEpoch = nil
+                }
+            }
+
             shotReviewAuthorization = ShotReviewAuthorizationSnapshot(
                 enabledInPreferences: mockAutoShotReviewEnabled,
-                boundProfileId: effectiveShotReviewProfile.id,
+                boundProfileId: targetProfile.id,
                 hasValidKeychainGrant: mockAutoShotReviewEnabled,
                 epochMatches: true,
                 revocationUnconfirmed: false,
-                consentRevision: await shotReviewPreferences.currentConsentRevision()
+                consentRevision: await shotReviewPreferences.currentConsentRevision(),
+                visualEnabledInPreferences: mockVisualAutoShotReviewEnabled,
+                boundBaseURL: mockVisualBoundBaseURL,
+                hasValidVisualKeychainGrant: mockVisualAutoShotReviewEnabled,
+                baseURLMatches: mockVisualAutoShotReviewEnabled && mockVisualBoundBaseURL == liveBase,
+                effectiveModelSupportsVision: visionOK
             )
             return
         }
         shotReviewAuthorization = await shotReviewPreferences.snapshot(
-            forProfileId: effectiveShotReviewProfile.id
+            forProfile: targetProfile
         )
+    }
+
+    // MARK: - Shot Visual Contact-Sheet Rendering, Disk Cache & Bounded Auto-Review Helper
+
+    private struct RenderedShotVisualResult: Sendable {
+        let sheetJpegData: Data
+        let detailJpegDatas: [Data]
+        let metadataJSON: String
+        let plan: ShotKeyframePlan
+    }
+
+    private func prepareBoundedVisualContactSheetForAutoReview(
+        shotId: String,
+        timeoutSeconds: Double,
+        expectedGen: UInt64
+    ) async -> (payload: AiInlineImagePayload, timelineCalibrated: Bool)? {
+        guard let visualContext = await awaitShotVisualContext(shotId, timeoutSeconds) else {
+            return nil
+        }
+        guard lifecycleGeneration == expectedGen, !isBackupRestoreInFlight, !Task.isCancelled else {
+            return nil
+        }
+        let rendered = await Task.detached(priority: .utility) {
+            await Self.renderOrLoadShotVisualPackage(
+                context: visualContext,
+                maxDetailFrames: 0
+            )
+        }.value
+        guard lifecycleGeneration == expectedGen,
+              !isBackupRestoreInFlight,
+              !Task.isCancelled,
+              let rendered else {
+            return nil
+        }
+        // Guarantee cached bytes also conform to EXIF-free <= 1 MiB JPEG invariant before inline upload.
+        guard let sanitized = try? AiAttachmentImages.processImage(rendered.sheetJpegData) else {
+            return nil
+        }
+        let payload = AiInlineImagePayload(
+            mimeType: sanitized.mimeType,
+            base64Data: sanitized.jpegData.base64EncodedString()
+        )
+        return (payload: payload, timelineCalibrated: rendered.plan.timelineCalibrated)
+    }
+
+    private nonisolated static func renderOrLoadShotVisualPackage(
+        context: ShotVisualReviewContext,
+        maxDetailFrames: Int
+    ) async -> RenderedShotVisualResult? {
+        let shotDurationMs = context.entry?.elapsedMs
+            ?? context.points.map(\.elapsedMs).max()
+            ?? context.record.durationMs
+        let calibration: ShotVideoTimelineCalibration =
+            context.record.calibrationState == .calibrated ? .calibrated : .uncalibrated
+
+        let plan = ShotVideoKeyframePlanner.plan(
+            shotDurationMs: shotDurationMs,
+            clipDurationMs: context.record.durationMs,
+            effectiveVideoStartOffsetMs: context.record.effectiveVideoStartOffsetMs,
+            calibrationState: calibration,
+            points: context.points,
+            analysis: context.physicsAnalysis,
+            stageMarkers: context.stageMarkers,
+            maxDetailFrames: maxDetailFrames
+        )
+        guard !plan.sheetFrames.isEmpty else { return nil }
+
+        // Fast path: reuse cached derived JPEGs in `<sandbox>/shot_media/keyframes/` when present.
+        if let sheetURL = context.sheetCacheURL,
+           let cachedSheet = readRegularFileNoSymlink(at: sheetURL),
+           !cachedSheet.isEmpty {
+            var cachedDetails: [Data] = []
+            var allDetailsFound = true
+            for idx in 0..<plan.detailFrames.count {
+                guard let detailURL = context.detailCacheURL(idx),
+                      let detailData = readRegularFileNoSymlink(at: detailURL),
+                      !detailData.isEmpty else {
+                    allDetailsFound = false
+                    break
+                }
+                cachedDetails.append(detailData)
+            }
+            if allDetailsFound,
+               let metadataJSON = buildShotKeyframeMetadataJSON(plan: plan) {
+                return RenderedShotVisualResult(
+                    sheetJpegData: cachedSheet,
+                    detailJpegDatas: cachedDetails,
+                    metadataJSON: metadataJSON,
+                    plan: plan
+                )
+            }
+        }
+
+        // Slow path: decode frames via AVAssetImageGenerator + CoreGraphics + EXIF strip.
+        guard let package = try? await ShotVideoContactSheetRenderer.render(
+            videoURL: context.videoURL,
+            plan: plan
+        ) else {
+            return nil
+        }
+
+        // Best-effort cache write under hardened 0o700 backup-excluded keyframes directory.
+        if let sheetURL = context.sheetCacheURL {
+            persistDerivedKeyframeCache(data: package.contactSheet.jpegData, to: sheetURL)
+        }
+        for (idx, detail) in package.detailImages.enumerated() {
+            if let detailURL = context.detailCacheURL(idx) {
+                persistDerivedKeyframeCache(data: detail.jpegData, to: detailURL)
+            }
+        }
+
+        return RenderedShotVisualResult(
+            sheetJpegData: package.contactSheet.jpegData,
+            detailJpegDatas: package.detailImages.map(\.jpegData),
+            metadataJSON: package.metadataJSON,
+            plan: plan
+        )
+    }
+
+    private nonisolated static func isSymlinkPath(_ url: URL) -> Bool {
+        #if canImport(Darwin)
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFLNK
+        #else
+        return false
+        #endif
+    }
+
+    private nonisolated static func readRegularFileNoSymlink(at url: URL) -> Data? {
+        guard !isSymlinkPath(url),
+              !isSymlinkPath(url.deletingLastPathComponent()) else {
+            return nil
+        }
+        #if canImport(Darwin)
+        var st = stat()
+        guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            return nil
+        }
+        #else
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        #endif
+        return try? Data(contentsOf: url)
+    }
+
+    private nonisolated static func persistDerivedKeyframeCache(data: Data, to url: URL) {
+        let dir = url.deletingLastPathComponent()
+        guard !isSymlinkPath(dir), !isSymlinkPath(url) else { return }
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            var mutableDir = dir
+            var resourceValues = URLResourceValues()
+            resourceValues.isExcludedFromBackup = true
+            try? mutableDir.setResourceValues(resourceValues)
+        }
+        _ = DurableFileStore.writeAtomicDurable(data: data, to: url)
+    }
+
+    private nonisolated static func buildShotKeyframeMetadataJSON(plan: ShotKeyframePlan) -> String? {
+        func serializeFrame(_ frame: ShotPlannedKeyframe) -> [String: Any] {
+            var dict: [String: Any] = [
+                "index": frame.index,
+                "videoTimeMs": frame.videoTimeMs,
+                "milestone": frame.milestone.rawValue,
+                "isAnomalyHighlight": frame.isAnomalyHighlight,
+                "label": frame.watermarkLabel,
+            ]
+            if plan.timelineCalibrated {
+                if let shotElapsedMs = frame.shotElapsedMs {
+                    dict["shotElapsedMs"] = shotElapsedMs
+                }
+                if let pressureBar = frame.pressureBar {
+                    dict["pressureBar"] = pressureBar
+                }
+                if let flowMlPerSec = frame.flowMlPerSec {
+                    dict["flowMlPerSec"] = flowMlPerSec
+                }
+                if let beverageWeightGrams = frame.beverageWeightGrams {
+                    dict["beverageWeightGrams"] = beverageWeightGrams
+                }
+            }
+            return dict
+        }
+
+        let maxCells = max(0, plan.gridColumns * plan.gridRows)
+        let sheetFrames = Array(plan.sheetFrames.prefix(maxCells))
+        let root: [String: Any] = [
+            "dataOnly": true,
+            "timelineCalibrated": plan.timelineCalibrated,
+            "grid": [
+                "columns": plan.gridColumns,
+                "rows": plan.gridRows,
+            ],
+            "frames": sheetFrames.map(serializeFrame),
+            "detailFrames": plan.detailFrames.map(serializeFrame),
+        ]
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: root,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        ) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
     }
 
     private func refreshDraftAttachments() async {

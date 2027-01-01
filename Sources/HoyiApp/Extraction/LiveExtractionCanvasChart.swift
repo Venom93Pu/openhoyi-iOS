@@ -34,6 +34,8 @@ struct LiveExtractionCanvasChart: View {
     var onToggleGhost: (() -> Void)? = nil
     var onOpenGhostPicker: (() -> Void)? = nil
     var physicsOverlay: ShotPhysicsOverlayProjection? = nil
+    var externalCursorElapsedMs: Int64? = nil
+    var onScrubElapsedMsChanged: ((Int64?) -> Void)? = nil
     var onCycleDualFlowFocus: (() -> Void)? = nil
     var onToggleMetric: (LiveChartMetric) -> Void
 
@@ -42,6 +44,7 @@ struct LiveExtractionCanvasChart: View {
     @State private var internalDualFlowFocus: LiveChartMetric? = nil
     @State private var hapticTrigger: Int = 0
     @State private var scrubbedPointIndex: Int? = nil
+    @State private var isUserActivelyScrubbing: Bool = false
     @State private var scrubHapticTrigger: Int = 0
 
     @Environment(\.hoyiTheme) private var theme
@@ -107,7 +110,7 @@ struct LiveExtractionCanvasChart: View {
         )
         let isScrubInteractive = !isLiveMode && scrubEnabled && !prepared.rawPoints.isEmpty
         let plotInsets = Self.plotInsets(axisMode: axisMode, axisColumns: axisColumns)
-        let activeScrubSnapshot: SingleShotScrubSnapshot? = isScrubInteractive
+        let userScrubSnapshot: SingleShotScrubSnapshot? = isScrubInteractive
             ? scrubbedPointIndex.flatMap { idx in
                 SingleShotScrubProjection.snapshot(
                     at: idx,
@@ -119,6 +122,22 @@ struct LiveExtractionCanvasChart: View {
                 )
             }
             : nil
+        let externalScrubSnapshot: SingleShotScrubSnapshot? = {
+            guard isScrubInteractive,
+                  userScrubSnapshot == nil,
+                  let externalCursorElapsedMs else {
+                return nil
+            }
+            return SingleShotScrubProjection.snap(
+                rawTimeMs: externalCursorElapsedMs,
+                in: prepared.rawPoints,
+                visibleMetrics: effectiveVisible,
+                leverAvailable: leverAvailable,
+                timeStartMs: prepared.timeStartMs,
+                timeEndMs: prepared.timeEndMs
+            )
+        }()
+        let activeScrubSnapshot: SingleShotScrubSnapshot? = userScrubSnapshot ?? externalScrubSnapshot
 
         VStack(alignment: .leading, spacing: 8) {
             ChartHeaderControlsView(
@@ -209,10 +228,17 @@ struct LiveExtractionCanvasChart: View {
                         activeSnapshot: activeScrubSnapshot,
                         chartTokens: chartTokens,
                         onSelectPointIndex: { newIndex in
+                            isUserActivelyScrubbing = true
                             if scrubbedPointIndex != newIndex {
                                 scrubbedPointIndex = newIndex
                                 scrubHapticTrigger &+= 1
                             }
+                            if prepared.rawPoints.indices.contains(newIndex) {
+                                onScrubElapsedMsChanged?(prepared.rawPoints[newIndex].elapsedMs)
+                            }
+                        },
+                        onScrubEnd: {
+                            isUserActivelyScrubbing = false
                         }
                     )
                     .hoyiTypeBoundary()
@@ -242,6 +268,8 @@ struct LiveExtractionCanvasChart: View {
                     photoWallpaper: photoWallpaper,
                     onClear: {
                         scrubbedPointIndex = nil
+                        isUserActivelyScrubbing = false
+                        onScrubElapsedMsChanged?(nil)
                         hapticTrigger &+= 1
                     }
                 )
@@ -249,11 +277,19 @@ struct LiveExtractionCanvasChart: View {
                     if scrubbedPointIndex != nil {
                         scrubbedPointIndex = nil
                     }
+                    isUserActivelyScrubbing = false
+                }
+                .onChange(of: externalCursorElapsedMs) { _, newCursor in
+                    // Yield stationary scrub readout to active external playback without hijacking touch drag.
+                    if newCursor != nil && !isUserActivelyScrubbing && scrubbedPointIndex != nil {
+                        scrubbedPointIndex = nil
+                    }
                 }
                 .onDisappear {
                     if scrubbedPointIndex != nil {
                         scrubbedPointIndex = nil
                     }
+                    isUserActivelyScrubbing = false
                 }
                 .hoyiHaptic(.selection, trigger: scrubHapticTrigger)
                 .hoyiTypeBoundary()
@@ -1759,6 +1795,7 @@ private struct SingleShotScrubPlotOverlay: View {
     let activeSnapshot: SingleShotScrubSnapshot?
     let chartTokens: ChartThemeTokens
     let onSelectPointIndex: (Int) -> Void
+    var onScrubEnd: () -> Void = {}
 
     @Environment(\.hoyiTheme) private var theme
 
@@ -1772,25 +1809,28 @@ private struct SingleShotScrubPlotOverlay: View {
             )
 
             ZStack(alignment: .topLeading) {
-                HorizontalChartScrubOverlay { locationX in
-                    let rawMs = ChartScrubMath.timeForX(
-                        Double(locationX),
-                        plotLeft: Double(plot.minX),
-                        plotRight: Double(plot.maxX),
-                        timeStartMs: timeStartMs,
-                        timeEndMs: timeEndMs
-                    )
-                    if let snapped = SingleShotScrubProjection.snap(
-                        rawTimeMs: rawMs,
-                        in: rawPoints,
-                        visibleMetrics: effectiveVisible,
-                        leverAvailable: leverAvailable,
-                        timeStartMs: timeStartMs,
-                        timeEndMs: timeEndMs
-                    ) {
-                        onSelectPointIndex(snapped.pointIndex)
-                    }
-                }
+                HorizontalChartScrubOverlay(
+                    onDragX: { locationX in
+                        let rawMs = ChartScrubMath.timeForX(
+                            Double(locationX),
+                            plotLeft: Double(plot.minX),
+                            plotRight: Double(plot.maxX),
+                            timeStartMs: timeStartMs,
+                            timeEndMs: timeEndMs
+                        )
+                        if let snapped = SingleShotScrubProjection.snap(
+                            rawTimeMs: rawMs,
+                            in: rawPoints,
+                            visibleMetrics: effectiveVisible,
+                            leverAvailable: leverAvailable,
+                            timeStartMs: timeStartMs,
+                            timeEndMs: timeEndMs
+                        ) {
+                            onSelectPointIndex(snapped.pointIndex)
+                        }
+                    },
+                    onEnd: onScrubEnd
+                )
 
                 if let snapshot = activeSnapshot {
                     let rawX = ChartScrubMath.xForTime(
