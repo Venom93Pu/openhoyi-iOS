@@ -501,6 +501,13 @@ private struct ExtractionHeaderBarView: View {
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
+    private var activeShotCameraCoordinator: ShotCaptureCoordinator? {
+        guard let coordinator = store.shotCaptureCoordinator, coordinator.mode != .off else {
+            return nil
+        }
+        return coordinator
+    }
+
     private var reviewDotColor: Color? {
         switch store.aiExtractionReviewDotState {
         case .hidden:
@@ -562,6 +569,15 @@ private struct ExtractionHeaderBarView: View {
                         onTap: onCycleAcousticRadar
                     )
                     .hoyiTypeBoundary()
+
+                    if let cameraCoordinator = activeShotCameraCoordinator {
+                        ExtractionCameraPillView(
+                            store: store,
+                            coordinator: cameraCoordinator,
+                            compact: compact,
+                            photoWallpaper: photoWallpaper
+                        )
+                    }
                 }
 
                 aiReviewToolButton
@@ -584,6 +600,15 @@ private struct ExtractionHeaderBarView: View {
                             onTap: onCycleAcousticRadar
                         )
                         .hoyiTypeBoundary()
+
+                        if let cameraCoordinator = activeShotCameraCoordinator {
+                            ExtractionCameraPillView(
+                                store: store,
+                                coordinator: cameraCoordinator,
+                                compact: false,
+                                photoWallpaper: photoWallpaper
+                            )
+                        }
                     }
                     if store.runtimeMode == .mock && compact {
                         mockManualLeverButton

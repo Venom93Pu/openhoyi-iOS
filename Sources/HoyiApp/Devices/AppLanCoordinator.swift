@@ -72,6 +72,16 @@ final class AppLanCoordinator {
     private(set) var activeSseCount: Int = 0
     private(set) var activeMcpSessionCount: Int = 0
 
+    private(set) var shotCameraEnabled: Bool = false
+    private(set) var shotCameraState: LanServerState = .stopped
+    private(set) var shotCameraServerId: String = ""
+    private(set) var shotCameraBoundPort: UInt16? = nil
+    private(set) var shotCameraPin: ShotCameraActivePinInfo? = nil
+    private(set) var shotCameraQrURI: String? = nil
+    private(set) var pendingShotCameraPairs: [ShotCameraPendingPairRequest] = []
+    private(set) var pairedShotCameraPeers: [ShotCameraPairedPeerSummary] = []
+    private(set) var shotCameraCompanionActive: Bool = false
+
     private(set) var hasInFlightWriteTransaction: Bool = false
     private(set) var isAnyServiceRunning: Bool = false
     private(set) var isWriteBarrierActive: Bool = false
@@ -83,16 +93,22 @@ final class AppLanCoordinator {
     var isMockMode: Bool { runtimeMode == .mock }
     var beanShelfStatus: LanServerState { beanShelfState }
     var openMcpStatus: LanServerState { openMcpState }
+    var shotCameraStatus: LanServerState { shotCameraState }
     var effectiveHost: String { lanAddress.effectiveHost }
     var lanIPv4: String? { lanAddress.lanIPv4 }
     var displayName: String { wireIdentity.displayName }
 
     var pendingAttentionCount: Int {
-        pendingBeanShelfPairs.count + pendingMcpPairs.count + pendingProposals.count
+        pendingBeanShelfPairs.count
+            + pendingMcpPairs.count
+            + pendingProposals.count
+            + pendingShotCameraPairs.count
     }
 
     var isLocalNetworkPermissionDenied: Bool {
-        beanShelfState == .localNetworkPermissionDenied || openMcpState == .localNetworkPermissionDenied
+        beanShelfState == .localNetworkPermissionDenied
+            || openMcpState == .localNetworkPermissionDenied
+            || shotCameraState == .localNetworkPermissionDenied
     }
 
     init(
@@ -263,6 +279,61 @@ final class AppLanCoordinator {
 
     func setFullSyncDelegate(_ delegate: (any LanFullSyncServerDelegate)?) async {
         await engine.setFullSyncDelegate(delegate)
+    }
+
+    func setShotCameraDelegate(_ delegate: (any ShotCameraServerDelegate)?) async {
+        await engine.setShotCameraDelegate(delegate)
+        await refreshSnapshot()
+    }
+
+    func setShotCameraEnabled(_ enabled: Bool) async {
+        lastErrorMessage = nil
+        do {
+            try await engine.setShotCameraEnabled(enabled)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+        await refreshSnapshot()
+    }
+
+    func setShotCameraCompanionActive(_ active: Bool) async {
+        await engine.setShotCameraCompanionActive(active)
+        await refreshSnapshot()
+    }
+
+    func ensureShotCameraPin() async {
+        _ = await engine.ensureShotCameraPin()
+        await refreshSnapshot()
+    }
+
+    func rotateShotCameraPin() async {
+        _ = await engine.rotateShotCameraPin()
+        await refreshSnapshot()
+    }
+
+    func approveShotCameraPairing(pairSessionId: String) async {
+        lastErrorMessage = nil
+        do {
+            _ = try await engine.approveShotCameraPairing(pairSessionId: pairSessionId)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+        await refreshSnapshot()
+    }
+
+    func rejectShotCameraPairing(pairSessionId: String) async {
+        _ = await engine.rejectShotCameraPairing(pairSessionId: pairSessionId)
+        await refreshSnapshot()
+    }
+
+    func revokeShotCameraPeer(clientId: String) async {
+        lastErrorMessage = nil
+        do {
+            _ = try await engine.revokeShotCameraPeer(clientId: clientId)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+        await refreshSnapshot()
     }
 
     func setBeanShelfEnabled(_ enabled: Bool) async {
@@ -534,6 +605,16 @@ final class AppLanCoordinator {
         if auditEntries != snapshot.auditEntries { auditEntries = snapshot.auditEntries }
         if activeSseCount != snapshot.activeSseCount { activeSseCount = snapshot.activeSseCount }
         if activeMcpSessionCount != snapshot.activeMcpSessionCount { activeMcpSessionCount = snapshot.activeMcpSessionCount }
+
+        if shotCameraEnabled != snapshot.shotCameraEnabled { shotCameraEnabled = snapshot.shotCameraEnabled }
+        if shotCameraState != snapshot.shotCameraState { shotCameraState = snapshot.shotCameraState }
+        if shotCameraServerId != snapshot.shotCameraServerId { shotCameraServerId = snapshot.shotCameraServerId }
+        if shotCameraBoundPort != snapshot.shotCameraBoundPort { shotCameraBoundPort = snapshot.shotCameraBoundPort }
+        if shotCameraPin != snapshot.shotCameraPin { shotCameraPin = snapshot.shotCameraPin }
+        if shotCameraQrURI != snapshot.shotCameraQrURI { shotCameraQrURI = snapshot.shotCameraQrURI }
+        if pendingShotCameraPairs != snapshot.pendingShotCameraPairs { pendingShotCameraPairs = snapshot.pendingShotCameraPairs }
+        if pairedShotCameraPeers != snapshot.pairedShotCameraPeers { pairedShotCameraPeers = snapshot.pairedShotCameraPeers }
+        if shotCameraCompanionActive != snapshot.shotCameraCompanionActive { shotCameraCompanionActive = snapshot.shotCameraCompanionActive }
 
         if hasInFlightWriteTransaction != snapshot.hasInFlightWriteTransaction {
             hasInFlightWriteTransaction = snapshot.hasInFlightWriteTransaction

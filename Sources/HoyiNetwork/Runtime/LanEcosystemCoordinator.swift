@@ -69,6 +69,7 @@ public struct LanEcosystemConfig: Sendable {
     public let loopbackOnly: Bool
     public let preferredBeanShelfPort: UInt16?
     public let preferredOpenMcpPort: UInt16?
+    public let preferredShotCameraPort: UInt16?
     public let enableAddressMonitor: Bool
     public let telemetryThrottleMs: Int64
     public let normalizerOfflineDebounceMs: Int64
@@ -87,6 +88,7 @@ public struct LanEcosystemConfig: Sendable {
         loopbackOnly: Bool = false,
         preferredBeanShelfPort: UInt16? = nil,
         preferredOpenMcpPort: UInt16? = nil,
+        preferredShotCameraPort: UInt16? = nil,
         enableAddressMonitor: Bool = true,
         telemetryThrottleMs: Int64 = LanEcosystemCoordinator.telemetryThrottleIntervalMs,
         normalizerOfflineDebounceMs: Int64 = OpenMcpDeviceStateNormalizer.defaultOfflineDebounceMs,
@@ -104,6 +106,7 @@ public struct LanEcosystemConfig: Sendable {
         self.loopbackOnly = loopbackOnly
         self.preferredBeanShelfPort = preferredBeanShelfPort
         self.preferredOpenMcpPort = preferredOpenMcpPort
+        self.preferredShotCameraPort = preferredShotCameraPort
         self.enableAddressMonitor = enableAddressMonitor
         self.telemetryThrottleMs = max(100, telemetryThrottleMs)
         self.normalizerOfflineDebounceMs = max(0, normalizerOfflineDebounceMs)
@@ -151,13 +154,23 @@ public struct LanEcosystemSnapshot: Equatable, Sendable {
     public let activeSseCount: Int
     public let activeMcpSessionCount: Int
 
+    public let shotCameraEnabled: Bool
+    public let shotCameraState: LanServerState
+    public let shotCameraServerId: String
+    public let shotCameraBoundPort: UInt16?
+    public let shotCameraPin: ShotCameraActivePinInfo?
+    public let shotCameraQrURI: String?
+    public let pendingShotCameraPairs: [ShotCameraPendingPairRequest]
+    public let pairedShotCameraPeers: [ShotCameraPairedPeerSummary]
+    public let shotCameraCompanionActive: Bool
+
     public let hasInFlightWriteTransaction: Bool
     public let isAnyServiceRunning: Bool
     public let isWriteBarrierActive: Bool
     public let isBackupRestoreSuspended: Bool
 
     public var pendingAttentionCount: Int {
-        pendingBeanShelfPairs.count + pendingMcpPairs.count + pendingProposals.count
+        pendingBeanShelfPairs.count + pendingMcpPairs.count + pendingProposals.count + pendingShotCameraPairs.count
     }
 
     public init(
@@ -190,6 +203,15 @@ public struct LanEcosystemSnapshot: Equatable, Sendable {
         auditEntries: [OpenMcpAuditLog.Entry],
         activeSseCount: Int,
         activeMcpSessionCount: Int,
+        shotCameraEnabled: Bool = false,
+        shotCameraState: LanServerState = .stopped,
+        shotCameraServerId: String = "",
+        shotCameraBoundPort: UInt16? = nil,
+        shotCameraPin: ShotCameraActivePinInfo? = nil,
+        shotCameraQrURI: String? = nil,
+        pendingShotCameraPairs: [ShotCameraPendingPairRequest] = [],
+        pairedShotCameraPeers: [ShotCameraPairedPeerSummary] = [],
+        shotCameraCompanionActive: Bool = false,
         hasInFlightWriteTransaction: Bool,
         isAnyServiceRunning: Bool,
         isWriteBarrierActive: Bool,
@@ -224,6 +246,15 @@ public struct LanEcosystemSnapshot: Equatable, Sendable {
         self.auditEntries = auditEntries
         self.activeSseCount = activeSseCount
         self.activeMcpSessionCount = activeMcpSessionCount
+        self.shotCameraEnabled = shotCameraEnabled
+        self.shotCameraState = shotCameraState
+        self.shotCameraServerId = shotCameraServerId
+        self.shotCameraBoundPort = shotCameraBoundPort
+        self.shotCameraPin = shotCameraPin
+        self.shotCameraQrURI = shotCameraQrURI
+        self.pendingShotCameraPairs = pendingShotCameraPairs
+        self.pairedShotCameraPeers = pairedShotCameraPeers
+        self.shotCameraCompanionActive = shotCameraCompanionActive
         self.hasInFlightWriteTransaction = hasInFlightWriteTransaction
         self.isAnyServiceRunning = isAnyServiceRunning
         self.isWriteBarrierActive = isWriteBarrierActive
@@ -277,6 +308,10 @@ public actor LanEcosystemCoordinator {
     public static let openMcpServiceGroup = "open_mcp_service"
     public static let openMcpEnabledKey = "enabled"
 
+    /// Device-local non-backed-up preference group for Shot Camera companion host enabled state.
+    public static let shotCameraServiceGroup = "shot_camera_service"
+    public static let shotCameraEnabledKey = "enabled"
+
     /// Device-local non-backed-up preference group for LAN display alias & server IDs.
     public static let lanDeviceIdentityGroup = LanDeviceIdentityStore.preferenceGroup
 
@@ -289,12 +324,13 @@ public actor LanEcosystemCoordinator {
 
     // MARK: - Pure Deep-Link Guard
 
-    /// Returns `true` for LAN pairing QR deep links (`openhoyi://sync-pair?...` and `openhoyi://mcp-pair?...`)
-    /// so `AppShellStore.handleIncomingURL` safely ignores them without polluting `pendingIncomingCurveImport`.
+    /// Returns `true` for LAN pairing QR deep links (`openhoyi://sync-pair?...`, `openhoyi://mcp-pair?...`,
+    /// and `openhoyi://cam-pair?...`) so `AppShellStore.handleIncomingURL` safely ignores them without
+    /// polluting `pendingIncomingCurveImport`.
     public nonisolated static func isLanPairingDeepLink(_ url: URL) -> Bool {
         if let scheme = url.scheme?.lowercased(), scheme == "openhoyi",
            let host = url.host?.lowercased(),
-           (host == "sync-pair" || host == "mcp-pair") {
+           (host == "sync-pair" || host == "mcp-pair" || host == "cam-pair") {
             return true
         }
         return isLanPairingDeepLink(rawURL: url.absoluteString)
@@ -304,12 +340,16 @@ public actor LanEcosystemCoordinator {
         let lower = rawURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let syncPrefix = SyncPairingQRCodec.prefix.lowercased()
         let mcpPrefix = OpenMcpPairingQRCodec.prefix.lowercased()
+        let camPrefix = ShotCameraPairingQRCodec.prefix.lowercased()
         return lower == syncPrefix
             || lower.hasPrefix("\(syncPrefix)?")
             || lower.hasPrefix("\(syncPrefix)/")
             || lower == mcpPrefix
             || lower.hasPrefix("\(mcpPrefix)?")
             || lower.hasPrefix("\(mcpPrefix)/")
+            || lower == camPrefix
+            || lower.hasPrefix("\(camPrefix)?")
+            || lower.hasPrefix("\(camPrefix)/")
     }
 
     // MARK: - Owned Services & Stores
@@ -330,6 +370,9 @@ public actor LanEcosystemCoordinator {
     public let openMcpToolRegistry: OpenMcpToolRegistry
     public let openMcpHost: OpenMcpServerHost
 
+    public let shotCameraSecrets: ShotCameraSecretsStore
+    public let shotCameraHost: ShotCameraServerHost
+
     private var stores: LanDomainStores
     private let identityBox: AtomicIdentityBox
     private let selfBox = WeakCoordinatorBox()
@@ -339,12 +382,16 @@ public actor LanEcosystemCoordinator {
 
     private var beanShelfEnabled: Bool = false
     private var openMcpEnabled: Bool = false
+    private var shotCameraEnabled: Bool = false
     private var beanShelfState: LanServerState = .stopped
     private var openMcpState: LanServerState = .stopped
+    private var shotCameraState: LanServerState = .stopped
     private var beanShelfServer: HoyiNWHTTPServer?
     private var openMcpServer: HoyiNWHTTPServer?
+    private var shotCameraServer: HoyiNWHTTPServer?
     private var beanShelfServerGeneration: UInt64 = 0
     private var openMcpServerGeneration: UInt64 = 0
+    private var shotCameraServerGeneration: UInt64 = 0
 
     private var isStarted: Bool = false
     private var isForeground: Bool = true
@@ -466,6 +513,17 @@ public actor LanEcosystemCoordinator {
             diagnostics: config.diagnostics,
             clock: config.wallClockMs
         )
+        self.shotCameraSecrets = try ShotCameraSecretsStore(vault: config.credentialVault)
+        self.shotCameraHost = ShotCameraServerHost(
+            secretsStore: self.shotCameraSecrets,
+            delegate: UnavailableShotCameraServerDelegate(),
+            identityProvider: { idBox.get() },
+            clock: config.wallClockMs,
+            diagnostics: config.diagnostics,
+            onStateChanged: {
+                await weakBox.get()?.notifySnapshotChanged()
+            }
+        )
         self.normalizer = OpenMcpDeviceStateNormalizer(
             offlineDebounceMs: config.normalizerOfflineDebounceMs,
             staleTelemetryMs: config.normalizerStaleTelemetryMs,
@@ -477,7 +535,7 @@ public actor LanEcosystemCoordinator {
     // MARK: - Computed Concurrency & Idle-Timer State
 
     public var isAnyServiceRunning: Bool {
-        beanShelfState.isRunning || openMcpState.isRunning
+        beanShelfState.isRunning || openMcpState.isRunning || shotCameraState.isRunning
     }
 
     public var hasInFlightWriteTransaction: Bool {
@@ -505,6 +563,17 @@ public actor LanEcosystemCoordinator {
     public func setFullSyncDelegate(_ delegate: (any LanFullSyncServerDelegate)?) async {
         self.fullSyncDelegate = delegate
         await beanShelfHost.setFullSyncDelegate(delegate)
+    }
+
+    public func setShotCameraDelegate(_ delegate: (any ShotCameraServerDelegate)?) async {
+        await shotCameraHost.setDelegate(delegate ?? UnavailableShotCameraServerDelegate())
+        if config.enableBonjour,
+           let server = shotCameraServer,
+           await server.state.isRunning {
+            let sid = await shotCameraSecrets.serverId()
+            await server.updateBonjour(await makeShotCameraBonjourConfig(serverId: sid))
+        }
+        await notifySnapshotChanged()
     }
 
     private func ensureCallbacksWired() async {
@@ -571,9 +640,15 @@ public actor LanEcosystemCoordinator {
             } else {
                 await stopOpenMcpServer(targetState: .stopped)
             }
+            if shotCameraEnabled {
+                await startShotCameraServer()
+            } else {
+                await stopShotCameraServer(targetState: .stopped)
+            }
         } else {
             beanShelfState = beanShelfEnabled ? .suspendedInBackground : .stopped
             openMcpState = openMcpEnabled ? .suspendedInBackground : .stopped
+            shotCameraState = shotCameraEnabled ? .suspendedInBackground : .stopped
         }
 
         await notifySnapshotChanged()
@@ -624,9 +699,11 @@ public actor LanEcosystemCoordinator {
         _ = await drainInFlightWrites(timeoutMs: timeoutMs)
 
         await openMcpSseHub.stop(shutdownComment: Self.backgroundSuspendSseComment)
+        await shotCameraHost.setCompanionActive(false)
 
         await stopBeanShelfServer(targetState: beanShelfEnabled ? .suspendedInBackground : .stopped)
         await stopOpenMcpServer(targetState: openMcpEnabled ? .suspendedInBackground : .stopped)
+        await stopShotCameraServer(targetState: shotCameraEnabled ? .suspendedInBackground : .stopped)
 
         if config.enableAddressMonitor {
             await addressMonitor.stop()
@@ -663,9 +740,10 @@ public actor LanEcosystemCoordinator {
 
         let needsBeanStart = beanShelfEnabled && !beanShelfState.isRunning
         let needsMcpStart = openMcpEnabled && !openMcpState.isRunning
+        let needsShotCamStart = shotCameraEnabled && !shotCameraState.isRunning
         let wasBackgroundSuspended = isBackgroundSuspended
 
-        if !wasBackgroundSuspended && !needsBeanStart && !needsMcpStart {
+        if !wasBackgroundSuspended && !needsBeanStart && !needsMcpStart && !needsShotCamStart {
             // Returning from `.inactive`: listeners/Bonjour/SSE are already intact.
             if previousIP != refreshedIP {
                 await notifySnapshotChanged()
@@ -682,8 +760,11 @@ public actor LanEcosystemCoordinator {
         if needsMcpStart {
             await startOpenMcpServer()
         }
+        if needsShotCamStart {
+            await startShotCameraServer()
+        }
 
-        if wasBackgroundSuspended && (beanShelfState.isRunning || openMcpState.isRunning) {
+        if wasBackgroundSuspended && (beanShelfState.isRunning || openMcpState.isRunning || shotCameraState.isRunning) {
             config.diagnostics.record(.serverForegroundResumed)
         }
         await notifySnapshotChanged()
@@ -734,12 +815,15 @@ public actor LanEcosystemCoordinator {
         _ = await drainInFlightWrites(timeoutMs: timeoutMs)
 
         await openMcpSseHub.stop(shutdownComment: Self.backupReloadSseComment)
+        await shotCameraHost.setCompanionActive(false)
 
         await stopBeanShelfServer(targetState: .stopped)
         await stopOpenMcpServer(targetState: .stopped)
+        await stopShotCameraServer(targetState: .stopped)
 
         await beanShelfHost.resetRuntimeState()
         await openMcpHost.clearTransientState()
+        await shotCameraHost.resetRuntimeState()
         normalizer.reset()
         await DomainEditorDraftTokens.shared.invalidateAll()
 
@@ -777,6 +861,7 @@ public actor LanEcosystemCoordinator {
         // Reload persisted link store, vault secrets, and <root>/network/ state.
         try? await stores.beanSyncLinks.reloadFromDisk()
         try? await beanShelfSecrets.reloadFromVault()
+        try? await shotCameraSecrets.reloadFromVault()
         await openMcpClientStore.reloadFromVault()
         await openEventLog.reloadFromDisk()
         await proposalInbox.reloadFromDisk()
@@ -803,9 +888,15 @@ public actor LanEcosystemCoordinator {
             } else {
                 await stopOpenMcpServer(targetState: .stopped)
             }
+            if shotCameraEnabled {
+                await startShotCameraServer()
+            } else {
+                await stopShotCameraServer(targetState: .stopped)
+            }
         } else {
             beanShelfState = beanShelfEnabled ? .suspendedInBackground : .stopped
             openMcpState = openMcpEnabled ? .suspendedInBackground : .stopped
+            shotCameraState = shotCameraEnabled ? .suspendedInBackground : .stopped
         }
 
         config.diagnostics.record(.backupBarrierReleased, reason: "backup_restore")
@@ -826,12 +917,15 @@ public actor LanEcosystemCoordinator {
         await syncAcceptingWrites()
         await addressMonitor.stop()
         await openMcpSseHub.stop()
+        await shotCameraHost.setCompanionActive(false)
 
         await stopBeanShelfServer(targetState: .stopped)
         await stopOpenMcpServer(targetState: .stopped)
+        await stopShotCameraServer(targetState: .stopped)
 
         await beanShelfHost.resetRuntimeState()
         await openMcpHost.clearTransientState()
+        await shotCameraHost.resetRuntimeState()
         normalizer.reset()
         await DomainEditorDraftTokens.shared.invalidateAll()
 
@@ -896,6 +990,44 @@ public actor LanEcosystemCoordinator {
         await notifySnapshotChanged()
     }
 
+    public func setShotCameraEnabled(_ enabled: Bool) async throws {
+        await ensureCallbacksWired()
+        let previous = shotCameraEnabled
+        shotCameraEnabled = enabled
+        do {
+            try await config.preferencesStore.writeEntries(
+                [Self.shotCameraEnabledKey: .bool(enabled)],
+                group: Self.shotCameraServiceGroup
+            )
+        } catch {
+            shotCameraEnabled = previous
+            throw error
+        }
+
+        if enabled {
+            if isForeground && !isRestoreSuspended && !isBackgroundSuspended && !isTornDown {
+                await startShotCameraServer()
+            } else if !isTornDown {
+                shotCameraState = .suspendedInBackground
+            }
+        } else {
+            await shotCameraHost.setCompanionActive(false)
+            await stopShotCameraServer(targetState: .stopped)
+            await shotCameraHost.resetRuntimeState()
+        }
+        await notifySnapshotChanged()
+    }
+
+    /// Toggles the Companion camera privacy lock (`companionActive`).
+    /// Only when `active == true` are `/v1/camera/snapshot`, `/start`, and `/stop` allowed;
+    /// `/info` and pending clip `Range` downloads / `DELETE` continue working whenever the server is running.
+    public func setShotCameraCompanionActive(_ active: Bool) async {
+        await ensureCallbacksWired()
+        let effective = active && isForeground && !isRestoreSuspended && !isBackgroundSuspended && !isTornDown
+        await shotCameraHost.setCompanionActive(effective)
+        await notifySnapshotChanged()
+    }
+
     @discardableResult
     public func setDisplayAlias(_ alias: String?) async throws -> LanWireIdentity {
         await ensureCallbacksWired()
@@ -917,6 +1049,10 @@ public actor LanEcosystemCoordinator {
             if let server = openMcpServer, await server.state.isRunning {
                 let sid = await openMcpClientStore.serverId()
                 await server.updateBonjour(makeOpenMcpBonjourConfig(serverId: sid))
+            }
+            if let server = shotCameraServer, await server.state.isRunning {
+                let sid = await shotCameraSecrets.serverId()
+                await server.updateBonjour(await makeShotCameraBonjourConfig(serverId: sid))
             }
         }
 
@@ -964,6 +1100,43 @@ public actor LanEcosystemCoordinator {
     @discardableResult
     public func revokeBeanShelfPeer(peerId: String) async throws -> Bool {
         let ok = try await beanShelfHost.revokePeer(peerId: peerId)
+        await notifySnapshotChanged()
+        return ok
+    }
+
+    // MARK: - Shot Camera Interactive Pairing & Peer Controls
+
+    @discardableResult
+    public func ensureShotCameraPin() async -> ShotCameraActivePinInfo {
+        let info = await shotCameraHost.ensureActivePin()
+        await notifySnapshotChanged()
+        return info
+    }
+
+    @discardableResult
+    public func rotateShotCameraPin() async -> ShotCameraActivePinInfo {
+        let info = await shotCameraHost.rotatePin()
+        await notifySnapshotChanged()
+        return info
+    }
+
+    @discardableResult
+    public func approveShotCameraPairing(pairSessionId: String) async throws -> ShotCameraPairedClient? {
+        let client = try await shotCameraHost.approvePendingPair(pairSessionId: pairSessionId)
+        await notifySnapshotChanged()
+        return client
+    }
+
+    @discardableResult
+    public func rejectShotCameraPairing(pairSessionId: String) async -> Bool {
+        let ok = await shotCameraHost.rejectPendingPair(pairSessionId: pairSessionId)
+        await notifySnapshotChanged()
+        return ok
+    }
+
+    @discardableResult
+    public func revokeShotCameraPeer(clientId: String) async throws -> Bool {
+        let ok = try await shotCameraHost.revokePeer(clientId: clientId)
         await notifySnapshotChanged()
         return ok
     }
@@ -1325,6 +1498,18 @@ public actor LanEcosystemCoordinator {
         let auditEntries = await auditLog.recent(limit: OpenMcpProtocol.maxAuditLogSize)
         let sseCount = await openMcpSseHub.activeCount
         let sessionCount = await openMcpHost.activeSessionCount()
+        let shotCamSnap = await shotCameraHost.snapshot()
+        let shotCamPort = shotCameraState.runningPort
+        let shotCamQr: String?
+        if let shotCamPort {
+            shotCamQr = await shotCameraHost.pairingQRURI(
+                host: lanAddr.effectiveHost,
+                port: shotCamPort,
+                ensurePin: false
+            )
+        } else {
+            shotCamQr = nil
+        }
         let inFlightWrites = await hasInFlightWriteTransaction
 
         return LanEcosystemSnapshot(
@@ -1357,6 +1542,15 @@ public actor LanEcosystemCoordinator {
             auditEntries: auditEntries,
             activeSseCount: sseCount,
             activeMcpSessionCount: sessionCount,
+            shotCameraEnabled: shotCameraEnabled,
+            shotCameraState: shotCameraState,
+            shotCameraServerId: shotCamSnap.serverId,
+            shotCameraBoundPort: shotCamPort,
+            shotCameraPin: shotCamSnap.activePin,
+            shotCameraQrURI: shotCamQr,
+            pendingShotCameraPairs: shotCamSnap.pendingPairRequests,
+            pairedShotCameraPeers: shotCamSnap.pairedPeers,
+            shotCameraCompanionActive: shotCamSnap.companionActive,
             hasInFlightWriteTransaction: inFlightWrites,
             isAnyServiceRunning: isAnyServiceRunning,
             isWriteBarrierActive: exportWriteBarrierDepth > 0,
@@ -1379,6 +1573,13 @@ public actor LanEcosystemCoordinator {
             openMcpEnabled = enabled
         } else {
             openMcpEnabled = false
+        }
+
+        if let entries = try? await config.preferencesStore.readEntries(group: Self.shotCameraServiceGroup),
+           case .bool(let enabled) = entries[Self.shotCameraEnabledKey] {
+            shotCameraEnabled = enabled
+        } else {
+            shotCameraEnabled = false
         }
 
         let alias = try? await identityStore.readAlias()
@@ -1564,6 +1765,64 @@ public actor LanEcosystemCoordinator {
         openMcpState = targetState
     }
 
+    private func startShotCameraServer() async {
+        guard !isTornDown, !isRestoreSuspended, !isBackgroundSuspended else { return }
+        if let existing = shotCameraServer, await existing.state.isRunning {
+            shotCameraState = await existing.state
+            return
+        }
+        await stopShotCameraServer(targetState: .starting)
+        _ = await shotCameraHost.ensureActivePin()
+
+        shotCameraServerGeneration &+= 1
+        let gen = shotCameraServerGeneration
+        let sid = await shotCameraSecrets.serverId()
+        let bonjour = config.enableBonjour ? await makeShotCameraBonjourConfig(serverId: sid) : nil
+        let serverConfig = HoyiNWHTTPServerConfig(
+            serviceKind: .shotCamera,
+            preferredPort: config.preferredShotCameraPort ?? wireIdentity.shotCameraDefaultPort,
+            allowEphemeralFallback: true,
+            limits: .shotCamera,
+            bonjour: bonjour,
+            loopbackOnly: config.loopbackOnly
+        )
+        let weakBox = self.selfBox
+        let handler = await shotCameraHost.makeRequestHandler()
+        let server = HoyiNWHTTPServer(
+            config: serverConfig,
+            diagnostics: config.diagnostics,
+            onStateChanged: { newState in
+                await weakBox.get()?.handleServerStateChange(service: .shotCamera, generation: gen, state: newState)
+            },
+            handler: handler
+        )
+        shotCameraServer = server
+        do {
+            let port = try await server.start()
+            if shotCameraServerGeneration == gen {
+                shotCameraState = .running(port: port)
+            }
+        } catch HoyiNWHTTPServerError.localNetworkPermissionDenied {
+            if shotCameraServerGeneration == gen {
+                shotCameraState = .localNetworkPermissionDenied
+            }
+        } catch {
+            if shotCameraServerGeneration == gen {
+                shotCameraState = .failed(String(describing: error))
+            }
+        }
+    }
+
+    private func stopShotCameraServer(targetState: LanServerState) async {
+        shotCameraServerGeneration &+= 1
+        let existing = shotCameraServer
+        shotCameraServer = nil
+        if let existing {
+            await existing.stop(transitionTo: targetState)
+        }
+        shotCameraState = targetState
+    }
+
     private func makeBeanShelfBonjourConfig(serverId: String) -> BonjourServiceConfig {
         BonjourServiceConfig(
             serviceKind: .beanShelf,
@@ -1584,6 +1843,21 @@ public actor LanEcosystemCoordinator {
         )
     }
 
+    private func makeShotCameraBonjourConfig(serverId: String) async -> BonjourServiceConfig {
+        let caps = await shotCameraHost.currentCapabilities()
+        return BonjourServiceConfig(
+            serviceKind: .shotCamera,
+            protocolVersion: ShotCameraProtocol.protocolVersion,
+            serverId: serverId,
+            wireIdentity: wireIdentity,
+            endpointPath: nil,
+            extraTXT: [
+                ShotCameraProtocol.txtKind: caps.kind.rawValue,
+                ShotCameraProtocol.txtMode: caps.mode.rawValue,
+            ]
+        )
+    }
+
     private func handleServerStateChange(
         service: LanServiceKind,
         generation: UInt64,
@@ -1596,6 +1870,9 @@ public actor LanEcosystemCoordinator {
         case .openMcp:
             guard openMcpServerGeneration == generation else { return }
             openMcpState = state
+        case .shotCamera:
+            guard shotCameraServerGeneration == generation else { return }
+            shotCameraState = state
         }
         await notifySnapshotChanged()
     }

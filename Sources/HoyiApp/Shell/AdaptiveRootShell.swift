@@ -295,6 +295,7 @@ struct AdaptiveRootShell: View {
                     store.closeAiWorkbench()
                     store.closeMcpEditorHandoff()
                     store.dismissLanFullSyncPairing()
+                    store.dismissPendingShotCameraPairPayload()
                     showingExtraction = true
                 }
             }
@@ -305,6 +306,7 @@ struct AdaptiveRootShell: View {
                     store.closeAiWorkbench()
                     store.closeMcpEditorHandoff()
                     store.dismissLanFullSyncPairing()
+                    store.dismissPendingShotCameraPairPayload()
                 }
             }
             .onChange(of: store.selectedDestination) { _, _ in
@@ -382,6 +384,32 @@ struct AdaptiveRootShell: View {
                         store.dismissLanFullSyncPairing()
                     }
                 )
+            }
+            .sheet(
+                isPresented: Binding(
+                    get: { store.pendingShotCameraPairPayload != nil && store.shotCaptureCoordinator != nil },
+                    set: { presented in
+                        if !presented {
+                            store.dismissPendingShotCameraPairPayload()
+                        }
+                    }
+                ),
+                onDismiss: {
+                    store.dismissPendingShotCameraPairPayload()
+                }
+            ) {
+                if let payload = store.pendingShotCameraPairPayload,
+                   let coordinator = store.shotCaptureCoordinator {
+                    ShotCameraPairSheet(
+                        store: store,
+                        coordinator: coordinator,
+                        prefill: payload,
+                        onDismiss: {
+                            store.dismissPendingShotCameraPairPayload()
+                        }
+                    )
+                    .hoyiTypeBoundary()
+                }
             }
         }
     }

@@ -69,17 +69,36 @@ extension AppShellStore {
     }
 
     /// Opens HOYI.AI scoped strictly to one exact historical `shotId` ("AI 深入分析本杯").
+    /// When the shot has a ready extraction video and deep-review auto-attach is enabled, lazily
+    /// prepares and stages the 3×3 bottomless keyframe contact sheet (+ optional spike close-up)
+    /// into the composer draft strip (or surfaces a gentle non-blocking hint on text-only models).
     func openAiDeepAnalysis(forShotId shotId: String) {
         guard ExtractionSamplesProjection.isValidShotId(shotId) else { return }
-        let prompt = language == .chinese
-            ? "请结合这杯萃取的采样曲线、参数与点评，帮我深入分析表现并给出下一杯调整建议。"
-            : "Analyze this shot's recorded samples, recipe parameters, and review in depth, and suggest next-cup adjustments."
+        let hasReadyVideo = mediaRecord(forShotId: shotId)?.transferState == .ready
+            && shotVideoFileURL(forShotId: shotId) != nil
+        let shouldAutoAttach = shotCaptureCoordinator?.autoAttachShotVideoInDeepReview ?? true
+        let prompt: String
+        if hasReadyVideo && shouldAutoAttach {
+            prompt = language == .chinese
+                ? "请结合这杯萃取的采样曲线、无底关键帧画面、参数与点评，帮我深入分析表现并给出下一杯调整建议。"
+                : "Analyze this shot's recorded samples, bottomless keyframe sheet, recipe parameters, and review in depth, and suggest next-cup adjustments."
+        } else {
+            prompt = language == .chinese
+                ? "请结合这杯萃取的采样曲线、参数与点评，帮我深入分析表现并给出下一杯调整建议。"
+                : "Analyze this shot's recorded samples, recipe parameters, and review in depth, and suggest next-cup adjustments."
+        }
         openAiWorkbench(
             contextShotId: shotId,
             completionShotId: nil,
             initialSection: .chat,
             initialPrompt: prompt
         )
+        Task { @MainActor [weak self] in
+            _ = await self?.aiCoordinator?.prepareShotVisualAttachments(
+                forShotId: shotId,
+                resetDismissed: true
+            )
+        }
     }
 
     /// Atomically consumes the one-shot `CompletionShotReview` ticket for `shotId` and opens
@@ -610,6 +629,17 @@ extension AppShellStore {
                 let points = await self.loadHistorySamples(id: shotId)
                 return (entry: entry, points: points)
             },
+            isAutoAttachShotVideoInDeepReviewEnabled: { [weak self] in
+                self?.shotCaptureCoordinator?.autoAttachShotVideoInDeepReview ?? true
+            },
+            loadShotVisualContext: { [weak self] shotId in
+                guard let self else { return nil }
+                return await self.buildShotVisualReviewContext(forShotId: shotId, awaitTimeoutSeconds: nil)
+            },
+            awaitShotVisualContext: { [weak self] shotId, timeoutSeconds in
+                guard let self else { return nil }
+                return await self.buildShotVisualReviewContext(forShotId: shotId, awaitTimeoutSeconds: timeoutSeconds)
+            },
             localeIsZh: { [weak self] in
                 (self?.language ?? .chinese) == .chinese
             }
@@ -660,6 +690,44 @@ extension AppShellStore {
             )
             coordinator.syncCompletionReviewResult(from: shotReviewAttempts)
         }
+    }
+
+    private func buildShotVisualReviewContext(
+        forShotId shotId: String,
+        awaitTimeoutSeconds: Double?
+    ) async -> ShotVisualReviewContext? {
+        guard let capture = shotCaptureCoordinator else { return nil }
+        let readyRecord: ShotMediaRecord?
+        if let awaitTimeoutSeconds {
+            readyRecord = await awaitShotClipReady(forShotId: shotId, timeoutSeconds: awaitTimeoutSeconds)
+        } else {
+            readyRecord = mediaRecord(forShotId: shotId)
+        }
+        guard let record = readyRecord,
+              record.transferState == .ready,
+              let videoURL = shotVideoFileURL(forShotId: shotId),
+              FileManager.default.fileExists(atPath: videoURL.path) else {
+            return nil
+        }
+
+        let entry = historyEntries.first(where: { $0.id == shotId })
+        let points = await loadHistorySamples(id: shotId)
+        let stageMarkers = await loadStageMarkers(forShotId: shotId)
+        let curveRef = entry.flatMap { physicsCurveReference(for: $0.curveId) }
+        let analysis = points.isEmpty ? nil : ShotPhysicsDiagnostics.analyze(points: points, curve: curveRef)
+        let mediaStoreRef = capture.mediaStore
+
+        return ShotVisualReviewContext(
+            shotId: shotId,
+            record: record,
+            videoURL: videoURL,
+            sheetCacheURL: mediaStoreRef.keyframeSheetURL(forShotId: shotId),
+            detailCacheURL: { idx in mediaStoreRef.keyframeDetailURL(forShotId: shotId, index: idx) },
+            entry: entry,
+            points: points,
+            stageMarkers: stageMarkers,
+            physicsAnalysis: analysis
+        )
     }
 
     private func makeCurrentMockAiStoresIfApplicable(for targetSandbox: StorageSandbox) -> AiMockSandboxStores? {

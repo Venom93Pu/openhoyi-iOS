@@ -2,6 +2,7 @@ import Foundation
 import HoyiBluetooth
 import HoyiData
 import HoyiDiagnostics
+import HoyiNetwork
 import HoyiPresentation
 import HoyiProtocol
 import HoyiSession
@@ -153,6 +154,17 @@ final class AppShellStore {
     var activeMcpEditorHandoffRequest: McpEditorHandoffRequest?
     var beanSyncLinkStore: BeanSyncLinkStore?
     @ObservationIgnored var lanShotUpdatedDebounceTasks: [String: Task<Void, Never>] = [:]
+
+    // Shot Video Capture & Companion Mode (sandbox-isolated, zero BLE write handles)
+    private(set) var shotMediaStore: ShotMediaStore?
+    private(set) var shotCaptureCoordinator: ShotCaptureCoordinator?
+    private(set) var isShotCameraCompanionActive: Bool = false
+    private(set) var isCompanionServerRecording: Bool = false
+    private(set) var companionServerRecordingShotId: String? = nil
+    private(set) var companionServerRecordingElapsedSeconds: Int = 0
+    var pendingShotCameraPairPayload: ShotCameraPairingQRPayload? = nil
+    @ObservationIgnored private var companionRecordingTimerTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var companionRecordingStartedDate: Date? = nil
 
     // M7 Zero-Entitlement iCloud Drive Incremental Sync Coordinator
     let cloudDriveSyncCoordinator = CloudDriveSyncCoordinator()
@@ -489,6 +501,9 @@ final class AppShellStore {
     }
 
     var shouldDisableIdleTimer: Bool {
+        if isShotCameraCompanionActive {
+            return true
+        }
         guard keepScreenAwakeEnabled else { return false }
         let machineAwake = coffeeState == .ready && sleepRaw != 1
         let deviceConnected = coffeeState == .ready || scaleState == .ready
@@ -950,11 +965,15 @@ final class AppShellStore {
         elapsedMs: Int64,
         observedRunning: Bool
     ) {
+        let previousShotId = activeShotId
         activeShotId = shotId
         activeShotStartWallMs = startWallMs
         activeShotStartMonotonicMs = startMonoMs
         activeShotElapsedMs = elapsedMs
         activeShotObservedRunning = observedRunning
+        if let shotId, shotId != previousShotId {
+            notifyShotCameraStarted(shotId: shotId, startedAtMs: startWallMs ?? Self.wallNowMs())
+        }
     }
 
     func setLastStopReasonTextInternal(_ text: String?) {
@@ -1039,6 +1058,108 @@ final class AppShellStore {
 
     func setLanCoordinatorInternal(_ coordinator: AppLanCoordinator?) {
         lanCoordinator = coordinator
+    }
+
+    func setShotMediaStoreInternal(_ store: ShotMediaStore?) {
+        shotMediaStore = store
+    }
+
+    func setShotCaptureCoordinatorInternal(_ coordinator: ShotCaptureCoordinator?) {
+        shotCaptureCoordinator = coordinator
+    }
+
+    func setShotCameraCompanionActiveInternal(_ active: Bool) {
+        if isShotCameraCompanionActive != active {
+            isShotCameraCompanionActive = active
+        }
+    }
+
+    func setCompanionServerRecordingInternal(recording: Bool, shotId: String?) {
+        if isCompanionServerRecording != recording {
+            isCompanionServerRecording = recording
+        }
+        if companionServerRecordingShotId != shotId {
+            companionServerRecordingShotId = shotId
+        }
+        if !recording {
+            companionServerRecordingElapsedSeconds = 0
+        }
+    }
+
+    func handleCompanionServerRecordingStateChangedInternal(recording: Bool, shotId: String?) {
+        setCompanionServerRecordingInternal(recording: recording, shotId: shotId)
+        if recording {
+            companionRecordingStartedDate = Date()
+            companionServerRecordingElapsedSeconds = 0
+            companionRecordingTimerTask?.cancel()
+            companionRecordingTimerTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard !Task.isCancelled,
+                          let self,
+                          self.isCompanionServerRecording,
+                          let start = self.companionRecordingStartedDate else {
+                        break
+                    }
+                    let secs = max(0, Int(Date().timeIntervalSince(start)))
+                    if self.companionServerRecordingElapsedSeconds != secs {
+                        self.companionServerRecordingElapsedSeconds = secs
+                    }
+                }
+            }
+        } else {
+            stopCompanionRecordingTimerInternal()
+        }
+    }
+
+    func stopCompanionRecordingTimerInternal() {
+        companionRecordingTimerTask?.cancel()
+        companionRecordingTimerTask = nil
+        companionRecordingStartedDate = nil
+        companionServerRecordingElapsedSeconds = 0
+    }
+
+    func disconnectIdleBluetoothPeripheralsForCompanionMode() async {
+        guard runtimeMode == .live else { return }
+        if isScanningBLE {
+            await stopBLEScan()
+        }
+        guard let bridge = liveBridge else { return }
+        guard !isShotActiveOrUnsettled && !isStartingExtraction && !manualShotActive else { return }
+
+        var disconnectedAny = false
+        if coffeeState != .disconnected {
+            liveSnapshotEpoch &+= 1
+            try? await bridge.disconnectCoffee()
+            if ownsLiveBridge(bridge) {
+                liveSnapshotEpoch &+= 1
+                coffeeDeviceAddress = nil
+                pendingCoffeePasswordToPersist = nil
+                coffeeAuthFailureAddress = nil
+                coffeeLastFailure = nil
+                disconnectedAny = true
+            }
+        }
+        if scaleState != .disconnected {
+            try? await bridge.disconnectScale()
+            if ownsLiveBridge(bridge) {
+                scaleDeviceAddress = nil
+                disconnectedAny = true
+            }
+        }
+        if disconnectedAny, ownsLiveBridge(bridge) {
+            await refreshLiveSnapshot(triggerTick: false)
+        }
+    }
+
+    func requestAutoConnectSoonAfterCompanionExitInternal() {
+        guard runtimeMode == .live, appInForeground, !isShotCameraCompanionActive else { return }
+        let now = Self.monotonicNowMs()
+        coffeeAutoConnectPolicy.requestSoon(nowMs: now)
+        scaleAutoConnectPolicy.requestSoon(nowMs: now)
+        Task { [weak self] in
+            await self?.evaluateAutoConnectIfEligible(reason: "companion_mode_exited")
+        }
     }
 
     var appInForegroundInternal: Bool {
@@ -1830,6 +1951,7 @@ final class AppShellStore {
                 reconnectedNotice = false
                 shotState = .running
                 if let createdShotId {
+                    notifyShotCameraStarted(shotId: createdShotId, startedAtMs: startWallMs)
                     await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: item, slot: 8)
                 } else {
                     beginAcousticRadarForShot(
@@ -1962,6 +2084,9 @@ final class AppShellStore {
             lastStopReasonText = nil
             pendingQuickReviewShotId = nil
             if let createdShotId {
+                if !emergencyStopRequestedDuringStart {
+                    notifyShotCameraStarted(shotId: createdShotId, startedAtMs: startWallMs)
+                }
                 await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: item, slot: 8)
                 guard ownsLiveBridge(bridge) else { return }
             } else {
@@ -2085,6 +2210,7 @@ final class AppShellStore {
                     return
                 }
                 activeShotId = createdShotId
+                notifyShotCameraStarted(shotId: createdShotId, startedAtMs: startWallMs)
                 updateAcousticRadarActiveShotId(createdShotId)
                 _ = try? await claimBeanDoseIfReady(shotId: createdShotId, passive: true)
             }
@@ -2123,6 +2249,8 @@ final class AppShellStore {
         let capturedStageMarkers = pendingAdvancedStageMarkers ?? []
         pendingAdvancedStageMarkers = nil
         let endWallMs = Self.wallNowMs()
+        let shouldWaitForDripTail = deferPostStopDripWeight && status == .ended
+        notifyShotCameraEnded(shotId: shotId, endedAtMs: endWallMs, waitForDrip: shouldWaitForDripTail)
         let finalWeight = liveShotPoints.reversed().compactMap(\.weightHundredthsGram).first
         let elapsedSeconds = activeShotElapsedMs > 0 ? Int(activeShotElapsedMs / 1_000) : nil
         let timing = elapsedSeconds.map { secs in
@@ -2317,6 +2445,11 @@ final class AppShellStore {
         )
         await refreshShotReviewAttempts()
         await refreshActiveGhostTrack()
+        var survivingShotIds = Set(loadedEntries.map(\.id))
+        if let activeShotId {
+            survivingShotIds.insert(activeShotId)
+        }
+        await shotCaptureCoordinator?.reconcile(survivingShotIds: survivingShotIds)
     }
 
     func loadHistorySamples(id: String) async -> [ShotPoint] {
@@ -2329,6 +2462,7 @@ final class AppShellStore {
         do {
             _ = try await history.delete(id: id)
             try? await history.deleteSamples(id: id)
+            await shotCaptureCoordinator?.deleteMedia(forShotId: id)
             await refreshHistory()
             notifyCloudDriveLocalChange(reason: "delete_history")
         } catch {
@@ -2749,6 +2883,7 @@ final class AppShellStore {
         guard runtimeMode == .live,
               appInForeground,
               !isSwitchingMode,
+              !isShotCameraCompanionActive,
               !autoConnectEvaluationInFlight,
               let bridge = liveBridge,
               let coordinator = bluetoothCoordinator else {
@@ -2773,7 +2908,7 @@ final class AppShellStore {
                role: .coffee,
                runtimeIsLive: runtimeMode == .live,
                enabled: rememberedDevices.coffeeAutoConnect,
-               paused: coffeeAutoConnectPolicy.isPaused(nowMs: now),
+               paused: coffeeAutoConnectPolicy.isPaused(nowMs: now) || isShotCameraCompanionActive,
                foregroundActive: appInForeground,
                manualScanning: isScanningBLE,
                shot: shotState,
@@ -2812,7 +2947,7 @@ final class AppShellStore {
                role: .scale,
                runtimeIsLive: runtimeMode == .live,
                enabled: rememberedDevices.scaleAutoConnect,
-               paused: scaleAutoConnectPolicy.isPaused(nowMs: now),
+               paused: scaleAutoConnectPolicy.isPaused(nowMs: now) || isShotCameraCompanionActive,
                foregroundActive: appInForeground,
                manualScanning: isScanningBLE,
                shot: shotState,
@@ -3158,6 +3293,7 @@ final class AppShellStore {
     // MARK: - Sandbox Activation
 
     private func activateSandbox(for mode: AppRuntimeMode) async {
+        await teardownShotCameraForSandboxSwitch()
         await teardownLanForSandboxSwitch()
         await teardownAiForSandboxSwitch()
         stopMockPolling()
@@ -3261,6 +3397,8 @@ final class AppShellStore {
         if activeCurveId == nil {
             activeCurveId = factoryCurveCatalog?.curves.first?.id
         }
+        await bootstrapShotCameraForCurrentSandbox()
+        guard runtimeMode == mode else { return }
         await refreshHistory()
         await refreshDiagnosticsStorage()
         await bootstrapAiForCurrentSandbox()
@@ -3318,6 +3456,8 @@ final class AppShellStore {
             }
         }
         await bootstrapLanForCurrentSandbox()
+        guard runtimeMode == mode else { return }
+        await attachShotCameraServerDelegateIfAvailable()
         guard runtimeMode == mode else { return }
         syncIslandState()
         syncIdleTimer()
@@ -3849,6 +3989,7 @@ final class AppShellStore {
             activeShotObservedRunning = false
             resetAcousticRadarTrackingState()
             if let shotId = abandonedShotId {
+                notifyShotCameraAbortedBeforeStart(shotId: shotId)
                 await cleanupAbandonedShotBeanClaim(shotId: shotId)
                 guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
             }

@@ -28,6 +28,9 @@ public enum LanDiagnosticEvent: String, Equatable, Hashable, Sendable {
     case mcpToolExecuted = "lan.mcp_tool_executed"
     case mcpControlRejected = "lan.mcp_control_rejected"
     case mcpControlExecuted = "lan.mcp_control_executed"
+    case shotCameraAuthFailed = "lan.shot_camera_auth_failed"
+    case shotCameraPairLocked = "lan.shot_camera_pair_locked"
+    case shotCameraInactiveRejected = "lan.shot_camera_inactive_rejected"
     case backupBarrierEntered = "lan.backup_barrier_entered"
     case backupBarrierReleased = "lan.backup_barrier_released"
 }

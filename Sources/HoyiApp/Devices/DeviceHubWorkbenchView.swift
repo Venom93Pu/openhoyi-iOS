@@ -5,24 +5,26 @@ import HoyiPresentation
 import HoyiSession
 import SwiftUI
 
-/// Strictly two-group, four-item navigation model for `DeviceHubWorkbenchView`.
-/// - Group 1 (Devices): `.coffee`, `.scale`
+/// Strictly two-group navigation model for `DeviceHubWorkbenchView`.
+/// - Group 1 (Devices): `.coffee`, `.scale`, `.camera`
 /// - Group 2 (LAN Links): `.beanShelf`, `.openMcp`
 enum DeviceHubSection: String, CaseIterable, Hashable, Identifiable {
     case coffee
     case scale
+    case camera
     case beanShelf
     case openMcp
 
     var id: String { rawValue }
 
-    static let deviceItems: [DeviceHubSection] = [.coffee, .scale]
+    static let deviceItems: [DeviceHubSection] = [.coffee, .scale, .camera]
     static let lanItems: [DeviceHubSection] = [.beanShelf, .openMcp]
 
     var accessibilityIdentifier: String {
         switch self {
         case .coffee: return "device_hub_item_coffee"
         case .scale: return "device_hub_item_scale"
+        case .camera: return "device_hub_item_camera"
         case .beanShelf: return "device_hub_item_beanshelf"
         case .openMcp: return "device_hub_item_open_mcp"
         }
@@ -32,6 +34,7 @@ enum DeviceHubSection: String, CaseIterable, Hashable, Identifiable {
         switch self {
         case .coffee: return "cup.and.saucer.fill"
         case .scale: return "scalemass.fill"
+        case .camera: return "video.fill"
         case .beanShelf: return "arrow.triangle.2.circlepath.circle.fill"
         case .openMcp: return "network"
         }
@@ -403,6 +406,24 @@ private struct DeviceHubNavRowButton: View {
             return store.coffeeState == .ready ? theme.success : theme.muted
         case .scale:
             return store.scaleState == .ready ? theme.success : theme.muted
+        case .camera:
+            if store.isShotCameraCompanionActive {
+                return store.shotCameraCompanionStatus.isRecording ? theme.alarm : theme.success
+            }
+            guard let cam = store.shotCaptureCoordinator else { return theme.muted }
+            if cam.isRecording { return theme.alarm }
+            if cam.cameraPermissionDenied { return theme.alarm }
+            switch cam.mode {
+            case .off:
+                return theme.muted
+            case .local:
+                return theme.success
+            case .remoteCompanion:
+                if cam.activeRemoteEndpointId == nil || cam.remoteCompanionActive == false {
+                    return theme.preheatAmber
+                }
+                return theme.success
+            }
         case .beanShelf:
             guard let lan = store.lanCoordinator else { return theme.muted }
             return LanUiFormatters.statusDotColor(for: lan.beanShelfState, theme: theme)
@@ -416,6 +437,7 @@ private struct DeviceHubNavRowButton: View {
         switch section {
         case .coffee: return theme.coffee
         case .scale: return theme.weight
+        case .camera: return theme.tokens.waterFlow.color
         case .beanShelf: return theme.success
         case .openMcp: return theme.pressure
         }
@@ -436,6 +458,31 @@ private struct DeviceHubNavRowButton: View {
                 return store.freshWeightText
             }
             return strings("scale_disconnected")
+        case .camera:
+            if store.isShotCameraCompanionActive {
+                return store.shotCameraCompanionStatus.isRecording
+                    ? strings.bi("无线镜头录制中", "Companion REC")
+                    : strings.bi("无线镜头待命中", "Companion Ready")
+            }
+            guard let cam = store.shotCaptureCoordinator else {
+                return strings.bi("已关闭", "Off")
+            }
+            if cam.isRecording {
+                return strings.bi("正在录拍萃取", "Recording Shot")
+            }
+            switch cam.mode {
+            case .off:
+                return strings.bi("已关闭", "Off")
+            case .local:
+                return store.runtimeMode == .mock
+                    ? strings.bi("模拟无底镜头", "Demo Camera")
+                    : strings.bi("本机 / USB-C", "Local / USB-C")
+            case .remoteCompanion:
+                if let name = cam.activeRemoteDisplayName {
+                    return name
+                }
+                return strings.bi("无线镜头 · 未选", "Wireless · Unset")
+            }
         case .beanShelf:
             guard let lan = store.lanCoordinator else {
                 return strings.bi("已关闭", "Off")
@@ -463,6 +510,10 @@ private struct DeviceHubNavRowButton: View {
             return store.overdueMaintenanceCount
         case .scale:
             return store.isScaleLowBattery ? 1 : 0
+        case .camera:
+            let pendingPairs = store.lanCoordinator?.pendingShotCameraPairs.count ?? 0
+            let pendingClips = store.shotCaptureCoordinator?.pendingDownloadShotIds.count ?? 0
+            return pendingPairs + pendingClips
         case .beanShelf:
             return store.lanCoordinator?.pendingBeanShelfPairs.count ?? 0
         case .openMcp:
@@ -582,6 +633,16 @@ private struct DeviceHubDetailHostView: View {
                     store: store,
                     photoWallpaper: photoWallpaper
                 )
+            case .camera:
+                if let cameraCoordinator = store.shotCaptureCoordinator {
+                    ShotCameraSettingsView(
+                        store: store,
+                        coordinator: cameraCoordinator,
+                        photoWallpaper: photoWallpaper
+                    )
+                } else {
+                    DeviceHubLanLoadingPlaceholderView()
+                }
             case .beanShelf:
                 if let lan = store.lanCoordinator {
                     BeanShelfSyncPaneView(
@@ -761,6 +822,8 @@ private enum DeviceHubCopy {
             return strings("home_coffee")
         case .scale:
             return strings("home_scale")
+        case .camera:
+            return strings.bi("镜头", "Camera")
         case .beanShelf:
             return strings.bi("BeanShelf 豆仓同步", "BeanShelf Sync")
         case .openMcp:

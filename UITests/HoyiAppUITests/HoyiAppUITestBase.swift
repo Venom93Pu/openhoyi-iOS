@@ -486,12 +486,21 @@ class HoyiAppUITestBase: XCTestCase {
     }
 
     func scrollExtractionScrollViewToElement(_ element: XCUIElement, maxSwipes: Int = 8) -> Bool {
-        // Keep vertical drag strictly inside the middle ScrollView band (0.26...0.60) so on 440pt
-        // iPhone landscape screens the gesture never starts on the bottom action dock or top Dynamic Island.
-        scrollAxisToElement(
+        // Keep vertical drag strictly inside the middle ScrollView band (0.26...0.60) and exclude
+        // the fixed bottom ExtractionActionDockView (~112pt) from the visible rect so elements
+        // clipped behind the dock are treated as `.below` instead of failing `isHittable`.
+        let winFrame = currentWindowFrame()
+        let dockInset: CGFloat = winFrame.height <= 480 ? 88 : 112
+        let scrollSafeFrame = CGRect(
+            x: winFrame.minX,
+            y: winFrame.minY,
+            width: winFrame.width,
+            height: max(120, winFrame.height - dockInset)
+        )
+        return scrollAxisToElement(
             element,
             in: app.windows.firstMatch,
-            windowFrame: currentWindowFrame(),
+            windowFrame: scrollSafeFrame,
             xNormalized: 0.50,
             topY: 0.26,
             bottomY: 0.60,

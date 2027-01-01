@@ -437,6 +437,7 @@ extension AppShellStore {
         guard let pending = pendingPostStopDripShot else { return }
         pendingPostStopDripShot = nil
         guard runtimeMode == pending.runtimeMode else { return }
+        notifyShotCameraPostStopDripSettled(shotId: pending.shotId, settledAtMs: wallNowMsInternal())
         if pending.shouldTriggerAiReview,
            let entry = historyEntries.first(where: { $0.id == pending.shotId }) {
             handlePersistedShotForAiReview(
@@ -500,6 +501,7 @@ extension AppShellStore {
         pendingPostStopDripTimeoutTask?.cancel()
         pendingPostStopDripTimeoutTask = nil
         pendingPostStopDripShot = nil
+        notifyShotCameraPostStopDripSettled(shotId: pending.shotId, settledAtMs: nowWallMs)
 
         let shouldApplyWeight: Bool = {
             guard let settled = effectiveSettled,
