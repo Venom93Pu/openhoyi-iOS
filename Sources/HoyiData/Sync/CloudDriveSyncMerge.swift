@@ -174,6 +174,8 @@ public enum CloudDriveSyncMerge {
         let validRecords = documents.flatMap(\.records).filter { record in
             guard let decoded = try? CustomCurveDocument.decode(record.documentJSON),
                   decoded.id == record.id,
+                  !decoded.isBuiltInPreset,
+                  decoded.id.hasPrefix("draft-"),
                   (try? decoded.validate()) != nil else {
                 return false
             }

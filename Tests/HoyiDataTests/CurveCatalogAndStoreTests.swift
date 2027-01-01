@@ -1003,9 +1003,9 @@ struct CurveCatalogAndStoreTests {
         #expect(try await prefs.readEntries(group: .curves)["selected"] == .string(custom.id))
         #expect(try await prefs.readEntries(group: .presets)["active_curve_id"] == nil)
 
-        // Unified items: 100 factory + 1 custom + 10 preset sequences + 1 user sequence = 112
+        // Unified items: 100 factory + 4 built-in advanced presets + 1 custom + 10 preset sequences + 1 user sequence = 116
         let allItems = await library.items()
-        #expect(allItems.count == 112)
+        #expect(allItems.count == 116)
         #expect(await library.find(id: "factory-v3-001") != nil)
         #expect(await library.find(id: custom.id)?.customDocument == custom)
         #expect(await library.find(id: "seq-preset-light-five-pour")?.sequenceDocument != nil)

@@ -221,7 +221,9 @@ public actor CurveUsageLedger {
     }
 
     private static func supportsFingerprint(curveId: String) -> Bool {
-        curveId.hasPrefix("draft-") || CurveSequenceDocument.isSequenceId(curveId)
+        curveId.hasPrefix("draft-")
+            || CurveSequenceDocument.isSequenceId(curveId)
+            || AdvancedCurveProfile.isPresetId(curveId)
     }
 
     private static func isValidFingerprint(_ text: String) -> Bool {

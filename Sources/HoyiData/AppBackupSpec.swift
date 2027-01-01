@@ -350,6 +350,7 @@ public enum AppBackupSpec {
     private static let rawSampleFileRegex = try! NSRegularExpression(pattern: #"\Asamples-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
     private static let beverageSampleFileRegex = try! NSRegularExpression(pattern: #"\Abeverage-samples-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
     private static let compensationSampleFileRegex = try! NSRegularExpression(pattern: #"\Acompensation-samples-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
+    private static let stageMarkersSampleFileRegex = try! NSRegularExpression(pattern: #"\Astage-markers-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
     private static let wallpaperIdRegex = try! NSRegularExpression(pattern: #"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z"#)
     private static let wallpaperFileRegex = try! NSRegularExpression(pattern: #"\Aimage-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jpg\z"#)
     private static let sha256Regex = try! NSRegularExpression(pattern: #"\A[0-9a-fA-F]{64}\z"#)
@@ -359,6 +360,7 @@ public enum AppBackupSpec {
         return StrictJSON.matches(rawSampleFileRegex, name)
             || StrictJSON.matches(beverageSampleFileRegex, name)
             || StrictJSON.matches(compensationSampleFileRegex, name)
+            || StrictJSON.matches(stageMarkersSampleFileRegex, name)
     }
 
     public static func isValidWallpaperId(_ id: String?) -> Bool {

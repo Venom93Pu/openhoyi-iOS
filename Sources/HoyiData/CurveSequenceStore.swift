@@ -355,6 +355,9 @@ public actor CurveSequenceStore {
                 guard doc.isUserEditable else {
                     throw CurveSequenceStoreError.corruptedStore("preset sequence forbidden in store: \(doc.id)")
                 }
+                guard !containsAdvancedCurve(doc) else {
+                    throw CurveSequenceStoreError.corruptedStore("advanced curve forbidden inside sequence: \(doc.id)")
+                }
                 guard state.documents[doc.id] == nil else {
                     throw CurveSequenceStoreError.corruptedStore("duplicate stored sequence \(doc.id)")
                 }
@@ -405,10 +408,25 @@ public actor CurveSequenceStore {
     }
 
     private static func validate(_ document: CurveSequenceDocument) throws {
+        if containsAdvancedCurve(document) {
+            throw CurveSequenceStoreError.invalidSequence(
+                "Curve sequences cannot include advanced mode curves or built-in advanced presets"
+            )
+        }
         do {
             try document.validate()
         } catch {
             throw CurveSequenceStoreError.invalidSequence("\(error)")
+        }
+    }
+
+    private static func containsAdvancedCurve(_ document: CurveSequenceDocument) -> Bool {
+        guard let group = document.customGroup else { return false }
+        return group.steps.contains { step in
+            step.curve.isAdvancedMode
+                || step.curve.isBuiltInPreset
+                || AdvancedCurveProfile.isPresetId(step.curve.id)
+                || (step.sourceCurveId.map(AdvancedCurveProfile.isPresetId) ?? false)
         }
     }
 

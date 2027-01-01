@@ -6,19 +6,22 @@ public struct TodayBeanMenuSnapshot: Equatable, Sendable {
     public let sharedShopSignature: String?
     public let hiddenBatchIds: Set<String>
     public let shownHoldBatchIds: Set<String>
+    public let showCardGrind: Bool
 
     public init(
         barSignature: String,
         customBarSignature: String?,
         sharedShopSignature: String?,
         hiddenBatchIds: Set<String>,
-        shownHoldBatchIds: Set<String>
+        shownHoldBatchIds: Set<String>,
+        showCardGrind: Bool = true
     ) {
         self.barSignature = barSignature
         self.customBarSignature = customBarSignature
         self.sharedShopSignature = sharedShopSignature
         self.hiddenBatchIds = hiddenBatchIds
         self.shownHoldBatchIds = shownHoldBatchIds
+        self.showCardGrind = showCardGrind
     }
 }
 
@@ -34,8 +37,10 @@ public actor TodayBeanMenuStore {
     public static let keyBarSignature = "bar_signature"
     public static let keyHiddenBatchIds = "hidden_batch_ids"
     public static let keyShownHoldBatchIds = "shown_hold_batch_ids"
+    public static let keyShowCardGrind = "show_card_grind"
     public static let keySharedShopSignature = "shop_signature"
     public static let defaultBarSignature = "HOYI BAR"
+    public static let defaultShowCardGrind = true
     public static let maxSignatureChars = 40
 
     private static let whitespaceCollapseRegex = try! NSRegularExpression(pattern: #"\s+"#)
@@ -62,8 +67,24 @@ public actor TodayBeanMenuStore {
             customBarSignature: custom,
             sharedShopSignature: shared,
             hiddenBatchIds: Self.extractCleanedSet(entries, key: Self.keyHiddenBatchIds),
-            shownHoldBatchIds: Self.extractCleanedSet(entries, key: Self.keyShownHoldBatchIds)
+            shownHoldBatchIds: Self.extractCleanedSet(entries, key: Self.keyShownHoldBatchIds),
+            showCardGrind: Self.extractBool(entries, key: Self.keyShowCardGrind) ?? Self.defaultShowCardGrind
         )
+    }
+
+    // MARK: - Card Grind Display Toggle
+
+    public func showCardGrind() async throws -> Bool {
+        let entries = try await preferences.readEntries(group: .todayBeanMenu)
+        return Self.extractBool(entries, key: Self.keyShowCardGrind) ?? Self.defaultShowCardGrind
+    }
+
+    @discardableResult
+    public func setShowCardGrind(_ show: Bool) async throws -> Bool {
+        var entries = try await preferences.readEntries(group: .todayBeanMenu)
+        entries[Self.keyShowCardGrind] = .bool(show)
+        try await preferences.writeEntries(entries, group: .todayBeanMenu)
+        return show
     }
 
     public func customBarSignature() async throws -> String? {
@@ -209,6 +230,13 @@ public actor TodayBeanMenuStore {
 
     private static func extractString(_ entries: [String: PreferenceValue], key: String) -> String? {
         if case .string(let value) = entries[key] {
+            return value
+        }
+        return nil
+    }
+
+    private static func extractBool(_ entries: [String: PreferenceValue], key: String) -> Bool? {
+        if case .bool(let value) = entries[key] {
             return value
         }
         return nil

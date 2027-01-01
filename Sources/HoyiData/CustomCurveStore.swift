@@ -609,6 +609,9 @@ public actor CustomCurveStore {
                 }
                 let encoded = try CurveStoreJSON.stringifyObject(docObject)
                 let doc = try CustomCurveDocument.decode(encoded)
+                guard !doc.isBuiltInPreset, !AdvancedCurveProfile.isPresetId(doc.id), doc.id.hasPrefix("draft-") else {
+                    throw CustomCurveStoreError.corruptedStore("built-in preset forbidden in store: \(doc.id)")
+                }
                 guard state.documents[doc.id] == nil else {
                     throw CustomCurveStoreError.corruptedStore("duplicate stored draft \(doc.id)")
                 }
@@ -659,6 +662,16 @@ public actor CustomCurveStore {
     }
 
     private static func validate(_ document: CustomCurveDocument) throws {
+        guard !document.isBuiltInPreset, !AdvancedCurveProfile.isPresetId(document.id) else {
+            throw CustomCurveStoreError.invalidDocument(
+                "Built-in advanced preset curves cannot be persisted in CustomCurveStore: \(document.id)"
+            )
+        }
+        guard document.id.hasPrefix("draft-") else {
+            throw CustomCurveStoreError.invalidDocument(
+                "Only draft-* curves may be persisted in CustomCurveStore: \(document.id)"
+            )
+        }
         do {
             try document.validate()
         } catch {
@@ -676,7 +689,8 @@ public actor CustomCurveStore {
             stages: document.stages,
             totalWaterLimitMl: document.totalWaterLimitMl,
             configuration: document.configuration,
-            category: document.category
+            category: document.category,
+            advancedProfile: document.advancedProfile
         )
     }
 }

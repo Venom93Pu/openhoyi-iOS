@@ -30,6 +30,20 @@ public enum BeverageWeightSource: String, Codable, Equatable, Sendable {
     case estimated = "ESTIMATED"
 }
 
+/// Persisted stage-transition marker for an Advanced Mode (`0x02` hot-switch) extraction,
+/// stored in the SHA-256 bound sidecar `stage-markers-<shotId>.tsv`.
+public struct ShotStageMarker: Codable, Equatable, Hashable, Sendable {
+    public let stageNumber: Int
+    public let elapsedMs: Int64
+    public let summary: String
+
+    public init(stageNumber: Int, elapsedMs: Int64, summary: String) {
+        self.stageNumber = stageNumber
+        self.elapsedMs = elapsedMs
+        self.summary = summary
+    }
+}
+
 public struct ShotHistoryEntry: Codable, Equatable, Sendable {
     public let id: String
     public let curveId: String
@@ -205,6 +219,13 @@ public actor ShotHistoryStore {
     private static let minCompensationTenthsC = -500
     private static let maxCompensationTenthsC = 500
 
+    public static let stageMarkersHeader = "# openhoyi-shot-stage-markers-v1"
+    public static let stageMarkersSource = "# source=app-shot-hotswitch-v1"
+    public static let maxStageMarkerSummaryChars = 48
+    public static let minStageMarkerLines = 4
+    public static let maxStageMarkerLines = 43
+    public static let maxStageMarkers = maxStageMarkerLines - 3
+
     internal struct SamplePersistenceHooks: Sendable {
         let writeAtomicDurable: @Sendable (Data, URL) -> Bool
         let removeDurable: @Sendable (URL) -> Bool
@@ -220,6 +241,8 @@ public actor ShotHistoryStore {
     private static let rawSampleFileRegex = try! NSRegularExpression(pattern: #"\Asamples-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
     private static let beverageFileRegex = try! NSRegularExpression(pattern: #"\Abeverage-samples-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
     private static let compensationFileRegex = try! NSRegularExpression(pattern: #"\Acompensation-samples-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
+    private static let stageMarkersFileRegex = try! NSRegularExpression(pattern: #"\Astage-markers-[A-Za-z0-9_-]{1,80}\.tsv\z"#)
+    private static let sha256LowerHexRegex = try! NSRegularExpression(pattern: #"\A[0-9a-f]{64}\z"#)
 
     private struct TimingIdentity: Hashable, Sendable {
         let id: String
@@ -498,7 +521,8 @@ public actor ShotHistoryStore {
         let isFactory = Self.matches(Self.factoryIdRegex, value: curveId)
         let isCustomDraft = Self.isCanonicalDraftId(curveId)
         let isSequence = CurveSequenceDocument.isSequenceId(curveId)
-        guard isPassive || isFactory || isCustomDraft || isSequence else {
+        let isAdvancedPreset = AdvancedCurveProfile.isPresetId(curveId)
+        guard isPassive || isFactory || isCustomDraft || isSequence || isAdvancedPreset else {
             throw ShotHistoryError.invalidCurveId(curveId)
         }
         let validSlot: Bool
@@ -506,7 +530,7 @@ public actor ShotHistoryStore {
             validSlot = slot == 6
         } else if curveId == Self.leverAutoCurveId {
             validSlot = slot == Self.rightLeverSlot
-        } else if isSequence {
+        } else if isSequence || isAdvancedPreset {
             validSlot = slot == 7
         } else if isCustomDraft {
             validSlot = slot == 7 || slot == Self.rightLeverSlot
@@ -696,6 +720,7 @@ public actor ShotHistoryStore {
         )
         records = next
         timingRows = nextTiming
+        try? deleteSamples(id: id)
         return true
     }
 
@@ -848,10 +873,17 @@ public actor ShotHistoryStore {
 
     // MARK: - Shot Samples TSV + SHA-256 Bound Sidecars
 
-    public func saveSamples(id: String, points: [ShotPoint]) throws {
+    public func saveSamples(
+        id: String,
+        points: [ShotPoint],
+        stageMarkers: [ShotStageMarker]? = nil
+    ) throws {
         let targetURL = try sampleURL(for: id)
         guard points.count <= Self.maxPoints else {
             throw ShotHistoryError.invalidSampleData("point count exceeds \(Self.maxPoints)")
+        }
+        if let stageMarkers, !stageMarkers.isEmpty {
+            try Self.validateStageMarkers(stageMarkers)
         }
         for point in points {
             guard point.elapsedMs >= 0 else {
@@ -941,6 +973,13 @@ public actor ShotHistoryStore {
                 throw ShotHistoryError.persistenceFailed("failed to remove \(compURL.lastPathComponent)")
             }
         }
+        let markersURL = try stageMarkersURL(for: id)
+        let canWriteMarkers = !FileManager.default.fileExists(atPath: markersURL.path) || isOwnedStageMarkersFile(markersURL)
+        if FileManager.default.fileExists(atPath: markersURL.path) && canWriteMarkers {
+            guard sampleHooks.removeDurable(markersURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to remove \(markersURL.lastPathComponent)")
+            }
+        }
 
         guard sampleHooks.writeAtomicDurable(rawData, targetURL) else {
             throw ShotHistoryError.persistenceFailed("failed to persist \(targetURL.lastPathComponent)")
@@ -973,6 +1012,86 @@ public actor ShotHistoryStore {
                 throw ShotHistoryError.persistenceFailed("failed to persist \(compURL.lastPathComponent)")
             }
         }
+
+        if canWriteMarkers, let stageMarkers, !stageMarkers.isEmpty {
+            let markersData = try Self.encodeStageMarkersSidecar(stageMarkers, rawSha256: digest)
+            guard sampleHooks.writeAtomicDurable(markersData, markersURL) else {
+                throw ShotHistoryError.persistenceFailed("failed to persist \(markersURL.lastPathComponent)")
+            }
+        }
+    }
+
+    /// Writes `stage-markers-<id>.tsv` bound to the SHA-256 of the already-persisted `samples-<id>.tsv`.
+    /// Passing an empty array removes any existing owned stage-markers sidecar.
+    public func saveStageMarkers(id: String, markers: [ShotStageMarker]) throws {
+        let rawURL = try sampleURL(for: id)
+        let markersURL = try stageMarkersURL(for: id)
+        let canWriteMarkers = !FileManager.default.fileExists(atPath: markersURL.path) || isOwnedStageMarkersFile(markersURL)
+
+        if markers.isEmpty {
+            if FileManager.default.fileExists(atPath: markersURL.path) && canWriteMarkers {
+                guard sampleHooks.removeDurable(markersURL) else {
+                    throw ShotHistoryError.persistenceFailed("failed to remove \(markersURL.lastPathComponent)")
+                }
+            }
+            return
+        }
+
+        try Self.validateStageMarkers(markers)
+        guard let rawData = try DurableFileStore.readData(at: rawURL),
+              rawData.count <= Self.maxSampleFileBytes else {
+            throw ShotHistoryError.invalidSampleData("main sample TSV required before saving stage markers")
+        }
+        guard canWriteMarkers else {
+            return
+        }
+        let digest = Self.sha256Hex(rawData)
+        let encoded = try Self.encodeStageMarkersSidecar(markers, rawSha256: digest)
+        guard sampleHooks.writeAtomicDurable(encoded, markersURL) else {
+            throw ShotHistoryError.persistenceFailed("failed to persist \(markersURL.lastPathComponent)")
+        }
+    }
+
+    /// Loads `stage-markers-<id>.tsv` only when its header, format, size (`<= 512 KiB`), line count
+    /// (`4...43`), and `raw-sha256` match the persisted `samples-<id>.tsv`. Returns `[]` otherwise.
+    public func loadStageMarkers(id: String) -> [ShotStageMarker] {
+        guard let rawURL = try? sampleURL(for: id),
+              let markersURL = try? stageMarkersURL(for: id),
+              let rawData = try? DurableFileStore.readData(at: rawURL),
+              rawData.count <= Self.maxSampleFileBytes,
+              let markersData = try? DurableFileStore.readData(at: markersURL),
+              markersData.count <= Self.maxSampleFileBytes else {
+            return []
+        }
+        let digest = Self.sha256Hex(rawData)
+        return Self.parseStageMarkersSidecar(markersData, expectedRawSha256: digest) ?? []
+    }
+
+    /// Validates a serialized `stage-markers-<id>.tsv` payload against header, source, size,
+    /// line-count (`4...43`), field bounds, and optional `raw-sha256` binding.
+    public static func isValidStageMarkersSidecar(
+        _ data: Data,
+        expectedRawSha256: String? = nil
+    ) -> Bool {
+        parseStageMarkersSidecar(data, expectedRawSha256: expectedRawSha256) != nil
+    }
+
+    public static func cleanStageMarkerSummary(_ raw: String) -> String {
+        let flat = raw
+            .replacingOccurrences(of: "\t", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard flat.utf16.count > maxStageMarkerSummaryChars else { return flat }
+        var out = ""
+        var used = 0
+        for scalar in flat.unicodeScalars {
+            let cost = scalar.utf16.count
+            if used + cost > maxStageMarkerSummaryChars { break }
+            out.unicodeScalars.append(scalar)
+            used += cost
+        }
+        return out
     }
 
     public func loadSamples(id: String) throws -> [ShotPoint] {
@@ -1078,6 +1197,9 @@ public actor ShotHistoryStore {
         if let comp = try? compensationURL(for: id), isOwnedCompensationFile(comp) {
             _ = DurableFileStore.removeDurable(at: comp)
         }
+        if let markers = try? stageMarkersURL(for: id), isOwnedStageMarkersFile(markers) {
+            _ = DurableFileStore.removeDurable(at: markers)
+        }
     }
 
     public func pruneSamples() {
@@ -1105,6 +1227,12 @@ public actor ShotHistoryStore {
                 let id = String(name.dropFirst("compensation-samples-".count).dropLast(".tsv".count))
                 let rawExists = (try? FileManager.default.fileExists(atPath: sampleURL(for: id).path)) ?? true
                 if !retained.contains(id) && !rawExists && mtime > 0 && mtime <= cutoffMs && isOwnedCompensationFile(url) {
+                    _ = DurableFileStore.removeDurable(at: url)
+                }
+            } else if Self.matches(Self.stageMarkersFileRegex, value: name) {
+                let id = String(name.dropFirst("stage-markers-".count).dropLast(".tsv".count))
+                let rawExists = (try? FileManager.default.fileExists(atPath: sampleURL(for: id).path)) ?? true
+                if !retained.contains(id) && !rawExists && mtime > 0 && mtime <= cutoffMs && isOwnedStageMarkersFile(url) {
                     _ = DurableFileStore.removeDurable(at: url)
                 }
             }
@@ -1223,6 +1351,93 @@ public actor ShotHistoryStore {
         return lines.count >= 2 && lines[0] == Self.compensationHeader && lines[1] == Self.compensationSource
     }
 
+    private func isOwnedStageMarkersFile(_ url: URL) -> Bool {
+        guard let data = try? DurableFileStore.readData(at: url), data.count <= Self.maxSampleFileBytes else {
+            return false
+        }
+        let lines = Self.splitLines(String(decoding: data, as: UTF8.self))
+        return lines.count >= 2 && lines[0] == Self.stageMarkersHeader && lines[1] == Self.stageMarkersSource
+    }
+
+    private static func validateStageMarkers(_ markers: [ShotStageMarker]) throws {
+        guard (1...maxStageMarkers).contains(markers.count) else {
+            throw ShotHistoryError.invalidSampleData("stage marker count must be in 1...\(maxStageMarkers)")
+        }
+        for marker in markers {
+            guard (1...AdvancedCurveProfile.maxStages).contains(marker.stageNumber) else {
+                throw ShotHistoryError.invalidSampleData("stageNumber \(marker.stageNumber) outside 1...\(AdvancedCurveProfile.maxStages)")
+            }
+            guard marker.elapsedMs >= 0 else {
+                throw ShotHistoryError.invalidSampleData("negative stage marker elapsedMs")
+            }
+        }
+    }
+
+    private static func encodeStageMarkersSidecar(_ markers: [ShotStageMarker], rawSha256: String) throws -> Data {
+        try validateStageMarkers(markers)
+        var lines: [String] = [
+            stageMarkersHeader,
+            stageMarkersSource,
+            "# raw-sha256=\(rawSha256.lowercased())",
+        ]
+        lines.reserveCapacity(markers.count + 3)
+        for marker in markers {
+            let clean = cleanStageMarkerSummary(marker.summary)
+            lines.append("\(marker.stageNumber)\t\(marker.elapsedMs)\t\(clean)")
+        }
+        guard (minStageMarkerLines...maxStageMarkerLines).contains(lines.count) else {
+            throw ShotHistoryError.invalidSampleData("stage markers line count out of range")
+        }
+        let data = Data((lines.joined(separator: "\n") + "\n").utf8)
+        guard data.count <= maxSampleFileBytes else {
+            throw ShotHistoryError.invalidSampleData("stage markers TSV exceeds \(maxSampleFileBytes) bytes")
+        }
+        return data
+    }
+
+    private static func parseStageMarkersSidecar(
+        _ data: Data,
+        expectedRawSha256: String?
+    ) -> [ShotStageMarker]? {
+        guard data.count <= maxSampleFileBytes,
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let lines = splitLines(text)
+        guard (minStageMarkerLines...maxStageMarkerLines).contains(lines.count),
+              lines[0] == stageMarkersHeader,
+              lines[1] == stageMarkersSource,
+              lines[2].hasPrefix("# raw-sha256=") else {
+            return nil
+        }
+        let recordedHash = String(lines[2].dropFirst("# raw-sha256=".count))
+        guard matches(sha256LowerHexRegex, value: recordedHash) else {
+            return nil
+        }
+        if let expectedRawSha256, recordedHash != expectedRawSha256.lowercased() {
+            return nil
+        }
+        var markers: [ShotStageMarker] = []
+        markers.reserveCapacity(lines.count - 3)
+        for line in lines.dropFirst(3) {
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count == 3,
+                  let stageNumber = Int(fields[0]),
+                  (1...AdvancedCurveProfile.maxStages).contains(stageNumber),
+                  let elapsedMs = Int64(fields[1]),
+                  elapsedMs >= 0,
+                  fields[2].utf16.count <= maxStageMarkerSummaryChars else {
+                return nil
+            }
+            markers.append(ShotStageMarker(
+                stageNumber: stageNumber,
+                elapsedMs: elapsedMs,
+                summary: fields[2]
+            ))
+        }
+        return markers
+    }
+
     private func sampleURL(for id: String) throws -> URL {
         guard Self.matches(Self.shotIdRegex, value: id) else { throw ShotHistoryError.invalidShotId(id) }
         return samplesDirectory.appendingPathComponent("samples-\(id).tsv")
@@ -1236,6 +1451,11 @@ public actor ShotHistoryStore {
     private func compensationURL(for id: String) throws -> URL {
         guard Self.matches(Self.shotIdRegex, value: id) else { throw ShotHistoryError.invalidShotId(id) }
         return samplesDirectory.appendingPathComponent("compensation-samples-\(id).tsv")
+    }
+
+    private func stageMarkersURL(for id: String) throws -> URL {
+        guard Self.matches(Self.shotIdRegex, value: id) else { throw ShotHistoryError.invalidShotId(id) }
+        return samplesDirectory.appendingPathComponent("stage-markers-\(id).tsv")
     }
 
     // MARK: - Persistence & Codec
@@ -1377,6 +1597,7 @@ public actor ShotHistoryStore {
             let validSlot: Bool
             if curveId == manualCurveId { validSlot = slot == 6 }
             else if curveId == leverAutoCurveId { validSlot = slot == rightLeverSlot }
+            else if AdvancedCurveProfile.isPresetId(curveId) { validSlot = slot == 7 }
             else { validSlot = (1...5).contains(slot) || slot == 7 || slot == rightLeverSlot }
             guard validSlot else { return nil }
         }

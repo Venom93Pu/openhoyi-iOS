@@ -358,6 +358,7 @@ public struct SyncedShotShardDocument: Codable, Equatable, Sendable {
     public let samplesSha256: String?
     public let beverageSidecarTSV: String?
     public let compensationSidecarTSV: String?
+    public let stageMarkersSidecarTSV: String?
     public let writtenByDeviceId: String
     public let writtenAtMs: Int64
 
@@ -368,6 +369,7 @@ public struct SyncedShotShardDocument: Codable, Equatable, Sendable {
         samplesSha256: String? = nil,
         beverageSidecarTSV: String? = nil,
         compensationSidecarTSV: String? = nil,
+        stageMarkersSidecarTSV: String? = nil,
         writtenByDeviceId: String,
         writtenAtMs: Int64
     ) {
@@ -377,8 +379,24 @@ public struct SyncedShotShardDocument: Codable, Equatable, Sendable {
         self.samplesSha256 = samplesSha256
         self.beverageSidecarTSV = beverageSidecarTSV
         self.compensationSidecarTSV = compensationSidecarTSV
+        self.stageMarkersSidecarTSV = stageMarkersSidecarTSV
         self.writtenByDeviceId = writtenByDeviceId
         self.writtenAtMs = max(0, writtenAtMs)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            schemaVersion: try c.decode(Int.self, forKey: .schemaVersion),
+            shot: try c.decode(ShotHistoryEntry.self, forKey: .shot),
+            hasSamples: try c.decode(Bool.self, forKey: .hasSamples),
+            samplesSha256: try c.decodeIfPresent(String.self, forKey: .samplesSha256),
+            beverageSidecarTSV: try c.decodeIfPresent(String.self, forKey: .beverageSidecarTSV),
+            compensationSidecarTSV: try c.decodeIfPresent(String.self, forKey: .compensationSidecarTSV),
+            stageMarkersSidecarTSV: try c.decodeIfPresent(String.self, forKey: .stageMarkersSidecarTSV),
+            writtenByDeviceId: try c.decode(String.self, forKey: .writtenByDeviceId),
+            writtenAtMs: try c.decode(Int64.self, forKey: .writtenAtMs)
+        )
     }
 }
 

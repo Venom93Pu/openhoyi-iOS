@@ -10,7 +10,8 @@ public enum CurveLibraryError: Error, Equatable, Sendable {
     case preferencesUnavailable
 }
 
-/// Unified entry across factory curves, custom curves, preset sequences, and user sequences.
+/// Unified entry across factory curves, built-in advanced presets, custom curves,
+/// preset sequences, and user sequences.
 public struct CurveLibraryItem: Equatable, Sendable {
     public let id: String
     public let name: String
@@ -20,6 +21,17 @@ public struct CurveLibraryItem: Equatable, Sendable {
     public let factoryCurve: FactoryCurve?
     public let customDocument: CustomCurveDocument?
     public let sequenceDocument: CurveSequenceDocument?
+
+    /// `true` when this item represents one of the read-only built-in `adv-preset-*` templates.
+    public var isBuiltInAdvancedPreset: Bool {
+        guard let customDocument else { return false }
+        return customDocument.isBuiltInPreset && customDocument.isAdvancedMode
+    }
+
+    /// `true` when this item is an Advanced Mode (Schema 4 / hot-switch) curve, either built-in or user-authored.
+    public var isAdvancedCurve: Bool {
+        customDocument?.isAdvancedMode == true
+    }
 
     public init(
         id: String,
@@ -44,7 +56,7 @@ public struct CurveLibraryItem: Equatable, Sendable {
 
 /// Local quick-start slot binding codec matching Android `PresetSlots`.
 /// Mutable `draft-` and user `seq-` IDs receive a `#<uuid>` instance suffix;
-/// factory curves and read-only `seq-preset-*` IDs stay bare.
+/// factory curves, read-only `seq-preset-*`, and read-only `adv-preset-*` IDs stay bare.
 public enum PresetSlots {
     public static let empty = "empty"
     public static let userFacingSlots = 1...4
@@ -136,6 +148,15 @@ public enum PresetSlots {
             }
             return .ready(curveId: id, wireSlot: 7, selectCurve: true)
         }
+        if AdvancedCurveProfile.isPresetId(id) {
+            guard let item = await library.find(id: id) else {
+                return .missing
+            }
+            guard item.customDocument != nil, await library.canStart(item) else {
+                return .unavailable
+            }
+            return .ready(curveId: id, wireSlot: 7, selectCurve: true)
+        }
         if !id.hasPrefix("draft-") {
             return .ready(curveId: id, wireSlot: slot, selectCurve: false)
         }
@@ -155,8 +176,10 @@ public enum PresetSlots {
         return await library.canStart(item)
     }
 
-    private static func isRecognizedCurveReference(_ value: String) -> Bool {
-        if value.hasPrefix("draft-") || CurveSequenceDocument.isSequenceId(value) {
+    public static func isRecognizedCurveReference(_ value: String) -> Bool {
+        if value.hasPrefix("draft-")
+            || CurveSequenceDocument.isSequenceId(value)
+            || AdvancedCurveProfile.isPresetId(value) {
             return true
         }
         let range = NSRange(value.startIndex..<value.endIndex, in: value)
@@ -164,10 +187,11 @@ public enum PresetSlots {
     }
 }
 
-/// Unified read/resolve facade across the 100 factory curves, user custom curves,
-/// 10 built-in pour-over preset sequences, and user sequences.
+/// Unified read/resolve facade across the 100 factory curves, 4 built-in advanced presets,
+/// user custom curves (Schema 1–4), 10 built-in pour-over preset sequences, and user sequences.
 public actor CurveLibrary {
     private let verifiedFactoryItems: [CurveLibraryItem]
+    private let builtInAdvancedItems: [CurveLibraryItem]
     private let proof: FactoryWireProof?
     private let customCurveStore: CustomCurveStore?
     private let sequenceStore: CurveSequenceStore?
@@ -180,6 +204,7 @@ public actor CurveLibrary {
         customCurveStore: CustomCurveStore? = nil,
         sequenceStore: CurveSequenceStore? = nil,
         presetSequences: [CurveSequenceDocument] = CurveSequenceCatalog.allPresets,
+        advancedPresets: [CustomCurveDocument] = AdvancedCurveCatalog.builtInDocuments(),
         preferencesStore: PreferencesStore? = nil,
         enableCustomPressureExecution: Bool = false
     ) {
@@ -189,6 +214,7 @@ public actor CurveLibrary {
             customCurveStore: customCurveStore,
             sequenceStore: sequenceStore,
             presetSequences: presetSequences,
+            advancedPresets: advancedPresets,
             preferencesStore: preferencesStore,
             enableCustomPressureExecution: enableCustomPressureExecution
         )
@@ -200,6 +226,7 @@ public actor CurveLibrary {
         customCurveStore: CustomCurveStore? = nil,
         sequenceStore: CurveSequenceStore? = nil,
         presetSequences: [CurveSequenceDocument] = CurveSequenceCatalog.allPresets,
+        advancedPresets: [CustomCurveDocument] = AdvancedCurveCatalog.builtInDocuments(),
         preferencesStore: PreferencesStore? = nil,
         enableCustomPressureExecution: Bool = false
     ) {
@@ -236,6 +263,20 @@ public actor CurveLibrary {
             )
         }
 
+        self.builtInAdvancedItems = advancedPresets.compactMap { doc in
+            guard doc.isBuiltInPreset, doc.isAdvancedMode, (try? doc.validate()) != nil else {
+                return nil
+            }
+            return CurveLibraryItem(
+                id: doc.id,
+                name: doc.name,
+                category: doc.category ?? "中烘",
+                details: "",
+                controlProfile: nil,
+                customDocument: doc
+            )
+        }
+
         self.presetSequenceItems = presetSequences.map { doc in
             CurveLibraryItem(
                 id: doc.id,
@@ -252,6 +293,10 @@ public actor CurveLibrary {
         proof?.allowedFrames() ?? []
     }
 
+    public func builtInAdvancedPresetItems() -> [CurveLibraryItem] {
+        builtInAdvancedItems
+    }
+
     public func items() async -> [CurveLibraryItem] {
         let customItems = (await customCurveStore?.items() ?? []).filter { item in
             guard let doc = item.customDocument else { return false }
@@ -259,6 +304,7 @@ public actor CurveLibrary {
                 && item.controlProfile == nil
                 && item.factoryCurve == nil
                 && item.sequenceDocument == nil
+                && !doc.isBuiltInPreset
                 && item.id.hasPrefix("draft-")
         }
         let userSequenceItems = (await sequenceStore?.items() ?? []).filter { item in
@@ -269,7 +315,7 @@ public actor CurveLibrary {
                 && item.customDocument == nil
                 && CurveSequenceDocument.isSequenceId(item.id)
         }
-        return verifiedFactoryItems + customItems + presetSequenceItems + userSequenceItems
+        return verifiedFactoryItems + builtInAdvancedItems + customItems + presetSequenceItems + userSequenceItems
     }
 
     public func find(id: String) async -> CurveLibraryItem? {
@@ -324,11 +370,17 @@ public actor CurveLibrary {
         }
         return !item.id.hasPrefix("draft-")
             && !CurveSequenceDocument.isSequenceId(item.id)
+            && !AdvancedCurveProfile.isPresetId(item.id)
             && item.factoryCurve != nil
             && proof != nil
     }
 
-    public func resolve(id: String, scaleConnected: Bool, slot: Int = 7) async -> CurveProfile? {
+    public func resolve(
+        id: String,
+        scaleConnected: Bool,
+        slot: Int = 7,
+        targetOverrideHundredthsGram: Int? = nil
+    ) async -> CurveProfile? {
         guard let item = await find(id: id) else { return nil }
         if let sequence = item.sequenceDocument {
             guard enableCustomPressureExecution, slot == 7 else { return nil }
@@ -336,9 +388,16 @@ public actor CurveLibrary {
         }
         if let custom = item.customDocument {
             guard enableCustomPressureExecution, slot == 7 else { return nil }
-            return CustomCurveAdapter.profile(custom, scaleConnected: scaleConnected, slot: slot)
+            return CustomCurveAdapter.profile(
+                custom,
+                scaleConnected: scaleConnected,
+                slot: slot,
+                targetOverrideHundredthsGram: targetOverrideHundredthsGram
+            )
         }
-        if item.id.hasPrefix("draft-") || CurveSequenceDocument.isSequenceId(item.id) {
+        if item.id.hasPrefix("draft-")
+            || CurveSequenceDocument.isSequenceId(item.id)
+            || AdvancedCurveProfile.isPresetId(item.id) {
             return nil
         }
         guard let curve = item.factoryCurve,
@@ -351,7 +410,9 @@ public actor CurveLibrary {
     }
 
     public func validated(_ profile: CurveProfile) async -> Bool {
-        if profile.id.hasPrefix("draft-") || CurveSequenceDocument.isSequenceId(profile.id) {
+        if profile.id.hasPrefix("draft-")
+            || CurveSequenceDocument.isSequenceId(profile.id)
+            || AdvancedCurveProfile.isPresetId(profile.id) {
             guard let scaleMode = profile.scaleMode else { return false }
             return await resolve(id: profile.id, scaleConnected: scaleMode, slot: profile.parameters.slot) == profile
         }
@@ -396,7 +457,8 @@ public actor CurveLibrary {
               CustomPressureStartPolicy.permits(parameters),
               enableCustomPressureExecution,
               let document = await find(id: selectedId)?.customDocument,
-              document.configuration == nil else {
+              document.configuration == nil,
+              !document.isAdvancedMode else {
             return false
         }
         return [false, true].contains { scaleConnected in
@@ -419,11 +481,17 @@ public actor CurveLibrary {
             }
             return permitsSequenceParameters(sequence, parameters: parameters)
         }
-        guard selectedId.hasPrefix("draft-"),
+        guard (selectedId.hasPrefix("draft-") || AdvancedCurveProfile.isPresetId(selectedId)),
               parameters.slot == 7,
               enableCustomPressureExecution,
               let document = await find(id: selectedId)?.customDocument else {
             return false
+        }
+        if let advanced = document.advancedProfile {
+            return advanced.permitsHotSwitchParameters(
+                temperatureC: document.temperatureC,
+                parameters: parameters
+            )
         }
         if document.configuration == nil {
             guard CustomPressureStartPolicy.permits(parameters) else { return false }

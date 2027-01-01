@@ -948,18 +948,27 @@ public actor CloudDriveSyncEngine {
             let sampleURL = sandbox.samplesDirectory.appendingPathComponent("samples-\(entry.id).tsv")
             let bevURL = sandbox.samplesDirectory.appendingPathComponent("beverage-samples-\(entry.id).tsv")
             let compURL = sandbox.samplesDirectory.appendingPathComponent("compensation-samples-\(entry.id).tsv")
+            let markersURL = sandbox.samplesDirectory.appendingPathComponent("stage-markers-\(entry.id).tsv")
             let rawTSV = try CloudDriveCoordinatedFS.readRegularFileNoFollow(at: sampleURL, maxBytes: CloudDriveSyncSpec.maxSampleFileBytes)
             let bevTSV = try CloudDriveCoordinatedFS.readRegularFileNoFollow(at: bevURL, maxBytes: CloudDriveSyncSpec.maxSampleFileBytes)
                 .flatMap { String(data: $0, encoding: .utf8) }
             let compTSV = try CloudDriveCoordinatedFS.readRegularFileNoFollow(at: compURL, maxBytes: CloudDriveSyncSpec.maxSampleFileBytes)
                 .flatMap { String(data: $0, encoding: .utf8) }
             let samplesSha = rawTSV.map { CloudDriveSyncSpec.sha256Hex($0) }
+            let stageMarkersTSV = try CloudDriveCoordinatedFS.readRegularFileNoFollow(at: markersURL, maxBytes: CloudDriveSyncSpec.maxSampleFileBytes)
+                .flatMap { data -> String? in
+                    guard ShotHistoryStore.isValidStageMarkersSidecar(data, expectedRawSha256: samplesSha) else {
+                        return nil
+                    }
+                    return String(data: data, encoding: .utf8)
+                }
             let shard = SyncedShotShardDocument(
                 shot: entry,
                 hasSamples: rawTSV != nil,
                 samplesSha256: samplesSha,
                 beverageSidecarTSV: bevTSV,
                 compensationSidecarTSV: compTSV,
+                stageMarkersSidecarTSV: stageMarkersTSV,
                 writtenByDeviceId: deviceId,
                 writtenAtMs: entry.endedAtMs ?? entry.startedAtMs
             )
@@ -985,9 +994,9 @@ public actor CloudDriveSyncEngine {
             }
         }
 
-        // Custom Curves
+        // Custom Curves (Schema 1–4 user drafts only; never publish built-in presets)
         let curveStore = try CustomCurveStore(sandbox: sandbox)
-        let localCurves = await curveStore.list()
+        let localCurves = (await curveStore.list()).filter { !$0.isBuiltInPreset && $0.id.hasPrefix("draft-") }
         let localCurvesById = Dictionary(uniqueKeysWithValues: localCurves.map { ($0.id, $0) })
         var curveRecords: [SyncedCurveRecord] = []
         for doc in localCurves {
@@ -1395,26 +1404,70 @@ public actor CloudDriveSyncEngine {
                                 try CloudDriveCoordinatedFS.rejectSymlinkIfPresent(at: compURL)
                                 _ = DurableFileStore.writeAtomicDurable(data: Data(comp.utf8), to: compURL)
                             }
+                            if let markers = shard.stageMarkersSidecarTSV {
+                                let markersData = Data(markers.utf8)
+                                if ShotHistoryStore.isValidStageMarkersSidecar(
+                                    markersData,
+                                    expectedRawSha256: CloudDriveSyncSpec.sha256Hex(rawTSV)
+                                ) {
+                                    let markersURL = sandbox.samplesDirectory.appendingPathComponent("stage-markers-\(shotId).tsv")
+                                    try CloudDriveCoordinatedFS.rejectSymlinkIfPresent(at: markersURL)
+                                    _ = DurableFileStore.writeAtomicDurable(data: markersData, to: markersURL)
+                                }
+                            }
                         }
                     case .missing:
                         break
                     case .pendingDownload:
                         pendingCounter += 1
                     }
+                } else if let markers = shard.stageMarkersSidecarTSV {
+                    let markersURL = sandbox.samplesDirectory.appendingPathComponent("stage-markers-\(shotId).tsv")
+                    try CloudDriveCoordinatedFS.rejectSymlinkIfPresent(at: markersURL)
+                    if !CloudDriveCoordinatedFS.regularFileExistsNoFollow(at: markersURL),
+                       let localRaw = try CloudDriveCoordinatedFS.readRegularFileNoFollow(
+                           at: localSampleURL,
+                           maxBytes: CloudDriveSyncSpec.maxSampleFileBytes
+                       ) {
+                        let markersData = Data(markers.utf8)
+                        if ShotHistoryStore.isValidStageMarkersSidecar(
+                            markersData,
+                            expectedRawSha256: CloudDriveSyncSpec.sha256Hex(localRaw)
+                        ) {
+                            if DurableFileStore.writeAtomicDurable(data: markersData, to: markersURL) {
+                                changed = true
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Remove tombstoned local shots and their sample files.
-        for deletedId in merged.deletedShotIds where localShots[deletedId] != nil {
-            deleted += 1
-            changed = true
+        // Remove tombstoned local shots and their sample + sidecar files.
+        for deletedId in merged.deletedShotIds {
+            guard ShotHistoryStore.isValidShotId(deletedId) else { continue }
+            let wasPresentLocally = localShots[deletedId] != nil
             let sampleURL = sandbox.samplesDirectory.appendingPathComponent("samples-\(deletedId).tsv")
             let bevURL = sandbox.samplesDirectory.appendingPathComponent("beverage-samples-\(deletedId).tsv")
             let compURL = sandbox.samplesDirectory.appendingPathComponent("compensation-samples-\(deletedId).tsv")
-            _ = DurableFileStore.removeDurable(at: sampleURL)
-            _ = DurableFileStore.removeDurable(at: bevURL)
-            _ = DurableFileStore.removeDurable(at: compURL)
+            let markersURL = sandbox.samplesDirectory.appendingPathComponent("stage-markers-\(deletedId).tsv")
+            let hadLocalFiles = wasPresentLocally
+                || CloudDriveCoordinatedFS.regularFileExistsNoFollow(at: sampleURL)
+                || CloudDriveCoordinatedFS.regularFileExistsNoFollow(at: bevURL)
+                || CloudDriveCoordinatedFS.regularFileExistsNoFollow(at: compURL)
+                || CloudDriveCoordinatedFS.regularFileExistsNoFollow(at: markersURL)
+            if wasPresentLocally {
+                deleted += 1
+                changed = true
+            } else if hadLocalFiles {
+                changed = true
+            }
+            if hadLocalFiles {
+                _ = DurableFileStore.removeDurable(at: sampleURL)
+                _ = DurableFileStore.removeDurable(at: bevURL)
+                _ = DurableFileStore.removeDurable(at: compURL)
+                _ = DurableFileStore.removeDurable(at: markersURL)
+            }
         }
 
         // Rewrite ShotHistoryStore TSVs only if shot list actually changed.
@@ -1450,6 +1503,8 @@ public actor CloudDriveSyncEngine {
         for (id, rec) in merged.records {
             if let doc = try? CustomCurveDocument.decode(rec.documentJSON),
                doc.id == id,
+               !doc.isBuiltInPreset,
+               doc.id.hasPrefix("draft-"),
                (try? doc.validate()) != nil {
                 targetDocs[id] = doc
             }

@@ -346,8 +346,11 @@ public actor AppBackupEngine {
                     preferenceFiles[prefName] = data
                 }
             } else if declared.path.hasPrefix(AppBackupSpec.shotSamplesPrefix) {
+                let fileName = String(declared.path.dropFirst(AppBackupSpec.shotSamplesPrefix.count))
+                if fileName.hasPrefix("stage-markers-"), data.count > ShotHistoryStore.maxSampleFileBytes {
+                    throw AppBackupError.entryTooLarge(path: declared.path)
+                }
                 if retainPayloads {
-                    let fileName = String(declared.path.dropFirst(AppBackupSpec.shotSamplesPrefix.count))
                     shotSamples[fileName] = data
                 }
             } else if declared.path.hasPrefix(AppBackupSpec.filesPrefix) {
@@ -834,7 +837,10 @@ public actor AppBackupEngine {
         var result: [String: Data] = [:]
         for name in names where AppBackupSpec.isAllowedShotSampleFileName(name) {
             let url = sandbox.samplesDirectory.appendingPathComponent(name)
-            if let data = try BackupFS.readRegularFileNoFollow(at: url, maxBytes: AppBackupSpec.maxEntryBytes) {
+            let maxBytes: Int64 = name.hasPrefix("stage-markers-")
+                ? Int64(ShotHistoryStore.maxSampleFileBytes)
+                : AppBackupSpec.maxEntryBytes
+            if let data = try BackupFS.readRegularFileNoFollow(at: url, maxBytes: maxBytes) {
                 result[name] = data
             }
         }
