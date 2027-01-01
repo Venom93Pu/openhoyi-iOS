@@ -563,6 +563,9 @@ public actor HoyiNWHTTPServer {
             slotReleased = true
             let payload = response.serializeHTTP11()
             _ = await sendAndFlush(connection: connection, data: payload, isFinal: true, queue: queue, timeoutMs: 5_000)
+            connection.cancel()
+            await server.releaseShortConnectionTracking(connID)
+            trackingReleased = true
 
         case .sseUpgrade(let statusCode, let headers, let onUpgraded):
             let headerBytes = HTTPResponse.serializeSSEHeaders(statusCode: statusCode, headers: headers)

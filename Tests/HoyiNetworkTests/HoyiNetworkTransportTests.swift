@@ -595,6 +595,13 @@ struct HoyiNetworkTransportTests {
         #expect(shortResp.statusCode == 200)
         #expect(shortResp.bodyUTF8.contains(#""short":true"#))
 
+        // Wait until the completed short request finishes releasing its tracking slot before filling the cap.
+        for _ in 0..<40 {
+            if await server.activeShortConnectionCount == 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.activeShortConnectionCount == 0)
+
         // Live event pushed to SSE connections still arrives cleanly.
         sseCollector.sendAll(Data("event: message\ndata: {\"ping\":1}\n\n".utf8))
         let sseChunk = try await sseClients[0].readUntilContains(#""ping":1"#)

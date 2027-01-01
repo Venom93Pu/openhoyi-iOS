@@ -11,19 +11,22 @@ public struct BonjourServiceConfig: Equatable, Hashable, Sendable {
     public let serverId: String
     public let wireIdentity: LanWireIdentity
     public let endpointPath: String?
+    public let extraTXT: [String: String]
 
     public init(
         serviceKind: LanServiceKind,
         protocolVersion: Int = 1,
         serverId: String,
         wireIdentity: LanWireIdentity,
-        endpointPath: String? = nil
+        endpointPath: String? = nil,
+        extraTXT: [String: String] = [:]
     ) {
         self.serviceKind = serviceKind
         self.protocolVersion = protocolVersion
         self.serverId = serverId
         self.wireIdentity = wireIdentity
         self.endpointPath = endpointPath
+        self.extraTXT = extraTXT
     }
 
     public var serviceType: String {
@@ -71,6 +74,10 @@ public enum BonjourServiceAdvertiser {
         ]
         if let path = config.endpointPath, !path.isEmpty {
             dict["path"] = LanWireIdentity.truncateUTF8(path, maxBytes: 64)
+        }
+        for key in config.extraTXT.keys.sorted() {
+            guard dict[key] == nil, let value = config.extraTXT[key], !value.isEmpty else { continue }
+            dict[key] = LanWireIdentity.truncateUTF8(value, maxBytes: 64)
         }
         return dict
     }
