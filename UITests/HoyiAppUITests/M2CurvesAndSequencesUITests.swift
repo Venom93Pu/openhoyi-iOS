@@ -36,6 +36,7 @@ final class M2CurvesAndSequencesUITests: HoyiAppUITestBase {
         tapNav("curves")
         let newCustomBtn = button("curves_new_custom_button")
         XCTAssertTrue(waitForElement(newCustomBtn, timeout: 5), "Expected New Custom Curve button")
+        let curvesToolbarAnchorFrame = newCustomBtn.frame
         newCustomBtn.tap()
 
         let saveCustomBtn = button("custom_curve_save_button")
@@ -47,10 +48,8 @@ final class M2CurvesAndSequencesUITests: HoyiAppUITestBase {
         XCTAssertTrue(waitUntilElementGone(saveCustomBtn, timeout: 6), "Expected Custom Curve editor sheet to dismiss after Save")
         settle(0.35)
 
-        // Filter to Custom scope so the newly saved draft-* row is at index 0 (not below 100 lazy factory rows).
-        let customScopeBtn = app.buttons.matching(
-            NSPredicate(format: "label == '自建' OR label == 'Custom'")
-        ).firstMatch
+        // Filter to user-authored custom curves so the newly saved draft-* row is at index 0 (not below 100 lazy factory rows).
+        let customScopeBtn = button("curves_custom_only_toggle")
         XCTAssertTrue(waitForElement(customScopeBtn, timeout: 5), "Expected Custom scope filter button")
         customScopeBtn.tap()
 
@@ -82,9 +81,41 @@ final class M2CurvesAndSequencesUITests: HoyiAppUITestBase {
             closeTopModalSheet()
         }
 
+        // Scroll horizontally within the Curves action toolbar when v0.10.0's New Advanced button shifts later items off-screen.
+        @discardableResult
+        func revealInCurvesToolbar(_ target: XCUIElement) -> Bool {
+            guard waitForElement(target, timeout: 5) else { return false }
+            if target.isHittable { return true }
+            let win = app.windows.firstMatch
+            let winFrame = currentWindowFrame()
+            guard winFrame.width > 1, winFrame.height > 1, curvesToolbarAnchorFrame.width > 1 else {
+                return target.isHittable
+            }
+            let paneLeftX = curvesToolbarAnchorFrame.minX
+            let yNorm = max(0.05, min(0.95, (curvesToolbarAnchorFrame.midY - winFrame.minY) / winFrame.height))
+            let leftXNorm = max(0.05, min(0.90, (paneLeftX + 16 - winFrame.minX) / winFrame.width))
+            let rightXNorm = max(
+                leftXNorm + 0.08,
+                min(0.95, (min(winFrame.maxX - 16, paneLeftX + 240) - winFrame.minX) / winFrame.width)
+            )
+            let leftPt = win.coordinate(withNormalizedOffset: CGVector(dx: leftXNorm, dy: yNorm))
+            let rightPt = win.coordinate(withNormalizedOffset: CGVector(dx: rightXNorm, dy: yNorm))
+            for _ in 0..<3 {
+                if target.isHittable { return true }
+                let targetFrame = target.frame
+                if targetFrame.width > 1, targetFrame.minX < paneLeftX {
+                    fastDrag(from: leftPt, to: rightPt)
+                } else {
+                    fastDrag(from: rightPt, to: leftPt)
+                }
+                settle(0.15)
+            }
+            return target.isHittable
+        }
+
         // Verify Curve Import UI opens cleanly with paste/decode controls.
         let importBtn = button("curves_import_button")
-        XCTAssertTrue(waitForElement(importBtn, timeout: 5), "Expected Curve Import button")
+        XCTAssertTrue(revealInCurvesToolbar(importBtn), "Expected Curve Import button")
         importBtn.tap()
         XCTAssertTrue(waitForElement(anyEl("curve_import_text_field"), timeout: 5), "Expected Curve Import paste field")
         XCTAssertTrue(waitForElement(button("curve_import_decode_button"), timeout: 3), "Expected Curve Import decode button")
@@ -92,7 +123,7 @@ final class M2CurvesAndSequencesUITests: HoyiAppUITestBase {
 
         // Verify Curve Sequence editor opens cleanly from Curves toolbar with reachable Save control.
         let newSequenceBtn = button("curves_new_sequence_button")
-        if waitForElement(newSequenceBtn, timeout: 3) && newSequenceBtn.isHittable {
+        if revealInCurvesToolbar(newSequenceBtn) {
             newSequenceBtn.tap()
             let seqSaveBtn = button("sequence_save_button")
             XCTAssertTrue(
