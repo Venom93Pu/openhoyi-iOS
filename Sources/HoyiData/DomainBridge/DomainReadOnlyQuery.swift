@@ -757,7 +757,41 @@ public enum DomainReadOnlyQuery {
         ])
     }
 
-    // MARK: - Beans & Bean Detail (v3 Specialty Archive)
+    // MARK: - Canonical CoffeeHub v1 Read-Only JSON Keys (1:1 with AiPromptTemplates)
+
+    public enum CoffeeHubJSONKey {
+        public static let labMeasurement = "labMeasurement"
+        public static let wholeBeanAgtron = "wholeBeanAgtron"
+        public static let groundAgtron = "groundAgtron"
+        public static let deltaAgtron = "deltaAgtron"
+        public static let moisturePct = "moisturePct"
+        public static let densityGramsPerLiter = "densityGramsPerLiter"
+        public static let waterActivity = "waterActivity"
+        public static let ambientTempC = "ambientTempC"
+        public static let ambientHumidityPct = "ambientHumidityPct"
+        public static let altitudeMeters = "altitudeMeters"
+        public static let deviceModel = "deviceModel"
+        public static let measuredAtMs = "measuredAtMs"
+
+        public static let roastRecord = "roastRecord"
+        public static let roasterModel = "roasterModel"
+        public static let profileName = "profileName"
+        public static let greenWeightMg = "greenWeightMg"
+        public static let roastedWeightMg = "roastedWeightMg"
+        public static let weightLossPct = "weightLossPct"
+        public static let totalDurationSec = "totalDurationSec"
+        public static let firstCrackSec = "firstCrackSec"
+        public static let developmentTimeSec = "developmentTimeSec"
+        public static let dtrPct = "dtrPct"
+        public static let dropTempC = "dropTempC"
+        public static let roastedAtMs = "roastedAtMs"
+
+        public static let isFreezePaused = "isFreezePaused"
+        public static let frozenSinceISO = "frozenSinceISO"
+        public static let accumulatedFrozenDays = "accumulatedFrozenDays"
+    }
+
+    // MARK: - Beans & Bean Detail (v3 Specialty Archive + CoffeeHub v1 Lab/Roast Enrichment)
 
     public static func beans(
         batches: [BatchBalance],
@@ -774,7 +808,8 @@ public enum DomainReadOnlyQuery {
         preparationAvailable: Bool = true,
         curveNames: [String: String] = [:],
         defaultBean: DefaultBeanConfig? = nil,
-        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs(),
+        coffeeHubCache: CoffeeHubLabRoastCacheSnapshot? = nil
     ) -> String {
         guard validQuery(query), validStorageStatus(storageStatus) else {
             return invalidArgumentsJSON()
@@ -810,18 +845,26 @@ public enum DomainReadOnlyQuery {
             }
             guard statusMatches else { return false }
             if trimmed.isEmpty { return true }
+            let syncedMeas = latestMeasurement(forBatchId: item.batch.id, beanId: item.batch.bean.id, in: coffeeHubCache)
+            let syncedRoast = latestRoast(forBatchId: item.batch.id, beanId: item.batch.bean.id, in: coffeeHubCache)
             let fields: [String?] = [
                 effectiveName, item.batch.bean.name, item.batch.bean.id, item.batch.id,
                 effectiveStatus, meta?.flavorNotes, meta?.roaster, meta?.country, meta?.region,
                 meta?.farm, meta?.process, meta?.variety, meta?.altitude, meta?.roastLevel,
                 meta?.brewStyle, meta?.brewNotes, bMeta?.lotCode, bMeta?.remark,
+                syncedMeas?.deviceModel, syncedRoast?.roasterModel, syncedRoast?.profileName,
             ]
             return fields.contains { $0?.localizedCaseInsensitiveContains(trimmed) == true }
         }
 
         var extra: [String: Any] = [
             "currentPreparation": preparationObject(preparation, beanMetadata: beanMetadata),
-            "defaultBean": defaultBeanObject(defaultBean, nonDeletedBatches: nonDeleted, beanMetadata: beanMetadata),
+            "defaultBean": defaultBeanObject(
+                defaultBean,
+                nonDeletedBatches: nonDeleted,
+                beanMetadata: beanMetadata,
+                coffeeHubCache: coffeeHubCache
+            ),
             "includeEmpty": includeEmpty,
             "metadataAvailable": metadataAvailable,
             "preparationAvailable": preparationAvailable,
@@ -846,9 +889,51 @@ public enum DomainReadOnlyQuery {
                 todayEpochDay: todayEpochDay,
                 fullText: false,
                 curveNames: curveNames,
-                defaultBeanId: defaultBean?.beanId
+                defaultBeanId: defaultBean?.beanId,
+                coffeeHubCache: coffeeHubCache
             )
         }
+    }
+
+    /// Async convenience overload loading the synced RoastSee / Kaffelogic cache snapshot from
+    /// `coffeeHubLabRoastCacheStore` before projecting `beans(...)`.
+    public static func beans(
+        batches: [BatchBalance],
+        beanMetadata: [String: BeanMetadata],
+        batchMetadata: [String: BatchMetadata] = [:],
+        preparation: BeanPreparationDose? = nil,
+        query: String = "",
+        includeEmpty: Bool = false,
+        storageStatus: String? = nil,
+        offset: Int = 0,
+        limit: Int = 10,
+        todayEpochDay: Int64 = BeanCalendarDay.todayEpochDay(),
+        metadataAvailable: Bool = true,
+        preparationAvailable: Bool = true,
+        curveNames: [String: String] = [:],
+        defaultBean: DefaultBeanConfig? = nil,
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs(),
+        coffeeHubLabRoastCacheStore: CoffeeHubLabRoastCacheStore?
+    ) async -> String {
+        let cache = await coffeeHubLabRoastCacheStore?.snapshot()
+        return beans(
+            batches: batches,
+            beanMetadata: beanMetadata,
+            batchMetadata: batchMetadata,
+            preparation: preparation,
+            query: query,
+            includeEmpty: includeEmpty,
+            storageStatus: storageStatus,
+            offset: offset,
+            limit: limit,
+            todayEpochDay: todayEpochDay,
+            metadataAvailable: metadataAvailable,
+            preparationAvailable: preparationAvailable,
+            curveNames: curveNames,
+            defaultBean: defaultBean,
+            capturedAtEpochMs: capturedAtEpochMs,
+            coffeeHubCache: cache
+        )
     }
 
     public static func beanDetail(
@@ -862,7 +947,8 @@ public enum DomainReadOnlyQuery {
         preparationAvailable: Bool = true,
         curveNames: [String: String] = [:],
         defaultBean: DefaultBeanConfig? = nil,
-        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs(),
+        coffeeHubCache: CoffeeHubLabRoastCacheSnapshot? = nil
     ) -> String {
         guard !batchId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, validBeanId(batchId) else {
             return invalidArgumentsJSON()
@@ -881,19 +967,58 @@ public enum DomainReadOnlyQuery {
             todayEpochDay: todayEpochDay,
             fullText: true,
             curveNames: curveNames,
-            defaultBeanId: defaultBean?.beanId
+            defaultBeanId: defaultBean?.beanId,
+            coffeeHubCache: coffeeHubCache
         )
         let text = serializeObject([
             "status": "available",
             "capturedAtEpochMs": capturedAtEpochMs,
             "bean": detail,
             "currentPreparation": preparationObject(preparation, beanMetadata: beanMetadata),
-            "defaultBean": defaultBeanObject(defaultBean, nonDeletedBatches: nonDeleted, beanMetadata: beanMetadata),
+            "defaultBean": defaultBeanObject(
+                defaultBean,
+                nonDeletedBatches: nonDeleted,
+                beanMetadata: beanMetadata,
+                coffeeHubCache: coffeeHubCache
+            ),
             "metadataAvailable": metadataAvailable,
             "preparationAvailable": preparationAvailable,
             "dataOnly": true,
         ])
         return text.utf16.count <= maxBeanDetailChars ? text : unavailableJSON()
+    }
+
+    /// Async convenience overload loading the synced RoastSee / Kaffelogic cache snapshot from
+    /// `coffeeHubLabRoastCacheStore` before projecting `beanDetail(...)`.
+    public static func beanDetail(
+        batchId: String,
+        batches: [BatchBalance],
+        beanMetadata: [String: BeanMetadata],
+        batchMetadata: [String: BatchMetadata] = [:],
+        preparation: BeanPreparationDose? = nil,
+        todayEpochDay: Int64 = BeanCalendarDay.todayEpochDay(),
+        metadataAvailable: Bool = true,
+        preparationAvailable: Bool = true,
+        curveNames: [String: String] = [:],
+        defaultBean: DefaultBeanConfig? = nil,
+        capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs(),
+        coffeeHubLabRoastCacheStore: CoffeeHubLabRoastCacheStore?
+    ) async -> String {
+        let cache = await coffeeHubLabRoastCacheStore?.snapshot()
+        return beanDetail(
+            batchId: batchId,
+            batches: batches,
+            beanMetadata: beanMetadata,
+            batchMetadata: batchMetadata,
+            preparation: preparation,
+            todayEpochDay: todayEpochDay,
+            metadataAvailable: metadataAvailable,
+            preparationAvailable: preparationAvailable,
+            curveNames: curveNames,
+            defaultBean: defaultBean,
+            capturedAtEpochMs: capturedAtEpochMs,
+            coffeeHubCache: cache
+        )
     }
 
     public static func beanLedger(
@@ -1802,7 +1927,8 @@ public enum DomainReadOnlyQuery {
     private static func defaultBeanObject(
         _ defaultBean: DefaultBeanConfig?,
         nonDeletedBatches: [BatchBalance],
-        beanMetadata: [String: BeanMetadata]
+        beanMetadata: [String: BeanMetadata],
+        coffeeHubCache: CoffeeHubLabRoastCacheSnapshot? = nil
     ) -> Any {
         guard let defaultBean,
               let match = nonDeletedBatches.first(where: { $0.batch.bean.id == defaultBean.beanId }) else {
@@ -1810,12 +1936,20 @@ public enum DomainReadOnlyQuery {
         }
         let display = beanMetadata[defaultBean.beanId]?.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (display?.isEmpty == false) ? display! : match.batch.bean.name
-        return [
+        var obj: [String: Any] = [
             "beanId": prefixUTF16(defaultBean.beanId, 80),
             "beanName": prefixUTF16(name, 100),
             "preferredBatchId": defaultBean.preferredBatchId.map { prefixUTF16($0, 80) } ?? NSNull(),
             "doseGrams": defaultBean.doseMg.map { Double($0) / 1_000.0 } ?? NSNull(),
-        ] as [String: Any]
+        ]
+        let targetBatchId = defaultBean.preferredBatchId ?? match.batch.id
+        if let meas = latestMeasurement(forBatchId: targetBatchId, beanId: defaultBean.beanId, in: coffeeHubCache) {
+            obj[CoffeeHubJSONKey.labMeasurement] = projectLabMeasurement(meas)
+        }
+        if let roast = latestRoast(forBatchId: targetBatchId, beanId: defaultBean.beanId, in: coffeeHubCache) {
+            obj[CoffeeHubJSONKey.roastRecord] = projectRoastRecord(roast)
+        }
+        return obj
     }
 
     private static func projectBeanBatch(
@@ -1825,7 +1959,8 @@ public enum DomainReadOnlyQuery {
         todayEpochDay: Int64,
         fullText: Bool,
         curveNames: [String: String],
-        defaultBeanId: String? = nil
+        defaultBeanId: String? = nil,
+        coffeeHubCache: CoffeeHubLabRoastCacheSnapshot? = nil
     ) -> [String: Any] {
         let batch = item.batch
         let effectiveName = (meta?.displayName.isEmpty == false) ? meta!.displayName : batch.bean.name
@@ -1916,12 +2051,35 @@ public enum DomainReadOnlyQuery {
             batchMeta: bMeta,
             todayEpochDay: todayEpochDay
         )
-        if phaseInfo.phase != .unknown || phaseInfo.daysSinceRoast != nil {
+        let hasFreezeAgingInfo = phaseInfo.isFreezePaused
+            || phaseInfo.frozenSinceISO != nil
+            || phaseInfo.accumulatedFrozenDays > 0
+        if phaseInfo.phase != .unknown || phaseInfo.daysSinceRoast != nil || hasFreezeAgingInfo {
             var phaseObj: [String: Any] = ["state": phaseInfo.phase.rawValue]
             if let d = phaseInfo.daysSinceRoast { phaseObj["daysSinceRoast"] = d }
             if let d = phaseInfo.daysRemainingInPhase { phaseObj["daysRemainingInPhase"] = d }
             if let d = phaseInfo.daysPastPeak { phaseObj["daysPastPeak"] = d }
+            if phaseInfo.isFreezePaused {
+                phaseObj[CoffeeHubJSONKey.isFreezePaused] = true
+            }
+            if let frozenSince = phaseInfo.frozenSinceISO {
+                phaseObj[CoffeeHubJSONKey.frozenSinceISO] = frozenSince
+            }
+            if phaseInfo.accumulatedFrozenDays > 0 {
+                phaseObj[CoffeeHubJSONKey.accumulatedFrozenDays] = phaseInfo.accumulatedFrozenDays
+            }
             obj["phase"] = phaseObj
+        }
+
+        if let meas = latestMeasurement(forBatchId: batch.id, beanId: batch.bean.id, in: coffeeHubCache) {
+            obj[CoffeeHubJSONKey.labMeasurement] = projectLabMeasurement(meas)
+            if obj["agtron"] == nil, let compatAgtron = meas.openHoyiCompatAgtron {
+                obj["agtron"] = compatAgtron
+            }
+        }
+
+        if let roast = latestRoast(forBatchId: batch.id, beanId: batch.bean.id, in: coffeeHubCache) {
+            obj[CoffeeHubJSONKey.roastRecord] = projectRoastRecord(roast)
         }
 
         if let costInfo = BeanMetadataStore.beanCost(batch: batch, beanMeta: meta, batchMeta: bMeta) {
@@ -1939,6 +2097,97 @@ public enum DomainReadOnlyQuery {
         }
 
         return obj
+    }
+
+    private static func latestMeasurement(
+        forBatchId batchId: String,
+        beanId: String,
+        in cache: CoffeeHubLabRoastCacheSnapshot?
+    ) -> CoffeeHubBeanLabMeasurement? {
+        guard let cache, !cache.measurementsById.isEmpty else { return nil }
+        var targetLots = Set<String>()
+        if !batchId.isEmpty { targetLots.insert(batchId) }
+        if !beanId.isEmpty {
+            targetLots.insert(beanId)
+            for (lotId, lotMeta) in cache.lotsByBatchId where lotMeta.openHoyiBeanId == beanId {
+                targetLots.insert(lotId)
+            }
+        }
+        let direct = cache.measurementsById.values.filter { $0.deletedAtMs == nil && $0.beanLotId == batchId }
+        let candidates = direct.isEmpty
+            ? cache.measurementsById.values.filter { $0.deletedAtMs == nil && targetLots.contains($0.beanLotId) }
+            : direct
+        return candidates.sorted { lhs, rhs in
+            if lhs.measuredAtMs != rhs.measuredAtMs { return lhs.measuredAtMs > rhs.measuredAtMs }
+            if lhs.updatedAtMs != rhs.updatedAtMs { return lhs.updatedAtMs > rhs.updatedAtMs }
+            return lhs.id < rhs.id
+        }.first
+    }
+
+    private static func latestRoast(
+        forBatchId batchId: String,
+        beanId: String,
+        in cache: CoffeeHubLabRoastCacheSnapshot?
+    ) -> CoffeeHubRoastRecord? {
+        guard let cache, !cache.roastsById.isEmpty else { return nil }
+        var targetLots = Set<String>()
+        if !batchId.isEmpty { targetLots.insert(batchId) }
+        if !beanId.isEmpty {
+            targetLots.insert(beanId)
+            for (lotId, lotMeta) in cache.lotsByBatchId where lotMeta.openHoyiBeanId == beanId {
+                targetLots.insert(lotId)
+            }
+        }
+        let direct = cache.roastsById.values.filter { $0.deletedAtMs == nil && $0.beanLotId == batchId }
+        let candidates = direct.isEmpty
+            ? cache.roastsById.values.filter { $0.deletedAtMs == nil && targetLots.contains($0.beanLotId) }
+            : direct
+        return candidates.sorted { lhs, rhs in
+            if lhs.roastedAtMs != rhs.roastedAtMs { return lhs.roastedAtMs > rhs.roastedAtMs }
+            if lhs.updatedAtMs != rhs.updatedAtMs { return lhs.updatedAtMs > rhs.updatedAtMs }
+            return lhs.id < rhs.id
+        }.first
+    }
+
+    private static func projectLabMeasurement(_ m: CoffeeHubBeanLabMeasurement) -> [String: Any] {
+        let k = CoffeeHubJSONKey.self
+        var obj: [String: Any] = [
+            k.deviceModel: prefixUTF16(m.deviceModel, 80),
+            k.measuredAtMs: m.measuredAtMs,
+        ]
+        if let v = m.wholeBeanAgtron, v.isFinite { obj[k.wholeBeanAgtron] = roundDecimals(v, places: 1) }
+        if let v = m.groundAgtron, v.isFinite { obj[k.groundAgtron] = roundDecimals(v, places: 1) }
+        if let v = m.deltaAgtron, v.isFinite { obj[k.deltaAgtron] = roundDecimals(v, places: 1) }
+        if let v = m.moisturePct, v.isFinite { obj[k.moisturePct] = roundDecimals(v, places: 2) }
+        if let v = m.densityGramsPerLiter, v.isFinite { obj[k.densityGramsPerLiter] = roundDecimals(v, places: 1) }
+        if let v = m.waterActivity, v.isFinite { obj[k.waterActivity] = roundDecimals(v, places: 3) }
+        if let v = m.ambientTempC, v.isFinite { obj[k.ambientTempC] = roundDecimals(v, places: 1) }
+        if let v = m.ambientHumidityPct, v.isFinite { obj[k.ambientHumidityPct] = roundDecimals(v, places: 1) }
+        if let v = m.altitudeMeters, v.isFinite { obj[k.altitudeMeters] = roundDecimals(v, places: 1) }
+        return obj
+    }
+
+    private static func projectRoastRecord(_ r: CoffeeHubRoastRecord) -> [String: Any] {
+        let k = CoffeeHubJSONKey.self
+        var obj: [String: Any] = [
+            k.roasterModel: prefixUTF16(r.roasterModel, 80),
+            k.roastedAtMs: r.roastedAtMs,
+        ]
+        if !r.profileName.isEmpty { obj[k.profileName] = prefixUTF16(r.profileName, 120) }
+        if let v = r.greenWeightMg { obj[k.greenWeightMg] = v }
+        if let v = r.roastedWeightMg { obj[k.roastedWeightMg] = v }
+        if let v = r.weightLossPct, v.isFinite { obj[k.weightLossPct] = roundDecimals(v, places: 2) }
+        if let v = r.totalDurationSec { obj[k.totalDurationSec] = v }
+        if let v = r.firstCrackSec { obj[k.firstCrackSec] = v }
+        if let v = r.developmentTimeSec { obj[k.developmentTimeSec] = v }
+        if let v = r.dtrPct, v.isFinite { obj[k.dtrPct] = roundDecimals(v, places: 2) }
+        if let v = r.dropTempC, v.isFinite { obj[k.dropTempC] = roundDecimals(v, places: 1) }
+        return obj
+    }
+
+    private static func roundDecimals(_ value: Double, places: Int) -> Double {
+        let scale = pow(10.0, Double(places))
+        return (value * scale).rounded() / scale
     }
 
     private static func pagedJSON<T>(

@@ -22,6 +22,9 @@ public struct BeanPhaseInfo: Equatable, Sendable {
     public let daysPastPeak: Int?
     public let restDays: Int?
     public let peakDays: Int?
+    public let frozenSinceISO: String?
+    public let accumulatedFrozenDays: Int
+    public let isFreezePaused: Bool
 
     public init(
         phase: BeanPhase,
@@ -29,7 +32,10 @@ public struct BeanPhaseInfo: Equatable, Sendable {
         daysRemainingInPhase: Int? = nil,
         daysPastPeak: Int? = nil,
         restDays: Int? = nil,
-        peakDays: Int? = nil
+        peakDays: Int? = nil,
+        frozenSinceISO: String? = nil,
+        accumulatedFrozenDays: Int = 0,
+        isFreezePaused: Bool = false
     ) {
         self.phase = phase
         self.daysSinceRoast = daysSinceRoast
@@ -37,6 +43,9 @@ public struct BeanPhaseInfo: Equatable, Sendable {
         self.daysPastPeak = daysPastPeak
         self.restDays = restDays
         self.peakDays = peakDays
+        self.frozenSinceISO = frozenSinceISO.flatMap { $0.isEmpty ? nil : $0 }
+        self.accumulatedFrozenDays = max(0, accumulatedFrozenDays)
+        self.isFreezePaused = isFreezePaused
     }
 }
 
@@ -177,6 +186,9 @@ public struct BatchMetadata: Equatable, Sendable {
     // v4 soft-delete fields (never mutates immutable BeanInventory ledger)
     public var deleted: Bool
     public var deletedAtMs: Int64?
+    // v4 freeze-paused aging fields (shared atomic LWW clock key: "freezeState")
+    public var frozenSinceISO: String?
+    public var accumulatedFrozenDays: Int
 
     public init(
         openedOn: String = "",
@@ -192,7 +204,9 @@ public struct BatchMetadata: Equatable, Sendable {
         coverHash: String = "",
         updatedAt: [String: Int64] = [:],
         deleted: Bool = false,
-        deletedAtMs: Int64? = nil
+        deletedAtMs: Int64? = nil,
+        frozenSinceISO: String? = nil,
+        accumulatedFrozenDays: Int = 0
     ) {
         self.openedOn = openedOn
         self.archived = archived
@@ -208,6 +222,8 @@ public struct BatchMetadata: Equatable, Sendable {
         self.updatedAt = updatedAt
         self.deleted = deleted
         self.deletedAtMs = deleted ? deletedAtMs : nil
+        self.frozenSinceISO = frozenSinceISO.flatMap { $0.isEmpty ? nil : $0 }
+        self.accumulatedFrozenDays = max(0, accumulatedFrozenDays)
     }
 
     public var isEmpty: Bool {
@@ -221,7 +237,7 @@ public struct BatchMetadata: Equatable, Sendable {
     }
 
     public var isV3Only: Bool {
-        !deleted && deletedAtMs == nil
+        !deleted && deletedAtMs == nil && frozenSinceISO == nil && accumulatedFrozenDays == 0
     }
 }
 
@@ -271,6 +287,8 @@ public actor BeanMetadataStore {
     public static let maxCurrencyChars = 8
     public static let maxRemarkChars = 500
     public static let maxCoverHashChars = 64
+    public static let maxAccumulatedFrozenDays = 36_500
+    public static let freezeStateClockKey = "freezeState"
 
     public static let defaultCurrency = "CNY"
     public static let statusStock = "STOCK"
@@ -301,7 +319,7 @@ public actor BeanMetadataStore {
         "storageStatus", "remark", "coverHash", "updatedAt",
     ])
     private static let allowedBatchKeysV4: Set<String> = allowedBatchKeysV3.union([
-        "deleted", "deletedAtMs",
+        "deleted", "deletedAtMs", "frozenSinceISO", "accumulatedFrozenDays",
     ])
     private static let whitespaceCollapseRegex = try! NSRegularExpression(pattern: #"\s+"#)
 
@@ -590,13 +608,115 @@ public actor BeanMetadataStore {
     }
 
     public func setStorageStatus(batchId: String, rawStatus: String, updatedAtMs: Int64?) throws {
+        let onEpochDay = BeanCalendarDay.todayEpochDay(nowMs: updatedAtMs ?? clock())
+        try setFreezeState(
+            batchId: batchId,
+            storageStatus: rawStatus,
+            onEpochDay: onEpochDay,
+            updatedAtMs: updatedAtMs
+        )
+    }
+
+    /// Atomically transitions a batch's storage status and freeze-paused aging state
+    /// (`storageStatus`, `frozenSinceISO`, `accumulatedFrozenDays`) sharing the `"freezeState"` LWW clock.
+    public func setFreezeState(
+        batchId: String,
+        storageStatus rawStatus: String,
+        onEpochDay: Int64 = BeanCalendarDay.todayEpochDay()
+    ) throws {
+        try setFreezeState(
+            batchId: batchId,
+            storageStatus: rawStatus,
+            onEpochDay: onEpochDay,
+            updatedAtMs: clock()
+        )
+    }
+
+    public func setFreezeState(
+        batchId: String,
+        storageStatus rawStatus: String,
+        onEpochDay: Int64 = BeanCalendarDay.todayEpochDay(),
+        updatedAtMs: Int64?
+    ) throws {
+        guard BeanCalendarDay.isValidEpochDay(onEpochDay) else {
+            throw BeanMetadataError.invalidArgument("Date epochDay out of range: \(onEpochDay)")
+        }
+        try updateBatch(batchId) { cur in
+            try Self.transitionFreezeState(
+                current: cur,
+                toStatus: rawStatus,
+                onEpochDay: onEpochDay,
+                updatedAtMs: updatedAtMs
+            )
+        }
+    }
+
+    /// Atomically enters `FROZEN` storage status, recording `frozenSinceISO` on `onEpochDay`
+    /// and stamping the shared `"freezeState"` field clock.
+    public func freezeBatch(
+        batchId: String,
+        onEpochDay: Int64 = BeanCalendarDay.todayEpochDay(),
+        updatedAtMs: Int64? = nil
+    ) throws {
+        try setFreezeState(
+            batchId: batchId,
+            storageStatus: Self.statusFrozen,
+            onEpochDay: onEpochDay,
+            updatedAtMs: updatedAtMs ?? clock()
+        )
+    }
+
+    /// Atomically exits `FROZEN` into `targetStatus` (default `STOCK`), accumulating completed
+    /// frozen days into `accumulatedFrozenDays`, clearing `frozenSinceISO`, and stamping `"freezeState"`.
+    public func unfreezeBatch(
+        batchId: String,
+        targetStatus: String = statusStock,
+        onEpochDay: Int64 = BeanCalendarDay.todayEpochDay(),
+        updatedAtMs: Int64? = nil
+    ) throws {
+        let normalizedTarget = try Self.normalizeStorageStatus(targetStatus)
+        guard normalizedTarget != Self.statusFrozen else {
+            throw BeanMetadataError.invalidArgument("Target unfreeze status cannot be FROZEN")
+        }
+        let resolvedTarget = normalizedTarget.isEmpty ? Self.statusStock : normalizedTarget
+        try setFreezeState(
+            batchId: batchId,
+            storageStatus: resolvedTarget,
+            onEpochDay: onEpochDay,
+            updatedAtMs: updatedAtMs ?? clock()
+        )
+    }
+
+    /// Atomically applies a complete freeze-state tuple (e.g. from CoffeeHub v1 merge) under `"freezeState"`.
+    public func applyFreezeState(
+        batchId: String,
+        storageStatus rawStatus: String,
+        frozenSinceISO: String?,
+        accumulatedFrozenDays: Int,
+        freezeStateUpdatedAtMs: Int64?
+    ) throws {
         let normalized = try Self.normalizeStorageStatus(rawStatus)
-        let archived = normalized == Self.statusDone || normalized == Self.statusFrozen
+        guard (0...Self.maxAccumulatedFrozenDays).contains(accumulatedFrozenDays) else {
+            throw BeanMetadataError.invalidArgument("Invalid accumulatedFrozenDays")
+        }
+        let normalizedSince: String?
+        if let rawSince = frozenSinceISO, !rawSince.isEmpty {
+            guard let day = BeanCalendarDay.parseISO(rawSince) else {
+                throw BeanMetadataError.invalidArgument("Invalid frozenSinceISO date")
+            }
+            normalizedSince = BeanCalendarDay.formatISO(epochDay: day)
+        } else {
+            normalizedSince = nil
+        }
         try updateBatch(batchId) { cur in
             var next = cur
             next.storageStatus = normalized
-            next.archived = archived
-            next.updatedAt = try Self.touch(cur.updatedAt, key: "storageStatus", ts: updatedAtMs)
+            next.archived = (normalized == Self.statusDone || normalized == Self.statusFrozen) || cur.deleted
+            next.frozenSinceISO = (normalized == Self.statusFrozen) ? normalizedSince : nil
+            next.accumulatedFrozenDays = accumulatedFrozenDays
+            var ts = try Self.touch(cur.updatedAt, key: Self.freezeStateClockKey, ts: freezeStateUpdatedAtMs)
+            ts = try Self.touch(ts, key: "storageStatus", ts: freezeStateUpdatedAtMs)
+            next.updatedAt = ts
             return next
         }
     }
@@ -647,13 +767,17 @@ public actor BeanMetadataStore {
     }
 
     public func markDoneAndArchive(batchId: String, updatedAtMs: Int64?) throws {
+        let onEpochDay = BeanCalendarDay.todayEpochDay(nowMs: updatedAtMs ?? clock())
         try updateBatch(batchId) { cur in
-            var next = cur
+            var next = try Self.transitionFreezeState(
+                current: cur,
+                toStatus: Self.statusDone,
+                onEpochDay: onEpochDay,
+                updatedAtMs: updatedAtMs
+            )
             next.deleted = false
             next.deletedAtMs = nil
             next.archived = true
-            next.storageStatus = Self.statusDone
-            next.updatedAt = try Self.touch(cur.updatedAt, key: "storageStatus", ts: updatedAtMs)
             return next
         }
     }
@@ -664,13 +788,17 @@ public actor BeanMetadataStore {
     }
 
     public func restore(batchId: String, updatedAtMs: Int64?) throws {
+        let onEpochDay = BeanCalendarDay.todayEpochDay(nowMs: updatedAtMs ?? clock())
         try updateBatch(batchId) { cur in
-            var next = cur
+            var next = try Self.transitionFreezeState(
+                current: cur,
+                toStatus: Self.statusStock,
+                onEpochDay: onEpochDay,
+                updatedAtMs: updatedAtMs
+            )
             next.deleted = false
             next.deletedAtMs = nil
             next.archived = false
-            next.storageStatus = Self.statusStock
-            next.updatedAt = try Self.touch(cur.updatedAt, key: "storageStatus", ts: updatedAtMs)
             return next
         }
     }
@@ -809,6 +937,10 @@ public actor BeanMetadataStore {
             if candidate.currency != cur.currency { ts["currency"] = updatedAtMs }
             if candidate.storageStatus != cur.storageStatus || candidate.archived != cur.archived {
                 ts["storageStatus"] = updatedAtMs
+                ts[Self.freezeStateClockKey] = updatedAtMs
+            } else if candidate.frozenSinceISO != cur.frozenSinceISO
+                || candidate.accumulatedFrozenDays != cur.accumulatedFrozenDays {
+                ts[Self.freezeStateClockKey] = updatedAtMs
             }
             if candidate.remark != cur.remark { ts["remark"] = updatedAtMs }
             candidate.updatedAt = ts
@@ -842,6 +974,91 @@ public actor BeanMetadataStore {
         return batchMeta.archived ? statusDone : statusStock
     }
 
+    /// Pure atomic freeze/unfreeze transition helper sharing the `"freezeState"` LWW field clock.
+    public static func transitionFreezeState(
+        current: BatchMetadata,
+        toStatus rawStatus: String,
+        onEpochDay: Int64 = BeanCalendarDay.todayEpochDay(),
+        updatedAtMs: Int64?
+    ) throws -> BatchMetadata {
+        let normalized = try normalizeStorageStatus(rawStatus)
+        guard BeanCalendarDay.isValidEpochDay(onEpochDay) else {
+            throw BeanMetadataError.invalidArgument("Date epochDay out of range: \(onEpochDay)")
+        }
+        let wasFrozen = effectiveStorageStatus(current) == statusFrozen
+        let willFreeze = normalized == statusFrozen
+
+        var next = current
+        next.storageStatus = normalized
+        next.archived = (normalized == statusDone || normalized == statusFrozen)
+
+        if !wasFrozen && willFreeze {
+            next.frozenSinceISO = BeanCalendarDay.formatISO(epochDay: onEpochDay)
+            next.accumulatedFrozenDays = max(0, current.accumulatedFrozenDays)
+        } else if wasFrozen && !willFreeze {
+            var addedDays = 0
+            if let rawSince = current.frozenSinceISO,
+               let sinceDay = BeanCalendarDay.parseISO(rawSince),
+               onEpochDay > sinceDay {
+                let (diff, overflow) = onEpochDay.subtractingReportingOverflow(sinceDay)
+                addedDays = overflow ? maxAccumulatedFrozenDays : Int(clamping: diff)
+            }
+            let base = max(0, current.accumulatedFrozenDays)
+            let (sum, sumOverflow) = base.addingReportingOverflow(max(0, addedDays))
+            next.accumulatedFrozenDays = sumOverflow ? maxAccumulatedFrozenDays : min(maxAccumulatedFrozenDays, sum)
+            next.frozenSinceISO = nil
+        } else if wasFrozen && willFreeze {
+            if current.frozenSinceISO == nil || current.frozenSinceISO?.isEmpty == true {
+                next.frozenSinceISO = BeanCalendarDay.formatISO(epochDay: onEpochDay)
+            }
+        } else {
+            next.frozenSinceISO = nil
+            next.accumulatedFrozenDays = max(0, current.accumulatedFrozenDays)
+        }
+
+        var ts = try touch(current.updatedAt, key: "storageStatus", ts: updatedAtMs)
+        if wasFrozen || willFreeze || current.frozenSinceISO != nil || current.accumulatedFrozenDays > 0
+            || current.updatedAt[freezeStateClockKey] != nil {
+            ts = try touch(ts, key: freezeStateClockKey, ts: updatedAtMs)
+        }
+        next.updatedAt = ts
+        return next
+    }
+
+    /// Computes freeze-paused effective aging days from roast date:
+    /// `effectiveDays = max(0, daysBetween(roastDate, frozenSince ?? today) - accumulatedFrozenDays)`.
+    public static func effectiveAgingDays(
+        roastEpochDay: Int64?,
+        storageStatus: String,
+        frozenSinceISO: String?,
+        accumulatedFrozenDays: Int,
+        todayEpochDay: Int64
+    ) -> Int? {
+        guard let roastEpochDay else { return nil }
+        let targetDay: Int64
+        if storageStatus == statusFrozen,
+           let rawFrozen = frozenSinceISO,
+           !rawFrozen.isEmpty,
+           let frozenDay = BeanCalendarDay.parseISO(rawFrozen) {
+            targetDay = frozenDay
+        } else {
+            targetDay = todayEpochDay
+        }
+        let accumulated = Int64(max(0, accumulatedFrozenDays))
+        if targetDay <= roastEpochDay {
+            return 0
+        }
+        let (diff, overflow) = targetDay.subtractingReportingOverflow(roastEpochDay)
+        if overflow {
+            return Int.max
+        }
+        let (adjusted, subOverflow) = diff.subtractingReportingOverflow(accumulated)
+        if subOverflow || adjusted <= 0 {
+            return 0
+        }
+        return Int(clamping: adjusted)
+    }
+
     public static func beanPhase(
         batch: BeanBatch,
         beanMeta: BeanMetadata?,
@@ -850,35 +1067,74 @@ public actor BeanMetadataStore {
     ) -> BeanPhaseInfo {
         let status = effectiveStorageStatus(batchMeta)
         let roastDay = effectiveRoastedOn(batch: batch, batchMeta: batchMeta)
-        let days: Int?
-        if let roastDay {
-            if todayEpochDay <= roastDay {
-                days = 0
-            } else {
-                let (diff, overflow) = todayEpochDay.subtractingReportingOverflow(roastDay)
-                days = overflow ? Int.max : Int(clamping: diff)
-            }
-        } else {
-            days = nil
-        }
+        let frozenSince = batchMeta?.frozenSinceISO
+        let accumulatedFrozen = max(0, batchMeta?.accumulatedFrozenDays ?? 0)
+        let isFreezePaused = (status == statusFrozen && frozenSince != nil)
+        let days = effectiveAgingDays(
+            roastEpochDay: roastDay,
+            storageStatus: status,
+            frozenSinceISO: frozenSince,
+            accumulatedFrozenDays: accumulatedFrozen,
+            todayEpochDay: todayEpochDay
+        )
         let rest = beanMeta?.restDays
         let peak = beanMeta?.peakDays
 
         switch status {
         case statusDone:
-            return BeanPhaseInfo(phase: .done, daysSinceRoast: days, restDays: rest, peakDays: peak)
+            return BeanPhaseInfo(
+                phase: .done,
+                daysSinceRoast: days,
+                restDays: rest,
+                peakDays: peak,
+                frozenSinceISO: frozenSince,
+                accumulatedFrozenDays: accumulatedFrozen,
+                isFreezePaused: false
+            )
         case statusTransit:
-            return BeanPhaseInfo(phase: .transit, daysSinceRoast: days, restDays: rest, peakDays: peak)
+            return BeanPhaseInfo(
+                phase: .transit,
+                daysSinceRoast: days,
+                restDays: rest,
+                peakDays: peak,
+                frozenSinceISO: frozenSince,
+                accumulatedFrozenDays: accumulatedFrozen,
+                isFreezePaused: false
+            )
         case statusFrozen:
-            return BeanPhaseInfo(phase: .frozen, daysSinceRoast: days, restDays: rest, peakDays: peak)
+            return BeanPhaseInfo(
+                phase: .frozen,
+                daysSinceRoast: days,
+                restDays: rest,
+                peakDays: peak,
+                frozenSinceISO: frozenSince,
+                accumulatedFrozenDays: accumulatedFrozen,
+                isFreezePaused: isFreezePaused
+            )
         case statusChilled:
-            return BeanPhaseInfo(phase: .chilled, daysSinceRoast: days, restDays: rest, peakDays: peak)
+            return BeanPhaseInfo(
+                phase: .chilled,
+                daysSinceRoast: days,
+                restDays: rest,
+                peakDays: peak,
+                frozenSinceISO: frozenSince,
+                accumulatedFrozenDays: accumulatedFrozen,
+                isFreezePaused: false
+            )
         default:
             break
         }
 
         guard let days else {
-            return BeanPhaseInfo(phase: .unknown, daysSinceRoast: nil, restDays: rest, peakDays: peak)
+            return BeanPhaseInfo(
+                phase: .unknown,
+                daysSinceRoast: nil,
+                restDays: rest,
+                peakDays: peak,
+                frozenSinceISO: frozenSince,
+                accumulatedFrozenDays: accumulatedFrozen,
+                isFreezePaused: false
+            )
         }
         if let rest, rest > 0, days < rest {
             return BeanPhaseInfo(
@@ -886,7 +1142,10 @@ public actor BeanMetadataStore {
                 daysSinceRoast: days,
                 daysRemainingInPhase: rest - days,
                 restDays: rest,
-                peakDays: peak
+                peakDays: peak,
+                frozenSinceISO: frozenSince,
+                accumulatedFrozenDays: accumulatedFrozen,
+                isFreezePaused: false
             )
         }
         if let peak, peak > 0 {
@@ -896,7 +1155,10 @@ public actor BeanMetadataStore {
                     daysSinceRoast: days,
                     daysRemainingInPhase: peak - days,
                     restDays: rest,
-                    peakDays: peak
+                    peakDays: peak,
+                    frozenSinceISO: frozenSince,
+                    accumulatedFrozenDays: accumulatedFrozen,
+                    isFreezePaused: false
                 )
             }
             return BeanPhaseInfo(
@@ -904,10 +1166,21 @@ public actor BeanMetadataStore {
                 daysSinceRoast: days,
                 daysPastPeak: days - peak,
                 restDays: rest,
-                peakDays: peak
+                peakDays: peak,
+                frozenSinceISO: frozenSince,
+                accumulatedFrozenDays: accumulatedFrozen,
+                isFreezePaused: false
             )
         }
-        return BeanPhaseInfo(phase: .unknown, daysSinceRoast: days, restDays: rest, peakDays: peak)
+        return BeanPhaseInfo(
+            phase: .unknown,
+            daysSinceRoast: days,
+            restDays: rest,
+            peakDays: peak,
+            frozenSinceISO: frozenSince,
+            accumulatedFrozenDays: accumulatedFrozen,
+            isFreezePaused: false
+        )
     }
 
     public static func beanCost(
@@ -1093,6 +1366,18 @@ public actor BeanMetadataStore {
         if let deletedAtMs = meta.deletedAtMs, deletedAtMs < 0 {
             throw BeanMetadataError.invalidArgument("Invalid deletedAtMs")
         }
+        let frozenSinceISO: String?
+        if let rawFrozen = meta.frozenSinceISO, !rawFrozen.isEmpty {
+            guard let epochDay = BeanCalendarDay.parseISO(rawFrozen) else {
+                throw BeanMetadataError.invalidArgument("Invalid frozenSinceISO date")
+            }
+            frozenSinceISO = BeanCalendarDay.formatISO(epochDay: epochDay)
+        } else {
+            frozenSinceISO = nil
+        }
+        guard (0...maxAccumulatedFrozenDays).contains(meta.accumulatedFrozenDays) else {
+            throw BeanMetadataError.invalidArgument("Invalid accumulatedFrozenDays")
+        }
         for (k, v) in meta.updatedAt {
             guard !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   k.utf16.count <= 64,
@@ -1114,7 +1399,9 @@ public actor BeanMetadataStore {
             coverHash: try cleanSingleLine(meta.coverHash, maxChars: maxCoverHashChars, label: "Cover hash"),
             updatedAt: meta.updatedAt,
             deleted: meta.deleted,
-            deletedAtMs: meta.deleted ? meta.deletedAtMs : nil
+            deletedAtMs: meta.deleted ? meta.deletedAtMs : nil,
+            frozenSinceISO: frozenSinceISO,
+            accumulatedFrozenDays: meta.accumulatedFrozenDays
         )
     }
 
@@ -1255,6 +1542,12 @@ public actor BeanMetadataStore {
                 if meta.deleted { item["deleted"] = true }
                 if meta.deleted, let deletedAtMs = meta.deletedAtMs {
                     item["deletedAtMs"] = NSNumber(value: deletedAtMs)
+                }
+                if let frozenSinceISO = meta.frozenSinceISO, !frozenSinceISO.isEmpty {
+                    item["frozenSinceISO"] = frozenSinceISO
+                }
+                if meta.accumulatedFrozenDays > 0 {
+                    item["accumulatedFrozenDays"] = NSNumber(value: meta.accumulatedFrozenDays)
                 }
             }
             batchesObject[batchId] = item
@@ -1455,6 +1748,24 @@ public actor BeanMetadataStore {
             }
             meta.deleted = deleted
             meta.deletedAtMs = deletedAtMs
+            if allowV4 {
+                if let rawFrozen = try optString(item, "frozenSinceISO"), !rawFrozen.isEmpty {
+                    guard let frozenDay = BeanCalendarDay.parseISO(rawFrozen) else {
+                        throw BeanMetadataError.corruptedStore("Invalid frozenSinceISO date")
+                    }
+                    meta.frozenSinceISO = BeanCalendarDay.formatISO(epochDay: frozenDay)
+                } else {
+                    meta.frozenSinceISO = nil
+                }
+                if let rawAccumulated = try optExactInt64(item, "accumulatedFrozenDays") {
+                    guard (0...Int64(maxAccumulatedFrozenDays)).contains(rawAccumulated) else {
+                        throw BeanMetadataError.corruptedStore("Invalid accumulatedFrozenDays")
+                    }
+                    meta.accumulatedFrozenDays = Int(rawAccumulated)
+                } else {
+                    meta.accumulatedFrozenDays = 0
+                }
+            }
             if !meta.isEmpty { batchResult[batchId] = meta }
         }
         return Snapshot(beans: beanResult, batches: batchResult)

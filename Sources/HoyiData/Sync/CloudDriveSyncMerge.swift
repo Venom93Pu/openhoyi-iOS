@@ -743,12 +743,45 @@ public enum CloudDriveSyncMerge {
             out.roastedOnCleared = roastWinner.metadata.roastedOnCleared
             if let ts = roastWinner.metadata.updatedAt["roastDateIso"] { updatedAt["roastDateIso"] = ts }
 
-            let statusWinner = pickRecord("storageStatus")
+            // Merge storageStatus + archived + deleted + freezeState tuple atomically
+            // using the combined freezeState / storageStatus clock so freeze fields can never tear.
+            let anyFreezeOrStatusClock = sorted.contains {
+                $0.metadata.updatedAt[BeanMetadataStore.freezeStateClockKey] != nil
+                    || $0.metadata.updatedAt["storageStatus"] != nil
+            }
+            func freezeOrStatusClock(_ rec: SyncedBatchMetadataRecord) -> Int64 {
+                guard anyFreezeOrStatusClock else { return rec.updatedAtMs }
+                let fTs = rec.metadata.updatedAt[BeanMetadataStore.freezeStateClockKey] ?? -1
+                let sTs = rec.metadata.updatedAt["storageStatus"] ?? -1
+                return max(fTs, sTs)
+            }
+            var statusWinner = newest
+            var bestStatusTs = freezeOrStatusClock(newest)
+            for cand in sorted.dropFirst() {
+                let ts = freezeOrStatusClock(cand)
+                if ts > bestStatusTs || (ts == bestStatusTs && statusWinner.updatedByDeviceId.utf16.lexicographicallyPrecedes(cand.updatedByDeviceId.utf16)) {
+                    bestStatusTs = ts
+                    statusWinner = cand
+                }
+            }
             out.storageStatus = statusWinner.metadata.storageStatus
             out.archived = statusWinner.metadata.archived
             out.deleted = statusWinner.metadata.deleted
             out.deletedAtMs = statusWinner.metadata.deleted ? statusWinner.metadata.deletedAtMs : nil
-            if let ts = statusWinner.metadata.updatedAt["storageStatus"] { updatedAt["storageStatus"] = ts }
+            out.frozenSinceISO = (statusWinner.metadata.storageStatus == BeanMetadataStore.statusFrozen)
+                ? statusWinner.metadata.frozenSinceISO
+                : nil
+            out.accumulatedFrozenDays = max(0, statusWinner.metadata.accumulatedFrozenDays)
+            if let ts = statusWinner.metadata.updatedAt["storageStatus"] {
+                updatedAt["storageStatus"] = ts
+            } else {
+                updatedAt.removeValue(forKey: "storageStatus")
+            }
+            if let ts = statusWinner.metadata.updatedAt[BeanMetadataStore.freezeStateClockKey] {
+                updatedAt[BeanMetadataStore.freezeStateClockKey] = ts
+            } else {
+                updatedAt.removeValue(forKey: BeanMetadataStore.freezeStateClockKey)
+            }
 
             let priceWinner = pickRecord("priceCents")
             out.priceCents = priceWinner.metadata.priceCents
