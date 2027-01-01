@@ -124,6 +124,10 @@ public enum DomainReadOnlyQuery {
     public static let maxCurveDocumentBytes = 32_768
     public static let listBrewNotesMaxChars = 120
     public static let listRemarkMaxChars = 100
+    public static let blindCuppingResultTagName = "blind_cupping_result"
+    public static let blindCuppingResultOpeningTag = #"<blind_cupping_result untrusted="true" dataOnly="true">"#
+    public static let blindCuppingResultClosingTag = "</blind_cupping_result>"
+    public static let maxBlindCuppingPromptBodyChars = 4_000
 
     private static let validStorageStatuses: Set<String> = [
         BeanMetadataStore.statusStock,
@@ -1116,6 +1120,7 @@ public enum DomainReadOnlyQuery {
         beanDisplayNames: [String: String] = [:],
         curveDisplayNames: [String: String] = [:],
         physicsDiagnosticsByShotId: [String: ShotPhysicsSummary] = [:],
+        consistencyByShotId: [String: ShotConsistencyReport] = [:],
         sinceMs: Int64? = nil,
         untilMs: Int64? = nil,
         updatedSinceMs: Int64? = nil,
@@ -1253,6 +1258,7 @@ public enum DomainReadOnlyQuery {
                 "notesUpdatedAtMs": notes.notesUpdatedAtMs ?? NSNull(),
                 "hasReviewNotes": hasNotes,
                 ShotPhysicsSummary.JSONKey.physicsDiagnostics: physicsDiagnosticsByShotId[obs.id].map(physicsDiagnosticsObject) ?? NSNull(),
+                ShotConsistencyReport.JSONKey.consistencyReport: consistencyByShotId[obs.id].map(consistencyReportObject) ?? NSNull(),
             ]
         }
     }
@@ -1297,6 +1303,212 @@ public enum DomainReadOnlyQuery {
             ShotPhysicsSummary.JSONKey.effectiveSampleCount: summary.effectiveSampleCount,
             ShotPhysicsSummary.JSONKey.caveat: summary.caveat,
         ]
+    }
+
+    /// Canonical 1:1 JSON projection for `ShotConsistencyReport` shared across HOYI.AI
+    /// (`extraction_history`) and Open MCP (`list_extraction_history`).
+    public static func consistencyReportObject(_ report: ShotConsistencyReport) -> [String: Any] {
+        func rounded(_ value: Double?, decimals: Int) -> Any {
+            guard let value, value.isFinite else { return NSNull() }
+            let scale = pow(10.0, Double(decimals))
+            let roundedValue = (value * scale).rounded() / scale
+            return NSNumber(value: roundedValue == -0.0 ? 0.0 : roundedValue)
+        }
+
+        let isInsufficient = report.baselineKind == .insufficientBaseline
+        let scoreValue: Any = isInsufficient
+            ? NSNull()
+            : (report.score.map { min(100, max(0, $0)) } ?? NSNull())
+        let baselineShotIds: [String] = isInsufficient
+            ? []
+            : report.baselineShotIds.map { prefixUTF16($0, 80) }
+        let baselineSampleCount: Int = isInsufficient ? 0 : max(0, report.baselineSampleCount)
+        let factorsJSON: [[String: Any]] = isInsufficient
+            ? []
+            : report.factors.map { factor in
+                [
+                    ShotConsistencyReport.JSONKey.factorId: prefixUTF16(factor.id, 64),
+                    ShotConsistencyReport.JSONKey.factorScore: min(100, max(0, factor.score)),
+                    ShotConsistencyReport.JSONKey.factorDeltaValue: rounded(factor.deltaValue, decimals: 3),
+                    ShotConsistencyReport.JSONKey.factorUnit: prefixUTF16(factor.unit, 32),
+                    ShotConsistencyReport.JSONKey.factorSummaryZh: prefixUTF16(factor.summaryZh, 160),
+                    ShotConsistencyReport.JSONKey.factorSummaryEn: prefixUTF16(factor.summaryEn, 160),
+                ]
+            }
+
+        return [
+            ShotConsistencyReport.JSONKey.score: scoreValue,
+            ShotConsistencyReport.JSONKey.baselineKind: report.baselineKind.rawValue,
+            ShotConsistencyReport.JSONKey.baselineShotIds: baselineShotIds,
+            ShotConsistencyReport.JSONKey.baselineSampleCount: baselineSampleCount,
+            ShotConsistencyReport.JSONKey.baselineLabelZh: prefixUTF16(report.baselineLabelZh, 120),
+            ShotConsistencyReport.JSONKey.baselineLabelEn: prefixUTF16(report.baselineLabelEn, 120),
+            ShotConsistencyReport.JSONKey.factors: factorsJSON,
+        ]
+    }
+
+    /// Formats a revealed `BlindCuppingSession` into a concise, untrusted-data-bounded prompt
+    /// context suitable for `openAiWorkbench(initialPrompt:)`.
+    /// Hard anti-spoiler guard: returns `nil` whenever `session.phase != .revealed`.
+    public static func blindCuppingSummaryPromptContext(
+        session: BlindCuppingSession,
+        localeIsZh: Bool
+    ) -> String? {
+        guard session.phase == .revealed else {
+            return nil
+        }
+
+        let posixLocale = Locale(identifier: "en_US_POSIX")
+        let visibleCups = BlindCuppingPresentationModel.visibleCups(for: session)
+
+        let shortId = sanitizeUntrustedBlockField(session.shortId, maxUnits: 32) ?? "unknown"
+        let sourceModeText: String
+        switch session.sourceMode {
+        case .liveBrew:
+            sourceModeText = localeIsZh ? "现场顺序盲测" : "Live sequential blind brew"
+        case .historyPick:
+            sourceModeText = localeIsZh ? "历史挑杯盲评" : "History blind cupping"
+        }
+        let variableTitle = session.controlVariable.displayTitle(localeIsZh: localeIsZh)
+
+        let safeBeanName = sanitizeUntrustedBlockField(session.beanName, maxUnits: 100)
+        let safeBeanId = sanitizeUntrustedBlockField(session.beanId, maxUnits: 80)
+        let beanLineValue: String
+        if let safeBeanName, let safeBeanId {
+            beanLineValue = localeIsZh ? "\(safeBeanName)（beanId: \(safeBeanId)）" : "\(safeBeanName) (beanId: \(safeBeanId))"
+        } else if let safeBeanName {
+            beanLineValue = safeBeanName
+        } else if let safeBeanId {
+            beanLineValue = "beanId: \(safeBeanId)"
+        } else {
+            beanLineValue = localeIsZh ? "未关联" : "Unspecified"
+        }
+
+        let preferredLineValue: String = {
+            if let preferredCup = visibleCups.first(where: \.isPreferred) {
+                let code = sanitizeUntrustedBlockField(preferredCup.blindCode, maxUnits: 16) ?? preferredCup.blindCode
+                if let label = sanitizeUntrustedBlockField(preferredCup.revealedVariableLabel, maxUnits: 120) {
+                    return localeIsZh ? "杯 \(code)（\(label)）" : "Cup \(code) (\(label))"
+                }
+                return localeIsZh ? "杯 \(code)" : "Cup \(code)"
+            }
+            if let code = sanitizeUntrustedBlockField(session.preferredCupCode, maxUnits: 16) {
+                return localeIsZh ? "杯 \(code)" : "Cup \(code)"
+            }
+            return localeIsZh ? "未选择" : "None selected"
+        }()
+
+        var bodyLines: [String] = []
+        if localeIsZh {
+            bodyLines.append("实验编号：\(shortId)")
+            bodyLines.append("来源模式：\(sourceModeText)")
+            bodyLines.append("控制变量：\(variableTitle)")
+            bodyLines.append("咖啡豆：\(beanLineValue)")
+            if let baseline = sanitizeUntrustedBlockField(session.baselineSummary, maxUnits: 200) {
+                bodyLines.append("固定基准：\(baseline)")
+            }
+            bodyLines.append("随机杯序：\(session.shuffled ? "是" : "否")")
+            bodyLines.append("偏好杯：\(preferredLineValue)")
+            if let conclusion = sanitizeUntrustedBlockField(session.conclusionSummary, maxUnits: 240) {
+                bodyLines.append("实验结论：\(conclusion)")
+            }
+            bodyLines.append("各杯揭晓明细：")
+        } else {
+            bodyLines.append("Session: \(shortId)")
+            bodyLines.append("Source mode: \(sourceModeText)")
+            bodyLines.append("Controlled variable: \(variableTitle)")
+            bodyLines.append("Bean: \(beanLineValue)")
+            if let baseline = sanitizeUntrustedBlockField(session.baselineSummary, maxUnits: 200) {
+                bodyLines.append("Fixed baseline: \(baseline)")
+            }
+            bodyLines.append("Shuffled order: \(session.shuffled ? "Yes" : "No")")
+            bodyLines.append("Preferred cup: \(preferredLineValue)")
+            if let conclusion = sanitizeUntrustedBlockField(session.conclusionSummary, maxUnits: 240) {
+                bodyLines.append("Conclusion: \(conclusion)")
+            }
+            bodyLines.append("Revealed cups:")
+        }
+
+        if visibleCups.isEmpty {
+            bodyLines.append(localeIsZh ? "- 暂无杯位记录" : "- None")
+        } else {
+            for cup in visibleCups {
+                let code = sanitizeUntrustedBlockField(cup.blindCode, maxUnits: 16) ?? "?"
+                var segments: [String] = []
+
+                if let variableLabel = sanitizeUntrustedBlockField(cup.revealedVariableLabel, maxUnits: 120) {
+                    segments.append(localeIsZh ? "变量=\(variableLabel)" : "variable=\(variableLabel)")
+                }
+                if let curveId = sanitizeUntrustedBlockField(cup.revealedCurveId, maxUnits: 80) {
+                    segments.append(localeIsZh ? "曲线=\(curveId)" : "curve=\(curveId)")
+                }
+                if let tempC = cup.revealedTemperatureC {
+                    segments.append(localeIsZh ? "水温=\(tempC)°C" : "temp=\(tempC)°C")
+                }
+                if let shotId = sanitizeUntrustedBlockField(cup.shotId ?? cup.snapshot?.shotId, maxUnits: 80) {
+                    segments.append(localeIsZh ? "萃取记录=\(shotId)" : "shotId=\(shotId)")
+                }
+                if let snapshot = cup.snapshot {
+                    if let elapsedMs = snapshot.elapsedMs, elapsedMs >= 0 {
+                        let secs = String(format: "%.1fs", locale: posixLocale, Double(elapsedMs) / 1_000.0)
+                        segments.append(localeIsZh ? "时长=\(secs)" : "duration=\(secs)")
+                    }
+                    if let weight = snapshot.finalWeightHundredthsGram, weight >= 0 {
+                        let grams = String(format: "%.1f g", locale: posixLocale, Double(weight) / 100.0)
+                        segments.append(localeIsZh ? "液重=\(grams)" : "yield=\(grams)")
+                    }
+                    if let peak = snapshot.peakPressureBar, peak.isFinite {
+                        let bar = String(format: "%.1f bar", locale: posixLocale, peak)
+                        segments.append(localeIsZh ? "峰值压力=\(bar)" : "peakPressure=\(bar)")
+                    }
+                    if let resistance = snapshot.meanResistance, resistance.isFinite {
+                        let res = String(format: "%.2f bar/(mL/s)", locale: posixLocale, resistance)
+                        segments.append(localeIsZh ? "平均阻力=\(res)" : "meanResistance=\(res)")
+                    }
+                    if let consistency = snapshot.consistencyScore {
+                        let clamped = min(100, max(0, consistency))
+                        segments.append(localeIsZh ? "复现度=\(clamped)/100" : "consistency=\(clamped)/100")
+                    }
+                }
+                if let rating = cup.rating {
+                    segments.append(localeIsZh ? "评分=\(rating)/5" : "rating=\(rating)/5")
+                }
+                let safeTags = cup.flavorTags
+                    .prefix(12)
+                    .compactMap { sanitizeUntrustedBlockField($0, maxUnits: 40) }
+                if !safeTags.isEmpty {
+                    let joined = safeTags.joined(separator: localeIsZh ? "、" : ", ")
+                    segments.append(localeIsZh ? "风味=\(joined)" : "tags=\(joined)")
+                }
+                if let note = sanitizeUntrustedBlockField(cup.tastingNote, maxUnits: 240) {
+                    segments.append(localeIsZh ? "品鉴笔记=\(note)" : "note=\(note)")
+                }
+
+                let details = segments.isEmpty
+                    ? (localeIsZh ? "暂无明细" : "no details")
+                    : segments.joined(separator: " | ")
+                if localeIsZh {
+                    let preferredMarker = cup.isPreferred ? " [偏好]" : ""
+                    bodyLines.append("- 杯 \(code)\(preferredMarker)：\(details)")
+                } else {
+                    let preferredMarker = cup.isPreferred ? " [Preferred]" : ""
+                    bodyLines.append("- Cup \(code)\(preferredMarker): \(details)")
+                }
+            }
+        }
+
+        let boundedBody = joinBoundedLines(bodyLines, maxUnits: maxBlindCuppingPromptBodyChars)
+        let leadIn = localeIsZh
+            ? "请结合以下已揭晓的控变量盲测记录，分析被测变量对萃取参数与杯测风味的影响，并给出下一杯的具体调参方向。"
+            : "Please analyze the revealed controlled-variable blind cupping result below, correlate the tested variable with extraction metrics and cup flavor, and recommend concrete next-cup dial-in adjustments."
+
+        return """
+        \(leadIn)
+
+        \(blindCuppingResultOpeningTag)
+        \(boundedBody)
+        \(blindCuppingResultClosingTag)
+        """
     }
 
     // MARK: - Current Status & Machine Context
@@ -1811,5 +2023,39 @@ public enum DomainReadOnlyQuery {
             used += cost
         }
         return out
+    }
+
+    private static func sanitizeUntrustedBlockField(_ raw: String?, maxUnits: Int) -> String? {
+        guard let raw else { return nil }
+        let flattened = raw.unicodeScalars.map { scalar -> String in
+            if scalar.value < 0x20 || scalar.value == 0x7F {
+                return " "
+            }
+            return String(scalar)
+        }.joined()
+        let collapsed = flattened
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !collapsed.isEmpty else { return nil }
+        let bounded = prefixUTF16(collapsed, maxUnits)
+        return bounded
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    private static func joinBoundedLines(_ lines: [String], maxUnits: Int) -> String {
+        var kept: [String] = []
+        var used = 0
+        for line in lines {
+            let sepCost = kept.isEmpty ? 0 : 1
+            let cost = line.utf16.count + sepCost
+            if used + cost > maxUnits {
+                break
+            }
+            kept.append(line)
+            used += cost
+        }
+        return kept.joined(separator: "\n")
     }
 }

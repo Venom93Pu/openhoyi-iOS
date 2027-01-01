@@ -2,12 +2,25 @@ import HoyiData
 import HoyiPresentation
 import SwiftUI
 
+private enum HistoryChartDisplayMode: String, Equatable {
+    case timeline
+    case phasePortrait
+}
+
+private struct ClonedCurveEditorDraft: Identifiable {
+    let id = UUID()
+    let fitResult: CurveFitResult
+    let sourceName: String
+}
+
 /// History list/detail view with:
 /// - Proportional two-pane list/detail (`360pt` / `304pt` compact) on `>=840pt` (`decision.twoPaneAllowed`).
 /// - Clean localized status pill + subtle raw status code & sample count metadata (de-duplicated).
 /// - Unified 6+1 `LiveExtractionCanvasChart` static replay (`曲线 N/6` / `N/7`, shared right flow axis,
-///   monochrome left-lever opening curve, and Settings-toggleable `#378` zero-phase smoothing) + persistent
-///   uncalibrated scale notice.
+///   monochrome left-lever opening curve, and Settings-toggleable `#378` zero-phase smoothing) + `P–Q`
+///   phase portrait toggle (bidirectional video cursor sync) + persistent uncalibrated scale notice.
+/// - Single-shot consistency scorecard (`ShotConsistencyCardView`), Lever-to-Auto Schema 4 curve cloning
+///   (`LeverToAutoCloneSheetView` -> `CurveEditorSheetHost`), and Blind A/B/C Cupping Lab entry.
 /// - Inline `BrewJournal` tasting review (7 quick flavor chips, 3-tier 1/3/5 rating preserving synced 2/4),
 ///   one-tap bean deduction revert, dual-shot comparison, and ShotShare/CSV workbench triggers.
 struct HistoryListAndDetailView: View {
@@ -17,12 +30,19 @@ struct HistoryListAndDetailView: View {
     @State private var loadedSamples: [ShotPoint] = []
     @State private var loadedStageMarkers: [ShotStageMarker] = []
     @State private var loadedShotId: String?
+    @State private var loadedConsistencyReport: ShotConsistencyReport? = nil
+    @State private var loadedConsistencyShotId: String? = nil
+    @State private var chartDisplayMode: HistoryChartDisplayMode = .timeline
     @State private var showingNarrowDetail: Bool = false
     @State private var pendingDeleteEntry: ShotHistoryEntry?
     @State private var pendingRevertEntry: ShotHistoryEntry?
     @State private var showingCleanupEmptyDialog: Bool = false
     @State private var showingComparison: Bool = false
     @State private var showingShareWorkbench: Bool = false
+    @State private var showingBlindCuppingLab: Bool = false
+    @State private var showingCloneSheet: Bool = false
+    @State private var queuedClonedCurveDraft: ClonedCurveEditorDraft? = nil
+    @State private var pendingClonedCurveDraft: ClonedCurveEditorDraft? = nil
     @State private var aiReportSharePayload: AiReportShareSheetPayload? = nil
     @State private var showPhysicsOverlayOnMainChart: Bool = false
     @State private var filterCriteria = ShotHistoryFilterCriteria()
@@ -64,6 +84,10 @@ struct HistoryListAndDetailView: View {
     private var sampleReloadKey: String {
         guard let entry = selectedEntry else { return "none" }
         return "\(entry.id)|\(entry.status.rawValue)|\(entry.endedAtMs ?? 0)|\(entry.weightHundredthsGram ?? -1)|\(store.selectedDestination == .history)"
+    }
+
+    private var consistencyExternalTriggerKey: String {
+        "\(store.pinnedGhostShotId ?? "none")|\(store.historyEntries.count)"
     }
 
     private var displayedHistoryEntries: [ShotHistoryEntry] {
@@ -137,12 +161,23 @@ struct HistoryListAndDetailView: View {
         .onChange(of: selectedEntry?.id) { _, _ in
             videoCursorElapsedMs = nil
             chartScrubSeekRequest = nil
+            loadedConsistencyReport = nil
+            loadedConsistencyShotId = nil
             syncReviewDraftIfNeeded(force: false)
         }
         .task(id: sampleReloadKey) {
             syncReviewDraftIfNeeded(force: false)
             await loadSamplesForSelected()
         }
+        .task(id: consistencyExternalTriggerKey) {
+            guard let entry = selectedEntry,
+                  loadedShotId == entry.id,
+                  !loadedSamples.isEmpty else {
+                return
+            }
+            await recomputeConsistency(for: entry, samples: loadedSamples)
+        }
+        .hoyiTypeBoundary()
         .sheet(isPresented: $showingComparison) {
             if let entry = selectedEntry {
                 comparisonSheetContent(for: entry)
@@ -166,6 +201,24 @@ struct HistoryListAndDetailView: View {
                 onDismiss: { aiReportSharePayload = nil }
             )
         }
+        .hoyiTypeBoundary()
+        .sheet(isPresented: $showingBlindCuppingLab) {
+            blindCuppingSheetContent()
+        }
+        .sheet(isPresented: $showingCloneSheet, onDismiss: {
+            if let queued = queuedClonedCurveDraft {
+                queuedClonedCurveDraft = nil
+                pendingClonedCurveDraft = queued
+            }
+        }) {
+            if let entry = selectedEntry {
+                cloneSheetContent(for: entry)
+            }
+        }
+        .sheet(item: $pendingClonedCurveDraft) { draft in
+            clonedCurveEditorSheetContent(for: draft)
+        }
+        .hoyiTypeBoundary()
         .confirmationDialog(
             strings("history_revert_bean_title"),
             isPresented: Binding(
@@ -245,6 +298,79 @@ struct HistoryListAndDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func blindCuppingSheetContent() -> some View {
+        let view = BlindCuppingLabSheetView(
+            store: store,
+            photoWallpaper: isPhotoWallpaper,
+            onDismiss: { showingBlindCuppingLab = false }
+        )
+        if #available(iOS 18.0, *) {
+            view.presentationSizing(.page)
+        } else {
+            view
+        }
+    }
+
+    @ViewBuilder
+    private func cloneSheetContent(for entry: ShotHistoryEntry) -> some View {
+        let curveName = resolvedCurveName(for: entry)
+        let samples = loadedShotId == entry.id ? loadedSamples : []
+        let view = LeverToAutoCloneSheetView(
+            sourceEntry: entry,
+            sourceName: curveName,
+            samples: samples,
+            photoWallpaper: isPhotoWallpaper,
+            onOpenInEditor: { fitResult in
+                queuedClonedCurveDraft = ClonedCurveEditorDraft(
+                    fitResult: fitResult,
+                    sourceName: curveName
+                )
+                showingCloneSheet = false
+            },
+            onDismiss: {
+                queuedClonedCurveDraft = nil
+                showingCloneSheet = false
+            }
+        )
+        if #available(iOS 18.0, *) {
+            view.presentationSizing(.page)
+        } else {
+            view
+        }
+    }
+
+    @ViewBuilder
+    private func clonedCurveEditorSheetContent(for draft: ClonedCurveEditorDraft) -> some View {
+        let stageCount = draft.fitResult.profile.stages.count
+        let rmseText = String(
+            format: "%.2f",
+            locale: Locale(identifier: "en_US_POSIX"),
+            draft.fitResult.metrics.pressureRmseBar
+        )
+        let banner = strings.bi(
+            "由「\(draft.sourceName)」拟合生成（\(stageCount) 段 · 压力误差 ±\(rmseText) bar）· 可微调后保存并套用试跑",
+            "Fitted from \"\(draft.sourceName)\" (\(stageCount) stages · P RMSE ±\(rmseText) bar) · Fine-tune, then save or save & apply"
+        )
+        let view = CurveEditorSheetHost(
+            store: store,
+            original: nil,
+            prefill: draft.fitResult.document,
+            preservePrefillId: false,
+            startInAdvancedMode: true,
+            aiDraftBanner: banner,
+            onSaved: { _ in
+                saveHapticTrigger &+= 1
+                pendingClonedCurveDraft = nil
+            }
+        )
+        if #available(iOS 18.0, *) {
+            view.presentationSizing(.page)
+        } else {
+            view
+        }
+    }
+
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "clock.arrow.circlepath")
@@ -258,6 +384,22 @@ struct HistoryListAndDetailView: View {
                 .foregroundStyle(theme.muted)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
+            Button {
+                selectionHapticTrigger &+= 1
+                showingBlindCuppingLab = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "flask.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(strings.bi("盲测实验台", "Blind Cupping"))
+                        .hoyiTypography(.action, weightOverride: 550, singleLine: true)
+                }
+                .padding(.horizontal, 18)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiTinted(shape: .capsule))
+            .accessibilityIdentifier("history_blind_cupping_button")
+            .padding(.top, 4)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -313,6 +455,10 @@ struct HistoryListAndDetailView: View {
                 },
                 onTapCleanupEmpty: {
                     showingCleanupEmptyDialog = true
+                },
+                onTapBlindCupping: {
+                    selectionHapticTrigger &+= 1
+                    showingBlindCuppingLab = true
                 }
             )
             .hoyiTypeBoundary()
@@ -597,36 +743,55 @@ struct HistoryListAndDetailView: View {
                         )
                     }
 
-                    // Unified 6+1 saved TSV sample curve replay (`曲线 N/6` / `N/7` + `#378` static zero-phase smoother + stage cut markers)
-                    LiveExtractionCanvasChart(
-                        points: currentSamples,
-                        axisMode: decision.compactHome ? decision.fullWidthChartAxisMode : decision.chartAxisMode,
-                        seriesSelection: store.chartSeriesSelection,
-                        smoothingPolicy: store.chartDisplaySmoother,
-                        leverAvailable: hasLeverOpening,
-                        liveLeverOpeningPercent: nil,
-                        stageMarkers: loadedShotId == entry.id ? loadedStageMarkers : [],
-                        isLiveMode: false,
-                        height: decision.compactLandscapeExtraction ? 182 : 240,
-                        photoWallpaper: isPhotoWallpaper,
-                        physicsOverlay: showPhysicsOverlayOnMainChart ? physicsCardModel.overlay : nil,
-                        externalCursorElapsedMs: mediaRecord != nil ? videoCursorElapsedMs : nil,
-                        onScrubElapsedMsChanged: mediaRecord != nil ? { elapsedMs in
-                            if let elapsedMs {
-                                videoCursorElapsedMs = nil
-                                chartScrubSeekCounter &+= 1
-                                chartScrubSeekRequest = ShotVideoScrubSeekRequest(
-                                    id: chartScrubSeekCounter,
-                                    elapsedMs: elapsedMs
-                                )
-                            } else {
-                                videoCursorElapsedMs = nil
+                    if !currentSamples.isEmpty {
+                        HistoryChartModeSwitchStrip(
+                            mode: $chartDisplayMode,
+                            photoWallpaper: isPhotoWallpaper,
+                            onSelected: {
+                                selectionHapticTrigger &+= 1
                             }
-                        } : nil,
-                        onToggleMetric: { metric in
-                            Task { await store.toggleChartSeriesMetric(metric) }
-                        }
-                    )
+                        )
+                        .hoyiTypeBoundary()
+                    }
+
+                    let scrubCallback = makeChartScrubCallback(hasMedia: mediaRecord != nil)
+                    if !currentSamples.isEmpty && chartDisplayMode == .phasePortrait {
+                        let portrait = ShotPhasePortraitProjection.build(
+                            points: currentSamples,
+                            analysis: physicsAnalysis,
+                            stageMarkers: loadedShotId == entry.id ? loadedStageMarkers : []
+                        )
+                        ShotPhasePortraitCanvasView(
+                            projection: portrait,
+                            height: decision.compactLandscapeExtraction ? 182 : 240,
+                            photoWallpaper: isPhotoWallpaper,
+                            externalCursorElapsedMs: mediaRecord != nil ? videoCursorElapsedMs : nil,
+                            onScrubElapsedMsChanged: scrubCallback,
+                            accessibilityContainerId: "history_pq_canvas_card"
+                        )
+                        .hoyiTypeBoundary()
+                    } else {
+                        // Unified 6+1 saved TSV sample curve replay (`曲线 N/6` / `N/7` + `#378` static zero-phase smoother + stage cut markers)
+                        LiveExtractionCanvasChart(
+                            points: currentSamples,
+                            axisMode: decision.compactHome ? decision.fullWidthChartAxisMode : decision.chartAxisMode,
+                            seriesSelection: store.chartSeriesSelection,
+                            smoothingPolicy: store.chartDisplaySmoother,
+                            leverAvailable: hasLeverOpening,
+                            liveLeverOpeningPercent: nil,
+                            stageMarkers: loadedShotId == entry.id ? loadedStageMarkers : [],
+                            isLiveMode: false,
+                            height: decision.compactLandscapeExtraction ? 182 : 240,
+                            photoWallpaper: isPhotoWallpaper,
+                            physicsOverlay: showPhysicsOverlayOnMainChart ? physicsCardModel.overlay : nil,
+                            externalCursorElapsedMs: mediaRecord != nil ? videoCursorElapsedMs : nil,
+                            onScrubElapsedMsChanged: scrubCallback,
+                            onToggleMetric: { metric in
+                                Task { await store.toggleChartSeriesMetric(metric) }
+                            }
+                        )
+                        .hoyiTypeBoundary()
+                    }
 
                     // Subtle sample count metadata strip (preserves `history_sample_count_value` UITest ID)
                     HStack(spacing: 4) {
@@ -721,22 +886,54 @@ struct HistoryListAndDetailView: View {
                                     Image(systemName: isPinnedAsGhost ? "pin.fill" : "pin")
                                         .font(.system(size: 13, weight: .semibold))
                                     Text(strings.bi(
-                                        isPinnedAsGhost ? "已钉选为 Ghost 标杆（点击取消）" : "钉选为实时 Ghost 参考标杆",
-                                        isPinnedAsGhost ? "Pinned as Ghost Benchmark (Tap to Unpin)" : "Pin as Live Ghost Benchmark"
+                                        isPinnedAsGhost ? "已钉选 Ghost" : "钉选 Ghost",
+                                        isPinnedAsGhost ? "Ghost Pinned" : "Pin Ghost"
                                     ))
                                     .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
                                 }
+                                .padding(.horizontal, 8)
                                 .frame(maxWidth: .infinity)
                                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                             }
                             .buttonStyle(
                                 isPinnedAsGhost
-                                    ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                                    ? .hoyiTinted(shape: .rounded(theme.innerCellRadius))
                                     : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
                             )
+                            .accessibilityAddTraits(isPinnedAsGhost ? [.isSelected] : [])
                             .accessibilityIdentifier("history_pin_ghost_button")
+
+                            Button {
+                                selectionHapticTrigger &+= 1
+                                showingCloneSheet = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text(strings.bi("克隆为高级曲线", "Clone to Curve"))
+                                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                }
+                                .padding(.horizontal, 8)
+                                .frame(maxWidth: .infinity)
+                                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                            }
+                            .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                            .accessibilityIdentifier("history_clone_to_advanced_button")
+                        }
+                        .hoyiTypeBoundary()
+
+                        if let consistencyReport = (loadedConsistencyShotId == entry.id ? loadedConsistencyReport : nil) {
+                            ShotConsistencyCardView(
+                                report: consistencyReport,
+                                photoWallpaper: isPhotoWallpaper,
+                                compactLandscape: decision.compactLandscapeExtraction,
+                                accessibilityContainerId: "history_consistency_card"
+                            )
+                            .hoyiTypeBoundary()
                         }
 
                         ShotPhysicsDiagnosticsCardView(
@@ -1399,11 +1596,29 @@ struct HistoryListAndDetailView: View {
         }
     }
 
+    private func makeChartScrubCallback(hasMedia: Bool) -> ((Int64?) -> Void)? {
+        guard hasMedia else { return nil }
+        return { elapsedMs in
+            if let elapsedMs {
+                videoCursorElapsedMs = nil
+                chartScrubSeekCounter &+= 1
+                chartScrubSeekRequest = ShotVideoScrubSeekRequest(
+                    id: chartScrubSeekCounter,
+                    elapsedMs: elapsedMs
+                )
+            } else {
+                videoCursorElapsedMs = nil
+            }
+        }
+    }
+
     private func loadSamplesForSelected() async {
         guard let entry = selectedEntry else {
             loadedSamples = []
             loadedStageMarkers = []
             loadedShotId = nil
+            loadedConsistencyReport = nil
+            loadedConsistencyShotId = nil
             return
         }
         let targetId = entry.id
@@ -1414,10 +1629,96 @@ struct HistoryListAndDetailView: View {
         loadedSamples = samples
         loadedStageMarkers = markers
         loadedShotId = targetId
+        await recomputeConsistency(for: entry, samples: samples)
+    }
+
+    private func recomputeConsistency(for entry: ShotHistoryEntry, samples: [ShotPoint]) async {
+        guard !samples.isEmpty else {
+            loadedConsistencyReport = nil
+            loadedConsistencyShotId = entry.id
+            return
+        }
+        let report = await store.computeSingleShotConsistency(for: entry, samples: samples)
+        guard !Task.isCancelled, selectedEntry?.id == entry.id else { return }
+        loadedConsistencyReport = report
+        loadedConsistencyShotId = entry.id
     }
 }
 
-/// Flat non-generic top filter & cleanup toolbar for `HistoryListAndDetailView` (1 MB stack-safe).
+/// Flat non-generic segmented capsule switcher for `时间轴` / `P–Q 相平面` (`>= 48pt` hit targets, 1 MB stack-safe).
+private struct HistoryChartModeSwitchStrip: View {
+    @Binding var mode: HistoryChartDisplayMode
+    let photoWallpaper: Bool
+    let onSelected: () -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    var body: some View {
+        HStack(spacing: 4) {
+            segmentButton(
+                target: .timeline,
+                icon: "waveform.path.ecg",
+                title: strings.bi("时间轴", "Timeline"),
+                accessibilityId: "history_chart_mode_timeline"
+            )
+            segmentButton(
+                target: .phasePortrait,
+                icon: "point.topleft.down.to.point.bottomright.curvepath",
+                title: strings.bi("P–Q 相平面", "P–Q Phase"),
+                accessibilityId: "history_chart_mode_pq"
+            )
+        }
+        .padding(4)
+        .frame(maxWidth: .infinity)
+        .background(
+            Capsule(style: .continuous)
+                .fill(photoWallpaper ? theme.innerCellFill.opacity(0.92) : theme.innerCellFill)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(theme.cardBorderStroke, lineWidth: 0.75)
+                .allowsHitTesting(false)
+        )
+    }
+
+    private func segmentButton(
+        target: HistoryChartDisplayMode,
+        icon: String,
+        title: String,
+        accessibilityId: String
+    ) -> some View {
+        let isSelected = (mode == target)
+        return Button {
+            guard mode != target else { return }
+            mode = target
+            onSelected()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                Text(title)
+                    .hoyiTypography(.caption, weightOverride: isSelected ? 700 : 550, singleLine: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .foregroundStyle(isSelected ? theme.onPrimary : theme.ink)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isSelected ? theme.primary : Color.clear)
+            )
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityIdentifier(accessibilityId)
+    }
+}
+
+/// Flat non-generic top filter, cleanup & Blind Cupping toolbar for `HistoryListAndDetailView` (1 MB stack-safe).
 private struct HistoryToolbarStrip: View {
     let hideEmptySamples: Bool
     let hiddenEmptyCount: Int
@@ -1425,6 +1726,7 @@ private struct HistoryToolbarStrip: View {
     let isNavigationLocked: Bool
     let onToggleHideEmpty: () -> Void
     let onTapCleanupEmpty: () -> Void
+    let onTapBlindCupping: () -> Void
 
     @Environment(\.hoyiStrings) private var strings
 
@@ -1443,43 +1745,74 @@ private struct HistoryToolbarStrip: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button(action: onToggleHideEmpty) {
-                HStack(spacing: 5) {
-                    Image(systemName: hideEmptySamples ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                        .font(.system(size: 13, weight: .medium))
-                    Text(toggleLabel)
-                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
-                .padding(.horizontal, 12)
-                .frame(maxWidth: showCleanupButton ? .infinity : nil)
-                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-            }
-            .buttonStyle(hideEmptySamples ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
-            .accessibilityIdentifier("history_filter_empty_toggle")
-
+        VStack(alignment: .leading, spacing: 8) {
             if showCleanupButton {
-                Button(action: onTapCleanupEmpty) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "trash")
-                            .font(.system(size: 13, weight: .medium))
-                        Text(strings.bi("清理空记录 (\(cleanableEmptyCount))", "Clean empty (\(cleanableEmptyCount))"))
-                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity)
-                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                HStack(spacing: 8) {
+                    toggleEmptyButton
+                    cleanupEmptyButton
                 }
-                .buttonStyle(.hoyiDestructive(prominent: false, shape: .capsule))
-                .accessibilityIdentifier("history_cleanup_empty_button")
+                blindCuppingButton
             } else {
-                Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    toggleEmptyButton
+                    blindCuppingButton
+                }
             }
         }
+    }
+
+    private var toggleEmptyButton: some View {
+        Button(action: onToggleHideEmpty) {
+            HStack(spacing: 5) {
+                Image(systemName: hideEmptySamples ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .font(.system(size: 13, weight: .medium))
+                Text(toggleLabel)
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity)
+            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(hideEmptySamples ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
+        .accessibilityIdentifier("history_filter_empty_toggle")
+    }
+
+    private var cleanupEmptyButton: some View {
+        Button(action: onTapCleanupEmpty) {
+            HStack(spacing: 5) {
+                Image(systemName: "trash")
+                    .font(.system(size: 13, weight: .medium))
+                Text(strings.bi("清理空记录 (\(cleanableEmptyCount))", "Clean empty (\(cleanableEmptyCount))"))
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity)
+            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(.hoyiDestructive(prominent: false, shape: .capsule))
+        .accessibilityIdentifier("history_cleanup_empty_button")
+    }
+
+    private var blindCuppingButton: some View {
+        Button(action: onTapBlindCupping) {
+            HStack(spacing: 5) {
+                Image(systemName: "flask.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(strings.bi("盲测实验台", "Blind Cupping"))
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity)
+            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(.hoyiTinted(shape: .capsule))
+        .accessibilityIdentifier("history_blind_cupping_button")
     }
 }
 

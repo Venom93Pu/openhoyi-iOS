@@ -4,13 +4,16 @@ import HoyiSession
 import SwiftUI
 
 /// Dual-shot comparison sheet rendering:
+/// - Sticky compact `Shot A / Shot B` legend + A/B consistency badge + compact Δ summary strip at top.
+/// - Collapsible full-width A/B `P–Q` phase portrait overlay (`ShotPhasePortraitCanvasView`) synced
+///   bidirectionally with the shared `scrubbedTimeMs` cursor.
+/// - Full-width A vs B consistency scorecard (`ShotConsistencyCardView`) with 4 weighted drift factors.
 /// - 6 standard comparison `Canvas` charts (`pressure`, `water`, `waterFlow`, `temperature`, `weight`, `yield`)
 ///   plus on-demand monochrome `leverOpening` (`#372` / `#379`) when at least one cup recorded physical left-lever
 ///   opening samples; `FLOW` (scale derivative) stays live-only.
 /// - `曲线 N/6` (`N/7` when lever data is present) curve selector sheet.
 /// - Display-only `#378` static zero-phase smoothing (`store.chartDisplaySmoother`, `.leverOpening` exempt)
 ///   while interactive scrub readouts and Δ summaries always use 100% raw unsmoothed observations.
-/// - Sticky compact `Shot A / Shot B` legend + compact Δ summary strip at top.
 /// - Shot A solid stroke vs Shot B dashed stroke with fixed semantic metric colors.
 struct DualShotComparisonView: View {
     private static let baseComparisonMetrics: [ComparisonMetric] = [
@@ -43,6 +46,10 @@ struct DualShotComparisonView: View {
     @State private var scrubSnapHapticTrigger: Int = 0
     @State private var visibleMetrics: Set<ComparisonMetric> = Set(baseComparisonMetrics)
     @State private var showSeriesSelector: Bool = false
+    @State private var isPhasePortraitExpanded: Bool = true
+    @State private var phaseProjectionA: ShotPhasePortraitProjection? = nil
+    @State private var phaseProjectionB: ShotPhasePortraitProjection? = nil
+    @State private var dualConsistencyReport: ShotConsistencyReport? = nil
 
     init(
         store: AppShellStore,
@@ -63,12 +70,22 @@ struct DualShotComparisonView: View {
     }
 
     private var entryA: ShotHistoryEntry? {
-        store.historyEntries.first(where: { $0.id == shotAId }) ?? (shotAId == initialShotA.id ? initialShotA : nil)
+        if let found = store.historyEntries.first(where: { $0.id == shotAId }) {
+            return found
+        }
+        if shotAId == initialShotA.id { return initialShotA }
+        if shotAId == initialShotB?.id { return initialShotB }
+        return nil
     }
 
     private var entryB: ShotHistoryEntry? {
         guard let shotBId else { return nil }
-        return store.historyEntries.first(where: { $0.id == shotBId })
+        if let found = store.historyEntries.first(where: { $0.id == shotBId }) {
+            return found
+        }
+        if shotBId == initialShotB?.id { return initialShotB }
+        if shotBId == initialShotA.id { return initialShotA }
+        return nil
     }
 
     private var alignedPair: (a: ExtractionReference.Timeline, b: ExtractionReference.Timeline, invalid: Bool) {
@@ -174,7 +191,8 @@ struct DualShotComparisonView: View {
                         entryB: entryB,
                         summaryA: summaryA,
                         summaryB: summaryB,
-                        selectorFraction: fraction
+                        selectorFraction: fraction,
+                        consistencyScore: dualConsistencyReport?.score
                     )
                     .hoyiTypeBoundary()
 
@@ -184,6 +202,35 @@ struct DualShotComparisonView: View {
                             originNotice(pairA: pair.a, pairB: pair.b, invalid: pair.invalid).hoyiTypeBoundary()
 
                             if let entryA, let entryB {
+                                if let projA = phaseProjectionA, let projB = phaseProjectionB {
+                                    DualShotPhasePortraitCardView(
+                                        projectionA: projA,
+                                        projectionB: projB,
+                                        isExpanded: isPhasePortraitExpanded,
+                                        photoWallpaper: isPhotoWallpaper,
+                                        externalCursorElapsedMs: scrubbedTimeMs,
+                                        onToggleExpanded: {
+                                            isPhasePortraitExpanded.toggle()
+                                        },
+                                        onScrubElapsedMsChanged: { rawMs in
+                                            handlePhasePortraitScrub(
+                                                rawMs: rawMs,
+                                                alignedA: pair.a.points,
+                                                alignedB: pair.b.points
+                                            )
+                                        }
+                                    )
+                                    .hoyiTypeBoundary()
+                                }
+
+                                if let report = dualConsistencyReport {
+                                    dualShotConsistencyCard(
+                                        report: report,
+                                        compactLandscape: useTwoColumnMetrics
+                                    )
+                                    .hoyiTypeBoundary()
+                                }
+
                                 differencesCard(entryA: entryA, entryB: entryB, summaryA: summaryA, summaryB: summaryB).hoyiTypeBoundary()
                             } else if entryB == nil {
                                 infoBanner(strings("history_cup_second_pending"))
@@ -283,7 +330,8 @@ struct DualShotComparisonView: View {
         entryB: ShotHistoryEntry?,
         summaryA: [ComparisonDifferences.Metric: ComparisonDifferences.Reading],
         summaryB: [ComparisonDifferences.Metric: ComparisonDifferences.Reading],
-        selectorFraction: (visible: Int, total: Int)
+        selectorFraction: (visible: Int, total: Int),
+        consistencyScore: Int?
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
@@ -353,6 +401,9 @@ struct DualShotComparisonView: View {
             if entryA != nil, entryB != nil {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        if let consistencyScore {
+                            compactConsistencyScoreChip(score: consistencyScore)
+                        }
                         ForEach(ComparisonDifferences.Metric.allCases, id: \.self) { metric in
                             let a = summaryA[metric] ?? .missing(.noSamples)
                             let b = summaryB[metric] ?? .missing(.noSamples)
@@ -368,6 +419,54 @@ struct DualShotComparisonView: View {
         .overlay(alignment: .bottom) {
             HoyiHairlineDivider()
         }
+    }
+
+    private func compactConsistencyScoreChip(score: Int) -> some View {
+        let scoreColor: Color = {
+            if score >= 85 { return theme.success }
+            if score >= 65 { return theme.preheatAmber }
+            return theme.alarm
+        }()
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(scoreColor)
+                .frame(width: 6, height: 6)
+            Text(strings.bi("复现度", "Match"))
+                .hoyiTypography(.caption, singleLine: true)
+                .foregroundStyle(theme.muted)
+            Text(verbatim: "\(score)/100")
+                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                .foregroundStyle(scoreColor)
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            Capsule(style: .continuous)
+                .fill(scoreColor.opacity(theme.isDark ? 0.18 : 0.11))
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(scoreColor.opacity(theme.isDark ? 0.42 : 0.30), lineWidth: 0.6)
+        )
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("comparison_sticky_consistency_badge")
+    }
+
+    private func dualShotConsistencyCard(
+        report: ShotConsistencyReport,
+        compactLandscape: Bool
+    ) -> some View {
+        ShotConsistencyCardView(
+            report: report,
+            photoWallpaper: isPhotoWallpaper,
+            compactLandscape: compactLandscape,
+            accessibilityContainerId: "comparison_consistency_card"
+        )
+        .hoyiTypeBoundary()
+        .padding(8)
+        .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
     }
 
     private func compactDeltaChip(
@@ -1140,10 +1239,79 @@ struct DualShotComparisonView: View {
         return "\(curveName) · \(timeText)"
     }
 
-    private func applyScrubbedTime(_ resolved: Int64) {
+    private func applyScrubbedTime(_ resolved: Int64, triggerHaptic: Bool = true) {
         guard scrubbedTimeMs != resolved else { return }
         scrubbedTimeMs = resolved
-        scrubSnapHapticTrigger &+= 1
+        if triggerHaptic {
+            scrubSnapHapticTrigger &+= 1
+        }
+    }
+
+    private func handlePhasePortraitScrub(
+        rawMs: Int64?,
+        alignedA: [ShotPoint],
+        alignedB: [ShotPoint]
+    ) {
+        guard let rawMs else {
+            if scrubbedTimeMs != nil {
+                scrubbedTimeMs = nil
+            }
+            return
+        }
+        let snapped = ChartScrubMath.snapComparisonTime(
+            first: alignedA,
+            second: alignedB,
+            targetMs: rawMs
+        )
+        applyScrubbedTime(snapped ?? rawMs, triggerHaptic: false)
+    }
+
+    private func recomputeLabAnalytics() {
+        guard let entryA, let entryB else {
+            phaseProjectionA = nil
+            phaseProjectionB = nil
+            dualConsistencyReport = nil
+            return
+        }
+
+        let pair = alignedPair
+        let hasAlignedPoints = !pair.invalid && (!pair.a.points.isEmpty || !pair.b.points.isEmpty)
+        if hasAlignedPoints {
+            let analysisA = ShotPhysicsDiagnostics.analyze(
+                points: pair.a.points,
+                curve: store.physicsCurveReference(for: entryA.curveId)
+            )
+            let analysisB = ShotPhysicsDiagnostics.analyze(
+                points: pair.b.points,
+                curve: store.physicsCurveReference(for: entryB.curveId)
+            )
+            phaseProjectionA = ShotPhasePortraitProjection.build(
+                points: pair.a.points,
+                analysis: analysisA,
+                stageMarkers: alignedStageMarkersA
+            )
+            phaseProjectionB = ShotPhasePortraitProjection.build(
+                points: pair.b.points,
+                analysis: analysisB,
+                stageMarkers: alignedStageMarkersB
+            )
+        } else {
+            phaseProjectionA = nil
+            phaseProjectionB = nil
+        }
+
+        if !samplesA.isEmpty && !samplesB.isEmpty {
+            dualConsistencyReport = store.computeDualShotConsistency(
+                primaryEntry: entryA,
+                primarySamples: samplesA,
+                referenceEntry: entryB,
+                referenceSamples: samplesB
+            )
+        } else if hasAlignedPoints {
+            dualConsistencyReport = .insufficientBaseline()
+        } else {
+            dualConsistencyReport = nil
+        }
     }
 
     private func swapCups() {
@@ -1159,6 +1327,7 @@ struct DualShotComparisonView: View {
         stageMarkersA = oldMarkersB
         stageMarkersB = oldMarkersA
         scrubbedTimeMs = nil
+        recomputeLabAnalytics()
         swapHapticTrigger &+= 1
     }
 
@@ -1191,6 +1360,93 @@ struct DualShotComparisonView: View {
         samplesB = loadedB
         stageMarkersA = markersA
         stageMarkersB = markersB
+        recomputeLabAnalytics()
+    }
+}
+
+// MARK: - Full-Width A/B P–Q Phase Portrait Overlay Card
+
+private struct DualShotPhasePortraitCardView: View {
+    let projectionA: ShotPhasePortraitProjection
+    let projectionB: ShotPhasePortraitProjection
+    let isExpanded: Bool
+    let photoWallpaper: Bool
+    let externalCursorElapsedMs: Int64?
+    let onToggleExpanded: () -> Void
+    let onScrubElapsedMsChanged: (Int64?) -> Void
+
+    @State private var toggleHapticTrigger: Int = 0
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: isExpanded ? 10 : 0) {
+            headerToggleButton.hoyiTypeBoundary()
+
+            if isExpanded {
+                ShotPhasePortraitCanvasView(
+                    projection: projectionA,
+                    referenceProjection: projectionB,
+                    primaryLabel: "A",
+                    referenceLabel: "B",
+                    height: 220,
+                    photoWallpaper: photoWallpaper,
+                    externalCursorElapsedMs: externalCursorElapsedMs,
+                    onScrubElapsedMsChanged: onScrubElapsedMsChanged,
+                    accessibilityContainerId: "comparison_pq_card"
+                )
+                .hoyiTypeBoundary()
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.card, photoWallpaper: photoWallpaper)
+        .hoyiHaptic(.selection, trigger: toggleHapticTrigger)
+    }
+
+    private var headerToggleButton: some View {
+        Button {
+            toggleHapticTrigger &+= 1
+            onToggleExpanded()
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(strings.bi("A / B P–Q 相平面叠加", "A / B P–Q Phase Overlay"))
+                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    if !isExpanded {
+                        Text(strings.bi(
+                            "对比 A / B 压力–流速轨迹与等阻力分布",
+                            "Compare A / B pressure–flow loops and iso-R trajectories"
+                        ))
+                        .hoyiTypography(.caption)
+                        .foregroundStyle(theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 4) {
+                    Text(strings.bi(isExpanded ? "收起" : "展开", isExpanded ? "Hide" : "Show"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(theme.muted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("comparison_pq_toggle_button")
     }
 }
 

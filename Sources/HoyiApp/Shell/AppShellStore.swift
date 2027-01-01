@@ -166,6 +166,11 @@ final class AppShellStore {
     @ObservationIgnored private var companionRecordingTimerTask: Task<Void, Never>? = nil
     @ObservationIgnored private var companionRecordingStartedDate: Date? = nil
 
+    // V0.13.0 Extraction Lab: Blind A/B/C Cupping Lab (sandbox-isolated, backup-excluded)
+    private(set) var blindCuppingStore: BlindCuppingStore?
+    private(set) var blindCuppingSessions: [BlindCuppingSession] = []
+    var activeBlindCuppingSession: BlindCuppingSession?
+
     // M7 Zero-Entitlement iCloud Drive Incremental Sync Coordinator
     let cloudDriveSyncCoordinator = CloudDriveSyncCoordinator()
     @ObservationIgnored var isApplyingCloudDriveSyncReload: Bool = false
@@ -711,6 +716,7 @@ final class AppShellStore {
         self.sandbox = initialSandbox
         self.preferencesStore = PreferencesStore(sandbox: initialSandbox)
         self.credentialVault = initialSandbox.makeCredentialVault()
+        self.blindCuppingStore = BlindCuppingStore(sandbox: initialSandbox)
         self.strings = HoyiStrings.make(language: .chinese)
     }
 
@@ -986,6 +992,9 @@ final class AppShellStore {
 
     func setShotHistoryStoreInternal(_ store: ShotHistoryStore?) {
         shotHistoryStore = store
+        if !isApplyingCloudDriveSyncReload {
+            activeBlindCuppingSession = nil
+        }
     }
 
     func setStartingExtractionInternal(_ value: Bool) {
@@ -1002,6 +1011,7 @@ final class AppShellStore {
 
     func reloadPreferencesFromExtension() async {
         await reloadPreferences()
+        await reloadBlindCuppingForCurrentSandbox(clearActiveSession: !isApplyingCloudDriveSyncReload)
     }
 
     func ownsMockRuntimeInternal(_ mock: MockDeviceRuntime) -> Bool {
@@ -1066,6 +1076,14 @@ final class AppShellStore {
 
     func setShotCaptureCoordinatorInternal(_ coordinator: ShotCaptureCoordinator?) {
         shotCaptureCoordinator = coordinator
+    }
+
+    func setBlindCuppingStoreInternal(_ store: BlindCuppingStore?) {
+        blindCuppingStore = store
+    }
+
+    func setBlindCuppingSessionsInternal(_ sessions: [BlindCuppingSession]) {
+        blindCuppingSessions = sessions
     }
 
     func setShotCameraCompanionActiveInternal(_ active: Bool) {
@@ -3294,6 +3312,7 @@ final class AppShellStore {
 
     private func activateSandbox(for mode: AppRuntimeMode) async {
         await teardownShotCameraForSandboxSwitch()
+        resetBlindCuppingForSandboxSwitch()
         await teardownLanForSandboxSwitch()
         await teardownAiForSandboxSwitch()
         stopMockPolling()
@@ -3398,6 +3417,8 @@ final class AppShellStore {
             activeCurveId = factoryCurveCatalog?.curves.first?.id
         }
         await bootstrapShotCameraForCurrentSandbox()
+        guard runtimeMode == mode else { return }
+        await bootstrapBlindCuppingForCurrentSandbox()
         guard runtimeMode == mode else { return }
         await refreshHistory()
         await refreshDiagnosticsStorage()

@@ -6,7 +6,7 @@
 
 **A native SwiftUI control center for HOYI espresso machines on iPad &amp; iPhone**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.12.1-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.1)
+[![Latest Release](https://img.shields.io/badge/Release-v0.13.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.13.0)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-step-free-self-signing-install)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#build-from-source)
@@ -103,6 +103,11 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 - **5 brands, 12 scale variants**: Works with popular models from BOOKOO, Felicita, TIMEMORE, Acaia, and DiFluid, supporting hardware/software tare and automatic stop-by-weight.
 - **Gets closer to your target weight &amp; records true settled yield**: While connected to a scale, the app predicts pump stop early from live flow rate, observes post-stop dripping non-blockingly to refine future lag calibration, and saves the settled final cup weight to your shot history and AI review without inflating shot duration (preserving the pre-lift peak if you lift the cup early)—while stopping immediately if a scale disconnects or times out during a weight-driven shot.
 
+### Extraction Lab (v0.13.0): Lever-to-Auto Clone, Blind Cupping &amp; P–Q Phase Portrait
+- **Clone great manual lever shots into 1–20 stage advanced curves**: Tap **Clone to Curve** on any recorded shot to deterministically fit its telemetry into a valid Schema 4 advanced profile. Switch live between **Simple (3–4)**, **Balanced (5–8, default)**, and **Detailed (up to 16)** stages while comparing measured vs. fitted curves, pressure RMSE, and inferred temperature; low-flow soaks map automatically to pump-off bloom, unscaled shots degrade honestly to water/time exits, and one tap hands the draft into the Advanced Curve Editor.
+- **Anti-spoiler Blind A/B/C Cupping Lab**: Launch from the History toolbar (keeping the 5-category Settings hub and 5-tab layout lean) in either **Live Brew** or **Pick History Shots** mode. Isolate a single variable (grind, temperature, curve, or brew ratio) across 2–3 shuffled cups while masking real recipe names and settings until reveal, rate with **Blind Tasting Note** tags, save snapshot-backed archives isolated from 30-day history trimming, optionally write conclusions back to bean notes and shot journals, and ask HOYI.AI to interpret the revealed session.
+- **Video-synced P–Q phase portrait &amp; 0–100 consistency score**: Toggle **Timeline / P–Q Phase** right above the Shot History chart to inspect pressure-flow resistance loops, iso-resistance guides, and channeling spikes with bidirectional cursor sync to bottomless shot videos—plus full-width A/B P–Q overlays in Dual-Shot Comparison. Consistency scores compare against a pinned same-curve Ghost shot first (then a recent 5-shot median, or honestly report **Baseline Pending** with zero fabricated scores), breaking drift down across preinfusion, peak pressure, resistance stability, and finish flow/time, exposed 1:1 to HOYI.AI.
+
 ### Live Ghost Reference, Stage Cut Lines &amp; Puck Diagnostics
 - **Compare against your best shot &amp; trace stage transitions**: Pin or auto-match a 5-star shot from the same bean or curve as a subtle dashed reference overlay on the live extraction chart. Advanced curves display crisp stage transition markers across live charts, shot replay, dual-shot comparison, and shared posters, with safe extended CSV exports (6 core columns plus optional beverage weight, stage index, and lever opening).
 - **Clear post-shot diagnostics**: Scrub horizontally across any saved shot to inspect exact recorded pressure, input flow, output flow, temperature, and beverage weight. Expand Puck Diagnostics to review resistance trends, conductance shifts, channeling spikes, and first-drip timing.
@@ -136,7 +141,7 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 One Universal installer covers both **iPad and iPhone** and uses just **1 free Apple ID App ID**—no jailbreak and no paid Apple Developer account required.
 
 1. **Download the unsigned IPA**
-   Download [`OpenHOYI-v0.12.1-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.12.1/OpenHOYI-v0.12.1-unsigned.ipa) from [GitHub Releases (v0.12.1)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.1) (and optionally verify integrity with `SHA256SUMS.txt` on the same page).
+   Download [`OpenHOYI-v0.13.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.13.0/OpenHOYI-v0.13.0-unsigned.ipa) from [GitHub Releases (v0.13.0)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.13.0) (and optionally verify integrity with `SHA256SUMS.txt` on the same page).
 2. **Install with your preferred sideloading tool**
    - **SideStore (recommended, computer-free refresh)**: Open SideStore on your iPad/iPhone, tap `+`, and choose the downloaded IPA.
    - **AltStore**: Run AltServer on macOS/Windows over the same Wi-Fi (or USB) and import the IPA in AltStore.
@@ -203,21 +208,23 @@ All core logic, safety guards, and iPad/iPhone UI flows have been verified throu
 Please stay beside the machine during your first real runs and report any hardware quirks via [GitHub Issues](https://github.com/Venom93Pu/openhoyi-iOS/issues).
 
 <details>
-<summary><strong>Developer Verification &amp; Release Audit Details (v0.12.1)</strong></summary>
+<summary><strong>Developer Verification &amp; Release Audit Details (v0.13.0)</strong></summary>
 
-#### Automated Gates &amp; Audits (`v0.12.1` · Verified in Unit Tests / Mock / Simulators)
+#### Automated Gates &amp; Audits (`v0.13.0` · Verified in Unit Tests / Mock / Simulators)
 
 | Check | Result |
 |---|---|
-| SwiftPM unit tests (8 test targets) | **726 / 726 PASS** (48 XCTest + 678 Swift Testing: `HoyiProtocolTests` 54, `HoyiSessionTests` 72, `HoyiBluetoothTests` 81, `HoyiDataTests` 183, `HoyiDiagnosticsTests` 18, `HoyiPresentationTests` 139, `HoyiAITests` 104, `HoyiNetworkTests` 75 — adding `AudioSessionPolicyTests` covering legal `.playback` + `.mixWithOthers`/`.duckOthers`, rejecting `.ambient + .duckOthers`, shared lease reference counting, and `< 3%` zero-volume detection alongside full `ShotMediaStore`/`ShotCameraProtocol`/Keychain Grant v2 regression) |
+| SwiftPM unit tests (8 test targets) | **757 / 757 PASS** (48 XCTest + 709 Swift Testing: `HoyiProtocolTests` 54, `HoyiSessionTests` 72, `HoyiBluetoothTests` 81, `HoyiDataTests` 207, `HoyiDiagnosticsTests` 18, `HoyiPresentationTests` 143, `HoyiAITests` 107, `HoyiNetworkTests` 75 — adding `LeverToAutoCurveFitterTests`, `ShotConsistencyScorerTests`, `ShotPhasePortraitProjectionTests`, `BlindCuppingStoreTests`, `DomainReadOnlyExtractionLabTests`, and `ExtractionLabAiPromptTests`) |
 | Web Share v3 cross-codec tests (Node) | **17 / 17 PASS** (`scripts/test_web_curve_v3.mjs`; `node --check website/curve/curve.js` &amp; `website/app.js` OK, zero RUM/analytics) |
-| Dual-simulator sharded Mock XCUITests (iPad Pro 11" M5 + iPhone 18 Pro Max) | `v0.12.1` 8-suite verification **8 / 8 PASS** (26 / 26 executions, 0 failures) on both devices: `M2SettingsAndBackupUITests` (iPad 210.5s / iPhone 219.1s), `M8ShotVideoCaptureUITests` (iPad 222.4s / iPhone 228.1s), `CoreBrewFlowUITests` (iPad 83.4s / iPhone 81.9s), `VisualResilienceUITests` (iPad 38.9s / iPhone 45.6s), `M5aUpstreamSyncUITests` (iPad 86.7s / iPhone 105.7s), `M5bAiWorkbenchUITests` (iPad 224.2s / iPhone 220.3s), `M5cDeviceHubLanUITests` (iPad 151.8s / iPhone 147.9s), `M6bExperienceUITests` (iPad 41.4s / iPhone 41.4s) |
-| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `140,050` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 10,903` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
-| OpenSpec strict validation &amp; `Info.plist` | Active **34 / 34 PASS** &amp; Archived **28 / 28 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK` (zero new permissions and zero `.entitlements` added) |
+| Dual-simulator sharded Mock XCUITests (iPad Pro 11" M5 + iPhone 18 Pro Max) | `v0.13.0` core &amp; regression shard **10 / 10 tests (20 / 20 device runs) PASS**: `M9ExtractionLabUITests` 3/3 (iPad 134.9s / iPhone 126.4s covering P–Q switch, consistency, 3-tier clone → Advanced Curve Editor, 4-step anti-spoiler blind cupping &amp; 5-group Settings parity), `M8ShotVideoCaptureUITests` 3/3 (iPad 239.2s / iPhone 244.3s), `M2SettingsAndBackupUITests` 4/4 (3/4 + targeted picker re-run PASS on both devices) |
+| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `146,233` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 10,903` (`OVER_12K = 0`, highest new v0.13.0 view `4,914`, well below the `< 12,000` real-device 1 MB stack limit) |
+| OpenSpec strict validation &amp; `Info.plist` | Active **35 / 35 PASS** &amp; Archived **29 / 29 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK` (zero new permissions, zero `.entitlements`, 23 `PreferenceGroup` cases unchanged) |
 | Public safety &amp; privacy audit (`scripts/audit_public_safety.py`) | **0 findings** (across remotes, git config, commit history, and tracked/historical blobs) |
-| Release Unsigned IPA SHA-256 | [`OpenHOYI-v0.12.1-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.12.1/OpenHOYI-v0.12.1-unsigned.ipa) (~28.31 MiB): `9b1da21fb827f69f26e736f3f4e05b0ebfcec7b9c3b87cad428d1e32530fbe35` ([Release v0.12.1](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.1)) |
+| Release Unsigned IPA SHA-256 | [`OpenHOYI-v0.13.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.13.0/OpenHOYI-v0.13.0-unsigned.ipa) (~29.29 MiB): `56bdf600da91b9b1a9b3e230120769d212fa12c31cd12758b372367c790cb352` ([Release v0.13.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.13.0)) |
 
 #### Pending Physical Hardware &amp; Live Network Acceptance
+
+- **Physical lever-cloned hot-switch tracking &amp; live multi-cup blind brewing (`v0.13.0`)**: real-machine pressure/flow tracking accuracy when running cloned Schema 4 multi-stage curves via `0x02` hot-switching on a physical HOYI (`1.1.3`–`1.1.6`), plus live back-to-back 2–3 cup blind cupping with physical hardware and live HOYI.AI interpretation.
 
 - **Physical Silent-Mode audio previews, CoreAudio mixing/ducking &amp; Bluetooth DAC feel (`v0.12.1`)**: audible playback on physical iPhone/iPad with Silent Mode engaged across all three sound previews, clean background music mixing &amp; `.duckOthers` restoration, `< 3%` media-volume hint behavior, and clean Bluetooth speaker attack with the `35 ms` DAC wake lead-in.
 - **Physical cameras, Wireless Companion &amp; DIY LAN cameras (`v0.12.0`)**: real iPhone/iPad silent capture (focus/AE-AF lock and torch), iPadOS 17+ USB-C external UVC capture, cross-device physical iPad ↔ iPhone `Shot Camera v1` pairing/transfer, physical ESP32-CAM / Raspberry Pi cameras, and live multimodal API visual reviews.
