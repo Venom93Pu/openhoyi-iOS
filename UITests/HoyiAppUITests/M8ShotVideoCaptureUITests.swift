@@ -245,6 +245,14 @@ final class M8ShotVideoCaptureUITests: HoyiAppUITestBase {
         attachQAScreenshot("\(deviceLandscapePrefix)_m8_04_ai_staged_contact_sheet")
 
         closeAiWorkbenchSheet()
+
+        // Clean up camera mode back to Off so subsequent UITest classes start from default state.
+        openDeviceHubCameraPane()
+        let offModeBtn = button("shot_camera_mode_off")
+        if scrollInRightPaneUpFirstToElement(offModeBtn, maxSwipes: 8) || waitForElement(offModeBtn, timeout: 3) {
+            tapFixedButton(offModeBtn)
+            _ = waitUntil(timeout: 3.0) { offModeBtn.isSelected }
+        }
     }
 
     // MARK: - Test 3: AI Settings Visual Auto-Review Requires Explicit Privacy Confirmation
