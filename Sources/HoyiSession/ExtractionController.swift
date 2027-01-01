@@ -28,6 +28,7 @@ public struct WeightReading: Equatable, Hashable, Sendable {
 
 public enum StopReason: String, Equatable, Hashable, Sendable {
     case targetWeight = "TARGET_WEIGHT"
+    case stageComplete = "STAGE_COMPLETE"
     case scaleUnavailable = "SCALE_UNAVAILABLE"
     case tareUnconfirmed = "TARE_UNCONFIRMED"
     case startConditionsChanged = "START_CONDITIONS_CHANGED"
@@ -363,6 +364,11 @@ public protocol CoffeeControl: AnyObject {
         beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
         done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
     )
+    func hotSwitch(
+        _ parameters: StartParameters,
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
+    )
     func stop(done: @escaping @HoyiSessionActor (GattOperationResult) -> Void)
 }
 
@@ -378,6 +384,14 @@ public extension CoffeeControl {
 
     func start(_ parameters: StartParameters, done: @escaping @HoyiSessionActor (GattOperationResult) -> Void) {
         start(parameters, beforeDispatch: { true }, done: done)
+    }
+
+    func hotSwitch(
+        _ parameters: StartParameters,
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
+    ) {
+        done(.failed(reason: "hot-switch unsupported by coffee control"))
     }
 }
 
@@ -418,6 +432,7 @@ public final class CoffeeSessionControl: CoffeeControl {
     private struct StopOwner: Sendable {
         let address: String
         let slot: Int
+        let generation: UInt64
     }
 
     private let session: DeviceSession
@@ -476,7 +491,7 @@ public final class CoffeeSessionControl: CoffeeControl {
         }
         nextStartAttempt &+= 1
         let attemptId = nextStartAttempt
-        let owner = StopOwner(address: address, slot: parameters.slot)
+        let owner = StopOwner(address: address, slot: parameters.slot, generation: context.generation)
         session.startExtraction(
             parameters: parameters,
             context: context,
@@ -497,6 +512,24 @@ public final class CoffeeSessionControl: CoffeeControl {
                 }
                 done(result)
             }
+        )
+    }
+
+    public func hotSwitch(
+        _ parameters: StartParameters,
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool = { true },
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void
+    ) {
+        guard let owner = queuedStartOwner?.owner ?? stopOwner else {
+            done(.failed(reason: "no submitted start owns this hot-switch"))
+            return
+        }
+        session.hotSwitchExtraction(
+            parameters: parameters,
+            expectedAddress: owner.address,
+            expectedGeneration: owner.generation,
+            beforeDispatch: { (try? beforeDispatch()) ?? false },
+            callback: done
         )
     }
 
@@ -669,6 +702,7 @@ public final class ExtractionController {
         let target: Int
         let compensation: Int
         let predictiveStop: PredictiveStopConfiguration
+        let requirePreflightTareBaseline: Bool
         let deadline: Int64
         let beforeDispatch: @HoyiSessionActor () throws -> Bool
     }
@@ -712,15 +746,25 @@ public final class ExtractionController {
     private var stopIdleSince: Int64?
     private var lastStopIdleAt: Int64?
     private var target: Int = 0
+    private var requirePreflightTareBaseline: Bool = false
     private var postStartTareSent: Bool = false
     private var pendingStart: PendingStart?
     private var preflightTareWrittenAt: Int64?
     private var preflightTareWrittenSerial: UInt64?
     private var lastObservationSerial: UInt64?
+    private var hotSwitchInFlight: Bool = false
+    private var hotSwitchCount: Int = 0
+    private var stitchedElapsedOffsetSeconds: Int = 0
+    private var lastRawElapsedSeconds: Int = -1
+    private var lastStitchedElapsedSeconds: Int = 0
+    private var awaitingHotSwitchElapsedReset: Bool = false
 
     public var displayShotSerial: UInt64 { serial }
     public var preparingScale: Bool { pendingStart != nil }
     public var lastStopTriggerSnapshot: PredictiveStopTriggerSnapshot? { policy.lastStopTriggerSnapshot }
+    public var isHotSwitchInFlight: Bool { hotSwitchInFlight }
+    public var completedHotSwitchCount: Int { hotSwitchCount }
+    public var stitchedMachineElapsedSeconds: Int { lastStitchedElapsedSeconds }
 
     public var displayTareBaseline: DisplayTareBaseline? {
         guard displayStartSucceeded,
@@ -790,6 +834,7 @@ public final class ExtractionController {
         predictiveStop: PredictiveStopConfiguration = .disabled,
         suppressAutomaticTare: Bool = false,
         allowThermalLeadStart: Bool = false,
+        requirePreflightTareBaseline: Bool = false,
         beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool = { true }
     ) -> Bool {
         guard permitted(beforeDispatch) else { return false }
@@ -800,13 +845,14 @@ public final class ExtractionController {
               (targetHundredthsGram == 0 || compensationHundredthsGram < targetHundredthsGram) else {
             return false
         }
+        let needsPreflightScale = targetHundredthsGram > 0 || requirePreflightTareBaseline
         let now = clock()
         let sample = latest
         guard coffee.ready,
-              (scale.startAllowed || (targetHundredthsGram > 0 && canRetryTareForWeightStart())) else {
+              (scale.startAllowed || (needsPreflightScale && canRetryTareForWeightStart())) else {
             return false
         }
-        if targetHundredthsGram > 0 {
+        if needsPreflightScale {
             guard scale.capabilities.eligibleForTargetWeight,
                   scale.capabilities.supportsAnyTare,
                   scale.ready,
@@ -822,7 +868,7 @@ public final class ExtractionController {
         guard coffee.prepareStart(
             parameters,
             allowThermalLeadStart: allowThermalLeadStart,
-            allowTareIdleJitter: targetHundredthsGram > 0
+            allowTareIdleJitter: needsPreflightScale
         ) else {
             return false
         }
@@ -842,11 +888,18 @@ public final class ExtractionController {
         firstStopWrittenAt = nil
         automaticStopResends = 0
         target = targetHundredthsGram
-        postStartTareSent = suppressAutomaticTare
+        self.requirePreflightTareBaseline = requirePreflightTareBaseline
+        postStartTareSent = suppressAutomaticTare || needsPreflightScale
+        hotSwitchInFlight = false
+        hotSwitchCount = 0
+        stitchedElapsedOffsetSeconds = 0
+        lastRawElapsedSeconds = -1
+        lastStitchedElapsedSeconds = 0
+        awaitingHotSwitchElapsedReset = false
         stopReason = nil
         state = .starting
 
-        if targetHundredthsGram > 0 {
+        if needsPreflightScale {
             let useSoftwareTare = !scale.capabilities.tare && scale.capabilities.softwareTare
             if useSoftwareTare, let sample {
                 beginMachineStart(
@@ -855,6 +908,7 @@ public final class ExtractionController {
                     target: targetHundredthsGram,
                     compensation: compensationHundredthsGram,
                     predictiveStop: predictiveStop,
+                    requirePreflightTareBaseline: requirePreflightTareBaseline,
                     atMs: sample.receivedAtMs,
                     baseline: sample,
                     beforeDispatch: beforeDispatch,
@@ -866,6 +920,7 @@ public final class ExtractionController {
                     target: targetHundredthsGram,
                     compensation: compensationHundredthsGram,
                     predictiveStop: predictiveStop,
+                    requirePreflightTareBaseline: requirePreflightTareBaseline,
                     deadline: now + 5_000,
                     beforeDispatch: beforeDispatch
                 )
@@ -902,6 +957,7 @@ public final class ExtractionController {
                 target: targetHundredthsGram,
                 compensation: compensationHundredthsGram,
                 predictiveStop: predictiveStop,
+                requirePreflightTareBaseline: false,
                 atMs: now,
                 baseline: nil,
                 beforeDispatch: beforeDispatch
@@ -978,6 +1034,7 @@ public final class ExtractionController {
                 target: preparing.target,
                 compensation: preparing.compensation,
                 predictiveStop: preparing.predictiveStop,
+                requirePreflightTareBaseline: preparing.requirePreflightTareBaseline,
                 atMs: reading.receivedAtMs,
                 baseline: reading,
                 beforeDispatch: preparing.beforeDispatch
@@ -1037,7 +1094,7 @@ public final class ExtractionController {
                 done: { _ in }
             )
         }
-        if target > 0 && !scale.ready {
+        if (target > 0 || requirePreflightTareBaseline) && !scale.ready {
             requestStop(.scaleUnavailable)
             return
         }
@@ -1047,17 +1104,89 @@ public final class ExtractionController {
     }
 
     public func manualStop() {
+        stopWithReason(.manual)
+    }
+
+    public func stopWithReason(_ reason: StopReason) {
+        hotSwitchInFlight = false
         if pendingStart != nil {
-            abortPreflight(.manual)
+            abortPreflight(reason)
             return
         }
-        if state == .outcomeUnknown && coffee.ready {
+        if state == .outcomeUnknown && reason == .manual && coffee.ready {
             requestStop(.manual, explicitRetry: true)
         } else if state == .running || state == .starting {
-            if let reason = policy.manualStop(id: serial) {
+            if reason == .manual {
+                if let issued = policy.manualStop(id: serial) {
+                    requestStop(issued)
+                }
+            } else {
                 requestStop(reason)
             }
         }
+    }
+
+    /// Dispatches a mid-extraction `0x02` hot-switch frame while `.running`.
+    /// Never retries `.unknown`: receiving `.unknown` clears the display tare baseline and
+    /// transitions directly to `.outcomeUnknown`.
+    @discardableResult
+    public func hotSwitch(
+        _ parameters: StartParameters,
+        beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool = { true },
+        done: @escaping @HoyiSessionActor (GattOperationResult) -> Void = { _ in }
+    ) -> Bool {
+        guard state == .running,
+              coffee.ready,
+              !hotSwitchInFlight,
+              HotSwitchFramePolicy.permits(parameters),
+              permitted(beforeDispatch) else {
+            return false
+        }
+        let id = serial
+        hotSwitchInFlight = true
+        coffee.hotSwitch(
+            parameters,
+            beforeDispatch: { [weak self] in
+                guard let self else { return false }
+                return id == self.serial
+                    && self.state == .running
+                    && self.coffee.ready
+                    && self.hotSwitchInFlight
+                    && HotSwitchFramePolicy.permits(parameters)
+                    && self.permitted(beforeDispatch)
+            },
+            done: { [weak self] result in
+                guard let self else {
+                    done(result)
+                    return
+                }
+                guard id == self.serial else {
+                    done(result)
+                    return
+                }
+                self.hotSwitchInFlight = false
+                switch result {
+                case .succeeded:
+                    if self.state == .running {
+                        self.hotSwitchCount += 1
+                        self.stitchedElapsedOffsetSeconds = max(
+                            self.stitchedElapsedOffsetSeconds,
+                            self.lastStitchedElapsedSeconds
+                        )
+                        self.awaitingHotSwitchElapsedReset = true
+                    }
+                case .unknown:
+                    if self.state == .running {
+                        self.clearDisplayBaseline()
+                        self.state = .outcomeUnknown
+                    }
+                case .failed, .cancelled, .rejectedBeforeDispatch:
+                    break
+                }
+                done(result)
+            }
+        )
+        return true
     }
 
     /// Timestamp qualification shared with display evidence; cannot authorize control.
@@ -1076,7 +1205,30 @@ public final class ExtractionController {
         if case .extraction(let extraction) = frame {
             observedMachineExtractionSignal = true
             clearStopIdleEvidence()
-            policy.observeMachineElapsed(id: serial, seconds: extraction.elapsedSeconds, receivedAtMs: receivedAtMs)
+            let rawSec = max(0, extraction.elapsedSeconds)
+            let stitchedSec: Int
+            if hotSwitchCount > 0 {
+                if awaitingHotSwitchElapsedReset {
+                    if rawSec == 0 || (lastRawElapsedSeconds >= 0 && rawSec < lastRawElapsedSeconds) {
+                        awaitingHotSwitchElapsedReset = false
+                    }
+                } else if lastRawElapsedSeconds >= 0 && rawSec + 1 < lastRawElapsedSeconds {
+                    stitchedElapsedOffsetSeconds = max(
+                        stitchedElapsedOffsetSeconds,
+                        lastStitchedElapsedSeconds
+                    )
+                }
+                let candidate = (awaitingHotSwitchElapsedReset ? 0 : stitchedElapsedOffsetSeconds) + rawSec
+                stitchedSec = max(lastStitchedElapsedSeconds, candidate)
+                if awaitingHotSwitchElapsedReset {
+                    stitchedElapsedOffsetSeconds = max(stitchedElapsedOffsetSeconds, stitchedSec)
+                }
+            } else {
+                stitchedSec = rawSec
+            }
+            lastRawElapsedSeconds = rawSec
+            lastStitchedElapsedSeconds = stitchedSec
+            policy.observeMachineElapsed(id: serial, seconds: stitchedSec, receivedAtMs: receivedAtMs)
             let previousActive = lastActiveFrame
             if extraction.valveOpen {
                 lastActiveFrame = max(previousActive ?? receivedAtMs, receivedAtMs)
@@ -1103,6 +1255,13 @@ public final class ExtractionController {
         lastStartRejectedBeforeTransport = false
         machineStartSentAtMs = nil
         observedMachineExtractionSignal = false
+        hotSwitchInFlight = false
+        hotSwitchCount = 0
+        stitchedElapsedOffsetSeconds = 0
+        lastRawElapsedSeconds = -1
+        lastStitchedElapsedSeconds = 0
+        awaitingHotSwitchElapsedReset = false
+        requirePreflightTareBaseline = false
         policy.end(id: serial)
         state = .endedObserved
     }
@@ -1112,7 +1271,7 @@ public final class ExtractionController {
         latest = nil
         if pendingStart != nil {
             abortPreflight(.scaleUnavailable)
-        } else if target > 0 && state == .running {
+        } else if (target > 0 || requirePreflightTareBaseline) && state == .running {
             requestStop(.scaleUnavailable)
         }
     }
@@ -1125,6 +1284,7 @@ public final class ExtractionController {
         target: Int,
         compensation: Int,
         predictiveStop: PredictiveStopConfiguration,
+        requirePreflightTareBaseline: Bool,
         atMs: Int64,
         baseline: WeightReading?,
         beforeDispatch: @escaping @HoyiSessionActor () throws -> Bool,
@@ -1169,6 +1329,7 @@ public final class ExtractionController {
         }
         started = atMs
 
+        let needsScale = target > 0 || requirePreflightTareBaseline
         coffee.start(
             parameters,
             beforeDispatch: { [weak self] in
@@ -1180,7 +1341,7 @@ public final class ExtractionController {
                     && self.lastActiveFrame == nil
                     && self.coffee.ready
                     && self.scale.startAllowed
-                    && (target == 0 || (
+                    && (!needsScale || (
                         self.scale.capabilities.eligibleForTargetWeight
                             && self.scale.capabilities.supportsAnyTare
                             && self.scale.ready
@@ -1236,6 +1397,8 @@ public final class ExtractionController {
         pendingStart = nil
         preflightTareWrittenAt = nil
         preflightTareWrittenSerial = nil
+        hotSwitchInFlight = false
+        requirePreflightTareBaseline = false
         stopReason = reason
         lastStartRejectedBeforeTransport = (reason == .startConditionsChanged)
         state = .idle

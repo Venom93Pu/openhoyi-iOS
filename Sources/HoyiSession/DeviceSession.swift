@@ -549,6 +549,13 @@ public final class DeviceSession {
             onHandoff: @HoyiSessionActor (UInt64) -> Void,
             callback: @HoyiSessionActor (GattOperationResult) -> Void
         )
+        case hotSwitch(
+            expectedGeneration: UInt64,
+            expectedAddress: String,
+            parameters: StartParameters,
+            userGuard: @HoyiSessionActor () -> Bool,
+            callback: @HoyiSessionActor (GattOperationResult) -> Void
+        )
         case stop(expectedGeneration: UInt64, expectedAddress: String, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
         case setting(expected: UInt64, change: MachineSettingChange, expectedFirmware: CoffeeFirmware?, enablingPlan: [WeeklySleepDay]?, userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
         case sleepNow(userGuard: @HoyiSessionActor () -> Bool, callback: @HoyiSessionActor (GattOperationResult) -> Void)
@@ -1179,6 +1186,75 @@ public final class DeviceSession {
                 userGuard: beforeDispatch,
                 onEnqueued: onEnqueued,
                 onHandoff: onHandoff,
+                callback: callback
+            ),
+            immediateFail: callback
+        )
+    }
+
+    private func sameActiveHotSwitchSession(
+        expectedAddress: String?,
+        expectedGeneration: UInt64
+    ) -> Bool {
+        guard role == .coffee,
+              state == .ready,
+              !downlinkUnresponsive,
+              generation == expectedGeneration,
+              let expectedAddress,
+              !expectedAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              sameAddress(address, expectedAddress),
+              sleepWrite == nil,
+              stopAdmissionGeneration != generation else {
+            return false
+        }
+        if let alarmBits = lastIdle?.alarmBits, !CoffeeAlarmPolicy.permitsNewControl(alarmBits) {
+            return false
+        }
+        return true
+    }
+
+    /// Dispatches a mid-extraction 20-byte `0x02` hot-switch frame without requiring a fresh `0x40`
+    /// idle frame. Enforces active session generation/address ownership, `0xBFFF` blocking alarm gate,
+    /// `HotSwitchFramePolicy`, `CustomCurveFirmwarePolicy`, and `permittedStart`. Never retries `.unknown`.
+    public func hotSwitchExtraction(
+        parameters: StartParameters,
+        expectedAddress: String?,
+        expectedGeneration: UInt64,
+        beforeDispatch: @escaping @HoyiSessionActor () -> Bool = { true },
+        callback: @escaping @HoyiSessionActor (GattOperationResult) -> Void
+    ) {
+        guard sameActiveHotSwitchSession(
+            expectedAddress: expectedAddress,
+            expectedGeneration: expectedGeneration
+        ) else {
+            callback(.failed(reason: "hot-switch requires the active ready coffee session"))
+            return
+        }
+        guard HotSwitchFramePolicy.permits(parameters) else {
+            callback(.failed(reason: "hot-switch frame outside narrow policy"))
+            return
+        }
+        guard CustomCurveFirmwarePolicy.permits(parameters, firmware: observedFirmware) else {
+            callback(.failed(reason: "hot-switch parameters not permitted for firmware"))
+            return
+        }
+        guard let command = permittedStart(parameters) else {
+            callback(.failed(reason: "hot-switch parameters outside validated profile set"))
+            return
+        }
+        guard let targetAddr = expectedAddress else {
+            callback(.failed(reason: "hot-switch requires expected address"))
+            return
+        }
+        enqueueCoffeeWrite(
+            command,
+            urgent: false,
+            kind: .hotSwitch,
+            op: .hotSwitch(
+                expectedGeneration: expectedGeneration,
+                expectedAddress: targetAddr,
+                parameters: parameters,
+                userGuard: beforeDispatch,
                 callback: callback
             ),
             immediateFail: callback
@@ -2010,6 +2086,19 @@ public final class DeviceSession {
         case .start(let context, let userGuard, _, _, _):
             return state == .ready && stopAdmissionGeneration != generation && staleSettingsRefresh == nil && downlinkProbe == nil
                 && userGuard() && startConditionsValid(parameters: context.parameters, context: context)
+        case .hotSwitch(let expectedGeneration, let expectedAddress, let parameters, let userGuard, _):
+            return state == .ready
+                && stopAdmissionGeneration != generation
+                && staleSettingsRefresh == nil
+                && downlinkProbe == nil
+                && sameActiveHotSwitchSession(
+                    expectedAddress: expectedAddress,
+                    expectedGeneration: expectedGeneration
+                )
+                && HotSwitchFramePolicy.permits(parameters)
+                && CustomCurveFirmwarePolicy.permits(parameters, firmware: observedFirmware)
+                && userGuard()
+                && permittedStart(parameters) != nil
         case .stop(let expectedGeneration, let expectedAddress, let userGuard, _):
             return role == .coffee && state == .ready && generation == expectedGeneration
                 && sameAddress(address, expectedAddress) && userGuard()
@@ -2300,6 +2389,7 @@ public final class DeviceSession {
             callback(result)
 
         case .start(_, _, _, _, let callback),
+             .hotSwitch(_, _, _, _, let callback),
              .stop(_, _, _, let callback),
              .sleepNow(_, let callback),
              .brewWait(_, _, let callback):

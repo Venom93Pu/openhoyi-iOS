@@ -129,6 +129,7 @@ public actor MockDeviceRuntime {
     public private(set) var visitedSingleCurvePhases: [MockSingleCurvePhase] = []
     private var singleStageElapsedMs: Int64 = 0
     private var singleWaterTenths: Double = 0.0
+    private var singleHotSwitchPriorWaterTenths: Double = 0.0
     private var singleV1ActualTenths: Double = 0.0
     private var singlePressureTenths: Double = 0.0
     private var singleWeightHundredths: Double = 0.0
@@ -275,6 +276,7 @@ public actor MockDeviceRuntime {
         visitedSingleCurvePhases = parameters != nil ? [.stage1] : []
         singleStageElapsedMs = 0
         singleWaterTenths = 0.0
+        singleHotSwitchPriorWaterTenths = 0.0
         singleV1ActualTenths = 0.0
         singlePressureTenths = 0.0
         singleWeightHundredths = 0.0
@@ -288,6 +290,34 @@ public actor MockDeviceRuntime {
         if let parameters {
             brewTemperatureHundredths = parameters.temperatureC * 100 + settings.brewCompensationTenthsC * 10
         }
+    }
+
+    /// Applies a mid-extraction `0x02` hot-switch update without decompressing pressure or zeroing cup weight.
+    /// Accumulates prior water into `singleHotSwitchPriorWaterTenths`, resets per-stage elapsed/water counters,
+    /// and recognizes Bloom frames with `firstFlowTenths == 0 || firstFlowTenths == 10` (PR #386 fix).
+    @discardableResult
+    public func hotSwitch(now: Int64? = nil, parameters: StartParameters) -> Bool {
+        guard shotState == .running, !sequenceModeActive, !manualLeverActive else {
+            return false
+        }
+        let at = now ?? clock()
+        singleHotSwitchPriorWaterTenths += singleWaterTenths
+        singleCurveParameters = parameters
+        startedAtMs = at
+        lastShotElapsedMs = 0
+        singleLastSampleMs = at
+        singleStageElapsedMs = 0
+        singleWaterTenths = 0.0
+        singleV1ActualTenths = 0.0
+        let isBloomHotSwitch = parameters.preinfusionSeconds > 0
+            && parameters.firstDurationSeconds == 0
+            && (parameters.firstFlowTenths == 0 || parameters.firstFlowTenths == 10)
+        singleFwState = isBloomHotSwitch ? .bloom : .stage1
+        if visitedSingleCurvePhases.last != singleFwState {
+            visitedSingleCurvePhases.append(singleFwState)
+        }
+        brewTemperatureHundredths = parameters.temperatureC * 100 + settings.brewCompensationTenthsC * 10
+        return true
     }
 
     public func startSequencePour(now: Int64? = nil, parameters: StartParameters, firstPour: Bool) {
@@ -691,18 +721,20 @@ public actor MockDeviceRuntime {
                     stop()
                 }
             }
-            if elapsedMs >= 45_000 && shotState == .running { stop() }
+            if elapsedMs >= 120_000 && shotState == .running { stop() }
 
+            let cumulativeWaterTenths = singleHotSwitchPriorWaterTenths + singleWaterTenths
             let yieldRatio = p.variableFlowLogic ? 0.84 : 0.68
             let wetOffsetTenths = p.variableFlowLogic ? 80.0 : 140.0
-            let equilibriumHg = max(singleWaterTenths - wetOffsetTenths, 0.0) * 10.0 * yieldRatio
+            let equilibriumHg = max(cumulativeWaterTenths - wetOffsetTenths, 0.0) * 10.0 * yieldRatio
             let deltaHg = max(equilibriumHg - singleWeightHundredths, 0.0)
             singleWeightHundredths += deltaHg * min(Double(dtMs) / 1_100.0, 1.0)
             idleWeightHundredths = Int(singleWeightHundredths)
         }
 
         let extracting = (shotState == .running)
-        let instantScaleFlowHg = (extracting && !inBloom && singleWaterTenths > 120.0)
+        let cumulativeWaterTenths = singleHotSwitchPriorWaterTenths + singleWaterTenths
+        let instantScaleFlowHg = (extracting && !inBloom && cumulativeWaterTenths > 120.0)
             ? min(max(currentFlowTenths * 7, 10), 450)
             : 0
         let coffee: HoyiMessage = extracting

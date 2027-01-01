@@ -83,6 +83,9 @@ public struct LiveRuntimeSnapshot: Sendable {
     public let sequenceStatus: SequenceExecutionController.LiveStatus?
     /// Terminal reason from the most recent sequence run (cleared on next start or manual acknowledgement).
     public let sequenceTerminalReason: String?
+    /// Non-nil while a Schema 4 / `adv-preset-*` hot-switch advanced curve run is active (or holding
+    /// `.outcomeUnknown` until recovery acknowledgement). Read-only UI projection; NEVER sets `machineWritePendingBusy`.
+    public let hotSwitchStatus: HotSwitchExecutionController.LiveStatus?
     /// Effective in-place brew boiler target (coalesced queued/in-flight step or observed `0x83`).
     public let effectiveBrewTargetC: Int?
     /// Effective in-place steam boiler target (coalesced queued/in-flight step or observed `0x83`).
@@ -156,6 +159,7 @@ public struct LiveRuntimeSnapshot: Sendable {
         lastMessageSeq: UInt64 = 0,
         sequenceStatus: SequenceExecutionController.LiveStatus? = nil,
         sequenceTerminalReason: String? = nil,
+        hotSwitchStatus: HotSwitchExecutionController.LiveStatus? = nil,
         effectiveBrewTargetC: Int? = nil,
         effectiveSteamTargetC: Int? = nil,
         settingsReadbackGapAtMs: Int64? = nil,
@@ -209,6 +213,7 @@ public struct LiveRuntimeSnapshot: Sendable {
         self.lastMessageSeq = lastMessageSeq
         self.sequenceStatus = sequenceStatus
         self.sequenceTerminalReason = sequenceTerminalReason
+        self.hotSwitchStatus = hotSwitchStatus
         self.effectiveBrewTargetC = effectiveBrewTargetC
         self.effectiveSteamTargetC = effectiveSteamTargetC
         self.settingsReadbackGapAtMs = settingsReadbackGapAtMs
@@ -385,6 +390,9 @@ private final class StartPermitBox: @unchecked Sendable {
     private var activeSequenceId: String?
     private var activeSequenceRuns: [CurveSequenceDocument.PlannedRun] = []
     private var activeSequenceInitialTempC: Int?
+    private var activeAdvancedCurveId: String?
+    private var activeAdvancedProfile: AdvancedCurveProfile?
+    private var activeAdvancedTemperatureC: Int?
     private var authorizedSingleCurveId: String?
     private var authorizedPressureParams: Set<StartParameters> = []
     private var authorizedCurveParams: Set<StartParameters> = []
@@ -417,11 +425,34 @@ private final class StartPermitBox: @unchecked Sendable {
         }
     }
 
+    func setActiveAdvancedCurve(
+        curveId: String,
+        temperatureC: Int,
+        profile: AdvancedCurveProfile
+    ) {
+        lock.withLock {
+            activeAdvancedCurveId = curveId
+            activeAdvancedTemperatureC = temperatureC
+            activeAdvancedProfile = profile
+        }
+    }
+
+    func clearActiveAdvancedCurve() {
+        lock.withLock {
+            activeAdvancedCurveId = nil
+            activeAdvancedTemperatureC = nil
+            activeAdvancedProfile = nil
+        }
+    }
+
     func clearAll() {
         lock.withLock {
             activeSequenceId = nil
             activeSequenceRuns = []
             activeSequenceInitialTempC = nil
+            activeAdvancedCurveId = nil
+            activeAdvancedTemperatureC = nil
+            activeAdvancedProfile = nil
             authorizedSingleCurveId = nil
             authorizedPressureParams = []
             authorizedCurveParams = []
@@ -442,10 +473,21 @@ private final class StartPermitBox: @unchecked Sendable {
         }
     }
 
+    private func advancedPermitsLocked(_ parameters: StartParameters) -> Bool {
+        guard let profile = activeAdvancedProfile,
+              let temperatureC = activeAdvancedTemperatureC else {
+            return false
+        }
+        return profile.permitsHotSwitchParameters(temperatureC: temperatureC, parameters: parameters)
+    }
+
     func permitsPressure(_ parameters: StartParameters, external: (StartParameters) -> Bool) -> Bool {
         lock.withLock {
             if activeSequenceId != nil {
                 return sequencePermitsLocked(parameters)
+            }
+            if activeAdvancedCurveId != nil {
+                return advancedPermitsLocked(parameters)
             }
             return authorizedPressureParams.contains(parameters) || external(parameters)
         }
@@ -455,6 +497,9 @@ private final class StartPermitBox: @unchecked Sendable {
         lock.withLock {
             if activeSequenceId != nil {
                 return sequencePermitsLocked(parameters)
+            }
+            if activeAdvancedCurveId != nil {
+                return advancedPermitsLocked(parameters)
             }
             return authorizedCurveParams.contains(parameters) || external(parameters)
         }
@@ -599,8 +644,14 @@ public final class LiveRuntimeBridge {
     private var lastKnownScaleState: DeviceState = .disconnected
     private var lastObservedPassiveBaselineGen: Int = 0
     private struct PendingIdleFreshStart {
-        let profile: CurveProfile
-        let predictiveStop: PredictiveStopConfiguration
+        enum Kind {
+            case single(profile: CurveProfile, predictiveStop: PredictiveStopConfiguration)
+            case advanced(document: CustomCurveDocument, finalTargetWeightOverrideHundredthsGram: Int?)
+        }
+
+        let kind: Kind
+        let curveId: String
+        let temperatureC: Int
         let generation: UInt64
         let deadlineMs: Int64
     }
@@ -675,6 +726,11 @@ public final class LiveRuntimeBridge {
     private var projectedSequenceFrame: HoyiMessage?
     private var pendingRawExtractionForSequence: (ExtractionTelemetry, Int64)?
     private var activeSequenceRecoveryOwner: RecoveryOwnership?
+
+    // Multi-stage Schema 4 / `adv-preset-*` hot-switch advanced curve state (物理 0x02 热切待真机验收).
+    private var activeHotSwitch: HotSwitchExecutionController?
+    private var lastFinishedHotSwitch: HotSwitchExecutionController?
+    private var projectedHotSwitchFrame: HoyiMessage?
 
     // Test-only inspection & deterministic suspension seams (no-op in production).
     var testAfterValidateCanReplaceScale: (@HoyiSessionActor () async -> Void)?
@@ -1059,6 +1115,11 @@ public final class LiveRuntimeBridge {
         scaleControl.tick()
         extractionController.tick()
 
+        // Advance active Schema 4 / `adv-preset-*` hot-switch scheduler (time/timeout/stale-scale checks).
+        if activeHotSwitch != nil {
+            evaluateActiveHotSwitch(nowMs: now)
+        }
+
         // Forward 0x02 handoff timestamp once per shot to CoffeeDownlinkRecovery.
         if let sentAt = extractionController.machineStartSentAtMs, sentAt != lastObservedStartSentAtMs {
             lastObservedStartSentAtMs = sentAt
@@ -1093,7 +1154,8 @@ public final class LiveRuntimeBridge {
                             stopSettledAtMs: now,
                             allowLagLearning: true
                         )
-                    } else if let netAtStop = currentConfirmedBeverageHundredthsGram(nowMs: now) {
+                    } else if let netAtStop = currentConfirmedBeverageHundredthsGram(nowMs: now)
+                        ?? activeHotSwitch?.lastAcceptedWeightHundredthsGram {
                         postStopDripObserver.beginSettledWeightOnly(
                             curveId: curveId,
                             netAtStopHundredthsGram: netAtStop,
@@ -1102,6 +1164,20 @@ public final class LiveRuntimeBridge {
                             stopSettledAtMs: now
                         )
                     }
+                }
+                if let hs = activeHotSwitch {
+                    if hs.active {
+                        let early = currentShotState == .idle
+                            || extractionController.stopReason == .manual
+                            || extractionController.stopReason == .scaleUnavailable
+                            || extractionController.stopReason == .tareUnconfirmed
+                            || extractionController.stopReason == .startConditionsChanged
+                        hs.markEnded(stoppedEarly: early)
+                    }
+                    lastFinishedHotSwitch = hs
+                    activeHotSwitch = nil
+                    projectedHotSwitchFrame = nil
+                    startPermitBox.clearActiveAdvancedCurve()
                 }
                 if let owner = activeShotRecoveryOwner {
                     _ = shotRecovery.clear(owner: owner, matching: coffeeSession.address)
@@ -1223,7 +1299,14 @@ public final class LiveRuntimeBridge {
                 || (restoredMachineWriteOrphan && machineWriteRecovery.kind == .brewWait && !MachineRecoveryActivity.isBusy(brewPreparation.state)))
 
         let resolvedUnknownWriteKind = computeGenuineUnknownWriteKind()
-        let exposedFrame = (activeSequence != nil ? (projectedSequenceFrame ?? lastCoffeeFrame) : lastCoffeeFrame)
+        let exposedFrame: HoyiMessage?
+        if activeSequence != nil {
+            exposedFrame = projectedSequenceFrame ?? lastCoffeeFrame
+        } else if activeHotSwitch != nil {
+            exposedFrame = projectedHotSwitchFrame ?? lastCoffeeFrame
+        } else {
+            exposedFrame = lastCoffeeFrame
+        }
 
         let canResyncUnknown = (settingsTracker.state == .unknown && coffeeSession.canRefreshUnknownBoilerSettings)
             || (sleepScheduleTracker.state == .unknown && coffeeSession.canRefreshUnknownSleepSchedule)
@@ -1274,6 +1357,7 @@ public final class LiveRuntimeBridge {
             lastMessageSeq: lastMessageSeq,
             sequenceStatus: sequenceStatusCache,
             sequenceTerminalReason: sequenceTerminalReason,
+            hotSwitchStatus: activeHotSwitch?.liveStatus(nowMs: nowMs),
             effectiveBrewTargetC: effectiveBrewTarget,
             effectiveSteamTargetC: effectiveSteamTarget,
             settingsReadbackGapAtMs: settingsReadbackGapAtMs,
@@ -1405,6 +1489,7 @@ public final class LiveRuntimeBridge {
         let pendingFreshStart = pendingIdleFreshStart != nil
         let extractionActive = !(effectiveShot == .idle || effectiveShot == .endedObserved)
             || sequenceActive
+            || activeHotSwitch != nil
             || pendingFreshStart
         let sleepBusy = MachineRecoveryActivity.isBusy(sleepNowTracker.state) || coffeeSession.sleepWriteBusy
         let controlWriteBusy = isAnyControlWriteInFlight()
@@ -1816,6 +1901,9 @@ public final class LiveRuntimeBridge {
         if activeSequence != nil {
             return ("active_sequence", "Active multi-stage sequence is already running")
         }
+        if let hs = activeHotSwitch, hs.active {
+            return ("active_hotswitch", "Active advanced curve extraction is already running")
+        }
         if manualShotActive {
             return ("manual_shot_active", "Physical lever extraction is active")
         }
@@ -1952,11 +2040,12 @@ public final class LiveRuntimeBridge {
         )
         if let block {
             if block == .idleNotFresh,
-               canDeferStartAcrossReadbackGap(profile: profile, nowMs: now) {
+               canDeferStartAcrossReadbackGap(temperatureC: profile.parameters.temperatureC, nowMs: now) {
                 let gapDeadline = (settingsReadbackGapAtMs ?? now) + 4_000
                 pendingIdleFreshStart = PendingIdleFreshStart(
-                    profile: profile,
-                    predictiveStop: predictiveStop,
+                    kind: .single(profile: profile, predictiveStop: predictiveStop),
+                    curveId: profile.id,
+                    temperatureC: profile.parameters.temperatureC,
                     generation: coffeeSession.generation,
                     deadlineMs: min(gapDeadline, now + 3_000)
                 )
@@ -1996,6 +2085,8 @@ public final class LiveRuntimeBridge {
             return "Unable to persist shot recovery marker"
         }
         clearExtractionSampleBuffer()
+        lastFinishedHotSwitch = nil
+        projectedHotSwitchFrame = nil
         let owner = shotRecovery.captureOwnership()
         activeShotRecoveryOwner = owner
         activeShotOwnedByController = true
@@ -2047,6 +2138,260 @@ public final class LiveRuntimeBridge {
         lastShotState = extractionController.state
         syncRefreshPermitBox.setAllowed(false)
         await coordinator.updateExtractionState(lastShotState, coffeeAddress: address)
+        return nil
+    }
+
+    /// Hard guard mirroring `MachineLeverRecipeResolver`: Schema 4 / `adv-preset-*` advanced curves
+    /// are App-only (`0x02` hot-switch) and MUST NEVER be written to machine lever EEPROM (`0x08`).
+    public nonisolated static func permitsLeverRecipeWrite(
+        curveId: String,
+        document: CustomCurveDocument? = nil
+    ) -> Bool {
+        if AdvancedCurveProfile.isPresetId(curveId) {
+            return false
+        }
+        if let document, document.isAdvancedMode || document.isBuiltInPreset {
+            return false
+        }
+        return true
+    }
+
+    /// Read-only status of the active or most recently completed advanced curve execution.
+    public var lastHotSwitchStatus: HotSwitchExecutionController.LiveStatus? {
+        (activeHotSwitch ?? lastFinishedHotSwitch)?.liveStatus(nowMs: clock())
+    }
+
+    /// Builds persisted `HotSwitchStageMarker` records aligned to recorded sample timestamps
+    /// (`stage-markers-<id>.tsv`) for the active or most recently finished advanced curve shot.
+    public func buildActiveHotSwitchStageMarkers(points: [Int64]) -> [HotSwitchStageMarker] {
+        (activeHotSwitch ?? lastFinishedHotSwitch)?.buildPersistedStageMarkers(points: points) ?? []
+    }
+
+    /// Starts a Schema 4 / `adv-preset-*` multi-stage advanced curve on live BLE via
+    /// `HotSwitchExecutionController` (物理 `0x02` 实时热切待真机验收).
+    ///
+    /// Safety invariants:
+    /// - Enforces unscaled start block whenever `profile.requiresScale` and scale weight-control is not active.
+    /// - Passes `targetHundredthsGram = 0` and `requirePreflightTareBaseline = profile.requiresScale` to
+    ///   underlying `ExtractionController.start(...)` so single-stage `ExtractionPolicy` never races
+    ///   `HotSwitchExecutionController` for `.targetWeight` pump stop.
+    /// - Never writes `0x08` lever EEPROM frames.
+    public func startAdvancedExtraction(
+        document: CustomCurveDocument,
+        finalTargetWeightOverrideHundredthsGram: Int? = nil
+    ) async -> String? {
+        let now = clock()
+        pendingIdleFreshStart = nil
+        cancelPostStopDripObserver()
+        guard !isShutDown && !shutdownInFlight else {
+            return "Bridge shut down"
+        }
+        guard let profile = document.advancedProfile else {
+            return "Curve is not an advanced hot-switch profile"
+        }
+        do {
+            try document.validate()
+        } catch {
+            return error.localizedDescription
+        }
+        let effectiveFinalTarget = HotSwitchExecutionController.effectiveFinalTargetWeightHundredthsGram(
+            profile: profile,
+            overrideHundredthsGram: finalTargetWeightOverrideHundredthsGram
+        )
+        traceStore?.record(kind: "coffee.start.attempt", fields: [
+            "kind": "advanced",
+            "curveId": document.id,
+            "targetC": String(document.temperatureC),
+            "targetG": String(effectiveFinalTarget),
+            "stages": String(profile.stages.count),
+            "requiresScale": String(profile.requiresScale),
+            "studio": String(coffeeSession.lastSettings?.studioMode ?? false),
+        ])
+        if let recoveryBlock = diagnoseRecoveryBlock() {
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "advanced",
+                "curveId": document.id,
+                "reason": recoveryBlock.traceReason,
+            ])
+            return recoveryBlock.userMessage
+        }
+
+        // Validate every stage's wire frame against HotSwitchFramePolicy and current firmware before starting Stage 0.
+        var allStagesPermitted = true
+        for stageIdx in profile.stages.indices {
+            guard let params = try? profile.buildStageParameters(
+                stageIndex: stageIdx,
+                temperatureC: document.temperatureC,
+                remainingSafetyWaterMl: profile.totalSafetyWaterBudgetMl
+            ),
+            HotSwitchFramePolicy.permits(params),
+            CustomCurveFirmwarePolicy.permits(params, firmware: coffeeSession.observedFirmware) else {
+                allStagesPermitted = false
+                break
+            }
+        }
+        guard let stage0Params = try? profile.buildStageParameters(
+            stageIndex: 0,
+            temperatureC: document.temperatureC,
+            remainingSafetyWaterMl: profile.totalSafetyWaterBudgetMl
+        ) else {
+            return Self.gateBlockMessage(.curveUnverified)
+        }
+
+        let gateTargetHg = profile.requiresScale ? max(effectiveFinalTarget, 100) : 0
+        let scaleControlActive = scaleSession.scaleCapabilities.eligibleForTargetWeight
+            && scaleSession.scaleCapabilities.supportsAnyTare
+        let block = ExtractionStartGate.block(
+            targetHundredthsGram: gateTargetHg,
+            validated: allStagesPermitted && HotSwitchFramePolicy.permits(stage0Params),
+            coffee: coffeeSession.state,
+            coffeeFrame: lastCoffeeFrame,
+            coffeeAt: lastCoffeeAtMs,
+            scale: scaleSession.state,
+            weightAt: lastScaleObservation?.receivedAtMs,
+            now: now,
+            shot: extractionController.state,
+            scaleControlValidated: scaleControlActive,
+            downlinkUnresponsive: coffeeSession.downlinkUnresponsive || downlinkRecovery.snapshot.isControlUnresponsive
+        )
+        if let block {
+            if block == .idleNotFresh,
+               canDeferStartAcrossReadbackGap(temperatureC: document.temperatureC, nowMs: now) {
+                let gapDeadline = (settingsReadbackGapAtMs ?? now) + 4_000
+                pendingIdleFreshStart = PendingIdleFreshStart(
+                    kind: .advanced(
+                        document: document,
+                        finalTargetWeightOverrideHundredthsGram: finalTargetWeightOverrideHundredthsGram
+                    ),
+                    curveId: document.id,
+                    temperatureC: document.temperatureC,
+                    generation: coffeeSession.generation,
+                    deadlineMs: min(gapDeadline, now + 3_000)
+                )
+                clearExtractionSampleBuffer()
+                traceStore?.record(kind: "coffee.start.deferred_readback_gap", fields: [
+                    "kind": "advanced",
+                    "curveId": document.id,
+                ])
+                notifyStateChanged()
+                return nil
+            }
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "advanced",
+                "curveId": document.id,
+                "reason": "gate_block=\(block.rawValue)",
+            ])
+            return Self.gateBlockMessage(block)
+        }
+        if let mismatch = studioTemperatureMismatch(targetC: document.temperatureC, nowMs: now) {
+            let currentText = String(format: "%.1f", Double(mismatch.correctedHundredths) / 100.0)
+            let traceReason = "studio_temp_mismatch(corrected=\(String(format: "%.2f", Double(mismatch.correctedHundredths) / 100.0))C,target=\(mismatch.targetC)C)"
+            let userMsg = "Studio mode temperature mismatch: boiler is \(currentText)°C, curve requires \(mismatch.targetC)°C (±1.0°C). Preheat to \(mismatch.targetC)°C first."
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "advanced",
+                "curveId": document.id,
+                "reason": traceReason,
+            ])
+            return userMsg
+        }
+
+        let controller: HotSwitchExecutionController
+        do {
+            controller = try HotSwitchExecutionController(
+                curveId: document.id,
+                curveName: document.name,
+                profile: profile,
+                temperatureC: document.temperatureC,
+                startedAtMs: now,
+                initiallyRunning: false,
+                finalTargetWeightOverrideHundredthsGram: finalTargetWeightOverrideHundredthsGram
+            )
+        } catch {
+            return error.localizedDescription
+        }
+
+        clearQuietNonSafetyRecoveryIfIdle(reason: "shot_start_advanced")
+        guard let address = coffeeSession.address, shotRecovery.arm(address) else {
+            traceStore?.record(kind: "coffee.start.blocked", fields: [
+                "kind": "advanced",
+                "curveId": document.id,
+                "reason": "shot_recovery_arm_failed",
+            ])
+            return "Unable to persist shot recovery marker"
+        }
+
+        clearExtractionSampleBuffer()
+        lastFinishedHotSwitch = nil
+        projectedHotSwitchFrame = nil
+        startPermitBox.setActiveAdvancedCurve(
+            curveId: document.id,
+            temperatureC: document.temperatureC,
+            profile: profile
+        )
+        let owner = shotRecovery.captureOwnership()
+        activeHotSwitch = controller
+        activeShotRecoveryOwner = owner
+        activeShotOwnedByController = true
+        activeShotAddress = address
+        activeShotCurveIdForDrip = document.id
+        sequenceTerminalReason = nil
+
+        // Anti-race contract: pass targetHundredthsGram = 0 and requirePreflightTareBaseline = profile.requiresScale
+        // so single-stage ExtractionPolicy never arms TARGET_WEIGHT while preflight tare & displayTareBaseline stay intact.
+        let started = extractionController.start(
+            parameters: stage0Params,
+            targetHundredthsGram: 0,
+            compensationHundredthsGram: 0,
+            predictiveStop: .disabled,
+            suppressAutomaticTare: true,
+            requirePreflightTareBaseline: profile.requiresScale,
+            beforeDispatch: { [weak self] in
+                guard let self else { return false }
+                return self.shotRecovery.owns(owner)
+                    && self.activeHotSwitch === controller
+                    && self.coffeeSession.state == .ready
+                    && !self.manualShotActive
+                    && !self.isAnyImmediateWriteInFlight()
+                    && !self.hasBlockingMachineWriteRecovery
+            }
+        )
+        if !started {
+            activeHotSwitch = nil
+            projectedHotSwitchFrame = nil
+            startPermitBox.clearActiveAdvancedCurve()
+            if let owner {
+                _ = shotRecovery.clear(owner: owner, matching: address)
+            }
+            activeShotRecoveryOwner = nil
+            activeShotOwnedByController = false
+            activeShotAddress = nil
+            activeShotCurveIdForDrip = nil
+            let diag = diagnoseStartRejection(
+                parameters: stage0Params,
+                targetHundredthsGram: gateTargetHg,
+                nowMs: clock(),
+                isSequence: false
+            )
+            traceStore?.record(kind: "coffee.start.rejected", fields: [
+                "kind": "advanced",
+                "curveId": document.id,
+                "reason": diag.traceReason,
+            ])
+            return diag.userMessage
+        }
+        if extractionController.state == .running {
+            controller.onRunningStarted(nowMs: clock())
+        }
+        if brewPreparation.state == .ready || brewPreparation.state == .waitingTemp {
+            brewPreparation.consumed()
+            if machineWriteRecovery.kind == .brewWait {
+                brewWaitAppShotStarted = true
+            }
+        }
+        lastShotState = extractionController.state
+        syncRefreshPermitBox.setAllowed(false)
+        await coordinator.updateExtractionState(lastShotState, coffeeAddress: address)
+        notifyStateChanged()
         return nil
     }
 
@@ -2200,6 +2545,8 @@ public final class LiveRuntimeBridge {
             return "Unable to persist shot recovery marker"
         }
         let owner = shotRecovery.captureOwnership()
+        lastFinishedHotSwitch = nil
+        projectedHotSwitchFrame = nil
         startPermitBox.setActiveSequence(documentId: document.id, runs: runs)
         activeSequence = controller
         activeSequenceRecoveryOwner = owner
@@ -2286,6 +2633,9 @@ public final class LiveRuntimeBridge {
             }
             downlinkRecovery.onManualStopRequested(generation: coffeeSession.generation, nowMs: clock())
             return
+        }
+        if let hs = activeHotSwitch {
+            hs.markStoppedManually()
         }
         extractionController.manualStop()
         downlinkRecovery.onManualStopRequested(generation: coffeeSession.generation, nowMs: clock())
@@ -2909,7 +3259,7 @@ public final class LiveRuntimeBridge {
             && nowMs >= coffeeAt && nowMs - coffeeAt <= 5_000
     }
 
-    private func canDeferStartAcrossReadbackGap(profile: CurveProfile, nowMs: Int64) -> Bool {
+    private func canDeferStartAcrossReadbackGap(temperatureC: Int, nowMs: Int64) -> Bool {
         guard isWithinSettingsReadbackIdleGap(nowMs: nowMs),
               let settings = coffeeSession.lastSettings,
               brewPreparation.state == .idle || brewPreparation.state == .ready,
@@ -2923,7 +3273,7 @@ public final class LiveRuntimeBridge {
             )
             guard BrewTemperaturePolicy.isAtTarget(
                 correctedHundredthsC: corrected,
-                targetC: profile.parameters.temperatureC
+                targetC: temperatureC
             ) else {
                 return false
             }
@@ -2940,9 +3290,14 @@ public final class LiveRuntimeBridge {
         }
         if nowMs >= pending.deadlineMs {
             pendingIdleFreshStart = nil
+            let kindLabel: String
+            switch pending.kind {
+            case .single: kindLabel = "single"
+            case .advanced: kindLabel = "advanced"
+            }
             traceStore?.record(kind: "coffee.start.blocked", fields: [
-                "kind": "single",
-                "curveId": pending.profile.id,
+                "kind": kindLabel,
+                "curveId": pending.curveId,
                 "reason": "deferred_readback_gap_timeout",
             ])
             setLastMessage(Self.gateBlockMessage(.idleNotFresh))
@@ -2956,7 +3311,17 @@ public final class LiveRuntimeBridge {
             notifyStateChanged()
             return
         }
-        if let err = await startExtraction(profile: pending.profile, predictiveStop: pending.predictiveStop) {
+        let err: String?
+        switch pending.kind {
+        case .single(let profile, let predictiveStop):
+            err = await startExtraction(profile: profile, predictiveStop: predictiveStop)
+        case .advanced(let document, let overrideHg):
+            err = await startAdvancedExtraction(
+                document: document,
+                finalTargetWeightOverrideHundredthsGram: overrideHg
+            )
+        }
+        if let err {
             setLastMessage(err)
         } else {
             notifyStateChanged()
@@ -3625,6 +3990,13 @@ public final class LiveRuntimeBridge {
             sequenceTerminalReason = nil
             lastObservedStartSentAtMs = nil
             manualSafetyKey = nil
+            if let hs = activeHotSwitch {
+                hs.markEnded(stoppedEarly: true)
+                lastFinishedHotSwitch = hs
+                activeHotSwitch = nil
+            }
+            projectedHotSwitchFrame = nil
+            startPermitBox.clearActiveAdvancedCurve()
             if extractionController.state == .outcomeUnknown {
                 extractionController.machineIdle()
             }
@@ -4301,6 +4673,9 @@ public final class LiveRuntimeBridge {
         resetSequenceScaleTracking()
         projectedSequenceFrame = nil
         pendingRawExtractionForSequence = nil
+        activeHotSwitch = nil
+        lastFinishedHotSwitch = nil
+        projectedHotSwitchFrame = nil
         interPourPreheatInFlight = false
         interPourCancelInFlight = false
         pendingDeferredInterPourCancelAddress = nil
@@ -4485,6 +4860,8 @@ public final class LiveRuntimeBridge {
             }
             latestLeverOpeningPercent = nil
             brewWaitAppShotStarted = false
+            projectedHotSwitchFrame = nil
+            startPermitBox.clearActiveAdvancedCurve()
             recoveryAfterSettingsSerial = max(recoveryAfterSettingsSerial, bridgeSettingsSerial)
             recoveryAfterIdleSerial = max(recoveryAfterIdleSerial, bridgeIdleSerial)
             recoveryAfterSleepSerial = max(recoveryAfterSleepSerial, bridgeIdleSerial)
@@ -4528,6 +4905,15 @@ public final class LiveRuntimeBridge {
             lastObservedPassiveBaselineGen = 0
             cancelPostStopDripObserver()
             scaleControl.disconnected()
+            if let hs = activeHotSwitch, hs.active, hs.profile.requiresScale {
+                let now = clock()
+                syncHotSwitchRunningAnchor(nowMs: now)
+                if extractionController.state == .running {
+                    if case .stop(let reason, _) = hs.evaluate(nowMs: now, scaleReady: false) {
+                        extractionController.stopWithReason(reason)
+                    }
+                }
+            }
             extractionController.scaleDisconnected()
             passiveScaleTare.onScaleDisconnected()
             if activeSequence != nil,
@@ -4554,6 +4940,7 @@ public final class LiveRuntimeBridge {
             bridgeIdleSerial &+= 1
             lastCoffeeFrame = frame
             lastCoffeeAtMs = receivedAtMs
+            projectedHotSwitchFrame = nil
             settingsReadbackGapAtMs = nil
             lastAlarmBits = idle.alarmBits
             lastAlarmAtMs = receivedAtMs
@@ -4641,10 +5028,18 @@ public final class LiveRuntimeBridge {
             pendingIdleFreshStart = nil
             if activeSequence != nil {
                 pendingRawExtractionForSequence = (ext, receivedAtMs)
+            } else if let hs = activeHotSwitch {
+                syncHotSwitchRunningAnchor(nowMs: receivedAtMs)
+                let projected = hs.projectExtractionFrame(ext, nowMs: receivedAtMs)
+                projectedHotSwitchFrame = .extraction(projected)
+                appendBufferedExtractionSample(projected, receivedAtMs: receivedAtMs)
             } else {
                 appendBufferedExtractionSample(ext, receivedAtMs: receivedAtMs)
             }
             extractionController.machineFrame(frame, receivedAtMs: receivedAtMs)
+            if activeHotSwitch != nil {
+                evaluateActiveHotSwitch(nowMs: receivedAtMs)
+            }
             let actions = downlinkRecovery.onExtractionTelemetryObserved(
                 generation: coffeeSession.generation,
                 atMs: receivedAtMs
@@ -4803,6 +5198,23 @@ public final class LiveRuntimeBridge {
             capturedAtMs: obs.receivedAtMs
         )
         extractionController.weight(obs)
+        if let hs = activeHotSwitch {
+            syncHotSwitchRunningAnchor(nowMs: obs.receivedAtMs)
+            if ScaleObservation.isEligibleForTargetWeight(
+                evidence: obs.evidence,
+                capabilities: scaleSession.scaleCapabilities
+            ) && ScaleReadingPolicy.isValidWeight(obs.hundredthsGram) {
+                hs.observeScaleHeartbeat(atMs: obs.receivedAtMs)
+                if hs.runningStarted,
+                   let beverageHg = extractionController.confirmedBeverageHundredthsGram(
+                       for: obs,
+                       nowMs: obs.receivedAtMs
+                   ) {
+                    hs.observeBeverageWeight(beverageHg, atMs: obs.receivedAtMs)
+                }
+            }
+            evaluateActiveHotSwitch(nowMs: obs.receivedAtMs)
+        }
         if postStopDripObserver.isObserving,
            ScaleObservation.isEligibleForTargetWeight(
                evidence: obs.evidence,
@@ -4853,6 +5265,72 @@ public final class LiveRuntimeBridge {
             }
         }
         notifyStateChanged()
+    }
+
+    private func syncHotSwitchRunningAnchor(nowMs: Int64) {
+        if let hs = activeHotSwitch, !hs.runningStarted, extractionController.state == .running {
+            hs.onRunningStarted(nowMs: nowMs)
+        }
+    }
+
+    private func evaluateActiveHotSwitch(nowMs: Int64) {
+        guard let hs = activeHotSwitch else { return }
+        syncHotSwitchRunningAnchor(nowMs: nowMs)
+        guard extractionController.state == .running else { return }
+
+        let scaleReady = scaleSession.state == .ready
+            && scaleSession.scaleCapabilities.eligibleForTargetWeight
+        let action = hs.evaluate(nowMs: nowMs, scaleReady: scaleReady)
+        switch action {
+        case .none:
+            break
+        case .hotSwitch(let nextStageIndex, let parameters, let trigger):
+            traceStore?.record(kind: "coffee.hotswitch.dispatch", fields: [
+                "curveId": hs.curveId,
+                "nextStage": String(nextStageIndex + 1),
+                "trigger": trigger.rawValue,
+                "maxWaterMl": String(parameters.maximumWaterMl),
+            ])
+            let accepted = extractionController.hotSwitch(
+                parameters,
+                beforeDispatch: { [weak self] in
+                    guard let self else { return false }
+                    return self.activeHotSwitch === hs
+                        && self.coffeeSession.state == .ready
+                        && !self.manualShotActive
+                        && !self.hasBlockingAlarmNow(nowMs: self.clock())
+                },
+                done: { [weak self] result in
+                    guard let self else { return }
+                    let atMs = self.clock()
+                    hs.onHotSwitchResult(result, nowMs: atMs)
+                    self.traceStore?.record(kind: "coffee.hotswitch.result", fields: [
+                        "curveId": hs.curveId,
+                        "nextStage": String(nextStageIndex + 1),
+                        "result": Self.gattResultLabel(result),
+                    ])
+                    if case .unknown = result {
+                        self.startPermitBox.clearActiveAdvancedCurve()
+                    }
+                    self.notifyStateChanged()
+                }
+            )
+            if !accepted {
+                hs.onHotSwitchResult(
+                    .rejectedBeforeDispatch(reason: "extraction controller rejected hot-switch"),
+                    nowMs: nowMs
+                )
+            }
+            notifyStateChanged()
+        case .stop(let reason, let trigger):
+            traceStore?.record(kind: "coffee.hotswitch.stop", fields: [
+                "curveId": hs.curveId,
+                "stopReason": reason.rawValue,
+                "trigger": trigger.rawValue,
+            ])
+            extractionController.stopWithReason(reason)
+            notifyStateChanged()
+        }
     }
 
     private func resetSequenceScaleTracking() {

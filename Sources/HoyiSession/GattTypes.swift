@@ -251,6 +251,7 @@ public enum CoffeeDeliveryKind: String, Equatable, Hashable, Sendable {
     case authenticate
     case initialSettingsSync
     case start
+    case hotSwitch
     case stop
     case setting
     case boiler
