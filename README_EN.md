@@ -6,7 +6,7 @@
 
 **A native SwiftUI control center for HOYI espresso machines on iPad &amp; iPhone**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.11.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0)
+[![Latest Release](https://img.shields.io/badge/Release-v0.12.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.0)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-step-free-self-signing-install)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#build-from-source)
@@ -135,7 +135,7 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 One Universal installer covers both **iPad and iPhone** and uses just **1 free Apple ID App ID**—no jailbreak and no paid Apple Developer account required.
 
 1. **Download the unsigned IPA**
-   Download [`OpenHOYI-v0.11.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.11.0/OpenHOYI-v0.11.0-unsigned.ipa) from [GitHub Releases (v0.11.0)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0) (and optionally verify integrity with `SHA256SUMS.txt` on the same page).
+   Download [`OpenHOYI-v0.12.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.12.0/OpenHOYI-v0.12.0-unsigned.ipa) from [GitHub Releases (v0.12.0)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.0) (and optionally verify integrity with `SHA256SUMS.txt` on the same page).
 2. **Install with your preferred sideloading tool**
    - **SideStore (recommended, computer-free refresh)**: Open SideStore on your iPad/iPhone, tap `+`, and choose the downloaded IPA.
    - **AltStore**: Run AltServer on macOS/Windows over the same Wi-Fi (or USB) and import the IPA in AltStore.
@@ -202,24 +202,24 @@ All core logic, safety guards, and iPad/iPhone UI flows have been verified throu
 Please stay beside the machine during your first real runs and report any hardware quirks via [GitHub Issues](https://github.com/Venom93Pu/openhoyi-iOS/issues).
 
 <details>
-<summary><strong>Developer Verification &amp; Release Audit Details (v0.11.0)</strong></summary>
+<summary><strong>Developer Verification &amp; Release Audit Details (v0.12.0)</strong></summary>
 
-#### Automated Gates &amp; Audits (`v0.11.0` · Verified in Unit Tests / Mock / Simulators)
+#### Automated Gates &amp; Audits (`v0.12.0` · Verified in Unit Tests / Mock / Simulators)
 
 | Check | Result |
 |---|---|
-| SwiftPM unit tests (8 test targets) | **685 / 685 PASS** (48 XCTest + 637 Swift Testing: `HoyiProtocolTests` 54, `HoyiSessionTests` 72, `HoyiBluetoothTests` 81, `HoyiDataTests` 171, `HoyiDiagnosticsTests` 18, `HoyiPresentationTests` 134, `HoyiAITests` 93, `HoyiNetworkTests` 62 — including `BaristaPresencePreferencesStore` live/mock isolation &amp; 23-group sync invariance, `PreheatEtaEstimator` 3-zone EMA slopes &amp; alert dedup, `BrewAcousticRadarEngine` &amp; post-hotswitch channeling suppression, `CupWakeDetector` vibration rejection, `BarStandbyDimPolicy` brightness capture/restore &amp; two-tier wake, and `AdvancedCurveEditorCopyPolicy` copy &amp; non-zero compensation auto-expand) |
+| SwiftPM unit tests (8 test targets) | **721 / 721 PASS** (48 XCTest + 673 Swift Testing: `HoyiProtocolTests` 54, `HoyiSessionTests` 72, `HoyiBluetoothTests` 81, `HoyiDataTests` 183, `HoyiDiagnosticsTests` 18, `HoyiPresentationTests` 134, `HoyiAITests` 104, `HoyiNetworkTests` 75 — including `ShotMediaStore` sandbox/rolling eviction/pin quota/30-day orphan cleanup, `ShotCaptureSessionTracker` back-to-back tail truncation, `ShotCameraProtocol`/`ShotCameraServerHost`/`ShotCameraClient` open protocol &amp; `409 COMPANION_INACTIVE` privacy lock, `ShotVideoKeyframePlanner`/`ShotVideoContactSheetRenderer` telemetry-aligned 3×3 contact sheets, Keychain Grant v2 visual auth &amp; effective `request.modelId` vision gating) |
 | Web Share v3 cross-codec tests (Node) | **17 / 17 PASS** (`scripts/test_web_curve_v3.mjs`; `node --check website/curve/curve.js` &amp; `website/app.js` OK, zero RUM/analytics) |
-| Dual-simulator sharded Mock XCUITests (iPad Pro 11" M5 + iPhone 18 Pro Max) | `v0.11.0` targeted 5-suite verification **5 / 5 PASS** on both devices: `CoreBrewFlowUITests` (iPad 95.0s / iPhone 103.6s), `M2CurvesAndSequencesUITests` (iPad 227.2s + `testM7b` 77.8s / iPhone `testM2` 204.0s + `testM7b` 74.4s), `M5bAiWorkbenchUITests` (iPad 388.9s / iPhone 388.8s), `M5cDeviceHubLanUITests` (iPad 274.2s / iPhone 318.1s), `M6bExperienceUITests` (iPad 113.3s / iPhone 44.2s) |
-| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `125,545` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 10,903` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
-| OpenSpec strict validation &amp; `Info.plist` | Active **32 / 32 PASS** &amp; Archived **26 / 26 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK`; zero `.entitlements` added |
+| Dual-simulator sharded Mock XCUITests (iPad Pro 11" M5 + iPhone 18 Pro Max) | `v0.12.0` targeted 5-suite verification **5 / 5 PASS** on both devices: `M8ShotVideoCaptureUITests` (iPad 137.3s / iPhone 145.5s), `CoreBrewFlowUITests` (iPad 77.5s / iPhone 82.7s), `M2BeansAndHistoryUITests` (iPad 106.0s / iPhone 88.3s), `M5bAiWorkbenchUITests` (iPad 168.5s / iPhone 176.6s), `M5cDeviceHubLanUITests` (iPad 218.7s / iPhone 216.6s) |
+| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `138,951` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 10,903` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
+| OpenSpec strict validation &amp; `Info.plist` | Active **33 / 33 PASS** &amp; Archived **27 / 27 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK` (appended `_openhoyi-cam._tcp` to `NSBonjourServices` only; zero mic permission and zero `.entitlements` added) |
 | Public safety &amp; privacy audit (`scripts/audit_public_safety.py`) | **0 findings** (across remotes, git config, commit history, and tracked/historical blobs) |
-| Release Unsigned IPA SHA-256 | [`OpenHOYI-v0.11.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.11.0/OpenHOYI-v0.11.0-unsigned.ipa): `f83001e12c490316d35e42e72e6b17f78e3cd9b0a2da824056885eef5d782a59` ([Release v0.11.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0)) |
+| Release Unsigned IPA SHA-256 | [`OpenHOYI-v0.12.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.12.0/OpenHOYI-v0.12.0-unsigned.ipa) (~28.18 MiB): `836582568d9dae8c16e6da5bcd68ca0939f40c2653635a1ca0ea9cc1c0ff09d9` ([Release v0.12.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.0)) |
 
 #### Pending Physical Hardware &amp; Live Network Acceptance
 
+- **Physical cameras, Wireless Companion &amp; DIY LAN cameras (`v0.12.0`)**: real iPhone/iPad silent capture (focus/AE-AF lock and torch), iPadOS 17+ USB-C external UVC capture, cross-device physical iPad ↔ iPhone `Shot Camera v1` pairing/transfer, physical ESP32-CAM / Raspberry Pi cameras, and live multimodal API visual reviews.
 - **Physical HOYI cold-start heating slope &amp; lock-screen alerts (`v0.11.0`)**: real 3-zone EMA heating slope convergence and ETA accuracy, optional grouphead soak timing, and physical iPhone lock-screen / Apple Watch local notification delivery and permission-denied fallback.
-- **Physical cameras, Wireless Companion &amp; DIY LAN cameras**: real iPhone/iPad silent capture (focus/AE-AF lock and torch), iPadOS 17+ USB-C external UVC capture, cross-device physical iPad ↔ iPhone `Shot Camera v1` pairing/transfer, physical ESP32-CAM / Raspberry Pi cameras, and live multimodal API visual reviews.
 - **Physical audio mixing, OLED brightness restoration &amp; cup-drop vibration rejection (`v0.11.0`)**: `BrewAcousticSynthPlayer` CoreAudio background music mixing and Taptic feel, real `UIScreen.brightness` dim/restore across tap, cup wake, backgrounding, and alarm exits, plus physical Bluetooth scale cup-drop wake under grinder and countertop vibration.
 - **Physical HOYI machine (`1.1.3`–`1.1.6`) live `0x02` stage hot-switching &amp; physical scale disconnect stop**: real-machine transitions across 1–20 stage constant pressure / follow / flow / bloom steps (weight, time, and water triggers), single-shot final target weight override, immediate emergency stop on physical Bluetooth scale power-off/disconnect, and `0x08` lever-write guard.
 - Physical HOYI machine (`1.1.3`–`1.1.6`) runs across all 4 semantic curve styles, single-shot overrides, predictive stop-by-weight &amp; drip-lag learning, passive physical left-lever observation, mid-shot BLE frame resynchronization, descaling safety gates, and 20-second boiler thermal stability.

@@ -32,7 +32,7 @@
 - **THEN** 仅该 Profile 的旧密文、附件 AAD 与绑定点评授权被精确隔离（不影响其他 Profile）；ZIP 严格保持 23 组且永不含 `ai/` 或 Key，同时无损往返 `ai_reasoning.json` 与点评账本
 
 ### Requirement: Capability Matrix, Lossless 200k Compaction, and Zero-Write 15/16 Tools with Anti-ABA Proposals
-`HoyiAI` SHALL 严格零直写、零控机，复用 `HoyiData/DomainBridge/` 提供 15 个本地只读/选卡/4 类防 ABA 草稿提案工具，并仅对 `deepseekOfficial` 额外声明 `web_search`（`<=4`/轮，公网 URL 过滤）。`supportsVision == false`（含 `deepseek-v4-pro`）MUST 阻断图片附件且绝不静默切模型。达 `>=200k` 估算 tokens、协议 `>=75%` 或内联图 `>=6 MiB` 时 MUST 经当前 Provider 执行单次无工具摘要压缩并原子落盘，失败抛 `.compactFailed` 绝不删历史或重试。4 类提案（含 HOYI 截图重复键扫描与 schema 3 映射）MUST 返回 `awaiting_editor` 并经 `DomainEditorDraftTokens` 手动保存。
+`HoyiAI` SHALL 严格零直写、零控机，复用 `HoyiData/DomainBridge/` 提供 15 个本地工具，仅对 `deepseekOfficial` 额外声明 `web_search`（`<=4`/轮，公网 URL 过滤）。`AiWireJSON.ensureVisionAllowed` MUST 通过 `AiModelPolicy.supportsVision(for:request.profile, modelId:request.modelId)` 按有效执行模型判定视觉能力，不支持时阻断图片附件且绝不静默切模型。达 `>=200k` tokens、协议 `>=75%` 或内联图 `>=6 MiB` 时 MUST 单次无工具摘要压缩，失败抛 `.compactFailed` 不删历史；4 类防 ABA 提案返回 `awaiting_editor` 手动保存。
 
 #### Scenario: Non-DeepSeek provider hides web_search while keeping all 15 local tools and anti-ABA proposals
 - **GIVEN** 当前激活 `anthropicNative`、`geminiNative` 或 `openAICompatible` Profile
@@ -43,6 +43,11 @@
 - **GIVEN** 任一 Provider 会话触发 200k 单次无工具摘要压缩
 - **WHEN** 压缩请求超时、响应超 `12,000` 字符或落盘失败
 - **THEN** 返回 `.compactFailed`，原有对话行与协议消息 100% 完整保留且不自动重试
+
+#### Scenario: DeepSeek v4-pro chat profile allows deepseek-flash vision request while blocking v4-pro images
+- **GIVEN** 用户激活的 `deepseekOfficial` Profile 主聊天模型为 `deepseek-v4-pro`（纯文本），同时发起以 `deepseek-flash` 或 `deepseek-v4-pro` 为 `request.modelId` 的带图请求
+- **WHEN** `AiWireJSON.ensureVisionAllowed(for:)` 校验请求
+- **THEN** `modelId == "deepseek-flash"` SHALL 通过视觉校验放行，而 `modelId == "deepseek-v4-pro"` MUST 立即阻断图片附件且绝不静默切换模型
 
 ### Requirement: EXIF-Stripped Images and Dual-Track Document Text Extraction (DeepSeek Paid OCR vs Native Offline)
 多模态附件 SHALL 限单条 `<=3` 个/`<=20 MiB`、加密仓 `<=128` 项/`<=64 MiB`。图片（JPEG/PNG/WebP 与 iOS HEIC/HEIF 转码）MUST 拒动图、降采样 `<=3200px / 6 MP`、剥离全部 EXIF/GPS/IPTC/XMP 并二分输出 JPEG `<=1 MiB`；文本 `<=128 KiB` 拒控制与双向覆盖符。PDF/DOCX/PPTX（`<=10 MiB`，拒 `.doc/.ppt`）MUST 先本地做容器与 ZIP 炸弹校验落仓（零网络）：`deepseekOfficial` 保留底部付费确认条并先落盘 `.inFlight` 再调 `/v1/tools/ocr`（中断收敛 `.unknown` 不重发）；其余 Provider 及免费本地模式使用原生离线 `LocalDocumentTextExtractor`（`PDFKit`+`Vision`+ZIP/XML）提取文本。
@@ -58,7 +63,7 @@
 - **THEN** 确认前 0 次联网；中断后收敛为结果未知且严禁自动重发，`.incomplete` 阻止自动发送
 
 ### Requirement: Multi-Provider Automatic 3-Line Shot Review and Backup-Restore Concurrency Barrier
-自动单杯点评 SHALL 默认关闭，需双门控授权（非备份偏好绑定目标 Profile `credentialEpoch` + Keychain Grant，双撤销失败示常驻红警），使用当前激活或指定点评 Profile（DeepSeek 默认 `deepseek-flash`）对确认无中断 `ENDED` 且采样落盘后的萃取执行单次无工具请求：抽稀 `<=96` 实测点（零笔记/豆名/粉重/曲线名/ID），发前经 `ShotReviewAttemptsStore.reserve(shotId)` 落盘 `PENDING` 永不重放，严校 3 槽单行 JSON（每槽 `1..115` 合 `<=360` 不截断）落盘 `files/ai_automatic_shot_review_attempts_v1.json`。`restoreBackup` 前 MUST 取消在途 AI/点评并失效草稿令牌，恢复后重载账本与思考档位。
+自动单杯点评 SHALL 默认关闭，需双门控与向后兼容 Keychain Grant v2（区分遥测与默认关闭的 `visualAuthorized`，后者需独立隐私确认并绑定 `(profileId, normalizedBaseURL, credentialEpoch)`，切 Profile/改 `baseURL`/轮换 Key/切纯文本模型时自动归零，保留双撤销红警语义）。对确认 `ENDED` 萃取执行单次无工具请求（`<=96` 实测点，`reserve` 落 `PENDING` 永不重放，3 槽 `1..115` 合 `<=360`）；视觉快评最多等 `10s` 获取拼图，超时或无权静默降级纯遥测。`restoreBackup` 前 MUST 取消在途 AI/点评并失效令牌。
 
 #### Scenario: Backup restore cancels active shot review and reloads restored ledger cleanly
 - **GIVEN** 任一 Provider 正在后台执行自动单杯点评且存在未确认草稿提案令牌
@@ -69,6 +74,11 @@
 - **GIVEN** 已授权自动点评的确认出杯触发当前 Provider 单次无工具调用
 - **WHEN** 模型输出多行文本、缺失键或总长超过 `360` UTF-16 字符
 - **THEN** 直接标 `FAILED` 落盘而不截断建议，且崩溃遗留 `PENDING` 永不重放
+
+#### Scenario: Visual auto-review Grant v2 resets on baseURL, profile, or API key rotation and defaults off for v1 grants
+- **GIVEN** 用户在本地 Ollama 上显式确认开启自动三行视觉快评（Grant v2），随后修改 `baseURL`、切换 `shotReviewProfileId` 或轮换 API Key；或设备存在旧版 Grant v1 授权
+- **WHEN** `ShotReviewPreferences.isVisualAuthorized(forProfile:)` 或 `AutomaticShotReviewController` 检查视觉授权
+- **THEN** 任何 `baseURL`/Profile/`credentialEpoch` 变更与旧版 Grant v1 均 MUST 使 `isVisualAuthorized == false`，杜绝静默上传无底画面，并自动静默降级为纯遥测三行快评
 
 ### Requirement: Four-Protocol Offline Mock Demo, Universal 6-Tab Workbench, Stack Safety, and Verification Boundaries
 Mock 模式 SHALL 默认运行全离线 `AiMockDemoEngine`（0 外网、0 费用、隔离 `mock-sandbox/`），支持切换演示 4 类 Provider、4 类提案进 Mock 编辑器保存、云端 OCR/本地提取与合成 3 行点评。UI MUST 保持单 Target 6 项主导航不变，适配 iPad 11" 横屏双栏与 iPhone 18 Pro Max 键盘安全区（顶栏 Provider+Model 切换、多 Profile 管理/测试连接/只写 Key、`>=48×48pt`、压蓝/流青曲线卡、历史 3 行点评卡、萃取 `0pt` 状态点、设置左栏末尾零 UITest 回归、零内部枚举），加 `.hoyiTypeBoundary()` 过 Release `arm64` 栈审（`DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED < 12,000`）。真实多 Provider API Key 联网与 OCR 实测 MUST 标为「待真机/真实 Key 验收」。

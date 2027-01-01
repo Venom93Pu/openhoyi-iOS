@@ -6,7 +6,7 @@
 
 **面向 iPad 吧台与 iPhone 的原生 HOYI 咖啡机中控应用**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.11.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0)
+[![Latest Release](https://img.shields.io/badge/Release-v0.12.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.0)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-步免费自签安装)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#源码编译)
@@ -135,7 +135,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 一个安装包同时支持 **iPad 和 iPhone**，使用个人免费 Apple ID 自签仅占 **1 个名额**，无需越狱，也无需付费开发者账号。
 
 1. **下载未签名安装包**
-   前往 [GitHub Releases（v0.11.0）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0) 下载 [`OpenHOYI-v0.11.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.11.0/OpenHOYI-v0.11.0-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
+   前往 [GitHub Releases（v0.12.0）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.0) 下载 [`OpenHOYI-v0.12.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.12.0/OpenHOYI-v0.12.0-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
 2. **使用任意自签工具安装**
    - **SideStore（推荐，日常免连电脑）**：在 iPad / iPhone 上打开 SideStore，点左上角「+」选中刚下载的 IPA 即可签名安装。
    - **AltStore**：电脑启动 AltServer 并连在同一 Wi-Fi（或 USB），在设备端用 AltStore 导入 IPA 安装。
@@ -204,24 +204,24 @@ open OpenHOYI.xcodeproj
 以上真机与实网场景均建议你在初次使用时留在咖啡机旁逐步确认，发现问题欢迎提交 [Issue](https://github.com/Venom93Pu/openhoyi-iOS/issues)。
 
 <details>
-<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.11.0）</strong></summary>
+<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.12.0）</strong></summary>
 
-#### 自动测试与发布门禁实测（`v0.11.0` · 单测 / Mock / 模拟器已验）
+#### 自动测试与发布门禁实测（`v0.12.0` · 单测 / Mock / 模拟器已验）
 
 | 门禁项目 | 实测结果 |
 |---|---|
-| SwiftPM 全量单元测试（8 个 Target） | **685 / 685 PASS**（48 XCTest + 637 Swift Testing：`HoyiProtocolTests` 54、`HoyiSessionTests` 72、`HoyiBluetoothTests` 81、`HoyiDataTests` 171、`HoyiDiagnosticsTests` 18、`HoyiPresentationTests` 134、`HoyiAITests` 93、`HoyiNetworkTests` 62；含 `BaristaPresencePreferencesStore` 沙盒与 23 组同步隔离、`PreheatEtaEstimator` 三温区斜率/热透/去重、`BrewAcousticRadarEngine` 声学雷达与热切通道抑制、`CupWakeDetector` 抗震放杯、`BarStandbyDimPolicy` 亮度安全归还与分层唤醒、`AdvancedCurveEditorCopyPolicy` 措辞与补偿自动展开） |
+| SwiftPM 全量单元测试（8 个 Target） | **721 / 721 PASS**（48 XCTest + 673 Swift Testing：`HoyiProtocolTests` 54、`HoyiSessionTests` 72、`HoyiBluetoothTests` 81、`HoyiDataTests` 183、`HoyiDiagnosticsTests` 18、`HoyiPresentationTests` 134、`HoyiAITests` 104、`HoyiNetworkTests` 75；含 `ShotMediaStore` 沙盒/滚动淘汰/收藏配额/30 天孤儿回收、`ShotCaptureSessionTracker` 连杯尾拍、`ShotCameraProtocol`/`ShotCameraServerHost`/`ShotCameraClient` 开放协议与 `409 COMPANION_INACTIVE` 防偷拍锁、`ShotVideoKeyframePlanner`/`ShotVideoContactSheetRenderer` 遥测对齐 3×3 拼图、Keychain Grant v2 视觉门禁与有效 `request.modelId` 视觉校验） |
 | Web Share v3 跨端解码测试（Node） | **17 / 17 PASS**（`scripts/test_web_curve_v3.mjs`；`node --check website/curve/curve.js` & `website/app.js` 均 OK，零 RUM/统计代码） |
-| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | `v0.11.0` 受影响 5 类套件双端 **5 / 5 PASS**：`CoreBrewFlowUITests`（iPad 95.0s / iPhone 103.6s）、`M2CurvesAndSequencesUITests`（iPad 227.2s + `testM7b` 77.8s / iPhone `testM2` 204.0s + `testM7b` 74.4s）、`M5bAiWorkbenchUITests`（iPad 388.9s / iPhone 388.8s）、`M5cDeviceHubLanUITests`（iPad 274.2s / iPhone 318.1s）、`M6bExperienceUITests`（iPad 113.3s / iPhone 44.2s） |
-| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`125,545` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
-| OpenSpec 严格校验 & `Info.plist` | Active **32 / 32 PASS** & Archived **26 / 26 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`；零 `.entitlements` 新增 |
+| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | `v0.12.0` 受影响 5 类套件双端 **5 / 5 PASS**：`M8ShotVideoCaptureUITests`（iPad 137.3s / iPhone 145.5s）、`CoreBrewFlowUITests`（iPad 77.5s / iPhone 82.7s）、`M2BeansAndHistoryUITests`（iPad 106.0s / iPhone 88.3s）、`M5bAiWorkbenchUITests`（iPad 168.5s / iPhone 176.6s）、`M5cDeviceHubLanUITests`（iPad 218.7s / iPhone 216.6s） |
+| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`138,951` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
+| OpenSpec 严格校验 & `Info.plist` | Active **33 / 33 PASS** & Archived **27 / 27 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`（仅在 `NSBonjourServices` 追加 `_openhoyi-cam._tcp`，零音频权限、零 `.entitlements` 新增） |
 | 公开仓隐私与安全审计（`scripts/audit_public_safety.py`） | **0 findings**（全量提交历史、远端配置与工作树零公司信息、零密钥、零本机绝对路径） |
-| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.11.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.11.0/OpenHOYI-v0.11.0-unsigned.ipa)：`f83001e12c490316d35e42e72e6b17f78e3cd9b0a2da824056885eef5d782a59`（[Release v0.11.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0)） |
+| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.12.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.12.0/OpenHOYI-v0.12.0-unsigned.ipa)（约 28.18 MiB）：`836582568d9dae8c16e6da5bcd68ca0939f40c2653635a1ca0ea9cc1c0ff09d9`（[Release v0.12.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.0)） |
 
 #### 待真机验收明细（真实 HOYI 硬件与实网环境）
 
+- **真实物理镜头、无线伴侣与开源开发摄像头（`v0.12.0`）**：验证真实 iPhone / iPad 相机无底静默录拍（对焦/AE-AF 锁与补光灯）、iPadOS 17+ USB-C 外接 UVC 摄像头、跨实机 iPad ↔ iPhone 局域网 `Shot Camera v1` 配对录拍与分片回传、物理 ESP32-CAM / 树莓派开发摄像头及真实多模态 API Key 视觉复盘。
 - **真实 HOYI 冷机预热与后台通知（`v0.11.0`）**：验证真实冷机三温区升温斜率 EMA 收敛与 ETA 准确度、冲煮头热透计时节奏，以及真机锁屏与 Apple Watch 本地通知送达和权限拒绝降级体验。
-- **真实物理镜头、无线伴侣与开源开发摄像头**：验证真实 iPhone / iPad 相机无底静默录拍（对焦/AE-AF 锁与补光灯）、iPadOS 17+ USB-C 外接 UVC 摄像头、跨实机 iPad ↔ iPhone 局域网 `Shot Camera v1` 配对录拍与分片回传、物理 ESP32-CAM / 树莓派开发摄像头及真实多模态 API Key 视觉复盘。
 - **真机声学雷达混音、OLED 亮度恢复与放杯抗误触（`v0.11.0`）**：验证 `BrewAcousticSynthPlayer` 与后台音乐 App 的 CoreAudio 混音及 Taptic 触觉手感、真实 `UIScreen.brightness` 降暗并在点屏/放杯/退后台/告警退出时准确归还，以及真实蓝牙秤放杯唤醒在磨豆机与吧台桌面震动下的抗误触表现。
 - **真实 HOYI 咖啡机（`1.1.3`–`1.1.6`）物理 `0x02` 实时热切与断秤急停**：验证 1–20 段高级曲线（恒压 / 跟随 / 控流 / 停泵闷蒸）按液重、时间、水量切段时的真机连续承压与无泄压切换、单杯末段液重覆写、物理蓝牙秤中途关机/断连触发急停，以及 `0x08` 拨杆保护拦截。
 - 真实 HOYI 咖啡机（`1.1.3`–`1.1.6`）执行语义向导生成的 4 套风格曲线、单次覆盖水温/目标重、预测到重停机与余滴滞后自学习、被动左拨杆观测、萃取中 BLE 重连帧边界重同步、除垢安全门禁与 20 秒锅炉温稳观察。
