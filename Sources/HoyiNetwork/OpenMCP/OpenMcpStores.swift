@@ -753,7 +753,14 @@ public actor OpenMcpProposalInbox {
         beanInventoryStore: BeanInventoryStore,
         beanMetadataStore: BeanMetadataStore,
         brewJournalStore: BrewJournalStore,
-        resolveFactory: @Sendable (String) async -> FactoryCurve? = { _ in nil }
+        resolveFactory: @Sendable (String) async -> FactoryCurve? = { _ in nil },
+        resolveAdvancedPreset: @Sendable (String) async -> CustomCurveDocument? = { id in
+            guard DomainProposalTextPolicy.isValidAdvancedPresetCurveId(id),
+                  let spec = AdvancedCurveCatalog.template(for: id) else {
+                return nil
+            }
+            return try? AdvancedCurveCatalog.toDocument(spec)
+        }
     ) async -> [Entry] {
         let pending = pendingEntries()
         guard !pending.isEmpty else { return [] }
@@ -782,9 +789,20 @@ public actor OpenMcpProposalInbox {
                             valid = false
                         } else if let sourceId = proposal.factorySourceId,
                                   let expectedFP = proposal.factorySourceFingerprint {
-                            if let factory = await resolveFactory(sourceId),
-                               let base = try? CustomCurveDocument.fromFactory(factory, id: proposal.after.id),
-                               let actualFP = try? CustomCurveFingerprint.of(base) {
+                            if DomainProposalTextPolicy.isValidAdvancedPresetCurveId(sourceId) {
+                                if let preset = await resolveAdvancedPreset(sourceId),
+                                   preset.id == sourceId,
+                                   preset.isBuiltInPreset,
+                                   preset.isAdvancedMode,
+                                   let base = try? CustomCurveDocument.fromAdvancedPreset(preset, id: proposal.after.id),
+                                   let actualFP = try? CustomCurveFingerprint.of(base) {
+                                    valid = (actualFP == expectedFP)
+                                } else {
+                                    valid = false
+                                }
+                            } else if let factory = await resolveFactory(sourceId),
+                                      let base = try? CustomCurveDocument.fromFactory(factory, id: proposal.after.id),
+                                      let actualFP = try? CustomCurveFingerprint.of(base) {
                                 valid = (actualFP == expectedFP)
                             } else {
                                 valid = false

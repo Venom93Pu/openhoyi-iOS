@@ -489,7 +489,7 @@ public actor OpenMcpToolRegistry {
         return OpenMcpJSONValue.object(fields).encodeString()
     }
 
-    // MARK: - Tool Dispatch (All 26 Tools)
+    // MARK: - Tool Dispatch (All 28 Tools)
 
     private func dispatch(
         name: String,
@@ -509,7 +509,41 @@ public actor OpenMcpToolRegistry {
 
         case "get_machine_context":
             let snap = await bridge.readStatusAndContextSnapshot()
-            let base = DomainReadOnlyQuery.machineContext(snap.context, capturedAtEpochMs: clock())
+            let curveNames = await allCurveNameMap()
+            let normalizedSlots: [DomainReadOnlyQuery.PresetSlotSummary] = snap.context.presetSlots.map { slot in
+                guard let curveId = slot.curveId, !curveId.isEmpty else {
+                    return slot
+                }
+                let effectiveKind = DomainProposalTextPolicy.isValidAdvancedPresetCurveId(curveId)
+                    ? DomainReadOnlyQuery.presetSlotKind(for: curveId)
+                    : slot.kind
+                let trimmedName = slot.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedName: String?
+                if let trimmedName, !trimmedName.isEmpty, trimmedName != curveId {
+                    resolvedName = slot.name
+                } else {
+                    resolvedName = curveNames[curveId] ?? slot.name
+                }
+                return DomainReadOnlyQuery.PresetSlotSummary(
+                    slot: slot.slot,
+                    label: slot.label,
+                    curveId: curveId,
+                    name: resolvedName,
+                    kind: effectiveKind
+                )
+            }
+            let normalizedContext = DomainReadOnlyQuery.MachineContextSnapshot(
+                serviceBound: snap.context.serviceBound,
+                connectionStatus: snap.context.connectionStatus,
+                connectionState: snap.context.connectionState,
+                settings: snap.context.settings,
+                settingsAgeMs: snap.context.settingsAgeMs,
+                weeklySleep: snap.context.weeklySleep,
+                sleepUnconfigured: snap.context.sleepUnconfigured,
+                alarmBits: snap.context.alarmBits,
+                presetSlots: normalizedSlots
+            )
+            let base = DomainReadOnlyQuery.machineContext(normalizedContext, capturedAtEpochMs: clock())
             return McpToolResult(contentText: await enrichContextWithAlarmsIfAvailable(base))
 
         // ---- B. Extraction History, Samples, Events & Reviews ----
@@ -538,6 +572,9 @@ public actor OpenMcpToolRegistry {
             var curveNames: [String: String] = [:]
             for curve in factoryCatalog.curves {
                 curveNames[curve.id] = curve.name
+            }
+            for preset in AdvancedCurveCatalog.builtInDocuments() {
+                curveNames[preset.id] = preset.name
             }
             let allCustomDocs = await customCurves.list()
             var customById: [String: CustomCurveDocument] = [:]
@@ -848,10 +885,13 @@ public actor OpenMcpToolRegistry {
             let query = try optString(args, "query") ?? ""
             let offset = try optInt(args, "offset", default: 0)
             let limit = try optInt(args, "limit", default: 10)
-            let factorySummaries = factoryCatalog.curves.map(DomainReadOnlyQuery.fromFactory)
-            let customSummaries = (await customCurves.list()).map(DomainReadOnlyQuery.fromDocument)
+            let rows = DomainReadOnlyQuery.curveSummaries(
+                custom: await customCurves.list(),
+                advancedPresets: AdvancedCurveCatalog.builtInDocuments(),
+                factory: factoryCatalog.curves
+            )
             let json = DomainReadOnlyQuery.curves(
-                rows: customSummaries + factorySummaries,
+                rows: rows,
                 query: query,
                 offset: offset,
                 limit: limit,
@@ -864,13 +904,16 @@ public actor OpenMcpToolRegistry {
             if DomainProposalTextPolicy.isValidDraftCurveId(id) {
                 let doc = await customCurves.find(id: id)
                 return McpToolResult(contentText: DomainReadOnlyQuery.customCurveDocument(id: id, document: doc))
+            } else if DomainProposalTextPolicy.isValidAdvancedPresetCurveId(id) {
+                let presetDoc = Self.resolveAdvancedPresetDocument(id: id)
+                return McpToolResult(contentText: DomainReadOnlyQuery.advancedPresetCurveDocument(id: id, document: presetDoc))
             } else if DomainProposalTextPolicy.isValidFactoryCurveId(id) {
                 let fc = factoryCatalog.curve(id: id)
                 return McpToolResult(contentText: DomainReadOnlyQuery.factoryCurveDocument(id: id, factoryCurve: fc))
             } else {
                 return errorToolResult(
                     status: "invalid_arguments",
-                    message: "Invalid curve id '\(id)'. Expected draft-<UUID> or factory-v3-001..100."
+                    message: "Invalid curve id '\(id)'. Expected draft-<UUID>, adv-preset-*, or factory-v3-001..100."
                 )
             }
 
@@ -911,7 +954,7 @@ public actor OpenMcpToolRegistry {
                 domain: .curve,
                 operation: proposal.operation.rawValue,
                 title: "\(proposal.operation.rawValue): \(doc.name)",
-                summary: "\(doc.temperatureC)°C · \(doc.controlMode.rawValue) · \(doc.stages.count) stages",
+                summary: proposal.inboxSummary(),
                 clientId: context.clientId,
                 clientName: context.clientName,
                 cardJSON: cardJSON
@@ -969,8 +1012,16 @@ public actor OpenMcpToolRegistry {
         case "save_custom_curve":
             let proposal = try await validateCurveProposal(args)
             let doc = proposal.after
-            guard doc.isEditable && DomainProposalTextPolicy.isValidDraftCurveId(doc.id) else {
+            guard doc.isEditable && !doc.isBuiltInPreset && DomainProposalTextPolicy.isValidDraftCurveId(doc.id) else {
                 return errorToolResult(status: "invalid_arguments", message: "Only editable draft-* custom curves may be saved.")
+            }
+            if proposal.operation == .replace,
+               proposal.before?.isAdvancedMode == true,
+               !doc.isAdvancedMode {
+                return errorToolResult(
+                    status: "invalid_arguments",
+                    message: "Cannot replace an existing schema 4 advanced curve with a legacy schema 1-3 curve; keep schema 4 with advancedProfile."
+                )
             }
             let expected = proposal.operation == .replace ? proposal.before : nil
             try await customCurves.save(doc, expected: expected)
@@ -1571,8 +1622,17 @@ public actor OpenMcpToolRegistry {
         return try await DomainCurveProposalValidator.validate(
             argumentsJSON: rawJSON,
             store: customCurves,
-            resolveFactory: { id in catalog.curve(id: id) }
+            resolveFactory: { id in catalog.curve(id: id) },
+            resolveAdvancedPreset: { id in Self.resolveAdvancedPresetDocument(id: id) }
         )
+    }
+
+    private nonisolated static func resolveAdvancedPresetDocument(id: String) -> CustomCurveDocument? {
+        guard DomainProposalTextPolicy.isValidAdvancedPresetCurveId(id),
+              let spec = AdvancedCurveCatalog.template(for: id) else {
+            return nil
+        }
+        return try? AdvancedCurveCatalog.toDocument(spec)
     }
 
     private func validateBeanProposal(_ args: [String: OpenMcpJSONValue]) async throws -> DomainBeanProposal {
@@ -1694,6 +1754,9 @@ public actor OpenMcpToolRegistry {
         var map: [String: String] = [:]
         for fc in factoryCatalog.curves {
             map[fc.id] = fc.name
+        }
+        for preset in AdvancedCurveCatalog.builtInDocuments() {
+            map[preset.id] = preset.name
         }
         for cc in await customCurves.list() {
             map[cc.id] = cc.name
@@ -1883,7 +1946,7 @@ public actor OpenMcpToolRegistry {
         return parts.joined(separator: " · ")
     }
 
-    // MARK: - Complete 26-Tool Static Declarations
+    // MARK: - Complete 28-Tool Static Declarations
 
     private static func buildAllToolDescriptors() -> [McpToolDescriptor] {
         let readAnn = McpToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false)
@@ -1926,7 +1989,7 @@ public actor OpenMcpToolRegistry {
             "restDays": McpSchema.integer("Resting days from roast date", minimum: 0, maximum: Int64(BeanMetadataStore.maxRestDays)),
             "peakDays": McpSchema.integer("Peak window end in total days from roast date", minimum: 0, maximum: Int64(BeanMetadataStore.maxPeakDays)),
             "brewStyle": McpSchema.string("Preferred brew style", enumValues: ["ESP", "HAND", "OMNI"]),
-            "defaultCurveId": McpSchema.nullableString("Default curve or sequence ID to bind (null to unbind)", maxLength: BeanMetadataStore.maxCurveIdChars),
+            "defaultCurveId": McpSchema.nullableString("Default curve or sequence ID to bind (draft-UUID, adv-preset-*, factory-v3-*, seq-UUID, seq-preset-*, or null to unbind)", maxLength: BeanMetadataStore.maxCurveIdChars),
             "defaultDoseGrams": McpSchema.nullableNumber("Default dose in grams (null to clear in edit_bean_batch)", minimum: 0.1, maximum: Double(BeanMetadataStore.maxDoseMg) / 1_000.0),
             "lastGrind": McpSchema.nullableString("Last grind setting note (null to clear in edit_bean_batch)", maxLength: BeanMetadataStore.maxGrindChars),
             "rating": McpSchema.nullableInteger("Bean rating (1..5, or null to clear in edit_bean_batch)"),
@@ -1941,16 +2004,16 @@ public actor OpenMcpToolRegistry {
 
         let curveSchema = McpSchema.object(required: ["operation", "curve"], additionalProperties: false, properties: [
             "operation": McpSchema.string("Curve operation", enumValues: ["create", "replace", "copy_from_factory"]),
-            "targetId": McpSchema.string("Required for replace: exact draft-UUID from list_curves", maxLength: 80),
-            "sourceId": McpSchema.string("Required for copy_from_factory: exact factory-v3-001..100", maxLength: 80),
-            "curve": McpSchema.rawObject("Complete openhoyi.local-curve JSON object without id (schema 1/2/3)"),
+            "targetId": McpSchema.string("Required for replace: exact draft-UUID from list_curves (anti-degradation: cannot replace schema 4 with schema 1-3)", maxLength: 80),
+            "sourceId": McpSchema.string("Required for copy_from_factory: exact factory-v3-001..100 or adv-preset-*", maxLength: 80),
+            "curve": McpSchema.rawObject("Complete openhoyi.local-curve JSON object without id (legacy schema 1/2/3 or advanced schema 4 with advancedProfile and 1..20 stages, omitting configuration)"),
         ])
 
         let sequenceSchema = McpSchema.object(required: ["operation", "sequence"], additionalProperties: false, properties: [
             "operation": McpSchema.string("Sequence operation", enumValues: ["create", "replace", "copy_from_preset"]),
             "targetId": McpSchema.string("Required for replace: exact seq-UUID", maxLength: 80),
             "sourceId": McpSchema.string("Required for copy_from_preset: exact seq-preset-*", maxLength: 80),
-            "sequence": McpSchema.rawObject("Complete openhoyi.curve-sequence JSON object without id"),
+            "sequence": McpSchema.rawObject("Complete openhoyi.curve-sequence JSON object without id (advanced schema 4 and adv-preset-* curves are not allowed in sequences)"),
         ])
 
         return [
@@ -1967,7 +2030,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "get_machine_context",
                 title: "Get Machine Target Settings & Preset Slots",
-                description: "Read denoised machine connection status, target boiler settings, weekly sleep schedule, structured alarms, and Home preset slots A-D.",
+                description: "Read denoised machine connection status, target boiler settings, weekly sleep schedule, structured alarms, and Home preset slots A-D (kind: factory, local, advanced_preset, sequence, or empty).",
                 requiredScope: .read,
                 isMutating: false,
                 inputSchema: McpSchema.object(),
@@ -2092,7 +2155,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "propose_bean_entry",
                 title: "Propose Bean / Batch Entry Draft (Requires App Confirmation)",
-                description: "Queue a bean creation, batch addition, edit, or flavor update proposal in the Pending Proposals inbox. Never saves silently.",
+                description: "Queue a bean creation, batch addition, edit, or flavor update proposal in the Pending Proposals inbox. defaultCurveId accepts draft-*, adv-preset-*, factory-v3-*, seq-*, seq-preset-*, or null to unbind. Never saves silently.",
                 requiredScope: .propose,
                 isMutating: true,
                 inputSchema: beanSchema,
@@ -2101,7 +2164,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "upsert_bean_batch",
                 title: "Create or Update Coffee Bean Batch",
-                description: "Directly create/add/edit a coffee bean batch or update flavor notes via BeanInventoryStore and BeanMetadataStore.",
+                description: "Directly create/add/edit a coffee bean batch or update flavor notes via BeanInventoryStore and BeanMetadataStore. defaultCurveId accepts draft-*, adv-preset-*, factory-v3-*, seq-*, seq-preset-*, or null to unbind.",
                 requiredScope: .writeBeans,
                 isMutating: true,
                 inputSchema: beanSchema,
@@ -2166,7 +2229,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "list_curves",
                 title: "List Espresso & Pour-Over Curves",
-                description: "Read bounded factory curves (factory-v3-001..100) and local custom curves (draft-UUID).",
+                description: "Read bounded curves ordered as local custom curves (draft-UUID, legacy schema 1-3 and advanced schema 4 with 1..20 stages), built-in advanced presets (adv-preset-*, origin=advanced_preset), and bundled factory curves (factory-v3-001..100). Schema 4 bloom stages omit targetBar and targetMlPerSecond.",
                 requiredScope: .read,
                 isMutating: false,
                 inputSchema: McpSchema.object(properties: [
@@ -2178,12 +2241,12 @@ public actor OpenMcpToolRegistry {
             ),
             McpToolDescriptor(
                 name: "get_curve_document",
-                title: "Get Complete Curve Document or Factory Copy Template",
-                description: "Primary read-only tool to inspect target brew temperature, target beverage weight/yield, and per-stage recipe for BOTH bundled factory curves (factory-v3-001..100, read-only copyTemplate) AND editable local custom curves (draft-UUID).",
+                title: "Get Complete Curve Document or Preset/Factory Copy Template",
+                description: "Primary read-only tool to inspect target brew temperature, target beverage weight/yield, and full 1..20 stage recipe for editable local custom curves (draft-UUID, with isAdvanced=true for schema 4), built-in advanced presets (adv-preset-*, origin=advanced_preset, read-only schema 4 copyTemplate), and bundled factory curves (factory-v3-001..100, read-only copyTemplate).",
                 requiredScope: .read,
                 isMutating: false,
                 inputSchema: McpSchema.object(required: ["id"], properties: [
-                    "id": McpSchema.string("Exact factory-v3-001..100 or draft-UUID curve ID", maxLength: 80),
+                    "id": McpSchema.string("Exact draft-UUID, adv-preset-*, or factory-v3-001..100 curve ID", maxLength: 80),
                 ]),
                 annotations: readAnn
             ),
@@ -2215,7 +2278,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "propose_custom_curve",
                 title: "Propose Custom Curve Draft (Requires App Confirmation)",
-                description: "Validate and queue a local pressure/flow custom curve proposal in the Pending Proposals inbox. Never saves silently.",
+                description: "Validate and queue a local custom curve proposal (legacy schema 1-3 or advanced schema 4 with 1..20 stages; copy_from_factory accepts factory-v3-* and adv-preset-*) in the Pending Proposals inbox. Anti-degradation: rejects replacing an existing schema 4 curve with schema 1-3. Never saves silently.",
                 requiredScope: .propose,
                 isMutating: true,
                 inputSchema: curveSchema,
@@ -2224,7 +2287,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "propose_curve_sequence",
                 title: "Propose Curve Sequence Draft (Requires App Confirmation)",
-                description: "Validate and queue a multi-pour / multi-curve sequence proposal in the Pending Proposals inbox. Never saves silently.",
+                description: "Validate and queue a multi-pour / multi-curve sequence proposal in the Pending Proposals inbox. Advanced curves (schema 4 / adv-preset-*) cannot be used in curve sequences. Never saves silently.",
                 requiredScope: .propose,
                 isMutating: true,
                 inputSchema: sequenceSchema,
@@ -2233,7 +2296,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "save_custom_curve",
                 title: "Save Custom Curve Directly to Local Draft Library",
-                description: "Validate against strict pressure/flow safety policy and save a local custom curve (draft-UUID) directly to CustomCurveStore.",
+                description: "Validate against strict pressure/flow/hot-switch safety policy (legacy schema 1-3 and advanced schema 4 with 1..20 stages; copy_from_factory accepts factory-v3-* and adv-preset-*; anti-degradation rejects replacing schema 4 with schema 1-3) and save a local custom curve (draft-UUID) directly to CustomCurveStore.",
                 requiredScope: .writeCurves,
                 isMutating: true,
                 inputSchema: curveSchema,
@@ -2242,7 +2305,7 @@ public actor OpenMcpToolRegistry {
             McpToolDescriptor(
                 name: "save_curve_sequence",
                 title: "Save Curve Sequence Directly to Local Library",
-                description: "Validate and save a local multi-pour/curve sequence (seq-UUID) directly to CurveSequenceStore.",
+                description: "Validate and save a local multi-pour/curve sequence (seq-UUID) directly to CurveSequenceStore. Advanced curves (schema 4 / adv-preset-*) cannot be used in curve sequences.",
                 requiredScope: .writeCurves,
                 isMutating: true,
                 inputSchema: sequenceSchema,
@@ -2293,6 +2356,9 @@ public actor OpenMcpToolRegistry {
         guard let curveId, !curveId.isEmpty else { return nil }
         if let factory = factoryCatalog.curve(id: curveId) {
             return ShotPhysicsCurveReference(factoryCurve: factory)
+        }
+        if let presetDoc = Self.resolveAdvancedPresetDocument(id: curveId) {
+            return ShotPhysicsCurveReference(customDocument: presetDoc)
         }
         if let cachedCustom = customById?[curveId] {
             return ShotPhysicsCurveReference(customDocument: cachedCustom)
