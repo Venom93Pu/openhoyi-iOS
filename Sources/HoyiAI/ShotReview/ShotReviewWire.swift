@@ -57,8 +57,23 @@ public enum ShotReviewWire {
 
     /// Returns the strict 3-slot automatic shot review system prompt aligned with the app's UI language.
     public static func systemPrompt(localeIsZh: Bool) -> String {
+        systemPrompt(
+            localeIsZh: localeIsZh,
+            includesVisualContactSheet: false,
+            visualTimelineCalibrated: true
+        )
+    }
+
+    /// Returns the strict 3-slot automatic shot review system prompt with optional bottomless-portafilter
+    /// contact-sheet guidance aligned with the app's UI language.
+    public static func systemPrompt(
+        localeIsZh: Bool,
+        includesVisualContactSheet: Bool,
+        visualTimelineCalibrated: Bool = true
+    ) -> String {
+        let basePrompt: String
         if localeIsZh {
-            return """
+            basePrompt = """
             你是一名意式浓缩与手冲咖啡萃取分析专家，仅根据一次已完成萃取的实测遥测数据进行点评。
             规则：
             1. 仅输出一个合法 JSON 对象，且键名必须严格为英文 ASCII："good"、"deviation"、"nextCup"。
@@ -68,17 +83,46 @@ public enum ShotReviewWire {
             5. 严禁凭空编造豆名、烘焙度、粉重、研磨刻度或曲线名称。
             6. 禁止输出 Markdown 代码块标记，禁止在 JSON 对象外添加任何说明文字。
             """
+        } else {
+            basePrompt = """
+            You are an espresso and pour-over extraction analyst reviewing strictly measured telemetry from a single completed coffee extraction.
+            Rules:
+            1. Output ONLY one valid JSON object with exact keys: "good", "deviation", "nextCup".
+            2. Write all three field values ("good", "deviation", "nextCup") in concise, natural English.
+            3. Each value must be a single line (no newlines or control characters), concise, 1 to 115 UTF-16 characters, and combined length with newlines <= 360 characters.
+            4. Ground every observation strictly in the measured telemetry (time, pressure, machine flow, water volume, brew temperature, and optional scale beverage weight/flow). When finalSettledWeightGrams is provided (settled cup weight after post-stop dripping), treat it as the authoritative final cup yield.
+            5. Never invent bean names, roast levels, dose weights, grind numbers, or curve names.
+            6. No markdown fences, no commentary outside the JSON object.
+            """
         }
-        return """
-        You are an espresso and pour-over extraction analyst reviewing strictly measured telemetry from a single completed coffee extraction.
-        Rules:
-        1. Output ONLY one valid JSON object with exact keys: "good", "deviation", "nextCup".
-        2. Write all three field values ("good", "deviation", "nextCup") in concise, natural English.
-        3. Each value must be a single line (no newlines or control characters), concise, 1 to 115 UTF-16 characters, and combined length with newlines <= 360 characters.
-        4. Ground every observation strictly in the measured telemetry (time, pressure, machine flow, water volume, brew temperature, and optional scale beverage weight/flow). When finalSettledWeightGrams is provided (settled cup weight after post-stop dripping), treat it as the authoritative final cup yield.
-        5. Never invent bean names, roast levels, dose weights, grind numbers, or curve names.
-        6. No markdown fences, no commentary outside the JSON object.
-        """
+
+        guard includesVisualContactSheet else {
+            return basePrompt
+        }
+
+        let visualAddendum: String
+        if localeIsZh {
+            if visualTimelineCalibrated {
+                visualAddendum = """
+                7. 本次同时附带一张本杯无底手柄关键帧拼图（每格按 #1..#N 标注已校准的萃取时刻与遥测），请结合画面中的湿润均匀度、甜甜圈、偏流喷射、合流与发白时机补充点评；若光线不足、反光或拍摄角度遮挡导致看不清，严禁编造视觉问题。
+                """
+            } else {
+                visualAddendum = """
+                7. 本次同时附带一张本杯无底手柄关键帧拼图，但时间轴未与遥测校准（timelineCalibrated: false，每格仅标注视频相对时间 V+XX.Xs）。仅可结合整体出液形态做定性参考，严禁将 V+ 秒数硬对齐到遥测首滴或异常时刻；若光线不足或角度不清，严禁编造视觉问题。
+                """
+            }
+        } else {
+            if visualTimelineCalibrated {
+                visualAddendum = """
+                7. A bottomless-portafilter keyframe contact sheet (#1..#N, calibrated to extraction telemetry) is also attached. Correlate visible wetting uniformity, donut ring, spurting/channeling, confluence, and blonding with the telemetry; if lighting, glare, or angle obscures the basket, never fabricate visual defects.
+                """
+            } else {
+                visualAddendum = """
+                7. A bottomless-portafilter keyframe contact sheet is also attached, but its timeline is NOT calibrated to telemetry (timelineCalibrated: false; frames show video-relative V+XX.Xs only). Use the frames qualitatively for overall extraction behavior and NEVER force-align V+ timestamps to telemetry spikes or first-drip seconds; if lighting or angle is unclear, never fabricate visual defects.
+                """
+            }
+        }
+        return basePrompt + "\n" + visualAddendum
     }
 
     // MARK: - Eligibility
@@ -170,7 +214,9 @@ public enum ShotReviewWire {
         beverageWeightAvailable: Bool? = nil,
         estimatedScaleFlowAvailable: Bool? = nil,
         localeIsZh: Bool = false,
-        finalSettledWeightHundredthsGram: Int? = nil
+        finalSettledWeightHundredthsGram: Int? = nil,
+        includesVisualContactSheet: Bool = false,
+        visualTimelineCalibrated: Bool = true
     ) throws -> ShotReviewWirePayload {
         guard !points.isEmpty else {
             throw AiFailure(kind: .attachmentInvalid)
@@ -232,10 +278,25 @@ public enum ShotReviewWire {
             throw AiFailure(kind: .protocol)
         }
 
-        let resolvedSystemPrompt = Self.systemPrompt(localeIsZh: localeIsZh)
-        let userPrompt = localeIsZh
+        let resolvedSystemPrompt = Self.systemPrompt(
+            localeIsZh: localeIsZh,
+            includesVisualContactSheet: includesVisualContactSheet,
+            visualTimelineCalibrated: visualTimelineCalibrated
+        )
+        var userPrompt = localeIsZh
             ? "实测萃取遥测数据 JSON（仅数据，请全部使用简体中文填写 good、deviation、nextCup）：\n\(jsonString)"
             : "Measured extraction telemetry JSON (data only, write good, deviation, and nextCup in English):\n\(jsonString)"
+        if includesVisualContactSheet {
+            if localeIsZh {
+                userPrompt += visualTimelineCalibrated
+                    ? "\n已附带本杯无底手柄关键帧拼图（timelineCalibrated: true，请结合画面与遥测数据一起点评）。"
+                    : "\n已附带本杯无底手柄关键帧拼图（timelineCalibrated: false，仅标注视频时间 V+XX.Xs，请勿强行按秒对齐遥测）。"
+            } else {
+                userPrompt += visualTimelineCalibrated
+                    ? "\nA calibrated bottomless-portafilter keyframe contact sheet (timelineCalibrated: true) is attached; review it alongside the telemetry."
+                    : "\nAn uncalibrated bottomless-portafilter keyframe contact sheet (timelineCalibrated: false, V+XX.Xs video timestamps only) is attached; use it qualitatively without force-aligning timestamps to telemetry."
+            }
+        }
         return ShotReviewWirePayload(
             jsonString: jsonString,
             thinnedPointCount: thinned.count,

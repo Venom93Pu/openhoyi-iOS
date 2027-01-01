@@ -110,7 +110,9 @@ public actor AutomaticShotReviewController {
         beverageWeightAvailable: Bool? = nil,
         estimatedScaleFlowAvailable: Bool? = nil,
         localeIsZh: Bool = false,
-        finalSettledWeightHundredthsGram: Int? = nil
+        finalSettledWeightHundredthsGram: Int? = nil,
+        visualContactSheet: AiInlineImagePayload? = nil,
+        visualTimelineCalibrated: Bool = true
     ) async -> AutomaticShotReviewOutcome {
         guard !isMockMode, !cancelledForRestore else {
             return .skipped
@@ -131,7 +133,6 @@ public actor AutomaticShotReviewController {
 
         let capturedRestoreGen = restoreGeneration
         let capturedKeyRevision = keyStore.revision
-        let capturedConsentRevision = await preferences.currentConsentRevision()
         let targetProfile = await profileStore.effectiveShotReviewProfile()
 
         guard await preferences.isAuthorized(forProfileId: targetProfile.id) else {
@@ -144,6 +145,19 @@ public actor AutomaticShotReviewController {
             return .skipped
         }
 
+        let effectiveModelId = AiModelPolicy.effectiveShotReviewModelId(for: targetProfile)
+        let attachedVisualImage: AiInlineImagePayload?
+        if let visualContactSheet {
+            let visualAuthorized = await preferences.isVisualAuthorized(forProfile: targetProfile)
+            let visionSupported = AiModelPolicy.supportsVision(for: targetProfile, modelId: effectiveModelId)
+            attachedVisualImage = (visualAuthorized && visionSupported) ? visualContactSheet : nil
+        } else {
+            attachedVisualImage = nil
+        }
+
+        // Capture consentRevision AFTER evaluating visual authorization (which may auto-reset stale visual binding).
+        let capturedConsentRevision = await preferences.currentConsentRevision()
+
         let wirePayload: ShotReviewWirePayload
         do {
             wirePayload = try ShotReviewWire.buildPayload(
@@ -151,7 +165,9 @@ public actor AutomaticShotReviewController {
                 beverageWeightAvailable: beverageWeightAvailable,
                 estimatedScaleFlowAvailable: estimatedScaleFlowAvailable,
                 localeIsZh: localeIsZh,
-                finalSettledWeightHundredthsGram: finalSettledWeightHundredthsGram
+                finalSettledWeightHundredthsGram: finalSettledWeightHundredthsGram,
+                includesVisualContactSheet: attachedVisualImage != nil,
+                visualTimelineCalibrated: visualTimelineCalibrated
             )
         } catch {
             return .skipped
@@ -170,12 +186,12 @@ public actor AutomaticShotReviewController {
         }
         diagnostics.record(.shotReviewReserved, protocolKind: targetProfile.protocolKind)
 
-        let effectiveModelId = AiModelPolicy.effectiveShotReviewModelId(for: targetProfile)
+        let userImages: [AiInlineImagePayload] = attachedVisualImage.map { [$0] } ?? []
         let request = AiCanonicalTurnRequest(
             profile: targetProfile,
             modelId: effectiveModelId,
             systemPrompt: wirePayload.systemPrompt,
-            messages: [AiCanonicalMessage(role: .user, text: wirePayload.userPrompt)],
+            messages: [AiCanonicalMessage(role: .user, text: wirePayload.userPrompt, images: userImages)],
             tools: [],
             thinkingEnabled: false,
             reasoningEffort: .low,
@@ -197,6 +213,7 @@ public actor AutomaticShotReviewController {
                 targetProfile: targetProfile,
                 request: request,
                 adapter: adapter,
+                includedVisualAttachment: attachedVisualImage != nil,
                 capturedKeyRevision: capturedKeyRevision,
                 capturedConsentRevision: capturedConsentRevision,
                 capturedRestoreGen: capturedRestoreGen
@@ -218,7 +235,9 @@ public actor AutomaticShotReviewController {
         beverageWeightAvailable: Bool? = nil,
         estimatedScaleFlowAvailable: Bool? = nil,
         localeIsZh: Bool = false,
-        finalSettledWeightHundredthsGram: Int? = nil
+        finalSettledWeightHundredthsGram: Int? = nil,
+        visualContactSheet: AiInlineImagePayload? = nil,
+        visualTimelineCalibrated: Bool = true
     ) async -> AutomaticShotReviewOutcome {
         await reviewShotIfEligible(
             shotId: entry.id,
@@ -229,7 +248,9 @@ public actor AutomaticShotReviewController {
             beverageWeightAvailable: beverageWeightAvailable,
             estimatedScaleFlowAvailable: estimatedScaleFlowAvailable,
             localeIsZh: localeIsZh,
-            finalSettledWeightHundredthsGram: finalSettledWeightHundredthsGram ?? entry.weightHundredthsGram
+            finalSettledWeightHundredthsGram: finalSettledWeightHundredthsGram ?? entry.weightHundredthsGram,
+            visualContactSheet: visualContactSheet,
+            visualTimelineCalibrated: visualTimelineCalibrated
         )
     }
 
@@ -240,6 +261,7 @@ public actor AutomaticShotReviewController {
         targetProfile: AiProviderProfile,
         request: AiCanonicalTurnRequest,
         adapter: any AiProviderWireAdapter,
+        includedVisualAttachment: Bool,
         capturedKeyRevision: UInt64,
         capturedConsentRevision: UInt64,
         capturedRestoreGen: UInt64
@@ -279,9 +301,13 @@ public actor AutomaticShotReviewController {
             // BARRIER 2: Re-verify keyRevision & consentRevision & active authorization BEFORE committing.
             let consentStillCurrent = (await preferences.currentConsentRevision() == capturedConsentRevision)
             let stillAuthorized = await preferences.isAuthorized(forProfileId: targetProfile.id)
+            let stillVisualAuthorized = includedVisualAttachment
+                ? await preferences.isVisualAuthorized(forProfile: targetProfile)
+                : true
             guard keyStore.isCurrent(revision: capturedKeyRevision),
                   consentStillCurrent,
-                  stillAuthorized else {
+                  stillAuthorized,
+                  stillVisualAuthorized else {
                 return await commitIfNotRestoring(
                     shotId: shotId,
                     result: ShotReviewResult(status: .unknown),

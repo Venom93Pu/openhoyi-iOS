@@ -134,7 +134,10 @@ public enum AiPromptTemplates {
                    - `curves` 列表按 `custom + advancedPresets + factory` 排序。高级曲线在列表中携带 `isAdvanced: true`、`mode: "advanced"`、`stageCount`（1–20 段不截断）及嵌套 `recipe`（`valueKind: "recipe_settings_not_live_readings"`、`mode: "advanced"`、`schema: 4`、`controlMode` 为 `mixed`/`flow`/`pressure`/`bloom`、`requiresScale`、`weightCompensationGrams`、`totalSafetyWaterBudgetMl`、完整 1–20 段 `stages`，每段含 `index`/`name`/`action`/`exitType`/`effectiveSafetyTimeoutSeconds`/`effectiveSafetyWaterMl` 及对应的 `targetBar`、`targetMlPerSecond`、`exitWeightGrams`、`exitTimeSeconds`、`exitWaterMl` 与可选 `safetyTimeoutSeconds`/`safetyWaterMl`；其中 `bloom` 闷蒸阶段代表停泵闷蒸，不含 `targetBar` 或 `targetMlPerSecond`，绝不可误读为 1.0 bar）。
                    - 修改已有 `schema: 4`（`isAdvanced: true`）自定义曲线时，严禁用传统 schema 1–3 覆盖降级（`replace` 必须保留 `schema: 4` 与 `advancedProfile` 且不含 `configuration`；若仅改名或改分类，请直接用 `propose_curve_meta`，它会自动保留完整 `advancedProfile`）。
                    - 内置高级模板 `adv-preset-*` 只读不可删除或直接改名，但可用于 `propose_custom_curve` 的 `copy_from_factory`（`sourceId: "adv-preset-*"`）、`propose_preset_slot` 与 `propose_bean_entry` 的 `defaultCurveId` 绑定；严禁将高级曲线（Schema 4 或 `adv-preset-*`）放入 `propose_curve_sequence` 多段编排。
-                8. 不向用户输出内部状态枚举或工程术语；默认全程使用简体中文回复（除非用户明确要求其他语言）。
+                8. 【无底手柄视觉复盘准则】当用户附带无底手柄萃取关键帧拼图（`#1..#9`）及可选异常特写帧时，请结合 `extraction_samples` 与 `physicsDiagnostics` 交叉观察湿润均匀度、甜甜圈效应、偏流喷射/通道、合流鼠尾稳定度与尾段发白（blonding）时机：
+                   - 严格诚实原则：若画面因光线不足、反光、对焦偏移或角度遮挡导致看不清粉碗底部细节，必须直接如实告知，严禁编造或脑补视觉缺陷；
+                   - 若随附帧索引中标明 `timelineCalibrated: false`（未校准，格标仅显示 `V+XX.Xs` 视频相对时间），仅可基于整体视觉表现与遥测曲线综合参考，严禁将 `V+` 秒数强行按秒硬对齐到遥测首滴或 `peakChannelSpikeSeconds`。
+                9. 不向用户输出内部状态枚举或工程术语；默认全程使用简体中文回复（除非用户明确要求其他语言）。
                 """
             )
         } else {
@@ -164,7 +167,10 @@ public enum AiPromptTemplates {
                    - `curves` lists items in `custom + advancedPresets + factory` order. Advanced curves emit `isAdvanced: true`, `mode: "advanced"`, `stageCount` (1–20 stages, never truncated), and nested `recipe` (`valueKind: "recipe_settings_not_live_readings"`, `mode: "advanced"`, `schema: 4`, `controlMode` in `"mixed"`/`"flow"`/`"pressure"`/`"bloom"`, `requiresScale`, `weightCompensationGrams`, `totalSafetyWaterBudgetMl`, and full 1–20 `stages` with `index`, `name`, `action`, `exitType`, `effectiveSafetyTimeoutSeconds`, `effectiveSafetyWaterMl`, conditional `targetBar` / `targetMlPerSecond` / `exitWeightGrams` / `exitTimeSeconds` / `exitWaterMl`, and optional `safetyTimeoutSeconds` / `safetyWaterMl`). `bloom` stages are pump-off soaks and NEVER emit `targetBar` or `targetMlPerSecond`—never report a bloom stage as `1.0 bar`.
                    - ANTI-DEGRADATION: when using `propose_custom_curve` with `operation: "replace"` on an existing `schema: 4` (`isAdvanced: true`) curve, NEVER overwrite it with a legacy schema 1–3 payload—keep `schema: 4` with `advancedProfile` (no `configuration`), or use `propose_curve_meta` for rename/recategorize (which preserves `advancedProfile`).
                    - Built-in `adv-preset-*` templates are read-only (cannot be deleted or renamed directly), CAN be copied via `copy_from_factory` (`sourceId: "adv-preset-*"`) and bound via `propose_preset_slot` or `propose_bean_entry` (`defaultCurveId`), and MUST NOT be used inside `propose_curve_sequence`.
-                8. Reply in concise natural English unless the user explicitly asks for another language.
+                8. Bottomless-portafilter visual review guidelines: when a shot keyframe contact sheet (`#1..#9`) and optional close-up detail frame are attached, correlate visible wetting uniformity, donut ring, spurting/channeling, confluence stability, and blonding timing with `extraction_samples` and `physicsDiagnostics`:
+                   - Strict honesty: if lighting, glare, focus, or camera angle obscures the basket bottom, state that clearly and NEVER fabricate visual defects;
+                   - Uncalibrated timeline guard: when the frame metadata indicates `timelineCalibrated: false` (cells labeled with video-relative `V+XX.Xs` only), treat the frames qualitatively alongside the telemetry curve and NEVER force-align `V+` seconds to telemetry `firstDripSeconds` or `peakChannelSpikeSeconds`.
+                9. Reply in concise natural English unless the user explicitly asks for another language.
                 """
             )
         }

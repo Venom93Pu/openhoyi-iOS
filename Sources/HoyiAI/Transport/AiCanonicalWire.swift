@@ -363,7 +363,7 @@ internal enum AiWireJSON {
 
     static func ensureVisionAllowed(for request: AiCanonicalTurnRequest) throws {
         let hasImages = request.messages.contains(where: { !$0.images.isEmpty })
-        if hasImages && !AiModelPolicy.supportsVision(for: request.profile) {
+        if hasImages && !AiModelPolicy.supportsVision(for: request.profile, modelId: request.modelId) {
             throw AiFailure(kind: .visionUnsupported)
         }
     }
