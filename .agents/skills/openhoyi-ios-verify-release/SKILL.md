@@ -23,7 +23,7 @@ IPA packaging, or GitHub Releases in `openhoyi-iOS`.
 
 1. Regenerate project & validate OpenSpec + SwiftPM unit tests:
    ```bash
-   xcodegen generate && openspec validate --all --strict --no-interactive && swift test
+   xcodegen generate && openspec validate --all --strict --no-interactive && swift test && node scripts/test_web_curve_v3.mjs
    ```
    - If a timing-sensitive `HoyiNetworkTests` connection-cap/SSE test flakes once under heavy parallel CPU load, verify the failure line is unrelated to the current change and re-run `swift test` until 100% green.
 2. Run **targeted** dual-simulator XCUITests first (iPad Pro 11" M5 + iPhone 18 Pro Max, 1–3 min):
@@ -75,7 +75,7 @@ rm -f "$REPO_ROOT/build/OpenHOYI-<Tag>-unsigned.ipa"
 Before committing and pushing to `origin` (`Venom93Pu/openhoyi-iOS`), sync the new version tag, IPA filename, SHA-256, and verified audit numbers in `README.md`, `README_EN.md`, `website/index.html`, and `website/app.js`, then run config checks plus the **full** (non-`--fast`) safety audit:
 
 ```bash
-plutil -lint Config/Info.plist && node --check website/app.js
+plutil -lint Config/Info.plist && node --check website/app.js && node scripts/test_web_curve_v3.mjs
 python3 scripts/audit_public_safety.py   # Must exit 0 with 0 findings
 git remote -v                            # Confirm push target is Venom93Pu/openhoyi-iOS only
 git push origin main
