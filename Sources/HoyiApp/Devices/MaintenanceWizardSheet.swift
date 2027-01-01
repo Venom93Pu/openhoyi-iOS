@@ -523,20 +523,53 @@ private struct BoilerPreheatPopoverView: View {
                 }
             }
 
+            let isPlayingPreheat = store.brewAcousticSynthPlayer.isPlaying
+                && store.brewAcousticSynthPlayer.activePreviewKind == .preheatReady
+
             Button {
                 hapticTick &+= 1
-                store.previewPreheatReadyChime()
+                store.togglePreviewPreheatReadyChime()
             } label: {
                 Label(
-                    HoyiV011Strings.string("preheat_alert_preview", language: lang),
-                    systemImage: "bell.and.waves.left.and.right"
+                    isPlayingPreheat
+                        ? strings.bi("正在试听预热提醒…（点击停止）", "Playing Preheat Alert… (Tap to Stop)")
+                        : strings.bi("试听预热提醒", "Preview Preheat Alert"),
+                    systemImage: isPlayingPreheat ? "stop.fill" : "bell.and.waves.left.and.right"
                 )
                 .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
+                .lineLimit(1)
+                .minimumScaleFactor(0.80)
+                .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity)
                 .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             }
-            .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+            .buttonStyle(
+                isPlayingPreheat
+                    ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                    : .hoyiTinted(shape: .rounded(theme.innerCellRadius))
+            )
             .accessibilityIdentifier("preheat_popover_preview_chime_button")
+
+            if store.brewAcousticSynthPlayer.showZeroVolumeHint {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "speaker.slash.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.preheatAmber)
+                        .padding(.top, 2)
+                    Text(strings.bi(
+                        "当前系统媒体音量为静音，请按侧边音量键调高后试听。",
+                        "Media volume is muted. Turn up system volume to hear previews."
+                    ))
+                    .hoyiTypography(.caption, weightOverride: 550)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("preheat_popover_zero_volume_banner")
+            }
 
             if store.preheatNotificationDenied && currentMode != .off {
                 HoyiInlineFooterNote(

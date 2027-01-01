@@ -334,23 +334,25 @@ final class M5cDeviceHubLanUITests: HoyiAppUITestBase {
         let persistedInMock = try verifyLoopbackCurveExists(port: mcpPort, token: readOnlyToken, curveId: draftCurveId)
         XCTAssertTrue(persistedInMock, "Manually saved proposal curve \(draftCurveId) must persist inside mock-sandbox/")
 
-        // 6. Settings left/right column 0 regression + settings_lan_shortcut_section navigates back to DeviceHub.
-        tapNav("settings")
-        let smoothingToggle = switchEl("settings_chart_smoothing_toggle")
+        // 6. Settings 5-category 0 regression + settings_lan_shortcut_section navigates back to DeviceHub.
+        openSettingsCategory("bar_sound")
+        let smoothingToggle = resolveSwitch("settings_chart_smoothing_toggle")
         XCTAssertTrue(
-            scrollInLeftPaneToElement(smoothingToggle, maxSwipes: 10) || scrollToElement(smoothingToggle, maxSwipes: 10),
-            "Settings left column settings_chart_smoothing_toggle must keep 0 regression"
+            scrollInSettingsDetailToElement(smoothingToggle, maxSwipes: 12),
+            "Settings → Bar & Sound settings_chart_smoothing_toggle must keep 0 regression"
         )
+
+        openSettingsCategory("sync_backup")
         let backupExportBtn = button("settings_backup_export_button")
         XCTAssertTrue(
-            scrollInRightPaneToElement(backupExportBtn, maxSwipes: 10) || scrollToElement(backupExportBtn, maxSwipes: 10),
-            "Settings right column settings_backup_export_button must keep 0 regression"
+            scrollInSettingsDetailToElement(backupExportBtn, maxSwipes: 12),
+            "Settings → Sync & Backup settings_backup_export_button must keep 0 regression"
         )
 
         let lanShortcut = button("settings_lan_shortcut_section")
         XCTAssertTrue(
-            scrollInLeftPaneToElement(lanShortcut, maxSwipes: 8) || scrollToElement(lanShortcut, maxSwipes: 8),
-            "Expected settings_lan_shortcut_section at bottom of Settings left column"
+            scrollInSettingsDetailToElement(lanShortcut, maxSwipes: 10),
+            "Expected settings_lan_shortcut_section in Settings → Sync & Backup"
         )
         XCTAssertGreaterThanOrEqual(lanShortcut.frame.height, 47.5, "Settings LAN shortcut row must be >= 48pt")
         tapFixedButton(lanShortcut)

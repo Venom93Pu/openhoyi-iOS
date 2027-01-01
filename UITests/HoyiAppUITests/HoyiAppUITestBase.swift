@@ -701,6 +701,69 @@ class HoyiAppUITestBase: XCTestCase {
         }
     }
 
+    // MARK: - Settings 5-Category Navigation Helpers
+
+    func scrollInSettingsDetailToElement(
+        _ element: XCUIElement,
+        maxSwipes: Int = 8,
+        upFirst: Bool = false
+    ) -> Bool {
+        scrollAxisToElement(
+            element,
+            in: app.windows.firstMatch,
+            windowFrame: currentWindowFrame(),
+            xNormalized: 0.70,
+            upFirstWhenMissing: upFirst,
+            maxSwipes: maxSwipes
+        )
+    }
+
+    /// Opens the requested Settings category (`appearance`, `bar_sound`, `ai`, `sync_backup`, `system`)
+    /// across both wide two-pane sidebar (`decision.twoPaneAllowed == true`) and narrow `NavigationStack`
+    /// (`decision.twoPaneAllowed == false`).
+    func openSettingsCategory(_ categoryId: String) {
+        let settingsRoot = anyEl("settings_root")
+        if !settingsRoot.exists || settingsRoot.frame.minX > 1000 {
+            tapNav("settings")
+            XCTAssertTrue(waitForElement(settingsRoot, timeout: 6), "Expected settings_root in Settings tab")
+        }
+
+        let targetDetail = anyEl("settings_detail_\(categoryId)")
+        if targetDetail.exists && targetDetail.frame.minX < 1000 {
+            return
+        }
+
+        let sidebar = anyEl("settings_sidebar")
+        let navItem = button("settings_nav_item_\(categoryId)")
+
+        // Narrow NavigationStack: if currently inside another category detail page, pop back to the root list.
+        if !sidebar.exists && !navItem.exists {
+            let backBtn = app.navigationBars.buttons.element(boundBy: 0)
+            if waitForElement(backBtn, timeout: 3) && backBtn.isHittable {
+                backBtn.tap()
+                _ = waitUntil(timeout: 4.0) { navItem.exists || sidebar.exists }
+            }
+        }
+
+        if sidebar.exists {
+            XCTAssertTrue(
+                scrollInHubSidebarToElement(navItem, maxSwipes: 4) || waitForElement(navItem, timeout: 4),
+                "Expected settings_nav_item_\(categoryId) in Settings sidebar"
+            )
+        } else {
+            XCTAssertTrue(
+                waitForElement(navItem, timeout: 4) || scrollCenterToElement(navItem, maxSwipes: 4),
+                "Expected settings_nav_item_\(categoryId) in Settings narrow overview"
+            )
+        }
+
+        tapFixedButton(navItem)
+        XCTAssertTrue(
+            waitForElement(targetDetail, timeout: 5),
+            "Expected settings_detail_\(categoryId) after selecting settings_nav_item_\(categoryId)"
+        )
+    }
+
     // MARK: - Shared Domain Workflows & Invariant Helpers
 
     /// Fast language check: returns immediately without visiting Settings if already Chinese.
@@ -712,9 +775,9 @@ class HoyiAppUITestBase: XCTestCase {
         if label.contains("冲煮") {
             return
         }
-        tapNav("settings")
+        openSettingsCategory("appearance")
         let langPicker = segmented("settings_language_picker")
-        if scrollInRightPaneToElement(langPicker, maxSwipes: 4) || scrollToElement(langPicker, maxSwipes: 4) {
+        if scrollInSettingsDetailToElement(langPicker, maxSwipes: 6) || scrollToElement(langPicker, maxSwipes: 4) {
             if !langPicker.buttons.element(boundBy: 0).isSelected {
                 langPicker.buttons.element(boundBy: 0).tap()
                 _ = waitUntil(timeout: 2.0) { langPicker.buttons.element(boundBy: 0).isSelected }
@@ -795,17 +858,16 @@ class HoyiAppUITestBase: XCTestCase {
     }
 
     func setDarkMode(_ enabled: Bool) {
-        tapNav("settings")
+        openSettingsCategory("appearance")
         let darkToggle = app.switches.matching(
             NSPredicate(format: "label == '深色模式' OR label == 'Dark mode'")
         ).firstMatch
-        let found = scrollInLeftPaneToElement(darkToggle, maxSwipes: 6) || scrollToElement(darkToggle, maxSwipes: 6)
+        let found = scrollInSettingsDetailToElement(darkToggle, maxSwipes: 6, upFirst: true)
+            || scrollInSettingsDetailToElement(darkToggle, maxSwipes: 6)
         guard found, darkToggle.exists else { return }
         let isOn = (darkToggle.value as? String) == "1"
         if isOn != enabled {
-            darkToggle.tap()
-            let desired = enabled ? "1" : "0"
-            _ = waitUntil(timeout: 2.0) { (darkToggle.value as? String) == desired }
+            setSwitch(darkToggle, to: enabled)
         }
     }
 

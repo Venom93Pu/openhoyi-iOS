@@ -8,37 +8,43 @@ final class M5bAiWorkbenchUITests: HoyiAppUITestBase {
         settle(0.15)
         let landscapePrefix = deviceLandscapePrefix
 
-        // 0. Settings left-column 0 regression (`#378` Chart Display + `AiSettingsSectionCard` + reasoning effort + sub-sheets).
-        tapNav("settings")
+        // 0. Settings 5-Category IA: Appearance language + Bar & Sound smoothing + HOYI.AI Advisor cockpit.
+        openSettingsCategory("appearance")
         let langPickerInit = segmented("settings_language_picker")
-        if scrollInRightPaneToElement(langPickerInit, maxSwipes: 4) {
+        if scrollInSettingsDetailToElement(langPickerInit, maxSwipes: 8) {
             if !langPickerInit.buttons.element(boundBy: 0).isSelected {
                 langPickerInit.buttons.element(boundBy: 0).tap()
             }
         }
 
-        // Verify existing Settings left-column `#378` Chart Display control keeps 0 regression.
-        let smoothingToggle = switchEl("settings_chart_smoothing_toggle")
+        // Verify existing `#378` Chart Display control keeps 0 regression in Settings → Bar & Sound.
+        openSettingsCategory("bar_sound")
+        let smoothingToggle = resolveSwitch("settings_chart_smoothing_toggle")
         XCTAssertTrue(
-            scrollInLeftPaneToElement(smoothingToggle, maxSwipes: 10) || scrollToElement(smoothingToggle, maxSwipes: 10),
+            scrollInSettingsDetailToElement(smoothingToggle, maxSwipes: 12),
             "Existing settings_chart_smoothing_toggle must keep 0 regression"
         )
 
-        // Verify new `AiSettingsSectionCard` sits cleanly below `chartDisplayCard` at bottom of Settings left column.
+        // Verify unified 3-card `AiSettingsSectionCard` inside Settings → HOYI.AI Advisor.
+        openSettingsCategory("ai")
         let aiSettingsOpenBtn = button("settings_ai_open_button")
         XCTAssertTrue(
-            scrollInLeftPaneToElement(aiSettingsOpenBtn, maxSwipes: 4) || scrollToElement(aiSettingsOpenBtn, maxSwipes: 4),
-            "Expected settings_ai_open_button at bottom of Settings left column"
+            scrollInSettingsDetailToElement(aiSettingsOpenBtn, maxSwipes: 6),
+            "Expected settings_ai_open_button in Settings → HOYI.AI Advisor"
         )
         XCTAssertTrue(
             anyEl("settings_ai_section").exists,
             "Expected settings_ai_section header"
         )
+        XCTAssertTrue(
+            anyEl("settings_ai_vision_badge").exists,
+            "Expected settings_ai_vision_badge in Settings → HOYI.AI Advisor"
+        )
         XCTAssertGreaterThanOrEqual(aiSettingsOpenBtn.frame.height, 47.5, "Settings AI open button must be >= 48pt")
 
         // Verify persisted reasoning effort segmented control (`PreferenceGroup.aiReasoning`).
         let settingsReasoningPicker = segmented("settings_ai_reasoning_picker")
-        if scrollInLeftPaneToElement(settingsReasoningPicker, maxSwipes: 3) || settingsReasoningPicker.exists {
+        if scrollInSettingsDetailToElement(settingsReasoningPicker, maxSwipes: 4, upFirst: true) || settingsReasoningPicker.exists {
             settingsReasoningPicker.buttons.element(boundBy: 2).tap()
             XCTAssertTrue(settingsReasoningPicker.buttons.element(boundBy: 2).isSelected, "Reasoning effort 'Max' must select")
             settingsReasoningPicker.buttons.element(boundBy: 1).tap()
@@ -48,7 +54,7 @@ final class M5bAiWorkbenchUITests: HoyiAppUITestBase {
         // Open Usage directly from Settings (`initialSection == .usage`).
         let aiSettingsUsageBtn = button("settings_ai_usage_button")
         XCTAssertTrue(
-            scrollInLeftPaneToElement(aiSettingsUsageBtn, maxSwipes: 3) || scrollToElement(aiSettingsUsageBtn, maxSwipes: 3),
+            scrollInSettingsDetailToElement(aiSettingsUsageBtn, maxSwipes: 4),
             "Expected settings_ai_usage_button"
         )
         tapFixedButton(aiSettingsUsageBtn)
@@ -65,7 +71,7 @@ final class M5bAiWorkbenchUITests: HoyiAppUITestBase {
         // and switch through ALL 4 demo Provider Profiles (OpenAI compat + Test Connection -> Claude -> Gemini -> DeepSeek V4 Pro).
         let aiSettingsProvidersBtn = button("settings_ai_providers_button")
         XCTAssertTrue(
-            scrollInLeftPaneToElement(aiSettingsProvidersBtn, maxSwipes: 4) || scrollToElement(aiSettingsProvidersBtn, maxSwipes: 4),
+            scrollInSettingsDetailToElement(aiSettingsProvidersBtn, maxSwipes: 4),
             "Expected settings_ai_providers_button"
         )
         tapFixedButton(aiSettingsProvidersBtn)
