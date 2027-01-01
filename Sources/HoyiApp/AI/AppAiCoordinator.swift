@@ -331,6 +331,7 @@ final class AppAiCoordinator {
     var activeModelId: String { activeProfile.modelId }
     var activeCapabilities: AiProviderCapabilities { activeProfile.capabilities }
     var supportsVision: Bool { AiModelPolicy.supportsVision(for: activeProfile, modelId: activeProfile.modelId) }
+    var activeModelSupportsVision: Bool { supportsVision }
     var supportsReasoningEffort: Bool { activeProfile.capabilities.supportsReasoningEffort }
     var supportsWebSearch: Bool { activeProfile.capabilities.supportsWebSearch }
     var supportsCloudOcr: Bool { activeProfile.capabilities.supportsCloudOcr }
@@ -371,6 +372,12 @@ final class AppAiCoordinator {
     var activeProfileHasApiKeyOrAllowedEmpty: Bool {
         if isMockMode { return true }
         return activeProfile.allowsEmptyApiKey || hasApiKey(forProfileId: activeProfile.id)
+    }
+
+    var effectiveShotReviewHasApiKeyOrAllowedEmpty: Bool {
+        if isMockMode { return true }
+        let profile = effectiveShotReviewProfile
+        return profile.allowsEmptyApiKey || hasApiKey(forProfileId: profile.id)
     }
 
     var hasAcceptedConsentForActiveProfile: Bool {

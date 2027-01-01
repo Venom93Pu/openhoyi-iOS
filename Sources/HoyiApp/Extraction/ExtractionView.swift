@@ -1704,6 +1704,9 @@ private struct ExtractionAiCompletionReviewSheet: View {
                             isMockMode: store.isAiMockMode,
                             photoWallpaper: photoWallpaper,
                             hasShareableReport: !associatedReports.isEmpty,
+                            hasShotVideo: store.mediaRecord(forShotId: ticket.completionShotId)?.transferState == .ready,
+                            activeModelSupportsVision: store.aiCoordinator?.activeModelSupportsVision ?? true,
+                            showVideoHandoffHint: true,
                             onOpenDeepAnalysis: {
                                 let shotId = ticket.completionShotId
                                 onDismiss()

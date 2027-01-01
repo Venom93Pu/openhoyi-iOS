@@ -593,9 +593,6 @@ struct HistoryListAndDetailView: View {
                             scrubSeekRequest: chartScrubSeekRequest,
                             onPlaybackElapsedMsChanged: { elapsedMs in
                                 videoCursorElapsedMs = elapsedMs
-                            },
-                            onOpenAiVisualDeepReview: {
-                                store.openAiDeepAnalysis(forShotId: entry.id)
                             }
                         )
                     }
@@ -762,6 +759,8 @@ struct HistoryListAndDetailView: View {
                         isMockMode: store.isAiMockMode,
                         photoWallpaper: isPhotoWallpaper,
                         hasShareableReport: !associatedReports.isEmpty,
+                        hasShotVideo: mediaRecord?.transferState == .ready,
+                        activeModelSupportsVision: store.aiCoordinator?.activeModelSupportsVision ?? true,
                         onOpenDeepAnalysis: {
                             store.openAiDeepAnalysis(forShotId: entry.id)
                         },

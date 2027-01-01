@@ -29,7 +29,7 @@ struct ShotVideoScrubSeekRequest: Equatable, Sendable {
 ///   updates the synced cursor immediately.
 /// - Handles `.pendingDownload` / `.failed` records with a one-tap retry card, Pin/Unpin with
 ///   explicit 30-day rolling-cache guidance and `pinBudgetExceeded` messaging, Photos export
-///   (`NSPhotoLibraryAddUsageDescription`), Delete Video Only, and AI visual deep review CTA.
+///   (`NSPhotoLibraryAddUsageDescription`), and Delete Video Only.
 struct ShotVideoPlaybackPanelView: View {
     @Bindable var store: AppShellStore
     let shotId: String
@@ -39,7 +39,6 @@ struct ShotVideoPlaybackPanelView: View {
     let photoWallpaper: Bool
     let scrubSeekRequest: ShotVideoScrubSeekRequest?
     let onPlaybackElapsedMsChanged: (Int64?) -> Void
-    let onOpenAiVisualDeepReview: () -> Void
 
     @State private var controller = ShotVideoPlaybackController()
     @State private var isExpanded: Bool = true
@@ -230,25 +229,6 @@ struct ShotVideoPlaybackPanelView: View {
 
             alignmentSection
                 .hoyiTypeBoundary()
-
-            Button {
-                hapticSelectionTick &+= 1
-                controller.pause()
-                onOpenAiVisualDeepReview()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles.rectangle.stack")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text(strings.bi("AI 结合画面深度复盘", "AI Deep Review with Shot Video"))
-                        .hoyiTypography(.action, weightOverride: 700, singleLine: true)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.84)
-                }
-                .frame(maxWidth: .infinity)
-                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
-            }
-            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.innerCellRadius)))
-            .accessibilityIdentifier("history_video_ai_review_button")
 
             secondaryActionsRow(videoURL: videoURL)
                 .hoyiTypeBoundary()
