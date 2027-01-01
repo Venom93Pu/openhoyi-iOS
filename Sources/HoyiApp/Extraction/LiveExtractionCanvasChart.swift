@@ -22,6 +22,8 @@ struct LiveExtractionCanvasChart: View {
     var leverAvailable: Bool = false
     var liveLeverOpeningPercent: Int? = nil
     var targetWaterFlowMlPerSecond: Double? = nil
+    var targetLiquidWeightGrams: Double? = nil
+    var stageMarkers: [ShotStageMarker] = []
     var isLiveMode: Bool = true
     var scrubEnabled: Bool = true
     var height: CGFloat = 260
@@ -170,6 +172,8 @@ struct LiveExtractionCanvasChart: View {
                     axisColumns: axisColumns,
                     suppressDualFlowFill: suppressDualFlowFill,
                     targetWaterFlowMlPerSecond: targetWaterFlowMlPerSecond,
+                    targetLiquidWeightGrams: targetLiquidWeightGrams,
+                    stageMarkers: stageMarkers,
                     ghostTrack: (isLiveMode && ghostEnabled) ? ghostTrack : nil,
                     physicsOverlay: !isLiveMode ? physicsOverlay : nil,
                     chartTokens: chartTokens,
@@ -892,6 +896,8 @@ private struct LiveMultiCurveCanvasPlot: View {
     let axisColumns: SharedFlowAxis.AxisColumns
     let suppressDualFlowFill: Bool
     let targetWaterFlowMlPerSecond: Double?
+    let targetLiquidWeightGrams: Double?
+    let stageMarkers: [ShotStageMarker]
     let ghostTrack: GhostShotTrack?
     let physicsOverlay: ShotPhysicsOverlayProjection?
     let chartTokens: ChartThemeTokens
@@ -1014,6 +1020,28 @@ private struct LiveMultiCurveCanvasPlot: View {
                     style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])
                 )
             }
+
+            // Target dashed next-stage liquid weight guideline bound to YIELD/WEIGHT (g)
+            Self.drawTargetLiquidWeightGuideline(
+                context: &context,
+                plot: plot,
+                targetWeightGrams: targetLiquidWeightGrams,
+                renderedSeries: model.renderedSeries,
+                axisMode: axisMode,
+                focusedScaleMetric: focusedScaleMetric,
+                appearance: appearance
+            )
+
+            // Cross-stage hot-switch vertical transition lines + non-overlapping `#1` / `#2` pills
+            Self.drawStageMarkersOverlay(
+                context: &context,
+                plot: plot,
+                stageMarkers: stageMarkers,
+                timeStartMs: model.timeStartMs,
+                timeEndMs: model.timeEndMs,
+                mutedColor: mutedColor,
+                isDark: appearance.dark
+            )
 
             let metricsToDraw: [LiveExtractionCanvasChart.RenderSeries] = {
                 if axisMode == .focusedScale {
@@ -1181,6 +1209,107 @@ private struct LiveMultiCurveCanvasPlot: View {
                     }
                 }
             }
+        }
+    }
+
+    private nonisolated static func drawTargetLiquidWeightGuideline(
+        context: inout GraphicsContext,
+        plot: CGRect,
+        targetWeightGrams: Double?,
+        renderedSeries: [LiveExtractionCanvasChart.RenderSeries],
+        axisMode: TaskChartAxisMode,
+        focusedScaleMetric: LiveChartMetric,
+        appearance: AppAppearance
+    ) {
+        guard let targetWeightG = targetWeightGrams,
+              targetWeightG > 0,
+              let weightSeries = renderedSeries.first(where: { $0.metric == .yield || $0.metric == .weight }),
+              (axisMode != .focusedScale || focusedScaleMetric == .yield || focusedScaleMetric == .weight) else {
+            return
+        }
+        let range = weightSeries.range
+        guard targetWeightG >= range.low && targetWeightG <= range.high else { return }
+        let y = CGFloat(ChartScrubMath.yForValue(
+            targetWeightG,
+            range: range,
+            plotTop: Double(plot.minY),
+            plotBottom: Double(plot.maxY)
+        ))
+        let weightColor = ChartThemeTokens.liveMetricColor(for: weightSeries.metric, appearance: appearance).color
+        var weightLine = Path()
+        weightLine.move(to: CGPoint(x: plot.minX, y: y))
+        weightLine.addLine(to: CGPoint(x: plot.maxX, y: y))
+        context.stroke(
+            weightLine,
+            with: .color(weightColor.opacity(0.62)),
+            style: StrokeStyle(lineWidth: 1.25, dash: [5, 4])
+        )
+        let label = String(format: "%.1f g", locale: Locale(identifier: "en_US_POSIX"), targetWeightG)
+        drawLabel(
+            context: &context,
+            text: label,
+            color: weightColor.opacity(0.9),
+            at: CGPoint(x: plot.maxX - 4, y: max(plot.minY + 9, y - 8)),
+            anchor: .trailing
+        )
+    }
+
+    private nonisolated static func drawStageMarkersOverlay(
+        context: inout GraphicsContext,
+        plot: CGRect,
+        stageMarkers: [ShotStageMarker],
+        timeStartMs: Int64,
+        timeEndMs: Int64,
+        mutedColor: Color,
+        isDark: Bool
+    ) {
+        guard !stageMarkers.isEmpty else { return }
+        let placements = ShotStagePillLayout.place(
+            markers: stageMarkers,
+            plotLeft: Double(plot.minX),
+            plotRight: Double(plot.maxX),
+            timeStartMs: timeStartMs,
+            timeEndMs: timeEndMs,
+            pillWidthPt: 24,
+            minGapPt: 6
+        )
+        for marker in stageMarkers where marker.elapsedMs > timeStartMs && marker.elapsedMs <= timeEndMs {
+            let x = CGFloat(ChartScrubMath.xForTime(
+                marker.elapsedMs,
+                plotLeft: Double(plot.minX),
+                plotRight: Double(plot.maxX),
+                timeStartMs: timeStartMs,
+                timeEndMs: timeEndMs
+            ))
+            var cutLine = Path()
+            cutLine.move(to: CGPoint(x: x, y: plot.minY))
+            cutLine.addLine(to: CGPoint(x: x, y: plot.maxY))
+            context.stroke(
+                cutLine,
+                with: .color(mutedColor.opacity(0.42)),
+                style: StrokeStyle(lineWidth: 1.0, dash: [3, 3])
+            )
+        }
+        let pillFill = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
+        let pillTextColor = isDark ? Color.white.opacity(0.88) : Color.black.opacity(0.75)
+        for pill in placements {
+            let rect = CGRect(
+                x: CGFloat(pill.pillLeft),
+                y: plot.minY + 3,
+                width: CGFloat(pill.pillRight - pill.pillLeft),
+                height: 15
+            )
+            context.fill(
+                Path(roundedRect: rect, cornerRadius: 7.5),
+                with: .color(pillFill)
+            )
+            context.draw(
+                Text(verbatim: pill.label)
+                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                    .foregroundStyle(pillTextColor),
+                at: CGPoint(x: rect.midX, y: rect.midY),
+                anchor: .center
+            )
         }
     }
 

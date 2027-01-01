@@ -158,6 +158,7 @@ extension AppShellStore {
                 factoryCatalog: catalog,
                 customCurveStore: customStore,
                 sequenceStore: sequenceStore,
+                advancedPresets: AdvancedCurveCatalog.builtInDocuments(localeIsZh: language == .chinese),
                 preferencesStore: preferencesStore,
                 enableCustomPressureExecution: true
             )
@@ -166,6 +167,7 @@ extension AppShellStore {
                 factory: [],
                 customCurveStore: customStore,
                 sequenceStore: sequenceStore,
+                advancedPresets: AdvancedCurveCatalog.builtInDocuments(localeIsZh: language == .chinese),
                 preferencesStore: preferencesStore,
                 enableCustomPressureExecution: true
             )
@@ -196,6 +198,31 @@ extension AppShellStore {
         )
         await instantiateBrewOverrideStores(sandbox: targetSandbox)
         await instantiateEcoCareStores(sandbox: targetSandbox)
+    }
+
+    func rebuildLocalizedCurveLibraryForLanguage() async {
+        guard curveLibrary != nil else { return }
+        let presets = AdvancedCurveCatalog.builtInDocuments(localeIsZh: language == .chinese)
+        if let catalog = factoryCurveCatalog {
+            curveLibrary = CurveLibrary(
+                factoryCatalog: catalog,
+                customCurveStore: customCurveStore,
+                sequenceStore: curveSequenceStore,
+                advancedPresets: presets,
+                preferencesStore: preferencesStore,
+                enableCustomPressureExecution: true
+            )
+        } else {
+            curveLibrary = CurveLibrary(
+                factory: [],
+                customCurveStore: customCurveStore,
+                sequenceStore: curveSequenceStore,
+                advancedPresets: presets,
+                preferencesStore: preferencesStore,
+                enableCustomPressureExecution: true
+            )
+        }
+        await refreshCurveLibrarySnapshots()
     }
 
     func reloadM2PreferencesAndSnapshots() async {
@@ -277,11 +304,15 @@ extension AppShellStore {
     func selectCurve(id: String) async {
         let validFactory = factoryCurveCatalog?.curve(id: id) != nil
         let validLibrary = allCurveLibraryItems.contains { $0.id == id }
-        guard validFactory || validLibrary else { return }
+        let validAdvancedPreset = AdvancedCurveCatalog.template(for: id) != nil
+        guard validFactory || validLibrary || validAdvancedPreset else { return }
         if id != oneShotBrewOverride?.curveId {
             oneShotBrewOverride = nil
         }
         setActiveCurveIdInternal(id)
+        if !activeAdvancedRequiresScale {
+            advancedScaleDisconnectAlertActive = false
+        }
         if let library = curveLibrary {
             do {
                 try await library.selectCurve(id: id)
@@ -1300,6 +1331,9 @@ extension AppShellStore {
     }
 
     func resolveCurveDisplayName(for curveId: String) -> String? {
+        if let spec = AdvancedCurveCatalog.template(for: curveId) {
+            return spec.name(localeIsZh: language == .chinese)
+        }
         if let item = allCurveLibraryItems.first(where: { $0.id == curveId }) {
             return item.name
         }
@@ -1788,7 +1822,20 @@ extension AppShellStore {
         if sequenceDocument != nil || CurveSequenceDocument.isSequenceId(curveId) {
             return true
         }
+        if let spec = AdvancedCurveCatalog.template(for: curveId) {
+            let stages = spec.profile.stages
+            guard !stages.isEmpty else { return false }
+            return stages.allSatisfy { stage in
+                stage.action.isFlow || stage.action.isBloom || stage.targetTenths <= 20
+            }
+        }
         if let custom = await customCurveStore?.find(id: curveId) {
+            if let adv = custom.advancedProfile {
+                guard !adv.stages.isEmpty else { return false }
+                return adv.stages.allSatisfy { stage in
+                    stage.action.isFlow || stage.action.isBloom || stage.targetTenths <= 20
+                }
+            }
             if custom.controlMode == .flow || custom.controlMode == .flowRaw {
                 return true
             }
@@ -1832,6 +1879,11 @@ extension AppShellStore {
            let ledger = curveUsageLedger {
             _ = try? await ledger.record(shotId: shotId, curveId: curveId, startedAtMs: startedAtMs)
             if let sequenceDocument, let fp = try? CurveSequenceDocument.fingerprint(sequenceDocument) {
+                _ = try? await ledger.attachFingerprint(shotId: shotId, fingerprint: fp)
+            } else if AdvancedCurveProfile.isPresetId(curveId),
+                      let spec = AdvancedCurveCatalog.template(for: curveId),
+                      let presetDoc = try? AdvancedCurveCatalog.toDocument(spec, localeIsZh: true),
+                      let fp = try? CustomCurveFingerprint.of(presetDoc) {
                 _ = try? await ledger.attachFingerprint(shotId: shotId, fingerprint: fp)
             } else if curveId.hasPrefix("draft-"),
                       let custom = await customCurveStore?.find(id: curveId),

@@ -35,6 +35,8 @@ struct DualShotComparisonView: View {
     @State private var shotBId: String?
     @State private var samplesA: [ShotPoint] = []
     @State private var samplesB: [ShotPoint] = []
+    @State private var stageMarkersA: [ShotStageMarker] = []
+    @State private var stageMarkersB: [ShotStageMarker] = []
     @State private var isLoading: Bool = false
     @State private var scrubbedTimeMs: Int64?
     @State private var swapHapticTrigger: Int = 0
@@ -83,10 +85,31 @@ struct DualShotComparisonView: View {
         }
     }
 
+    private var alignedStageMarkersA: [ShotStageMarker] {
+        ExtractionReference.alignStageMarkers(raw: samplesA, markers: stageMarkersA)
+    }
+
+    private var alignedStageMarkersB: [ShotStageMarker] {
+        ExtractionReference.alignStageMarkers(raw: samplesB, markers: stageMarkersB)
+    }
+
     private var chartProjection: ComparisonChartData? {
         let pair = alignedPair
         guard !pair.invalid else { return nil }
-        return try? ComparisonChartProjection.build(points: pair.a.points, reference: pair.b.points)
+        let markersAMs = ExtractionReference.alignMarkers(
+            raw: samplesA,
+            markersMs: stageMarkersA.map(\.elapsedMs)
+        )
+        let markersBMs = ExtractionReference.alignMarkers(
+            raw: samplesB,
+            markersMs: stageMarkersB.map(\.elapsedMs)
+        )
+        return try? ComparisonChartProjection.build(
+            points: pair.a.points,
+            reference: pair.b.points,
+            stageMarkersMs: markersAMs,
+            referenceStageMarkersMs: markersBMs
+        )
     }
 
     private var reloadKey: String {
@@ -275,16 +298,29 @@ struct DualShotComparisonView: View {
                         .lineLimit(1)
                 }
 
-                HStack(spacing: 6) {
-                    strokeSample(dashed: true, color: theme.weight)
-                    Text("B")
-                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
-                        .foregroundStyle(theme.ink)
-                    Text(entryB.map(shortCurveTitle(for:)) ?? strings.bi("未选", "None"))
-                        .hoyiTypography(.caption, singleLine: true)
+                    HStack(spacing: 6) {
+                        strokeSample(dashed: true, color: theme.weight)
+                        Text("B")
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.ink)
+                        Text(entryB.map(shortCurveTitle(for:)) ?? strings.bi("未选", "None"))
+                            .hoyiTypography(.caption, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(1)
+                    }
+
+                    if !alignedStageMarkersA.isEmpty || !alignedStageMarkersB.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "line.3.horizontal.decrease")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(strings("comparison_stage_markers_legend"))
+                                .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                        }
                         .foregroundStyle(theme.muted)
-                        .lineLimit(1)
-                }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule(style: .continuous).fill(theme.innerCellFill))
+                    }
 
                 Spacer(minLength: 4)
 
@@ -616,6 +652,12 @@ struct DualShotComparisonView: View {
         let gridColor = theme.hairlineColor
         let mutedColor = theme.muted
         let crosshairColor = theme.ink.opacity(0.55)
+        let markersA = alignedStageMarkersA
+        let markersB = alignedStageMarkersB
+        let markerColorA = theme.pressure.opacity(0.35)
+        let markerColorB = theme.weight.opacity(0.35)
+        let pillFillColor = theme.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
+        let pillInkColor = theme.isDark ? Color.white.opacity(0.88) : Color.black.opacity(0.75)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -714,6 +756,22 @@ struct DualShotComparisonView: View {
                             anchor: .trailing
                         )
 
+                        Self.drawStageMarkersOverlay(
+                            markersA: markersA,
+                            markersB: markersB,
+                            markerColorA: markerColorA,
+                            markerColorB: markerColorB,
+                            pillFillColor: pillFillColor,
+                            pillInkColor: pillInkColor,
+                            in: &context,
+                            plotLeft: plotLeft,
+                            plotRight: plotRight,
+                            plotTop: plotTop,
+                            plotBottom: plotBottom,
+                            timeStartMs: timeStartMs,
+                            timeEndMs: timeEndMs
+                        )
+
                         if let series {
                             // Shot B dashed reference line (display-only static smoothing)
                             Self.drawSegments(
@@ -804,6 +862,86 @@ struct DualShotComparisonView: View {
         }
         .padding(12)
         .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
+    }
+
+    nonisolated private static func drawStageMarkersOverlay(
+        markersA: [ShotStageMarker],
+        markersB: [ShotStageMarker],
+        markerColorA: Color,
+        markerColorB: Color,
+        pillFillColor: Color,
+        pillInkColor: Color,
+        in context: inout GraphicsContext,
+        plotLeft: Double,
+        plotRight: Double,
+        plotTop: Double,
+        plotBottom: Double,
+        timeStartMs: Int64,
+        timeEndMs: Int64
+    ) {
+        guard !markersA.isEmpty || !markersB.isEmpty else { return }
+        for marker in markersB where marker.elapsedMs > timeStartMs && marker.elapsedMs <= timeEndMs {
+            let x = ChartScrubMath.xForTime(
+                marker.elapsedMs,
+                plotLeft: plotLeft,
+                plotRight: plotRight,
+                timeStartMs: timeStartMs,
+                timeEndMs: timeEndMs
+            )
+            var line = Path()
+            line.move(to: CGPoint(x: x, y: plotTop))
+            line.addLine(to: CGPoint(x: x, y: plotBottom))
+            context.stroke(
+                line,
+                with: .color(markerColorB),
+                style: StrokeStyle(lineWidth: 1.0, dash: [2, 4])
+            )
+        }
+        for marker in markersA where marker.elapsedMs > timeStartMs && marker.elapsedMs <= timeEndMs {
+            let x = ChartScrubMath.xForTime(
+                marker.elapsedMs,
+                plotLeft: plotLeft,
+                plotRight: plotRight,
+                timeStartMs: timeStartMs,
+                timeEndMs: timeEndMs
+            )
+            var line = Path()
+            line.move(to: CGPoint(x: x, y: plotTop))
+            line.addLine(to: CGPoint(x: x, y: plotBottom))
+            context.stroke(
+                line,
+                with: .color(markerColorA),
+                style: StrokeStyle(lineWidth: 1.0, dash: [3, 3])
+            )
+        }
+        let placements = ShotStagePillLayout.place(
+            markers: markersA,
+            plotLeft: plotLeft,
+            plotRight: plotRight,
+            timeStartMs: timeStartMs,
+            timeEndMs: timeEndMs,
+            pillWidthPt: 22,
+            minGapPt: 4
+        )
+        for pill in placements {
+            let rect = CGRect(
+                x: pill.pillLeft,
+                y: plotTop + 2,
+                width: pill.pillRight - pill.pillLeft,
+                height: 14
+            )
+            context.fill(
+                Path(roundedRect: rect, cornerRadius: 7),
+                with: .color(pillFillColor)
+            )
+            context.draw(
+                Text(verbatim: pill.label)
+                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                    .foregroundStyle(pillInkColor),
+                at: CGPoint(x: rect.midX, y: rect.midY),
+                anchor: .center
+            )
+        }
     }
 
     nonisolated private static func drawSegments(
@@ -989,8 +1127,7 @@ struct DualShotComparisonView: View {
     }
 
     private func shortCurveTitle(for entry: ShotHistoryEntry) -> String {
-        store.factoryCurveCatalog?.curve(id: entry.curveId)?.name
-            ?? store.allCurveLibraryItems.first(where: { $0.id == entry.curveId })?.name
+        store.resolveCurveDisplayName(for: entry.curveId)
             ?? entry.curveId
     }
 
@@ -1013,10 +1150,14 @@ struct DualShotComparisonView: View {
         guard let b = shotBId else { return }
         let oldA = samplesA
         let oldB = samplesB
+        let oldMarkersA = stageMarkersA
+        let oldMarkersB = stageMarkersB
         shotBId = shotAId
         shotAId = b
         samplesA = oldB
         samplesB = oldA
+        stageMarkersA = oldMarkersB
+        stageMarkersB = oldMarkersA
         scrubbedTimeMs = nil
         swapHapticTrigger &+= 1
     }
@@ -1032,17 +1173,24 @@ struct DualShotComparisonView: View {
         }
         scrubbedTimeMs = nil
         async let loadedATask = store.loadShotSamples(shotId: requestedA)
+        async let markersATask = store.loadStageMarkers(forShotId: requestedA)
         let loadedB: [ShotPoint]
+        let markersB: [ShotStageMarker]
         if let requestedB {
-            loadedB = await store.loadShotSamples(shotId: requestedB)
+            async let loadedBTask = store.loadShotSamples(shotId: requestedB)
+            async let markersBTask = store.loadStageMarkers(forShotId: requestedB)
+            (loadedB, markersB) = await (loadedBTask, markersBTask)
             guard !Task.isCancelled, shotAId == requestedA, shotBId == requestedB else { return }
         } else {
             loadedB = []
+            markersB = []
         }
-        let loadedA = await loadedATask
+        let (loadedA, markersA) = await (loadedATask, markersATask)
         guard !Task.isCancelled, shotAId == requestedA, shotBId == requestedB else { return }
         samplesA = loadedA
         samplesB = loadedB
+        stageMarkersA = markersA
+        stageMarkersB = markersB
     }
 }
 

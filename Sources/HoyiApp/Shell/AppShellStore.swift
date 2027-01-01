@@ -68,6 +68,13 @@ final class AppShellStore {
     var mockSequenceController: SequenceExecutionController?
     var mockSequenceStopRequested: Bool = false
     var mockSequenceStopReason: String = StopReason.manual.rawValue
+    var activeHotSwitchStatus: HotSwitchExecutionController.LiveStatus?
+    var advancedScaleDisconnectAlertActive: Bool = false
+    var mockHotSwitchTask: Task<Void, Never>?
+    var mockHotSwitchController: HotSwitchExecutionController?
+    var mockHotSwitchStopRequested: Bool = false
+    var mockHotSwitchStopReason: String = StopReason.manual.rawValue
+    @ObservationIgnored var pendingAdvancedStageMarkers: [ShotStageMarker]? = nil
     var activeShotCurveId: String?
     var activeShotSlot: Int = 7
     var activeShotSequenceDoc: CurveSequenceDocument?
@@ -181,6 +188,7 @@ final class AppShellStore {
         let curveId: String
         let initialWeightHundredthsGram: Int?
         let points: [ShotPoint]
+        let stageMarkers: [ShotStageMarker]
         let observedRunning: Bool
         let shouldTriggerAiReview: Bool
         let runtimeMode: AppRuntimeMode
@@ -412,7 +420,11 @@ final class AppShellStore {
     }
 
     var isShotActiveOrUnsettled: Bool {
-        shotState == .starting || shotState == .running || shotState == .stopRequested || mockSequenceTask != nil
+        shotState == .starting
+            || shotState == .running
+            || shotState == .stopRequested
+            || mockSequenceTask != nil
+            || mockHotSwitchTask != nil
     }
 
     var isTareUnknownActive: Bool {
@@ -555,7 +567,9 @@ final class AppShellStore {
             correctedTempHundredthsC: machineHomeReadings.isFresh ? correctedTempHundredthsC : nil,
             controlUnresponsive: controlUnresponsive,
             startUnresponsive: startUnresponsive,
-            reconnectedNotice: reconnectedNotice
+            reconnectedNotice: reconnectedNotice,
+            advancedScaleDisconnected: isAdvancedScaleDisconnectedAlertVisible,
+            advancedScaleRequired: isAdvancedScaleRequiredBlocked
         )
     }
 
@@ -625,6 +639,7 @@ final class AppShellStore {
             || manualShotActive
             || mockManualLeverActive
             || mockSequenceTask != nil
+            || mockHotSwitchTask != nil
             || brewPreparationState == .waitingTemp
             || preheatTargetC != nil
     }
@@ -825,6 +840,10 @@ final class AppShellStore {
 
     func setShotStateInternal(_ next: ExtractionState) {
         shotState = next
+    }
+
+    func setLatestCoffeeFrameInternal(_ frame: HoyiMessage?) {
+        latestCoffeeFrame = frame
     }
 
     func setLiveShotPointsInternal(_ points: [ShotPoint]) {
@@ -1074,6 +1093,7 @@ final class AppShellStore {
         strings = HoyiStrings.make(language: next)
         do {
             try await preferencesStore.writeLanguage(next)
+            await rebuildLocalizedCurveLibraryForLanguage()
         } catch {
             language = previousLanguage
             strings = previousStrings
@@ -1616,6 +1636,9 @@ final class AppShellStore {
         if controlUnresponsive {
             return strings("extraction_start_blocked_downlink_unresponsive")
         }
+        if isAdvancedScaleRequiredBlocked {
+            return strings("island_advanced_scale_required_desc")
+        }
         if isShotActiveOrUnsettled || manualShotActive {
             return strings("extraction_nav_locked_toast")
         }
@@ -1659,6 +1682,10 @@ final class AppShellStore {
         }
         if let sequence = item.sequenceDocument {
             await startSequencePour(sequence)
+            return
+        }
+        if let custom = item.customDocument, custom.isAdvancedMode {
+            await startAdvancedExtraction(custom)
             return
         }
         guard let extractionPlan = await resolveEffectiveExtractionPlan(slot: 7) else {
@@ -1939,6 +1966,13 @@ final class AppShellStore {
                 await mock.stop()
                 return
             }
+            if mockHotSwitchController != nil || mockHotSwitchTask != nil {
+                mockHotSwitchStopRequested = true
+                mockHotSwitchStopReason = StopReason.manual.rawValue
+                shotState = .stopRequested
+                await mock.stop()
+                return
+            }
             shotState = .stopRequested
             await mock.stop()
             guard ownsMockRuntime(mock) else { return }
@@ -2026,6 +2060,8 @@ final class AppShellStore {
         let capturedIsPassive = activeShotIsPassive
         let capturedObservedRunning = activeShotObservedRunning
         let capturedSequenceDoc = activeShotSequenceDoc
+        let capturedStageMarkers = pendingAdvancedStageMarkers ?? []
+        pendingAdvancedStageMarkers = nil
         let endWallMs = Self.wallNowMs()
         let finalWeight = liveShotPoints.reversed().compactMap(\.weightHundredthsGram).first
         let elapsedSeconds = activeShotElapsedMs > 0 ? Int(activeShotElapsedMs / 1_000) : nil
@@ -2040,7 +2076,11 @@ final class AppShellStore {
         var persistedShotSuccessfully = false
         do {
             if !liveShotPoints.isEmpty {
-                try await history.saveSamples(id: shotId, points: liveShotPoints)
+                try await history.saveSamples(
+                    id: shotId,
+                    points: liveShotPoints,
+                    stageMarkers: capturedStageMarkers.isEmpty ? nil : capturedStageMarkers
+                )
                 guard runtimeMode == expectedMode, activeShotId == shotId else { return }
             }
             try await history.transition(
@@ -2104,6 +2144,7 @@ final class AppShellStore {
                     curveId: capturedCurveId,
                     initialWeightHundredthsGram: finalWeight,
                     points: capturedPoints,
+                    stageMarkers: capturedStageMarkers,
                     observedRunning: effectiveObservedRunning,
                     shouldTriggerAiReview: canTriggerAi
                 )
@@ -2892,7 +2933,9 @@ final class AppShellStore {
     func localizedStopReason(_ reason: StopReason) -> String {
         switch reason {
         case .targetWeight:
-            return strings.bi("达到目标液重", "Target weight reached")
+            return BrewFeedbackCompletion.stopReasonLabel(.targetWeight, language: language)
+        case .stageComplete:
+            return BrewFeedbackCompletion.stopReasonLabel(.stageComplete, language: language)
         case .scaleUnavailable:
             return strings.bi("电子秤连接中断", "Scale disconnected")
         case .tareUnconfirmed:
@@ -3059,6 +3102,7 @@ final class AppShellStore {
         stopMockPolling()
         stopLivePolling()
         stopMockSequenceTask()
+        stopMockHotSwitchTask()
         stopPendingDeletionCountdown()
         pendingCurveDeletionState.clear()
         await DomainEditorDraftTokens.shared.invalidateAll()
@@ -3320,6 +3364,9 @@ final class AppShellStore {
         activeShotElapsedMs = 0
         activeShotObservedRunning = false
         liveShotPoints.removeAll()
+        pendingAdvancedStageMarkers = nil
+        activeHotSwitchStatus = nil
+        advancedScaleDisconnectAlertActive = false
         beverageWeightEstimator.reset()
         resetBoilerStability()
         pendingQuickReviewShotId = nil
@@ -3464,6 +3511,11 @@ final class AppShellStore {
         pendingIdleFreshStartActive = snap.pendingIdleFreshStartActive
         activeSequenceStatus = snap.sequenceStatus
         activeSequenceTerminalReason = snap.sequenceTerminalReason
+        activeHotSwitchStatus = snap.hotSwitchStatus
+        if snap.hotSwitchStatus?.abortedByScaleDisconnect == true {
+            advancedScaleDisconnectAlertActive = true
+        }
+        clearAdvancedScaleDisconnectAlertIfScaleReady()
         manualShotActive = snap.manualShotActive
         rightLeverAutoActive = snap.rightLeverAutoActive
         canDismissUnconfirmedWriteReminder = snap.canDismissUnconfirmedWriteReminder
@@ -3669,16 +3721,29 @@ final class AppShellStore {
             }
         }
         if !activeShotIsPassive && previousShot != .endedObserved && snap.shotState == .endedObserved && activeShotId != nil {
+            let builtMarkers = await bridge.buildActiveHotSwitchStageMarkers(points: liveShotPoints.map(\.elapsedMs))
+            guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
+            pendingAdvancedStageMarkers = builtMarkers.map {
+                ShotStageMarker(stageNumber: $0.stageNumber, elapsedMs: $0.elapsedMs, summary: $0.summary)
+            }
             let rawReason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue
             let displayReason = localizedStopReasonText(rawReason)
+            let persistedReason: String? = (rawReason.flatMap(StopReason.init(rawValue:)) != nil)
+                ? rawReason
+                : displayReason
             lastStopReasonText = displayReason
             await finalizeActiveShotIfNeeded(
                 status: .ended,
-                reason: displayReason,
+                reason: persistedReason,
                 deferPostStopDripWeight: snap.isPostStopDripObserving
             )
             guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
         } else if !activeShotIsPassive && previousShot != .outcomeUnknown && snap.shotState == .outcomeUnknown && activeShotId != nil {
+            let builtMarkers = await bridge.buildActiveHotSwitchStageMarkers(points: liveShotPoints.map(\.elapsedMs))
+            guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
+            pendingAdvancedStageMarkers = builtMarkers.map {
+                ShotStageMarker(stageNumber: $0.stageNumber, elapsedMs: $0.elapsedMs, summary: $0.summary)
+            }
             let displayReason = localizedStopReasonText(snap.sequenceTerminalReason, fallback: strings("history_unknown_warning"))
             lastStopReasonText = displayReason
             await finalizeActiveShotIfNeeded(status: .unknown, reason: displayReason)
@@ -3797,7 +3862,7 @@ final class AppShellStore {
         if scaleState != snapshot.scaleState { scaleState = snapshot.scaleState }
 
         let coffeeFrameChanged = (latestCoffeeFrame != snapshot.coffee)
-        if coffeeFrameChanged { latestCoffeeFrame = snapshot.coffee }
+        if mockHotSwitchTask == nil && coffeeFrameChanged { latestCoffeeFrame = snapshot.coffee }
         if coffeeFrameChanged || ((latestCoffeeAtMs == nil) != (snapshot.coffeeAt == nil)) {
             latestCoffeeAtMs = snapshot.coffeeAt
         }
@@ -3873,7 +3938,7 @@ final class AppShellStore {
                         latestLeverOpeningPercent = nextOpening
                     }
                 }
-                if mockSequenceTask == nil {
+                if mockSequenceTask == nil && mockHotSwitchTask == nil {
                     appendLiveShotPointIfNeeded(
                         ext: ext,
                         observation: snapshot.scaleObservation,
@@ -3916,7 +3981,7 @@ final class AppShellStore {
             guard ownsMockRuntime(mock) else { return }
         }
 
-        if !injectedUnknownActive && mockSequenceTask == nil && !activeShotIsPassive {
+        if !injectedUnknownActive && mockSequenceTask == nil && mockHotSwitchTask == nil && !activeShotIsPassive {
             let previousShot = shotState
             if shotState != currentShotState {
                 shotState = currentShotState
@@ -3944,6 +4009,7 @@ final class AppShellStore {
             if preheatCurveName != nil { preheatCurveName = nil }
         }
 
+        clearAdvancedScaleDisconnectAlertIfScaleReady()
         observeBoilerStability(
             frame: snapshot.coffee,
             settings: snapshot.settings,

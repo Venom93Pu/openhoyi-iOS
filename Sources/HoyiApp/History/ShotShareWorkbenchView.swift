@@ -5,8 +5,8 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// UTF-8 (no BOM) LF-terminated raw shot CSV `FileDocument` (6 columns standard,
-/// conditional 7th column `lever_opening_pct` for left-lever shots; strictly unsmoothed).
+/// UTF-8 (no BOM) LF-terminated raw shot CSV `FileDocument` (6 fixed columns + up to 3 conditional
+/// extended columns `beverage_weight_g`, `stage`, `lever_opening_pct`; strictly unsmoothed).
 struct ShotCsvFileDocument: FileDocument {
     static let readableContentTypes: [UTType] = [.commaSeparatedText]
 
@@ -37,6 +37,7 @@ struct ShotShareWorkbenchView: View {
     let store: AppShellStore
     let entry: ShotHistoryEntry
     let initialSamples: [ShotPoint]
+    let initialStageMarkers: [ShotStageMarker]
     let aiReportText: String?
     let associatedReports: [AiAssociatedReportItem]?
     var onDismiss: (() -> Void)? = nil
@@ -46,6 +47,7 @@ struct ShotShareWorkbenchView: View {
     @Environment(\.hoyiStrings) private var strings
 
     @State private var samples: [ShotPoint]
+    @State private var stageMarkers: [ShotStageMarker]
     @State private var options: ShotShareOptions
     @State private var selectedAiReportId: String?
     @State private var shopSignature: String
@@ -66,6 +68,7 @@ struct ShotShareWorkbenchView: View {
         store: AppShellStore,
         entry: ShotHistoryEntry,
         initialSamples: [ShotPoint],
+        initialStageMarkers: [ShotStageMarker] = [],
         aiReportText: String? = nil,
         associatedReports: [AiAssociatedReportItem]? = nil,
         onDismiss: (() -> Void)? = nil
@@ -73,10 +76,12 @@ struct ShotShareWorkbenchView: View {
         self.store = store
         self.entry = entry
         self.initialSamples = initialSamples
+        self.initialStageMarkers = initialStageMarkers
         self.aiReportText = aiReportText
         self.associatedReports = associatedReports
         self.onDismiss = onDismiss
         _samples = State(initialValue: initialSamples)
+        _stageMarkers = State(initialValue: initialStageMarkers)
         _options = State(initialValue: store.shotShareOptions)
         let defaultSig = store.todayMenuSnapshot.sharedShopSignature
             ?? store.todayMenuSnapshot.customBarSignature
@@ -95,8 +100,7 @@ struct ShotShareWorkbenchView: View {
     }
 
     private var curveName: String {
-        store.factoryCurveCatalog?.curve(id: entry.curveId)?.name
-            ?? curveItem?.name
+        store.resolveCurveDisplayName(for: entry.curveId)
             ?? entry.curveId
     }
 
@@ -141,7 +145,7 @@ struct ShotShareWorkbenchView: View {
     }
 
     private var renderKey: String {
-        "\(entry.id)|\(samples.count)|\(store.chartAdaptiveSmoothingEnabled)|\(options.theme.rawValue)|\(options.showBeanFlavor)|\(options.showNotes)|\(options.showSignature)|\(options.includeRecipeQr)|\(options.includeAiReport)|\(selectedAiReport?.id ?? "none")|\(options.showPressure)|\(options.showWaterFlow)|\(options.showScaleFlow)|\(options.showTemperature)|\(shopSignature)|\(store.language.rawValue)"
+        "\(entry.id)|\(samples.count)|\(stageMarkers.count)|\(store.chartAdaptiveSmoothingEnabled)|\(options.theme.rawValue)|\(options.showBeanFlavor)|\(options.showNotes)|\(options.showSignature)|\(options.includeRecipeQr)|\(options.includeAiReport)|\(selectedAiReport?.id ?? "none")|\(options.showPressure)|\(options.showWaterFlow)|\(options.showScaleFlow)|\(options.showTemperature)|\(shopSignature)|\(store.language.rawValue)"
     }
 
     var body: some View {
@@ -182,6 +186,9 @@ struct ShotShareWorkbenchView: View {
             .task(id: entry.id) {
                 if samples.isEmpty {
                     samples = await store.loadShotSamples(shotId: entry.id)
+                }
+                if stageMarkers.isEmpty {
+                    stageMarkers = await store.loadStageMarkers(forShotId: entry.id)
                 }
             }
             .task(id: renderKey) {
@@ -352,6 +359,16 @@ struct ShotShareWorkbenchView: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
+
+                if !stageMarkers.isEmpty
+                    || samples.contains(where: { $0.beverageHundredthsGram != nil || $0.leverOpeningPercent != nil })
+                {
+                    Text(strings("share_csv_extended_columns_hint"))
+                        .hoyiTypography(.navBottomLabel, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
             }
 
             Button {
@@ -627,51 +644,10 @@ struct ShotShareWorkbenchView: View {
             feedbackIsError = true
             return
         }
-        // CSV export is strictly 100% raw unsmoothed samples (with conditional 7th column `lever_opening_pct`).
-        let csv = Self.formatRawShotCSV(samples)
+        // Strictly 100% raw unsmoothed samples via 6+3 safe extended CSV exporter.
+        let csv = ShotCsvExporter.formatCSV(samples, stageMarkers: stageMarkers)
         csvDocument = ShotCsvFileDocument(content: csv)
         showingCsvExporter = true
-    }
-
-    private nonisolated static func formatRawShotCSV(_ points: [ShotPoint]) -> String {
-        let hasLeverOpening = points.contains { $0.leverOpeningPercent != nil }
-        guard hasLeverOpening else {
-            return ShotCsvExporter.formatCSV(points)
-        }
-        let posix = Locale(identifier: "en_US_POSIX")
-        let validTempRangeC: ClosedRange<Double> = 40.0...120.0
-        var lines: [String] = ["\(ShotCsvExporter.header),lever_opening_pct"]
-        lines.reserveCapacity(points.count + 1)
-
-        for point in points where point.elapsedMs >= 0 {
-            let sec = String(format: "%.2f", locale: posix, Double(point.elapsedMs) / 1000.0)
-            let pressure: String
-            if let bar = point.chartPressureBar, bar >= 0 {
-                pressure = String(format: "%.2f", locale: posix, bar)
-            } else {
-                pressure = ""
-            }
-            let waterFlow = point.brewing == false
-                ? ""
-                : String(format: "%.2f", locale: posix, Double(point.machineFlowTenthsMlPerSecond) / 10.0)
-            let weight = point.weightHundredthsGram
-                .map { String(format: "%.2f", locale: posix, Double($0) / 100.0) } ?? ""
-            let scaleFlow = point.scaleFlowHundredths
-                .map { String(format: "%.2f", locale: posix, Double($0) / 100.0) } ?? ""
-            let tempC = point.displayTemperatureC
-            let temp = validTempRangeC.contains(tempC)
-                ? String(format: "%.1f", locale: posix, tempC)
-                : ""
-            let lever: String
-            if point.brewing != false, let pct = point.leverOpeningPercent, (0...100).contains(pct) {
-                lever = "\(pct)"
-            } else {
-                lever = ""
-            }
-            lines.append("\(sec),\(pressure),\(waterFlow),\(weight),\(scaleFlow),\(temp),\(lever)")
-        }
-
-        return lines.joined(separator: "\n") + "\n"
     }
 
     private func renderPosterOffscreenAsync() async {
@@ -713,9 +689,10 @@ struct ShotShareWorkbenchView: View {
 
     private func buildRenderInput() -> ShotShareRenderInput {
         let attachedReport = options.includeAiReport ? selectedAiReport : nil
-        return store.buildShotShareRenderInput(
+        return store.buildShotShareRenderInputWithStageMarkers(
             for: entry,
             samples: samples,
+            stageMarkers: stageMarkers,
             shopSignature: shopSignature,
             aiReportTitle: attachedReport?.title,
             aiReportMarkdown: attachedReport?.markdownBody,

@@ -80,6 +80,9 @@ extension AppShellStore {
             return factory.weightTenthsGram * 10
         }
         if let custom = activeCurveItem?.customDocument {
+            if let adv = custom.advancedProfile {
+                return adv.finalTargetWeightHundredthsGram
+            }
             return custom.targetHundredthsGram
         }
         if let seq = activeCurveItem?.sequenceDocument {
@@ -90,6 +93,12 @@ extension AppShellStore {
 
     /// Effective target weight (hundredths of a gram) after applying any active one-shot override.
     var effectiveActiveCurveTargetHundredthsGram: Int {
+        if let advDoc = activeAdvancedCurveDocument, let advProfile = advDoc.advancedProfile {
+            return HotSwitchExecutionController.effectiveFinalTargetWeightHundredthsGram(
+                profile: advProfile,
+                overrideHundredthsGram: effectiveAdvancedFinalWeightOverrideHundredthsGram(for: advDoc)
+            )
+        }
         let base = baseActiveCurveTargetHundredthsGram
         guard let override = activeOneShotOverrideForCurrentCurve else {
             return base
@@ -178,10 +187,36 @@ extension AppShellStore {
     // MARK: - Override Mutations & Template Writeback
 
     func applyOneShotOverride(_ override: OneShotBrewOverride?) {
-        guard let override, !override.isEmpty, override.curveId == activeCurveId else {
+        guard var override, !override.isEmpty, override.curveId == activeCurveId else {
             oneShotBrewOverride = nil
             syncIslandState()
             return
+        }
+        if let advDoc = activeAdvancedCurveDocument, advDoc.id == override.curveId {
+            if let yieldMode = override.yieldMode {
+                if let bounds = advancedFinalWeightOverrideBounds(for: advDoc),
+                   yieldMode.targetHundredthsGram > 0 {
+                    let clamped = min(max(yieldMode.targetHundredthsGram, bounds.lowerBound), bounds.upperBound)
+                    let rounded = min(max(((clamped + 5) / 10) * 10, bounds.lowerBound), bounds.upperBound)
+                    switch yieldMode {
+                    case .weightGrams:
+                        override.yieldMode = .weightGrams(Double(rounded) / 100.0)
+                    case .ratio:
+                        override.yieldMode = (rounded == yieldMode.targetHundredthsGram)
+                            ? yieldMode
+                            : .weightGrams(Double(rounded) / 100.0)
+                    case .disabledManualStop:
+                        override.yieldMode = nil
+                    }
+                } else {
+                    override.yieldMode = nil
+                }
+            }
+            if override.isEmpty {
+                oneShotBrewOverride = nil
+                syncIslandState()
+                return
+            }
         }
         oneShotBrewOverride = override
         syncIslandState()
@@ -237,15 +272,55 @@ extension AppShellStore {
     }
 
     /// Explicitly writes one-shot override values back into the active editable `CustomCurveDocument`.
-    /// Never modifies factory curves.
+    /// Never modifies factory curves or built-in advanced presets.
     func writeBackOneShotOverrideToCustomTemplate(_ override: OneShotBrewOverride) async -> String? {
         guard let custom = activeCustomCurve,
               custom.id == override.curveId,
+              !custom.isBuiltInPreset,
               custom.isEditable else {
             return strings.bi(
-                "仅自建曲线支持写回模板，工厂曲线不可修改。",
-                "Only custom curves can be updated; factory curves are read-only."
+                "仅自建曲线支持写回模板，内置曲线不可修改。",
+                "Only custom curves can be updated; built-in curves are read-only."
             )
+        }
+        if let profile = custom.advancedProfile {
+            var nextStages = profile.stages
+            if let yieldMode = override.yieldMode,
+               yieldMode.targetHundredthsGram > 0,
+               let bounds = advancedFinalWeightOverrideBounds(for: custom),
+               !nextStages.isEmpty {
+                let clamped = min(max(yieldMode.targetHundredthsGram, bounds.lowerBound), bounds.upperBound)
+                let rounded = min(max(((clamped + 5) / 10) * 10, bounds.lowerBound), bounds.upperBound)
+                nextStages[nextStages.count - 1].exitValue = rounded
+            }
+            let nextFinalWeight = nextStages.last?.exitType == .weight ? (nextStages.last?.exitValue ?? 0) : 0
+            let nextComp = nextFinalWeight > 0
+                ? min(profile.compensationHundredthsGram, nextFinalWeight - 10)
+                : profile.compensationHundredthsGram
+            let updatedProfile = AdvancedCurveProfile(
+                stages: nextStages,
+                compensationHundredthsGram: nextComp
+            )
+            let nextTemp = override.temperatureC ?? custom.temperatureC
+            let updatedDoc = CustomCurveDocument(
+                id: custom.id,
+                name: custom.name,
+                temperatureC: nextTemp,
+                targetHundredthsGram: updatedProfile.finalTargetWeightHundredthsGram,
+                controlMode: (updatedProfile.hasFlow && !updatedProfile.hasPressure) ? .flow : .pressure,
+                stages: updatedProfile.legacySummaryStages(),
+                totalWaterLimitMl: updatedProfile.totalSafetyWaterBudgetMl,
+                configuration: nil,
+                category: custom.category,
+                advancedProfile: updatedProfile
+            )
+            do {
+                _ = try await saveAdvancedCurveDocument(updatedDoc, expected: custom)
+                clearOneShotOverride()
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
         }
         guard let writeback = override.applyingWriteback(
             to: custom,
@@ -328,6 +403,7 @@ extension AppShellStore {
         curveId: String,
         initialWeightHundredthsGram: Int?,
         points: [ShotPoint],
+        stageMarkers: [ShotStageMarker] = [],
         observedRunning: Bool,
         shouldTriggerAiReview: Bool
     ) {
@@ -337,6 +413,7 @@ extension AppShellStore {
             curveId: curveId,
             initialWeightHundredthsGram: initialWeightHundredthsGram,
             points: points,
+            stageMarkers: stageMarkers,
             observedRunning: observedRunning,
             shouldTriggerAiReview: shouldTriggerAiReview,
             runtimeMode: runtimeMode
@@ -463,7 +540,11 @@ extension AppShellStore {
                     weightHundredthsGram: settled.settledRawHundredthsGram
                 )
                 if !updatedPoints.isEmpty {
-                    try? await historyStore.saveSamples(id: pending.shotId, points: updatedPoints)
+                    try? await historyStore.saveSamples(
+                        id: pending.shotId,
+                        points: updatedPoints,
+                        stageMarkers: pending.stageMarkers.isEmpty ? nil : pending.stageMarkers
+                    )
                 }
             }
             if let journalStore {

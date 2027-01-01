@@ -15,6 +15,7 @@ struct HistoryListAndDetailView: View {
     let decision: TaskLayoutDecision
 
     @State private var loadedSamples: [ShotPoint] = []
+    @State private var loadedStageMarkers: [ShotStageMarker] = []
     @State private var loadedShotId: String?
     @State private var showingNarrowDetail: Bool = false
     @State private var pendingDeleteEntry: ShotHistoryEntry?
@@ -148,6 +149,7 @@ struct HistoryListAndDetailView: View {
                     store: store,
                     entry: entry,
                     initialSamples: loadedShotId == entry.id ? loadedSamples : [],
+                    initialStageMarkers: loadedShotId == entry.id ? loadedStageMarkers : [],
                     associatedReports: store.associatedAiReports(forShotId: entry.id)
                 )
             }
@@ -568,7 +570,7 @@ struct HistoryListAndDetailView: View {
                         }
                     }
 
-                    // Unified 6+1 saved TSV sample curve replay (`曲线 N/6` / `N/7` + `#378` static zero-phase smoother)
+                    // Unified 6+1 saved TSV sample curve replay (`曲线 N/6` / `N/7` + `#378` static zero-phase smoother + stage cut markers)
                     LiveExtractionCanvasChart(
                         points: currentSamples,
                         axisMode: decision.compactHome ? decision.fullWidthChartAxisMode : decision.chartAxisMode,
@@ -576,6 +578,7 @@ struct HistoryListAndDetailView: View {
                         smoothingPolicy: store.chartDisplaySmoother,
                         leverAvailable: hasLeverOpening,
                         liveLeverOpeningPercent: nil,
+                        stageMarkers: loadedShotId == entry.id ? loadedStageMarkers : [],
                         isLiveMode: false,
                         height: decision.compactLandscapeExtraction ? 182 : 240,
                         photoWallpaper: isPhotoWallpaper,
@@ -617,7 +620,11 @@ struct HistoryListAndDetailView: View {
                     .accessibilityIdentifier("history_scale_disclaimer_banner")
 
                     if let reason = entry.reason, !reason.isEmpty {
-                        HoyiInlineFooterNote(text: reason)
+                        let displayReason = BrewFeedbackCompletion.stopReasonLabel(
+                            rawReason: reason,
+                            language: store.language
+                        ) ?? reason
+                        HoyiInlineFooterNote(text: displayReason)
                     }
 
                     if entry.status == .ended {
@@ -1349,13 +1356,17 @@ struct HistoryListAndDetailView: View {
     private func loadSamplesForSelected() async {
         guard let entry = selectedEntry else {
             loadedSamples = []
+            loadedStageMarkers = []
             loadedShotId = nil
             return
         }
         let targetId = entry.id
-        let samples = await store.loadHistorySamples(id: targetId)
+        async let samplesTask = store.loadHistorySamples(id: targetId)
+        async let markersTask = store.loadStageMarkers(forShotId: targetId)
+        let (samples, markers) = await (samplesTask, markersTask)
         guard !Task.isCancelled, selectedEntry?.id == targetId else { return }
         loadedSamples = samples
+        loadedStageMarkers = markers
         loadedShotId = targetId
     }
 }

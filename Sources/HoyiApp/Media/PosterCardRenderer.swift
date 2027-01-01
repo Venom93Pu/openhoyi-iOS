@@ -82,6 +82,7 @@ public struct ShotShareRenderInput: Equatable, Sendable {
     public let waterText: String?
     public let temperatureText: String?
     public let samples: [ShotPoint]
+    public let stageMarkers: [ShotStageMarker]
     public let beanName: String?
     public let roaster: String?
     public let flavorNotes: String?
@@ -107,6 +108,7 @@ public struct ShotShareRenderInput: Equatable, Sendable {
         waterText: String? = nil,
         temperatureText: String? = nil,
         samples: [ShotPoint] = [],
+        stageMarkers: [ShotStageMarker] = [],
         beanName: String? = nil,
         roaster: String? = nil,
         flavorNotes: String? = nil,
@@ -131,6 +133,7 @@ public struct ShotShareRenderInput: Equatable, Sendable {
         self.waterText = waterText
         self.temperatureText = temperatureText
         self.samples = samples
+        self.stageMarkers = stageMarkers
         self.beanName = beanName
         self.roaster = roaster
         self.flavorNotes = flavorNotes
@@ -143,6 +146,35 @@ public struct ShotShareRenderInput: Equatable, Sendable {
         self.aiReportTitle = aiReportTitle
         self.aiReportMarkdown = aiReportMarkdown
         self.aiReportModelLabel = aiReportModelLabel
+    }
+
+    public func withStageMarkers(_ stageMarkers: [ShotStageMarker]) -> ShotShareRenderInput {
+        ShotShareRenderInput(
+            curveName: curveName,
+            dateText: dateText,
+            status: status,
+            doseText: doseText,
+            yieldText: yieldText,
+            ratioText: ratioText,
+            durationText: durationText,
+            peakPressureText: peakPressureText,
+            waterText: waterText,
+            temperatureText: temperatureText,
+            samples: samples,
+            stageMarkers: stageMarkers,
+            beanName: beanName,
+            roaster: roaster,
+            flavorNotes: flavorNotes,
+            tastingNote: tastingNote,
+            grindSetting: grindSetting,
+            rating: rating,
+            shopSignature: shopSignature,
+            qrPayload: qrPayload,
+            language: language,
+            aiReportTitle: aiReportTitle,
+            aiReportMarkdown: aiReportMarkdown,
+            aiReportModelLabel: aiReportModelLabel
+        )
     }
 }
 
@@ -432,6 +464,7 @@ enum PosterCardRenderer {
                 ctx: ctx,
                 card: chartRect,
                 data: chartData,
+                stageMarkers: input.stageMarkers,
                 options: options,
                 palette: palette,
                 language: input.language
@@ -785,6 +818,7 @@ enum PosterCardRenderer {
         ctx: CGContext,
         card: CGRect,
         samples: [ShotPoint],
+        stageMarkers: [ShotStageMarker] = [],
         options: ShotShareOptions = ShotShareOptions(),
         palette: ShareCardPalette,
         language: AppLanguage
@@ -795,6 +829,7 @@ enum PosterCardRenderer {
             ctx: ctx,
             card: card,
             data: data,
+            stageMarkers: stageMarkers,
             options: options,
             palette: palette,
             language: language
@@ -920,6 +955,7 @@ enum PosterCardRenderer {
         ctx: CGContext,
         card: CGRect,
         data: ShotChartData,
+        stageMarkers: [ShotStageMarker] = [],
         options: ShotShareOptions,
         palette: ShareCardPalette,
         language: AppLanguage
@@ -1047,6 +1083,49 @@ enum PosterCardRenderer {
             }
             drawSingleLineText(label, at: CGPoint(x: drawX, y: plotBottom + 10), maxWidth: 80, font: axisFont, color: uiColor(palette.axisInk))
             secTick += max(5, data.timeTickStepSec)
+        }
+
+        // Cross-stage hot-switch vertical cut lines & non-overlapping `#1` / `#2` pills
+        if !stageMarkers.isEmpty {
+            let timeEndMs = Int64((data.maxTimeSec * 1_000.0).rounded())
+            for marker in stageMarkers where marker.elapsedMs > 0 && marker.elapsedMs <= timeEndMs {
+                let mx = xFor(Double(marker.elapsedMs) / 1_000.0)
+                ctx.saveGState()
+                ctx.setStrokeColor(uiColor(palette.muted, alpha: 0.38).cgColor)
+                ctx.setLineWidth(2.0)
+                ctx.setLineDash(phase: 0, lengths: [6, 6])
+                ctx.move(to: CGPoint(x: mx, y: plotTop))
+                ctx.addLine(to: CGPoint(x: mx, y: plotBottom))
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+            let placements = ShotStagePillLayout.place(
+                markers: stageMarkers,
+                plotLeft: Double(plotLeft),
+                plotRight: Double(plotRight),
+                timeStartMs: 0,
+                timeEndMs: timeEndMs,
+                pillWidthPt: 52,
+                minGapPt: 10
+            )
+            let pillFont = posterFont(size: 19, weight: 700, language: .english, monospacedDigits: true)
+            for pill in placements {
+                let rect = CGRect(
+                    x: CGFloat(pill.pillLeft),
+                    y: plotTop + 4,
+                    width: CGFloat(pill.pillRight - pill.pillLeft),
+                    height: 30
+                )
+                drawRoundedRect(
+                    ctx: ctx,
+                    rect: rect,
+                    radius: 15,
+                    fill: uiColor(palette.pillFill),
+                    stroke: uiColor(palette.pillBorder),
+                    lineWidth: 1.5
+                )
+                drawCenteredText(pill.label, in: rect, font: pillFont, color: uiColor(palette.pillInk))
+            }
         }
 
         // Soft pressure area fill (hugs smooth Fritsch–Carlson monotone cubic curve)

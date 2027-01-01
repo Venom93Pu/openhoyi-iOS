@@ -63,12 +63,7 @@ struct ExtractionView: View {
     }
 
     private var targetWaterFlowMlPerSecond: Double? {
-        if let custom = store.activeCurveItem?.customDocument {
-            for (idx, stage) in custom.stages.enumerated() where custom.isFlowStage(index: idx) {
-                return Double(stage.target) / 10.0
-            }
-        }
-        return nil
+        store.liveTargetWaterFlowMlPerSecond
     }
 
     private var shouldCollapseFooterDock: Bool {
@@ -98,13 +93,14 @@ struct ExtractionView: View {
         )
 
         VStack(spacing: 0) {
-            // 7-tier Dynamic Island pinned above ScrollView (strictly 0pt / absent when idle).
+            // 9-tier Dynamic Island pinned above ScrollView (strictly 0pt / absent when idle).
             if store.islandState.isVisible {
                 ExtractionDynamicIslandView(
                     store: store,
                     compact: decision.navigation == .bottomBar || decision.compactLandscapeExtraction,
                     onRequestReconnect: handleReconnectRequest
                 )
+                .hoyiTypeBoundary()
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.horizontal, CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .padding(.vertical, 6)
@@ -178,6 +174,18 @@ struct ExtractionView: View {
                         .hoyiTypeBoundary()
                     }
 
+                    // Active advanced curve 1–20 stage live hot-switch progress bar
+                    if let hotSwitchStatus = store.activeHotSwitchStatus,
+                       hotSwitchStatus.active || store.isShotActiveOrUnsettled
+                    {
+                        ExtractionAdvancedStageProgressView(
+                            status: hotSwitchStatus,
+                            language: store.language,
+                            photoWallpaper: isPhotoWallpaper
+                        )
+                        .hoyiTypeBoundary()
+                    }
+
                     // 4-tile live telemetry strip ("—" when stale; raw pressure/temp/weight never smoothed)
                     ExtractionLiveMetricsGridView(
                         store: store,
@@ -193,7 +201,7 @@ struct ExtractionView: View {
                     )
                     .hoyiTypeBoundary()
 
-                    // 60fps Canvas 6+1 curve chart (shared right flow axis, monochrome lever + 180ms pill, #378 smoother, M7 Ghost overlay)
+                    // 60fps Canvas 6+1 curve chart (shared right flow axis, monochrome lever + 180ms pill, #378 smoother, M7 Ghost overlay, v0.10.0 live weight target & stage cut lines)
                     LiveExtractionCanvasChart(
                         points: store.liveShotPoints,
                         axisMode: decision.fullWidthChartAxisMode,
@@ -202,6 +210,8 @@ struct ExtractionView: View {
                         leverAvailable: store.hasLeverOpeningInLiveShot,
                         liveLeverOpeningPercent: store.latestLeverOpeningPercent,
                         targetWaterFlowMlPerSecond: store.isPureLeftLeverObserveOnly ? nil : targetWaterFlowMlPerSecond,
+                        targetLiquidWeightGrams: store.isPureLeftLeverObserveOnly ? nil : store.liveNextStageTargetWeightGrams,
+                        stageMarkers: store.liveHotSwitchStageMarkers,
                         isLiveMode: true,
                         height: resolvedChartHeight,
                         photoWallpaper: isPhotoWallpaper,
@@ -290,7 +300,8 @@ struct ExtractionView: View {
                     onCancelPreheat: {
                         softHapticTrigger &+= 1
                         Task { await store.cancelPreheat() }
-                    }
+                    },
+                    onRequestReconnectScale: handleReconnectRequest
                 )
                 .hoyiTypeBoundary()
             }
@@ -417,6 +428,22 @@ struct ExtractionView: View {
             )
         }
         if let custom = store.activeCurveItem?.customDocument {
+            if let adv = custom.advancedProfile {
+                let effectiveTemp = store.effectiveActiveCurveTemperatureC ?? custom.temperatureC
+                let effectiveTarget = store.effectiveActiveCurveTargetHundredthsGram
+                let targetText = effectiveTarget > 0
+                    ? String(format: "%.1f g", locale: Locale(identifier: "en_US_POSIX"), Double(effectiveTarget) / 100.0)
+                    : strings("curve_advanced_end_by_stage")
+                return strings.format(
+                    "extraction_start_message",
+                    custom.name,
+                    modeText,
+                    String(effectiveTemp),
+                    String(adv.totalSafetyWaterBudgetMl),
+                    targetText,
+                    safetyNote
+                )
+            }
             let waterMl = custom.assignedWaterTenthsMl / 10
             let targetText = custom.targetHundredthsGram > 0
                 ? String(format: "%.1f g", Double(custom.targetHundredthsGram) / 100.0)
@@ -698,16 +725,25 @@ private struct ExtractionActiveCurveStripView: View {
                         .foregroundStyle(theme.muted)
                         .monospacedDigit()
                 }
-            } else if let custom = store.activeCurveItem?.customDocument {
+            } else if let item = store.activeCurveItem, let custom = item.customDocument {
+                let badgeText: String = custom.isAdvancedMode
+                    ? CurveLibraryFilterPolicy.modeBadgeText(for: item, language: store.language)
+                    : strings.bi("自建", "Custom")
+                let detailLine: String = {
+                    if custom.isAdvancedMode {
+                        return CurveLibraryFilterPolicy.rowSummary(for: custom, language: store.language)
+                    }
+                    return "\(custom.temperatureC)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))"
+                }()
                 CustomCurveSparklineView(document: custom)
                     .frame(width: 56, height: 32)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(custom.name)
+                        Text(CurveLibraryFilterPolicy.displayName(for: item, language: store.language))
                             .hoyiTypography(.action, weightOverride: 550, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .lineLimit(1)
-                        Text(strings.bi("自建", "Custom"))
+                        Text(badgeText)
                             .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.ink)
                             .padding(.horizontal, 6)
@@ -717,10 +753,11 @@ private struct ExtractionActiveCurveStripView: View {
                             rightLeverBadge
                         }
                     }
-                    Text("\(custom.temperatureC)°C · \(custom.assignedWaterTenthsMl / 10) ml · \(custom.stages.count)\(strings.bi("段", " stg"))")
+                    Text(verbatim: detailLine)
                         .hoyiTypography(.caption, singleLine: true)
                         .foregroundStyle(theme.muted)
                         .monospacedDigit()
+                        .lineLimit(1)
                 }
             } else if let seq = store.activeCurveItem?.sequenceDocument {
                 let runs = seq.buildRuns()
@@ -1095,6 +1132,7 @@ private struct ExtractionBottomActionDockView: View {
     let onResyncUnknown: () -> Void
     let onStartPreheat: (Int) -> Void
     let onCancelPreheat: () -> Void
+    let onRequestReconnectScale: () -> Void
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
@@ -1220,6 +1258,9 @@ private struct ExtractionBottomActionDockView: View {
             if store.controlUnresponsive {
                 return strings("extraction_start_button_blocked_downlink")
             }
+            if store.isAdvancedScaleRequiredBlocked {
+                return strings("curve_advanced_requires_scale")
+            }
             if liveStudioBlocked, let targetC = studioInfo?.targetC {
                 if store.preheatSnapshot.isWarming {
                     return strings.bi("正在预热至 \(targetC)°C…", "Preheating to \(targetC)°C…")
@@ -1314,6 +1355,21 @@ private struct ExtractionBottomActionDockView: View {
                     .buttonStyle(.hoyiChrome)
                     .accessibilityIdentifier("extraction_block_acknowledge_unknown_button")
                 }
+            } else if blockedReason != nil && store.isAdvancedScaleRequiredBlocked {
+                Button(action: onRequestReconnectScale) {
+                    Text(strings.bi("连接电子秤", "Connect Scale"))
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(amberButtonInk)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        .background(
+                            RoundedRectangle(cornerRadius: theme.innerCellRadius, style: .continuous)
+                                .fill(theme.preheatAmber)
+                        )
+                }
+                .buttonStyle(.hoyiChrome)
+                .accessibilityIdentifier("extraction_block_connect_scale_button")
             } else if blockedReason == nil, let info = studioInfo {
                 if store.preheatSnapshot.isWarming {
                     Button(action: onCancelPreheat) {
@@ -1497,5 +1553,114 @@ private struct ExtractionAiCompletionReviewSheet: View {
             }
         }
         .hoyiTypeBoundary()
+    }
+}
+
+// MARK: - Live Advanced Curve 1–20 Stage Progress Banner (Flat, Stack-Safe)
+
+private struct ExtractionAdvancedStageProgressView: View {
+    let status: HotSwitchExecutionController.LiveStatus
+    let language: AppLanguage
+    let photoWallpaper: Bool
+
+    @Environment(\.hoyiTheme) private var theme
+
+    private var stageProgressLabel: String {
+        HoyiV010Strings.format(
+            "extraction_stage_progress",
+            language: language,
+            status.currentStageNumber,
+            status.totalStages
+        )
+    }
+
+    private var actionBadgeText: String {
+        let mode = CurveLibraryFilterPolicy.stageActionLabel(status.currentStageAction, language: language)
+        switch status.currentStageAction {
+        case .bloom:
+            return mode
+        case .flow:
+            let rate = String(format: "%.1f mL/s", locale: Locale(identifier: "en_US_POSIX"), Double(status.currentStageTargetTenths) / 10.0)
+            return "\(mode) \(rate)"
+        case .pressureConstant, .pressureFollow:
+            let bar = String(format: "%.1f bar", locale: Locale(identifier: "en_US_POSIX"), Double(status.currentStageTargetTenths) / 10.0)
+            return "\(mode) \(bar)"
+        }
+    }
+
+    private var exitTargetText: String {
+        switch status.currentStageExitType {
+        case .weight:
+            return String(format: "→ %.1f g", locale: Locale(identifier: "en_US_POSIX"), Double(status.currentStageExitValue) / 100.0)
+        case .time:
+            return "→ \(status.currentStageExitValue) s"
+        case .water:
+            return String(format: "→ %.0f mL", locale: Locale(identifier: "en_US_POSIX"), Double(status.currentStageExitValue) / 10.0)
+        }
+    }
+
+    private var activeStageAccent: Color {
+        switch status.currentStageAction {
+        case .pressureConstant, .pressureFollow:
+            return theme.pressure
+        case .flow:
+            return ChartThemeTokens.liveMetricColor(for: .waterFlow, appearance: theme.appearance).color
+        case .bloom:
+            return theme.preheatAmber
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(verbatim: stageProgressLabel)
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.surface)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule(style: .continuous).fill(activeStageAccent))
+                    .monospacedDigit()
+
+                if !status.currentStageName.isEmpty {
+                    Text(status.currentStageName)
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                        .lineLimit(1)
+                }
+
+                Text(verbatim: actionBadgeText)
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Text(verbatim: exitTargetText)
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(activeStageAccent)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+
+            HStack(spacing: 2) {
+                ForEach(0..<max(status.totalStages, 1), id: \.self) { idx in
+                    let isDone = idx < status.currentStageIndex
+                    let isCurrent = idx == status.currentStageIndex
+                    Capsule(style: .continuous)
+                        .fill(
+                            isCurrent
+                                ? activeStageAccent
+                                : (isDone ? activeStageAccent.opacity(0.45) : theme.hairlineColor)
+                        )
+                        .frame(height: isCurrent ? 5 : 3.5)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .hoyiSurface(.card, cornerRadius: theme.cardRadius, photoWallpaper: photoWallpaper)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("extraction_advanced_stage_progress")
     }
 }

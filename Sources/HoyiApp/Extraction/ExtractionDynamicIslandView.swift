@@ -7,7 +7,7 @@ private extension ExtractionIslandColorToken {
     }
 }
 
-/// 7-tier Dynamic Island micro-capsule for the Live Extraction screen.
+/// 9-tier Dynamic Island micro-capsule for the Live Extraction screen.
 /// Strict invariants:
 /// - `0pt` height when idle (`!state.isVisible`).
 /// - At most 1 primary pill renders at a time; remaining alerts fold into `+N ▾`.
@@ -218,6 +218,8 @@ struct ExtractionDynamicIslandView: View {
             return strings.format("island_alarm_tablet", code, shortLabel)
         case .controlUnresponsive:
             return strings(compact ? "island_downlink_unresponsive_narrow" : "island_downlink_unresponsive_tablet")
+        case .advancedScaleDisconnected:
+            return strings(compact ? "island_advanced_scale_disconnected_compact" : "island_advanced_scale_disconnected_pill")
         case .startUnresponsive:
             return strings("island_start_unresponsive_pill")
         case .unknownWrite(let isPreheat, _, _):
@@ -225,6 +227,8 @@ struct ExtractionDynamicIslandView: View {
                 return strings(compact ? "island_unknown_preheat_phone" : "island_unknown_preheat_tablet")
             }
             return strings(compact ? "island_unknown_phone" : "island_unknown_generic_tablet")
+        case .advancedScaleRequired:
+            return strings(compact ? "island_advanced_scale_required_compact" : "island_advanced_scale_required_pill")
         case .unconfirmedDose(let beanName, _):
             let g = item.formattedGrams ?? "0"
             return compact
@@ -259,6 +263,8 @@ struct ExtractionDynamicIslandView: View {
             return strings.format("island_alarm_pop_title", code)
         case .controlUnresponsive:
             return strings("island_downlink_unresponsive_pop_title")
+        case .advancedScaleDisconnected:
+            return strings("island_advanced_scale_disconnected_title")
         case .startUnresponsive:
             return strings("island_start_unresponsive_pop_title")
         case .unknownWrite(_, _, let kind):
@@ -268,6 +274,8 @@ struct ExtractionDynamicIslandView: View {
             case .setting: return strings("island_unknown_pop_title_setting")
             case .generic: return strings("island_unknown_pop_title")
             }
+        case .advancedScaleRequired:
+            return strings("island_advanced_scale_required_title")
         case .unconfirmedDose(let beanName, _):
             return strings.format("island_dose_pop_title", beanName, item.formattedGrams ?? "0")
         case .coolingGuide:
@@ -283,6 +291,8 @@ struct ExtractionDynamicIslandView: View {
             return detail.isEmpty ? shortLabel : detail
         case .controlUnresponsive:
             return strings("island_downlink_unresponsive_pop_desc")
+        case .advancedScaleDisconnected:
+            return strings("island_advanced_scale_disconnected_desc")
         case .startUnresponsive:
             return strings("island_start_unresponsive_pop_desc")
         case .unknownWrite(_, let detail, let kind):
@@ -293,6 +303,8 @@ struct ExtractionDynamicIslandView: View {
             case .setting: return strings("island_unknown_pop_desc_setting")
             case .generic: return strings("island_unknown_pop_desc")
             }
+        case .advancedScaleRequired:
+            return strings("island_advanced_scale_required_desc")
         case .unconfirmedDose:
             return strings("island_dose_pop_desc")
         case .coolingGuide(_, let targetTempC):
@@ -311,6 +323,16 @@ struct ExtractionDynamicIslandView: View {
             })
         case .controlUnresponsive, .startUnresponsive:
             return (strings("island_downlink_action_reconnect"), {
+                store.closeIslandPopover()
+                onRequestReconnect()
+            })
+        case .advancedScaleDisconnected:
+            return (strings.bi("重连电子秤", "Reconnect Scale"), {
+                store.closeIslandPopover()
+                onRequestReconnect()
+            })
+        case .advancedScaleRequired:
+            return (strings.bi("连接电子秤", "Connect Scale"), {
                 store.closeIslandPopover()
                 onRequestReconnect()
             })

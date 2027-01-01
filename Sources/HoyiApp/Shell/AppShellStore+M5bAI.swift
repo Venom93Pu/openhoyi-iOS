@@ -411,17 +411,7 @@ extension AppShellStore {
                 throw DomainProposalValidationError.targetInUse("该曲线正在萃取中，请稍后再修改")
             }
             let expectedDoc = try CustomCurveDocument.decode(proposal.expectedDocumentJSON)
-            let updatedDoc = CustomCurveDocument(
-                id: expectedDoc.id,
-                name: proposal.afterName,
-                temperatureC: expectedDoc.temperatureC,
-                targetHundredthsGram: expectedDoc.targetHundredthsGram,
-                controlMode: expectedDoc.controlMode,
-                stages: expectedDoc.stages,
-                totalWaterLimitMl: expectedDoc.totalWaterLimitMl,
-                configuration: expectedDoc.configuration,
-                category: proposal.afterCategory
-            )
+            let updatedDoc = try proposal.updatedDocument()
             try await curveStore.save(updatedDoc, expected: expectedDoc)
             await refreshCurveLibrarySnapshots()
             notifyCloudDriveLocalChange(reason: "ai_curve_meta")
@@ -849,18 +839,7 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
                 let label = (try? PresetSlots.label(slot: slot)) ?? "\(slot)"
                 let curveId = store.quickSlotCurveIds[slot]
                 let name = curveId.flatMap { store.resolveCurveDisplayName(for: $0) }
-                let kind: String
-                if let curveId {
-                    if CurveSequenceDocument.isSequenceId(curveId) {
-                        kind = "sequence"
-                    } else if curveId.hasPrefix("draft-") {
-                        kind = "local"
-                    } else {
-                        kind = "factory"
-                    }
-                } else {
-                    kind = "empty"
-                }
+                let kind = DomainReadOnlyQuery.presetSlotKind(for: curveId)
                 return DomainReadOnlyQuery.PresetSlotSummary(
                     slot: slot,
                     label: label,
@@ -885,11 +864,16 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
     }
 
     func curveSummaries() async -> [DomainReadOnlyQuery.CurveSummary] {
-        let (customStore, fallbackCustom, factoryCurves) = await MainActor.run {
+        let (customStore, fallbackCustom, factoryCurves, localeIsZh) = await MainActor.run {
             guard let store = box.store, store.sandbox == expectedSandbox else {
-                return (nil as CustomCurveStore?, [CustomCurveDocument](), [FactoryCurve]())
+                return (nil as CustomCurveStore?, [CustomCurveDocument](), [FactoryCurve](), true)
             }
-            return (store.customCurveStore, store.customCurves, store.factoryCurveCatalog?.curves ?? [])
+            return (
+                store.customCurveStore,
+                store.customCurves,
+                store.factoryCurveCatalog?.curves ?? [],
+                store.language == .chinese
+            )
         }
         let liveCustom: [CustomCurveDocument]
         if let customStore {
@@ -897,8 +881,29 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
         } else {
             liveCustom = fallbackCustom
         }
-        return liveCustom.map(DomainReadOnlyQuery.fromDocument)
-            + factoryCurves.map(DomainReadOnlyQuery.fromFactory)
+        let advancedPresets = AdvancedCurveCatalog.builtInDocuments(localeIsZh: localeIsZh)
+        return DomainReadOnlyQuery.curveSummaries(
+            custom: liveCustom,
+            advancedPresets: advancedPresets,
+            factory: factoryCurves
+        )
+    }
+
+    func advancedPresetCurves() async -> [CustomCurveDocument] {
+        let localeIsZh = await MainActor.run {
+            guard let store = box.store, store.sandbox == expectedSandbox else { return true }
+            return store.language == .chinese
+        }
+        return AdvancedCurveCatalog.builtInDocuments(localeIsZh: localeIsZh)
+    }
+
+    func advancedPresetCurve(id: String) async -> CustomCurveDocument? {
+        let localeIsZh = await MainActor.run {
+            guard let store = box.store, store.sandbox == expectedSandbox else { return true }
+            return store.language == .chinese
+        }
+        guard let spec = AdvancedCurveCatalog.template(for: id) else { return nil }
+        return try? AdvancedCurveCatalog.toDocument(spec, localeIsZh: localeIsZh)
     }
 
     func customCurveDocument(id: String) async -> CustomCurveDocument? {
@@ -930,6 +935,9 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
             var names: [String: String] = [:]
             for item in store.allCurveLibraryItems {
                 names[item.id] = item.name
+            }
+            for preset in store.builtInAdvancedPresetDocuments {
+                names[preset.id] = preset.name
             }
             for factory in store.factoryCurveCatalog?.curves ?? [] where names[factory.id] == nil {
                 names[factory.id] = factory.name
@@ -1064,6 +1072,9 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
             for item in store.allCurveLibraryItems {
                 names[item.id] = item.name
             }
+            for preset in store.builtInAdvancedPresetDocuments {
+                names[preset.id] = preset.name
+            }
             for factory in store.factoryCurveCatalog?.curves ?? [] where names[factory.id] == nil {
                 names[factory.id] = factory.name
             }
@@ -1099,11 +1110,11 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
         argumentsJSON: String,
         availableImageIds: Set<String>
     ) async throws -> DomainCustomCurveProposal {
-        let (customStore, catalog) = await MainActor.run {
+        let (customStore, catalog, localeIsZh) = await MainActor.run {
             guard let store = box.store, store.sandbox == expectedSandbox else {
-                return (nil as CustomCurveStore?, nil as BundledFactoryCurveCatalog?)
+                return (nil as CustomCurveStore?, nil as BundledFactoryCurveCatalog?, true)
             }
-            return (store.customCurveStore, store.factoryCurveCatalog)
+            return (store.customCurveStore, store.factoryCurveCatalog, store.language == .chinese)
         }
         guard let customStore else {
             throw DomainProposalValidationError.unavailable("CustomCurveStore unavailable")
@@ -1112,7 +1123,11 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
             argumentsJSON: argumentsJSON,
             store: customStore,
             resolveFactory: { id in catalog?.curve(id: id) },
-            availableImageIds: availableImageIds
+            availableImageIds: availableImageIds,
+            resolveAdvancedPreset: { id in
+                guard let spec = AdvancedCurveCatalog.template(for: id) else { return nil }
+                return try? AdvancedCurveCatalog.toDocument(spec, localeIsZh: localeIsZh)
+            }
         )
     }
 
@@ -1121,11 +1136,11 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
         originCurrent: @escaping @Sendable () async -> Bool,
         onCommitted: @escaping @Sendable () async -> Void
     ) async throws -> String? {
-        let (customStore, catalog) = await MainActor.run {
+        let (customStore, catalog, localeIsZh) = await MainActor.run {
             guard let store = box.store, store.sandbox == expectedSandbox else {
-                return (nil as CustomCurveStore?, nil as BundledFactoryCurveCatalog?)
+                return (nil as CustomCurveStore?, nil as BundledFactoryCurveCatalog?, true)
             }
-            return (store.customCurveStore, store.factoryCurveCatalog)
+            return (store.customCurveStore, store.factoryCurveCatalog, store.language == .chinese)
         }
         guard let customStore else {
             throw DomainProposalValidationError.unavailable("CustomCurveStore unavailable")
@@ -1141,7 +1156,11 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
                 guard sandboxStillCurrent else { return false }
                 return await originCurrent()
             },
-            onCommitted: onCommitted
+            onCommitted: onCommitted,
+            resolveAdvancedPreset: { id in
+                guard let spec = AdvancedCurveCatalog.template(for: id) else { return nil }
+                return try? AdvancedCurveCatalog.toDocument(spec, localeIsZh: localeIsZh)
+            }
         )
     }
 

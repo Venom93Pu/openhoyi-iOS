@@ -185,11 +185,16 @@ extension AppShellStore {
                     return false
                 }
                 let catalog = factoryCurveCatalog
+                let localeIsZh = (language == .chinese)
                 let token = try await DomainEditorDraftTokens.shared.putCurve(
                     proposal: proposal,
                     store: customStore,
                     resolveFactory: { id in catalog?.curve(id: id) },
-                    originCurrent: originCurrent
+                    originCurrent: originCurrent,
+                    resolveAdvancedPreset: { id in
+                        guard let spec = AdvancedCurveCatalog.template(for: id) else { return nil }
+                        return try? AdvancedCurveCatalog.toDocument(spec, localeIsZh: localeIsZh)
+                    }
                 )
                 target = .customCurve(proposalId: proposalId, proposal: proposal, draftToken: token)
 
@@ -533,6 +538,13 @@ extension AppShellStore {
                     let mode = seq.mode == .customGroup ? SyncProtocol.brewModeCustomGroup : SyncProtocol.brewModeAutoPour
                     return BeanShelfCurveMeta(curveName: seq.name, mode: mode, targetTempC: seq.initialTemperatureC)
                 }
+                if let spec = AdvancedCurveCatalog.template(for: curveId) {
+                    return BeanShelfCurveMeta(
+                        curveName: spec.name(localeIsZh: true),
+                        mode: SyncProtocol.brewModeEspresso,
+                        targetTempC: spec.temperatureC
+                    )
+                }
                 if let custom = await customCurves.find(id: curveId) {
                     return BeanShelfCurveMeta(
                         curveName: custom.name,
@@ -698,7 +710,7 @@ private struct AppHoyiNetworkDeviceBridge: HoyiNetworkDeviceBridge {
                 store.coffeeAutoConnectPausedRemainingSec != nil,
                 store.scaleAutoConnectPausedRemainingSec != nil,
                 store.activeCurveHasTargetWeight && (store.isShotActiveOrUnsettled || store.scalePreflight),
-                store.mockSequenceTask != nil,
+                store.mockSequenceTask != nil || store.mockHotSwitchTask != nil,
                 store.injectedUnknownActive,
                 store.brewPreparationState,
                 store.tareState,
@@ -954,18 +966,7 @@ private struct AppHoyiNetworkDeviceBridge: HoyiNetworkDeviceBridge {
                 let label = (try? PresetSlots.label(slot: slot)) ?? "\(slot)"
                 let curveId = store.quickSlotCurveIds[slot]
                 let name = curveId.flatMap { store.resolveCurveDisplayName(for: $0) }
-                let kind: String
-                if let curveId {
-                    if CurveSequenceDocument.isSequenceId(curveId) {
-                        kind = "sequence"
-                    } else if curveId.hasPrefix("draft-") {
-                        kind = "local"
-                    } else {
-                        kind = "factory"
-                    }
-                } else {
-                    kind = "empty"
-                }
+                let kind = DomainReadOnlyQuery.presetSlotKind(for: curveId)
                 return DomainReadOnlyQuery.PresetSlotSummary(
                     slot: slot,
                     label: label,
