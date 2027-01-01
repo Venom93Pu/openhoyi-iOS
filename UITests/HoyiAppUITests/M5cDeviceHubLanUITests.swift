@@ -18,22 +18,24 @@ final class M5cDeviceHubLanUITests: HoyiAppUITestBase {
         // Normalize language to Chinese for deterministic copy checks.
         ensureChineseLanguageIfNeeded()
 
-        // 1. Open .scale tab -> verify strictly 2 groups / 4 items and ZERO printer copy or buttons.
+        // 1. Open .scale tab -> verify strictly 2 groups / 5 items (coffee, scale, camera; BeanShelf, Open MCP) and ZERO printer copy or buttons.
         tapNav("scale")
         let hubRoot = anyEl("device_hub_root")
         XCTAssertTrue(waitForElement(hubRoot, timeout: 6), "Expected device_hub_root in .scale tab")
 
         let coffeeItem = button("device_hub_item_coffee")
         let scaleItem = button("device_hub_item_scale")
+        let cameraItem = button("device_hub_item_camera")
         let beanShelfItem = button("device_hub_item_beanshelf")
         let openMcpItem = button("device_hub_item_open_mcp")
         XCTAssertTrue(waitForElement(coffeeItem, timeout: 4), "Expected device_hub_item_coffee")
         XCTAssertTrue(waitForElement(scaleItem, timeout: 4), "Expected device_hub_item_scale")
+        XCTAssertTrue(scrollInHubSidebarToElement(cameraItem), "Expected device_hub_item_camera")
         XCTAssertTrue(scrollInHubSidebarToElement(beanShelfItem), "Expected device_hub_item_beanshelf")
         XCTAssertTrue(scrollInHubSidebarToElement(openMcpItem), "Expected device_hub_item_open_mcp")
 
         let allHubItems = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'device_hub_item_'"))
-        XCTAssertEqual(allHubItems.count, 4, "DeviceHub must contain strictly 4 items in 2 groups (no printer)")
+        XCTAssertEqual(allHubItems.count, 5, "DeviceHub must contain strictly 5 items in 2 groups (no printer)")
         assertZeroPrinterCopyOrButtonsOnScreen()
 
         // Verify Mock port badge (`:19732 / :19734`) exists in Mock mode.

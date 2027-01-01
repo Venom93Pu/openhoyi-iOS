@@ -43,12 +43,12 @@
 - Consumes: `docs/superpowers/specs/2027-01-01-shot-video-capture-and-ai-visual-review-design.md`, `openspec/specs/m5b-hoyi-ai-advisor/spec.md`
 - Produces: Validated OpenSpec change `shot-video-capture-and-ai-visual-review` gating all code tasks below.
 
-- [ ] **Step 1: Scaffold the OpenSpec change via CLI**
+- [x] **Step 1: Scaffold the OpenSpec change via CLI**
 
 Run: `openspec new change "shot-video-capture-and-ai-visual-review"`
 Expected: Exit 0, creates `openspec/changes/shot-video-capture-and-ai-visual-review/.openspec.yaml`.
 
-- [ ] **Step 2: Author `proposal.md`, `design.md`, delta `spec.md` files, and `tasks.md`**
+- [x] **Step 2: Author `proposal.md`, `design.md`, delta `spec.md` files, and `tasks.md`**
 
 Follow `openspec/config.yaml` rules: every Requirement concise `<= 500` chars with `SHALL`/`MUST` and at least one `#### Scenario:`.
 - `specs/shot-video-capture-and-ai-review/spec.md` MUST cover:
@@ -61,12 +61,12 @@ Follow `openspec/config.yaml` rules: every Requirement concise `<= 500` chars wi
   1. `ShotReviewPreferences` Keychain Grant v2 (`visualAuthorized` default `false`, explicit confirmation, auto-reset on `profileId` / `baseURL` / `credentialEpoch` change).
   2. `AiWireJSON.ensureVisionAllowed` checking effective `request.modelId` (enabling `deepseek-flash` auto-review when chat uses `deepseek-v4-pro`).
 
-- [ ] **Step 3: Validate OpenSpec strictly**
+- [x] **Step 3: Validate OpenSpec strictly**
 
 Run: `openspec validate --all --strict --no-interactive`
 Expected: PASS with 0 errors and 0 warnings.
 
-- [ ] **Step 4: Commit OpenSpec scaffolding**
+- [x] **Step 4: Commit OpenSpec scaffolding**
 
 ```bash
 git add openspec/changes/shot-video-capture-and-ai-visual-review docs/superpowers/specs/2027-01-01-shot-video-capture-and-ai-visual-review-design.md docs/superpowers/plans/2027-01-01-shot-video-capture-and-ai-visual-review.md
@@ -105,7 +105,7 @@ git commit -m "docs(openspec): propose shot video capture and AI visual review"
     - `func reconcile(survivingShotIds: Set<String>) async throws -> Int`
     - `func storageUsage() async -> ShotMediaStorageUsage`
 
-- [ ] **Step 1: Write failing tests in `Tests/HoyiDataTests/ShotMediaStoreTests.swift`**
+- [x] **Step 1: Write failing tests in `Tests/HoyiDataTests/ShotMediaStoreTests.swift`**
 
 ```swift
 import Foundation
@@ -175,23 +175,23 @@ struct ShotMediaStoreTests {
 }
 ```
 
-- [ ] **Step 2: Run test to verify failure**
+- [x] **Step 2: Run test to verify failure**
 
 Run: `swift test --filter ShotMediaStoreTests`
 Expected: FAIL with missing `shotMediaDirectory` / `ShotMediaStore`.
 
-- [ ] **Step 3: Implement `StorageSandbox.shotMediaDirectory`, `ShotMediaModels.swift`, and `ShotMediaStore.swift`**
+- [x] **Step 3: Implement `StorageSandbox.shotMediaDirectory`, `ShotMediaModels.swift`, and `ShotMediaStore.swift`**
 
 - In `Sources/HoyiData/StorageSandbox.swift`: add `public var shotMediaDirectory: URL { rootDirectory.appendingPathComponent("shot_media", isDirectory: true) }`, append to `allSubdirectories`, and call `try hardenBackupExcludedDirectory(shotMediaDirectory)` inside `prepareDirectories`.
 - In `Sources/HoyiData/ShotMedia/ShotMediaModels.swift`: define `Codable, Equatable, Sendable` models matching Spec §5.4 (`ShotCameraSourceKind`, `ShotMediaCalibrationState` with `.calibrated`/`.uncalibrated`, `ShotMediaTransferState` with `.ready`/`.pendingDownload`/`.failed`, `ShotMediaQuota` defaulting to `maxClipCount: 30, maxTotalBytes: 1_073_741_824`, `ShotMediaRecord`, `ShotMediaStorageUsage`, `ShotMediaStoreError` including `.invalidShotId`, `.notFound`, `.pinBudgetExceeded`, `.ioFailed`).
 - In `Sources/HoyiData/ShotMedia/ShotMediaStore.swift`: enforce `ShotHistoryStore.isValidShotId(shotId)` and symlink rejection on all paths; write `<shotId>.media.json` atomically via `DurableFileStore.writeAtomicDurable`; copy/move `.mp4` atomically, compute actual file size & SHA-256 if needed; evict oldest unpinned clips when count or total bytes exceed quota; on `setPinned(true, ...)`, reject with `.pinBudgetExceeded` if `pinnedBytes + targetBytes > quota.maxTotalBytes`; on `updateManualOffset`, persist `manualOffsetAdjustMs`, invalidate cached `keyframes/<shotId>-*.jpg`, and set `calibrationState = .calibrated` when `markCalibrated == true`; on `reconcile(survivingShotIds:)`, remove any `<shotId>.mp4`, `<shotId>.media.json`, and `keyframes/<shotId>-*` whose `shotId` is not in `survivingShotIds` (regardless of `pinned`).
 
-- [ ] **Step 4: Run tests to verify pass**
+- [x] **Step 4: Run tests to verify pass**
 
 Run: `swift test --filter ShotMediaStoreTests`
 Expected: PASS (all tests green).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add Sources/HoyiData/StorageSandbox.swift Sources/HoyiData/ShotMedia Tests/HoyiDataTests/ShotMediaStoreTests.swift
@@ -220,7 +220,7 @@ git commit -m "feat(data): add sandbox-isolated ShotMediaStore with rolling cach
   - `public actor ShotCameraSecretsStore` (separate Keychain namespace from `BeanSyncSecretsStore`; stores paired server peers, paired client peers, and manual open-camera bearer tokens)
   - `public actor ShotCameraPeerBrowser` (discovers `_openhoyi-cam._tcp`, parses `v`/`sid`/`app`/`bt`/`dn`/`kind`/`mode`, filters cross-mode `bt` mismatches)
 
-- [ ] **Step 1: Write failing tests in `Tests/HoyiNetworkTests/ShotCameraProtocolTests.swift`**
+- [x] **Step 1: Write failing tests in `Tests/HoyiNetworkTests/ShotCameraProtocolTests.swift`**
 
 ```swift
 import Foundation
@@ -278,12 +278,12 @@ struct ShotCameraProtocolTests {
 }
 ```
 
-- [ ] **Step 2: Run test to verify failure**
+- [x] **Step 2: Run test to verify failure**
 
 Run: `swift test --filter ShotCameraProtocolTests`
 Expected: FAIL with missing `shotCamera` / `ShotCameraProtocol`.
 
-- [ ] **Step 3: Implement `Info.plist`, `LanWireIdentity.swift`, and the 4 `HoyiNetwork/ShotCamera/` files**
+- [x] **Step 3: Implement `Info.plist`, `LanWireIdentity.swift`, and the 4 `HoyiNetwork/ShotCamera/` files**
 
 - Add `<string>_openhoyi-cam._tcp</string>` to `NSBonjourServices` in `Config/Info.plist`.
 - Update `LanWireIdentity.swift` with `.shotCamera`, `liveShotCameraPort: UInt16 = 19735`, `mockShotCameraPort: UInt16 = 19736`, prefix `"OpenHOYI-Cam-"`.
@@ -291,12 +291,12 @@ Expected: FAIL with missing `shotCamera` / `ShotCameraProtocol`.
 - Implement `ShotCameraSecretsStore.swift` using a dedicated Keychain key prefix (`shot_camera.v1.*`, completely separate from `BeanSyncSecretsStore`) so camera peers never gain BeanShelf sync access.
 - Implement `ShotCameraPairingQRCodec.swift` and `ShotCameraPeerBrowser.swift` mirroring `LanSyncPeerBrowser` with strict `bt` filtering and `ShotCameraPeerBrowser.parseHost(...)` static helper for pure unit testing.
 
-- [ ] **Step 4: Run tests to verify pass**
+- [x] **Step 4: Run tests to verify pass**
 
 Run: `swift test --filter ShotCameraProtocolTests`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add Config/Info.plist Sources/HoyiNetwork/Core/LanWireIdentity.swift Sources/HoyiNetwork/ShotCamera Tests/HoyiNetworkTests/ShotCameraProtocolTests.swift
@@ -327,7 +327,7 @@ git commit -m "feat(network): add Shot Camera v1 protocol, secrets store, and Bo
     - `pollSnapshotFrame(endpoint:options:) async throws -> (jpegData: Data, receivedAtMs: Int64)` (used by `snapshot_bridge`)
   - `ShotCameraTimeCalibration.computeOffset(t0:t1:t2:t3:recordingFirstFrameAtMs:shotStartedAtMs:maxCalibratedRttMs:) -> ShotCameraCalibrationResult`
 
-- [ ] **Step 1: Write failing loopback integration & unit tests in `Tests/HoyiNetworkTests/ShotCameraServerAndClientTests.swift`**
+- [x] **Step 1: Write failing loopback integration & unit tests in `Tests/HoyiNetworkTests/ShotCameraServerAndClientTests.swift`**
 
 ```swift
 import CryptoKit
@@ -387,12 +387,12 @@ struct ShotCameraServerAndClientTests {
 }
 ```
 
-- [ ] **Step 2: Run tests to verify failure**
+- [x] **Step 2: Run tests to verify failure**
 
 Run: `swift test --filter ShotCameraServerAndClientTests`
 Expected: FAIL with undefined `ShotCameraServerHost` / `ShotCameraClient`.
 
-- [ ] **Step 3: Implement `ShotCameraServerHost.swift`, `ShotCameraClient.swift`, and wire `LanEcosystemCoordinator.swift`**
+- [x] **Step 3: Implement `ShotCameraServerHost.swift`, `ShotCameraClient.swift`, and wire `LanEcosystemCoordinator.swift`**
 
 - `ShotCameraServerHost`:
   - Uses `SyncSigner.verifyRequest` + ±300s skew check + 4096-entry nonce replay guard + dual `clientId`+`IP` 5-failure pairing lockout (mirroring `BeanShelfSyncServerHost`).
@@ -407,12 +407,12 @@ Expected: FAIL with undefined `ShotCameraServerHost` / `ShotCameraClient`.
   - For `snapshot_bridge`, best-effort `POST /v1/camera/start` & `/stop` treat `404`/`501` as non-fatal no-ops.
 - `LanEcosystemCoordinator`: add optional `shotCameraHost` lifecycle (start/stop on foreground/background/backup-restore alongside BeanShelf & Open MCP) and expose `shotCameraEnabled`, `shotCameraState`, `shotCameraBoundPort`, `shotCameraPin`, `shotCameraQrURI`, `pendingShotCameraPairs`, `pairedShotCameraPeers`, `shotCameraCompanionActive` in `LanEcosystemSnapshot`.
 
-- [ ] **Step 4: Run tests to verify pass**
+- [x] **Step 4: Run tests to verify pass**
 
 Run: `swift test --filter ShotCameraServerAndClientTests`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add Sources/HoyiNetwork/ShotCamera Sources/HoyiNetwork/Runtime/LanEcosystemCoordinator.swift Tests/HoyiNetworkTests/ShotCameraServerAndClientTests.swift
@@ -437,7 +437,7 @@ git commit -m "feat(network): implement ShotCameraServerHost, ShotCameraClient, 
   - `ShotVideoKeyframePlanner.plan(shotDurationMs:clipDurationMs:effectiveVideoStartOffsetMs:calibrationState:points:diagnostics:stageMarkers:) -> ShotKeyframePlan`
   - `ShotVideoContactSheetRenderer.render(videoURL:plan:) async throws -> ShotRenderedVisualPackage` (`contactSheet: AiProcessedImage`, `detailImages: [AiProcessedImage]`, `metadataJSON: String`)
 
-- [ ] **Step 1: Write failing tests in `Tests/HoyiAITests/ShotVideoKeyframeTests.swift`**
+- [x] **Step 1: Write failing tests in `Tests/HoyiAITests/ShotVideoKeyframeTests.swift`**
 
 ```swift
 import AVFoundation
@@ -510,12 +510,12 @@ struct ShotVideoKeyframeTests {
 }
 ```
 
-- [ ] **Step 2: Run tests to verify failure**
+- [x] **Step 2: Run tests to verify failure**
 
 Run: `swift test --filter ShotVideoKeyframeTests`
 Expected: FAIL with missing `ShotVideoKeyframePlanner`.
 
-- [ ] **Step 3: Implement `ShotVideoKeyframePlanner.swift` and `ShotVideoContactSheetRenderer.swift`**
+- [x] **Step 3: Implement `ShotVideoKeyframePlanner.swift` and `ShotVideoContactSheetRenderer.swift`**
 
 - `ShotVideoKeyframePlanner`:
   - Calibrated path: computes overlap `[overlapStart, overlapEnd] = [max(0, effectiveOffset), min(shotDurationMs, effectiveOffset + clipDurationMs)]`. Rejects every anchor outside `[overlapStart, overlapEnd]` (ZERO clamping!). Prioritizes `channelSpike > firstDrip > confluence > stageTransition > preWet/blonding/stopTail`, deduplicating anchors closer than `1200 ms`, backfilling evenly inside `[overlapStart, overlapEnd]` up to `9` frames (for overlap `< 9000 ms`, caps at `4` (`2×2`) or `6` (`3×2`) frames). Adds at most 1–2 detail frames (`channelSpike` first when in-range). Formats labels `#N XX.Xs | P.Pbar | Q.QmL/s | W.Wg` (+ `[!]` on `isAnomalyHighlight`).
@@ -525,12 +525,12 @@ Expected: FAIL with missing `ShotVideoKeyframePlanner`.
   - Draws opaque sRGB `CGContext` grid (`720×720` per cell -> `2160×2160` for `3×3`, center-cropped square per cell) with high-contrast dark semi-transparent header bar + CoreText white/amber watermark text.
   - Passes sheet + each detail image through `AiAttachmentImages.processImage` and serializes `metadataJSON` (`dataOnly: true`, `timelineCalibrated`, `frames: [...]`).
 
-- [ ] **Step 4: Run tests to verify pass**
+- [x] **Step 4: Run tests to verify pass**
 
 Run: `swift test --filter ShotVideoKeyframeTests`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add Sources/HoyiAI/ShotVideo Tests/HoyiAITests/ShotVideoKeyframeTests.swift
@@ -560,7 +560,7 @@ git commit -m "feat(ai): add telemetry-aligned ShotVideoKeyframePlanner and cont
   - `ShotReviewPreferences.isVisualAuthorized(forProfile profile: AiProviderProfile) async -> Bool`
   - `AutomaticShotReviewController.reviewShotIfEligible(..., visualContactSheet: AiInlineImagePayload? = nil, visualTimelineCalibrated: Bool = true)`
 
-- [ ] **Step 1: Write failing tests in `Tests/HoyiAITests/ShotReviewVisualAuthorizationTests.swift`**
+- [x] **Step 1: Write failing tests in `Tests/HoyiAITests/ShotReviewVisualAuthorizationTests.swift`**
 
 ```swift
 import Foundation
@@ -622,24 +622,24 @@ struct ShotReviewVisualAuthorizationTests {
 }
 ```
 
-- [ ] **Step 2: Run tests to verify failure**
+- [x] **Step 2: Run tests to verify failure**
 
 Run: `swift test --filter ShotReviewVisualAuthorizationTests`
 Expected: FAIL with missing `supportsVision(for:modelId:)` and `enableVisual`.
 
-- [ ] **Step 3: Implement vision gate fix, Keychain Grant v2, and prompt/controller integration**
+- [x] **Step 3: Implement vision gate fix, Keychain Grant v2, and prompt/controller integration**
 
 - `AiModelPolicy.supportsVision(for:modelId:)`: for `.deepseekOfficial`, returns `supportsVision(deepSeekModelId: modelId)`; for other protocols, returns `profile.capabilities.supportsVision`. Update `AiWireJSON.ensureVisionAllowed` to check `AiModelPolicy.supportsVision(for: request.profile, modelId: request.modelId)`.
 - `ShotReviewPreferences`: extend `KeychainGrantPayload` to decode both `version == 1` (`visualAuthorized = false`, `normalizedBaseURL = nil`) and `version == 2` (`visualAuthorized: Bool`, `normalizedBaseURL: String?`). `enableVisual(forProfile:)` requires active telemetry grant, `!revocationUnconfirmed`, writes v2 Keychain payload + preference fields (`visual_enabled`, `bound_base_url`), and bumps `consentRevision`. `snapshot(forProfile:)` requires `grant.version == 2`, `grant.visualAuthorized == true`, `grant.normalizedBaseURL == normalizedBaseURL(profile.baseURL)`, matching `profileId`, and matching `epoch`. `disableVisual()` clears visual fields while preserving telemetry grant.
 - `AutomaticShotReviewController`: when `visualContactSheet != nil`, checks BOTH `await preferences.isVisualAuthorized(forProfile: targetProfile)` AND `AiModelPolicy.supportsVision(for: targetProfile, modelId: effectiveModelId)`; if either is false, silently omits the image and runs telemetry-only (never failing the review).
 - `AiPromptTemplates`: add concise bottomless-portafilter visual diagnosis rules (correlating `#1..#9` wetting, donut ring, spurting/channeling, confluence, blonding with `extraction_samples` / `physicsDiagnostics`; refusing to fabricate visual issues when lighting/angle is unclear; obeying `timelineCalibrated: false` when uncalibrated).
 
-- [ ] **Step 4: Run tests to verify pass**
+- [x] **Step 4: Run tests to verify pass**
 
 Run: `swift test --filter ShotReviewVisualAuthorizationTests`
 Expected: PASS; also run `swift test --filter HoyiAITests` to ensure zero regressions in existing `m5b`/`m5f`/`m6d` tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add Sources/HoyiAI Tests/HoyiAITests/ShotReviewVisualAuthorizationTests.swift
@@ -670,7 +670,7 @@ git commit -m "feat(ai): add Keychain Grant v2 visual auto-review gate and model
   - `@MainActor @Observable final class ShotCaptureCoordinator`
   - `AppShellStore.enterShotCameraCompanionMode() async -> Bool` / `exitShotCameraCompanionMode() async` (blocks entry if brewing; pauses `AutomaticConnectionGate` & disconnects idle BLE coffee/scale; restores on exit)
 
-- [ ] **Step 1: Write failing state-machine tests covering back-to-back shot tail truncation (Review Focus #1)**
+- [x] **Step 1: Write failing state-machine tests covering back-to-back shot tail truncation (Review Focus #1)**
 
 Place pure transition logic (`ShotCaptureSessionTracker`) in `Sources/HoyiData/ShotMedia/ShotCaptureSessionTracker.swift` and test in `Tests/HoyiDataTests/ShotCaptureSessionTrackerTests.swift`:
 ```swift
@@ -686,12 +686,12 @@ func testBackToBackShotDuringPostStopTailTruncatesPreviousAndStartsNext() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify failure**
+- [x] **Step 2: Run test to verify failure**
 
 Run: `swift test --filter ShotCaptureSessionTrackerTests`
 Expected: FAIL with missing `ShotCaptureSessionTracker`.
 
-- [ ] **Step 3: Implement `ShotCaptureSessionTracker`, all 3 `ShotCameraSource` classes, `ShotCaptureCoordinator`, and `AppShellStore` hooks**
+- [x] **Step 3: Implement `ShotCaptureSessionTracker`, all 3 `ShotCameraSource` classes, `ShotCaptureCoordinator`, and `AppShellStore` hooks**
 
 - Keep `ShotCaptureCoordinator` strictly zero-BLE-handle: `AppShellStore` pushes read-only lifecycle notifications (`onExtractionStarted`, `onExtractionEnded`, `onPostStopDripSettled`, `cancelAllForBackupRestore`).
 - In `LocalAVShotCameraSource`: request `.video` only (never `.audio`), discover `[.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera, .external]` (on iPadOS 17+), configure `AVAssetWriter` with `AVVideoCodecType.hevc` fallback `.h264`, silent video track only, and clean `applyPreferredTrackTransform`.
@@ -702,12 +702,12 @@ Expected: FAIL with missing `ShotCaptureSessionTracker`.
   - Call `await shotCaptureCoordinator?.cancelAllForBackupRestore()` inside the backup restore / sandbox switch barrier.
   - Implement `enterShotCameraCompanionMode()`: guard `!isShotActiveOrUnsettled && !isStartingExtraction`, set `isShotCameraCompanionActive = true`, pause BLE auto-reconnect for both coffee and scale (disconnecting idle peripherals), and call `lanEcosystem.setShotCameraCompanionActive(true)`. Reverse cleanly in `exitShotCameraCompanionMode()`.
 
-- [ ] **Step 4: Sync Xcode project and verify build & tests**
+- [x] **Step 4: Sync Xcode project and verify build & tests**
 
 Run: `xcodegen generate && swift test --filter ShotCaptureSessionTrackerTests`
 Expected: Xcode project regenerated cleanly; SwiftPM tests PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add Sources/HoyiData/ShotMedia/ShotCaptureSessionTracker.swift Tests/HoyiDataTests/ShotCaptureSessionTrackerTests.swift Sources/HoyiApp/Camera Sources/HoyiApp/Shell/AppShellStore+ShotCamera.swift Sources/HoyiApp/Shell/AppShellStore.swift
@@ -733,20 +733,20 @@ git commit -m "feat(app): add ShotCameraSource drivers, ShotCaptureCoordinator, 
   - Full-screen `ShotCameraCompanionView` (`accessibilityIdentifier: "shot_camera_companion_root"`) with live `AVCaptureVideoPreviewLayer`, centered circular portafilter reticle, lens selector (`0.5×`/`1×`/`2×`/`3×`), tap-to-focus/AE-AF lock, torch brightness toggle, pairing QR/PIN button, BLE-paused badge, `REC` timer pill, idle dimming + `isIdleTimerDisabled = true` (restored on disappear).
   - Compact `ExtractionCameraPillView` (`accessibilityIdentifier: "extraction_camera_pill"`) opening pre-brew framing popover (live preview for local, snapshot refresh + torch toggle for remote).
 
-- [ ] **Step 1: Add `.camera` to `DeviceHubSection` and build `ShotCameraSettingsView`, `ShotCameraCompanionView`, and `ExtractionCameraPillView`**
+- [x] **Step 1: Add `.camera` to `DeviceHubSection` and build `ShotCameraSettingsView`, `ShotCameraCompanionView`, and `ExtractionCameraPillView`**
 
 Ensure every interactive button uses `.hoyiTouchTarget(minWidth: 48, minHeight: 48)`, every section boundary uses `.hoyiTypeBoundary()`, and non-lazy `VStack`/`HStack` is used for small control groups under 440pt Dynamic Island landscape.
 
-- [ ] **Step 2: Mount `ExtractionCameraPillView` cleanly in `ExtractionView`**
+- [x] **Step 2: Mount `ExtractionCameraPillView` cleanly in `ExtractionView`**
 
 Show the pill ONLY when `shotCaptureCoordinator.mode != .off`, respecting landscape left-40% header capsule limits and keeping emergency stop completely unobstructed.
 
-- [ ] **Step 3: Regenerate Xcode project and build for iOS Simulator**
+- [x] **Step 3: Regenerate Xcode project and build for iOS Simulator**
 
 Run: `xcodegen generate && xcodebuild -project OpenHOYI.xcodeproj -scheme OpenHOYI-Mock -destination 'generic/platform=iOS Simulator' build`
 Expected: BUILD SUCCEEDED with zero Swift 6 concurrency warnings/errors.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add Sources/HoyiApp/Devices/DeviceHubWorkbenchView.swift Sources/HoyiApp/Camera Sources/HoyiApp/Extraction/ExtractionView.swift Sources/HoyiApp/Localization
@@ -771,25 +771,25 @@ git commit -m "feat(ui): add DeviceHub camera hub, iPhone companion screen, and 
   - `ShotVideoPlaybackPanelView` (`accessibilityIdentifier: "history_shot_video_panel"`) with collapsible `AVPlayer` surface, `0.5×`/`1×` playback toggle, ~30 Hz periodic time observer driving `externalCursorElapsedMs`, throttled seek (`toleranceBefore/After = 100ms`) driven by `onScrubElapsedMsChanged`, `±0.5s` manual offset nudge + confirm button, pin button (showing explicit 30-day history note & handling `.pinBudgetExceeded`), Photos export button, delete-video-only button, and uncalibrated badge.
   - `AppAiCoordinator.prepareShotVisualAttachments(forShotId:)` returning staged `[AiPreparedAttachment]` + structured `videoKeyframeIndex` prompt context.
 
-- [ ] **Step 1: Extend `LiveExtractionCanvasChart` with external cursor and scrub callback**
+- [x] **Step 1: Extend `LiveExtractionCanvasChart` with external cursor and scrub callback**
 
 Wire `externalCursorElapsedMs` so video playback smoothly moves the vertical indicator line without hijacking user touch scrubbing; whenever user scrubs via `HorizontalChartScrubOverlay`, invoke `onScrubElapsedMsChanged(elapsedMs)` so `ShotVideoPlaybackPanelView` pauses playback (if playing) and seeks smoothly.
 
-- [ ] **Step 2: Build `ShotVideoPlaybackPanelView` and integrate into `HistoryListAndDetailView`**
+- [x] **Step 2: Build `ShotVideoPlaybackPanelView` and integrate into `HistoryListAndDetailView`**
 
 Keep shallow SwiftUI type depth (`.hoyiTypeBoundary()`), honor portrait vs landscape two-pane layout, support `transferState == .pendingDownload` one-tap retry button, and wire "AI 结合画面深度复盘" to `store.openAiDeepAnalysis(forShotId: entry.id)`.
 
-- [ ] **Step 3: Wire HOYI.AI auto-staging, Keychain Grant v2 UI confirmation, and bounded opt-in visual auto-review**
+- [x] **Step 3: Wire HOYI.AI auto-staging, Keychain Grant v2 UI confirmation, and bounded opt-in visual auto-review**
 
 - In `AppAiCoordinator`: on `openAiDeepAnalysis(forShotId:)`, check `autoAttachShotVideoInDeepReview` (default `true`), check ready `ShotMediaRecord`, verify `AiModelPolicy.supportsVision(for: activeProfile, modelId: activeProfile.modelId)` (if false, surface non-blocking banner and continue telemetry-only), lazily build/load cached 3×3 sheet (+ 1 peak-spike close-up when calibrated & present), stage in composer draft so user can inspect or remove before sending, and include the `dataOnly: true` frame index JSON in the turn context.
 - For automatic 3-line review: if `await shotReviewPreferences.isVisualAuthorized(forProfile: reviewProfile)` and `AiModelPolicy.supportsVision(for: reviewProfile, modelId: effectiveModelId)`, await shot video readiness up to `10s`, render/load 1 contact sheet JPEG, and pass `visualContactSheet` to `AutomaticShotReviewController`; on timeout/missing/error, fall back silently to telemetry-only.
 
-- [ ] **Step 4: Regenerate Xcode project and build for iOS Simulator**
+- [x] **Step 4: Regenerate Xcode project and build for iOS Simulator**
 
 Run: `xcodegen generate && xcodebuild -project OpenHOYI.xcodeproj -scheme OpenHOYI-Mock -destination 'generic/platform=iOS Simulator' build`
 Expected: BUILD SUCCEEDED.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add Sources/HoyiApp/Extraction/LiveExtractionCanvasChart.swift Sources/HoyiApp/History Sources/HoyiApp/AI Sources/HoyiApp/Shell/AppShellStore+M5bAI.swift
@@ -810,7 +810,7 @@ git commit -m "feat(ui,ai): wire curve-synced shot video playback and HOYI.AI vi
 - Consumes: `MockShotCameraSource`, `DeviceHubWorkbenchView` (`device_hub_item_camera`), `ShotCameraCompanionView` (`shot_camera_companion_root`), `ExtractionCameraPillView` (`extraction_camera_pill`), `ShotVideoPlaybackPanelView` (`history_shot_video_panel`), `AiWorkbenchView`
 - Produces: End-to-end dual-simulator (iPad + iPhone) UI test suite proving Mock capture, Companion entry/exit, History video↔curve sync controls, pin/delete video, and HOYI.AI deep review auto-attached contact sheet.
 
-- [ ] **Step 1: Write `UITests/HoyiAppUITests/M8ShotVideoCaptureUITests.swift`**
+- [x] **Step 1: Write `UITests/HoyiAppUITests/M8ShotVideoCaptureUITests.swift`**
 
 Cover across both iPad landscape and iPhone portrait/landscape:
 1. DeviceHub → `.camera` switches to local Mock camera, verifies manual open-camera IP validation rejects public IP and accepts LAN IP, verifies Companion mode entry/exit renders reticle and BLE-paused badge.
@@ -818,17 +818,17 @@ Cover across both iPad landscape and iPhone portrait/landscape:
 3. History Detail renders `history_shot_video_panel`, toggles `0.5×` speed, nudges offset `±0.5s`, pins clip, and launches "AI 结合画面深度复盘" showing staged contact sheet attachment in composer.
 4. AI Settings visual auto-review toggle requires explicit privacy confirmation dialog before enabling.
 
-- [ ] **Step 2: Run full SwiftPM unit test suite**
+- [x] **Step 2: Run full SwiftPM unit test suite**
 
 Run: `swift test`
 Expected: All test suites PASS (0 failures).
 
-- [ ] **Step 3: Regenerate Xcode project and run targeted dual-simulator UI tests**
+- [x] **Step 3: Regenerate Xcode project and run targeted dual-simulator UI tests**
 
 Run: `xcodegen generate && bash scripts/run_dual_sim_uitests.sh --suite M8ShotVideoCaptureUITests`
 Expected: Both iPad and iPhone simulators PASS all tests in `M8ShotVideoCaptureUITests`.
 
-- [ ] **Step 4: Sync `README.md` / `README_EN.md`, update OpenSpec tasks, and run strict validation + public safety audit**
+- [x] **Step 4: Sync `README.md` / `README_EN.md`, update OpenSpec tasks, and run strict validation + public safety audit**
 
 Run:
 ```bash
@@ -837,7 +837,7 @@ python3 scripts/audit_public_safety.py
 ```
 Expected: `openspec validate` 0 errors / 0 warnings; `audit_public_safety.py` 0 hits. (Explicitly note in docs/commit that real iPhone/iPad camera hardware, USB-C UVC, and physical ESP32-CAM hardware verification remain marked "待真机验收" until tested on physical devices.)
 
-- [ ] **Step 5: Commit final tests and docs**
+- [x] **Step 5: Commit final tests and docs**
 
 ```bash
 git add UITests/HoyiAppUITests/M8ShotVideoCaptureUITests.swift README.md README_EN.md openspec/changes/shot-video-capture-and-ai-visual-review/tasks.md
