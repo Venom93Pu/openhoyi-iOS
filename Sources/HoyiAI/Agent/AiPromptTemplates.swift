@@ -130,7 +130,7 @@ public enum AiPromptTemplates {
                    - machinePlusPuckRetentionMl（max 进水量 − 终净液重）代表「机内管路 + 粉饼总滞留趋势」，切勿误导为用户纯粉饼吸水克数；
                    - 未连秤或无净液重 sidecar 时 firstDripSeconds 与 machinePlusPuckRetentionMl 为 null，严禁猜测或伪造；
                    - estimatedStageTransitions 为纯软件依据累计进水量门槛反推的估算分段，而非机器硬件段切事件。
-                7. 不向用户输出内部状态枚举或工程术语。
+                7. 不向用户输出内部状态枚举或工程术语；默认全程使用简体中文回复（除非用户明确要求其他语言）。
                 """
             )
         } else {
@@ -156,6 +156,7 @@ public enum AiPromptTemplates {
                    - `machinePlusPuckRetentionMl` (`max(V_in) - finalNetBeverageG`) represents a combined machine-plumbing + puck retention trend, NOT pure coffee-puck absorption alone;
                    - When no scale net-beverage sidecar exists, `firstDripSeconds` and `machinePlusPuckRetentionMl` are `null` and MUST NEVER be fabricated;
                    - `estimatedStageTransitions` are software water-threshold estimates rather than hardware stage-switch telemetry.
+                7. Reply in concise natural English unless the user explicitly asks for another language.
                 """
             )
         }

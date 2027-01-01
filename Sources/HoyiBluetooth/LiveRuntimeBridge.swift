@@ -113,6 +113,10 @@ public struct LiveRuntimeSnapshot: Sendable {
     public let confirmedBeverageHundredthsGram: Int?
     /// Completed read-only post-stop drip observation (strictly non-blocking; decoupled from shot/write busy flags).
     public let completedPostStopDripObservation: PostStopDripObservation?
+    /// Combined terminal post-stop drip resolution (includes settled final cup weight even when lag learning rejects).
+    public let completedPostStopDripResolution: PostStopDripResolution?
+    /// True while the read-only, non-blocking 3.5-second post-stop drip observer is actively sampling the scale.
+    public let isPostStopDripObserving: Bool
     /// Monotonic sequence number incremented each time a read-only post-stop drip observation finishes.
     public let completedPostStopDripSeq: UInt64
 
@@ -166,6 +170,8 @@ public struct LiveRuntimeSnapshot: Sendable {
         scaleEpoch: Int64 = 0,
         confirmedBeverageHundredthsGram: Int? = nil,
         completedPostStopDripObservation: PostStopDripObservation? = nil,
+        completedPostStopDripResolution: PostStopDripResolution? = nil,
+        isPostStopDripObserving: Bool = false,
         completedPostStopDripSeq: UInt64 = 0
     ) {
         self.nowMs = nowMs
@@ -217,6 +223,8 @@ public struct LiveRuntimeSnapshot: Sendable {
         self.scaleEpoch = scaleEpoch
         self.confirmedBeverageHundredthsGram = confirmedBeverageHundredthsGram
         self.completedPostStopDripObservation = completedPostStopDripObservation
+        self.completedPostStopDripResolution = completedPostStopDripResolution
+        self.isPostStopDripObserving = isPostStopDripObserving
         self.completedPostStopDripSeq = completedPostStopDripSeq
     }
 }
@@ -601,7 +609,35 @@ public final class LiveRuntimeBridge {
     private let postStopDripObserver = PostStopDripObserver()
     private var activeShotCurveIdForDrip: String?
     private var completedPostStopDripObservation: PostStopDripObservation?
+    private var completedPostStopDripResolution: PostStopDripResolution?
     private var completedPostStopDripSeq: UInt64 = 0
+
+    private func publishPostStopDripIfTerminal(_ status: PostStopDripObserver.Status) {
+        switch status {
+        case .completed(let observation):
+            completedPostStopDripObservation = observation
+            completedPostStopDripResolution = postStopDripObserver.lastResolution
+            completedPostStopDripSeq &+= 1
+            notifyStateChanged()
+        case .rejected:
+            completedPostStopDripObservation = nil
+            completedPostStopDripResolution = postStopDripObserver.lastResolution
+            completedPostStopDripSeq &+= 1
+            notifyStateChanged()
+        case .idle, .observing:
+            break
+        }
+    }
+
+    private func cancelPostStopDripObserver() {
+        guard postStopDripObserver.isObserving else { return }
+        if let resolution = postStopDripObserver.cancel() {
+            completedPostStopDripObservation = resolution.observation
+            completedPostStopDripResolution = resolution
+            completedPostStopDripSeq &+= 1
+            notifyStateChanged()
+        }
+    }
 
     private let boilerTargetSteps = BoilerTargetSteps()
     private let autoSettingsRefresh = AutomaticSettingsRefresh()
@@ -895,7 +931,7 @@ public final class LiveRuntimeBridge {
         self.scaleEpoch += 1
         self.lastKnownScaleState = .disconnected
         self.lastObservedPassiveBaselineGen = 0
-        self.postStopDripObserver.cancel()
+        self.cancelPostStopDripObserver()
         _ = scaleDriverBridge.rebind(to: session) { events in
             scaleFactory(adapter, events)
         }
@@ -1044,18 +1080,28 @@ public final class LiveRuntimeBridge {
         if !sequenceActiveBeforeTick && activeSequence == nil && activeShotOwnedByController && !rawShotUnsettled && !sequenceEndedAsUnknown {
             if currentShotState == .endedObserved || currentShotState == .idle {
                 if currentShotState == .endedObserved,
-                   extractionController.stopReason == .targetWeight,
                    let curveId = activeShotCurveIdForDrip,
-                   let trigger = extractionController.lastStopTriggerSnapshot,
                    let baseline = extractionController.displayTareBaseline,
                    scaleSession.state == .ready {
-                    postStopDripObserver.begin(
-                        curveId: curveId,
-                        trigger: trigger,
-                        baselineHundredthsGram: baseline.baselineHundredthsGram,
-                        scaleEpoch: scaleEpoch,
-                        stopSettledAtMs: now
-                    )
+                    if extractionController.stopReason == .targetWeight,
+                       let trigger = extractionController.lastStopTriggerSnapshot {
+                        postStopDripObserver.begin(
+                            curveId: curveId,
+                            trigger: trigger,
+                            baselineHundredthsGram: baseline.baselineHundredthsGram,
+                            scaleEpoch: scaleEpoch,
+                            stopSettledAtMs: now,
+                            allowLagLearning: true
+                        )
+                    } else if let netAtStop = currentConfirmedBeverageHundredthsGram(nowMs: now) {
+                        postStopDripObserver.beginSettledWeightOnly(
+                            curveId: curveId,
+                            netAtStopHundredthsGram: netAtStop,
+                            baselineHundredthsGram: baseline.baselineHundredthsGram,
+                            scaleEpoch: scaleEpoch,
+                            stopSettledAtMs: now
+                        )
+                    }
                 }
                 if let owner = activeShotRecoveryOwner {
                     _ = shotRecovery.clear(owner: owner, matching: coffeeSession.address)
@@ -1073,11 +1119,7 @@ public final class LiveRuntimeBridge {
         }
 
         if postStopDripObserver.isObserving {
-            if case .completed(let observation) = postStopDripObserver.tick(nowMs: now) {
-                completedPostStopDripObservation = observation
-                completedPostStopDripSeq &+= 1
-                notifyStateChanged()
-            }
+            publishPostStopDripIfTerminal(postStopDripObserver.tick(nowMs: now))
         }
 
         let isAwakeIdle = isFreshAwakeIdle(nowMs: now)
@@ -1246,6 +1288,8 @@ public final class LiveRuntimeBridge {
             scaleEpoch: scaleEpoch,
             confirmedBeverageHundredthsGram: currentConfirmedBeverageHundredthsGram(nowMs: nowMs),
             completedPostStopDripObservation: completedPostStopDripObservation,
+            completedPostStopDripResolution: completedPostStopDripResolution,
+            isPostStopDripObserving: postStopDripObserver.isObserving,
             completedPostStopDripSeq: completedPostStopDripSeq
         )
     }
@@ -1877,7 +1921,7 @@ public final class LiveRuntimeBridge {
     ) async -> String? {
         let now = clock()
         pendingIdleFreshStart = nil
-        postStopDripObserver.cancel()
+        cancelPostStopDripObserver()
         traceStore?.record(kind: "coffee.start.attempt", fields: [
             "kind": "single",
             "curveId": profile.id,
@@ -2020,7 +2064,7 @@ public final class LiveRuntimeBridge {
         scaleMode: Bool = false
     ) async -> String? {
         let now = clock()
-        postStopDripObserver.cancel()
+        cancelPostStopDripObserver()
         traceStore?.record(kind: "coffee.start.attempt", fields: [
             "kind": "sequence",
             "curveId": document.id,
@@ -4111,7 +4155,7 @@ public final class LiveRuntimeBridge {
         for event in events {
             switch event {
             case .started(_, let second, let kind):
-                postStopDripObserver.cancel()
+                cancelPostStopDripObserver()
                 passiveShotSerial &+= 1
                 passiveCommitted = false
                 passiveArmedRecovery = false
@@ -4230,7 +4274,7 @@ public final class LiveRuntimeBridge {
         defer { shutdownInFlight = false }
         watchdogDeadlines.removeAll()
         pendingIdleFreshStart = nil
-        postStopDripObserver.cancel()
+        cancelPostStopDripObserver()
         activeShotCurveIdForDrip = nil
         settingsReadbackGapAtMs = nil
         autoRefreshInFlight = false
@@ -4482,7 +4526,7 @@ public final class LiveRuntimeBridge {
         }
         if newState == .disconnected || newState == .failed {
             lastObservedPassiveBaselineGen = 0
-            postStopDripObserver.cancel()
+            cancelPostStopDripObserver()
             scaleControl.disconnected()
             extractionController.scaleDisconnected()
             passiveScaleTare.onScaleDisconnected()
@@ -4765,15 +4809,13 @@ public final class LiveRuntimeBridge {
                capabilities: scaleSession.scaleCapabilities
            ),
            ScaleReadingPolicy.isValidWeight(obs.hundredthsGram) {
-            if case .completed(let observation) = postStopDripObserver.observeWeight(
+            let status = postStopDripObserver.observeWeight(
                 rawHundredthsGram: obs.hundredthsGram,
                 receivedAtMs: obs.receivedAtMs,
                 scaleEpoch: scaleEpoch,
                 scaleReady: scaleSession.state == .ready
-            ) {
-                completedPostStopDripObservation = observation
-                completedPostStopDripSeq &+= 1
-            }
+            )
+            publishPostStopDripIfTerminal(status)
         }
         if manualShotActive && passiveScaleTare.active {
             let reading = WeightReading(hundredthsGram: obs.hundredthsGram, receivedAtMs: obs.receivedAtMs)

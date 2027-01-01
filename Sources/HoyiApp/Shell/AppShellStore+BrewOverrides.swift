@@ -19,6 +19,9 @@ extension AppShellStore {
     // MARK: - Sandbox Lifecycle
 
     func resetBrewOverrideStateForSandboxSwitch() {
+        pendingPostStopDripTimeoutTask?.cancel()
+        pendingPostStopDripTimeoutTask = nil
+        pendingPostStopDripShot = nil
         oneShotBrewOverride = nil
         predictiveStopEnabled = false
         adaptiveStopLagStore = nil
@@ -317,37 +320,210 @@ extension AppShellStore {
         )
     }
 
-    /// Consumes a completed read-only post-stop drip observation emitted by `LiveRuntimeBridge`
+    /// Arms a bounded non-blocking deferral window (<= 5s safety cap over the 3.5s observer)
+    /// so post-stop settled drip weight updates the persisted shot record and AI review input
+    /// without delaying standby, bean deduction, or subsequent hardware controls.
+    func armPendingPostStopDripShot(
+        shotId: String,
+        curveId: String,
+        initialWeightHundredthsGram: Int?,
+        points: [ShotPoint],
+        observedRunning: Bool,
+        shouldTriggerAiReview: Bool
+    ) {
+        flushPendingPostStopDripShot(reason: "superseded")
+        let pending = PendingPostStopDripShot(
+            shotId: shotId,
+            curveId: curveId,
+            initialWeightHundredthsGram: initialWeightHundredthsGram,
+            points: points,
+            observedRunning: observedRunning,
+            shouldTriggerAiReview: shouldTriggerAiReview,
+            runtimeMode: runtimeMode
+        )
+        pendingPostStopDripShot = pending
+        pendingPostStopDripTimeoutTask?.cancel()
+        pendingPostStopDripTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.pendingPostStopDripShot?.shotId == shotId {
+                self.flushPendingPostStopDripShot(reason: "timeout")
+            }
+        }
+    }
+
+    /// Immediately dispatches any deferred automatic AI shot review & post-shot sync using
+    /// the already-persisted shot record (e.g., on timeout, sandbox switch, or new extraction).
+    func flushPendingPostStopDripShot(reason: String) {
+        pendingPostStopDripTimeoutTask?.cancel()
+        pendingPostStopDripTimeoutTask = nil
+        guard let pending = pendingPostStopDripShot else { return }
+        pendingPostStopDripShot = nil
+        guard runtimeMode == pending.runtimeMode else { return }
+        if pending.shouldTriggerAiReview,
+           let entry = historyEntries.first(where: { $0.id == pending.shotId }) {
+            handlePersistedShotForAiReview(
+                entry: entry,
+                points: pending.points,
+                observedRunning: pending.observedRunning
+            )
+        }
+        notifyCloudDriveShotSettled()
+        traceStore?.record(kind: "shot.settled_weight_flushed", fields: [
+            "reason": reason,
+        ])
+    }
+
+    /// Consumes a completed or rejected read-only post-stop drip resolution emitted by `LiveRuntimeBridge`
     /// without blocking standby or subsequent hardware controls.
+    /// - Updates `AdaptiveStopLagStore` ONLY when strict lag-learning gates passed (`observation != nil`).
+    /// - Updates persisted shot final weight + tail settled `ShotPoint` whenever a valid `settledWeight`
+    ///   exceeds the pump-stop reading, then dispatches the deferred automatic AI shot review & sync.
     func handleCompletedPostStopDripIfNeeded(
         observation: PostStopDripObservation?,
+        resolution: PostStopDripResolution? = nil,
         seq: UInt64
     ) {
-        guard seq > lastAppliedPostStopDripSeq, let observation else { return }
+        guard seq > lastAppliedPostStopDripSeq else { return }
+        let effectiveObservation = resolution?.observation ?? observation
+        let effectiveSettled = resolution?.settledWeight
+        guard effectiveObservation != nil || resolution != nil else { return }
         lastAppliedPostStopDripSeq = seq
+
         let expectedMode = runtimeMode
-        guard let lagStore = adaptiveStopLagStore else { return }
         let nowWallMs = wallNowMsInternal()
-        Task { [weak self] in
-            let outcome = try? await lagStore.recordObservation(observation, nowMs: nowWallMs)
-            let updatedEntries = await lagStore.allEntries()
-            await MainActor.run { [weak self] in
-                guard let self, self.runtimeMode == expectedMode else { return }
-                self.adaptiveStopLagEntries = updatedEntries
-                if case .accepted(let entry) = outcome {
-                    self.traceStore?.record(kind: "predictive_stop.lag_learned", fields: [
-                        "curveId": entry.curveId,
-                        "lagMs": String(entry.learnedLagMs),
-                        "overshootCg": String(entry.lastOvershootHundredthsGram),
-                        "samples": String(entry.sampleCount),
-                    ])
-                } else if case .rejected(let reason) = outcome {
-                    self.traceStore?.record(kind: "predictive_stop.lag_rejected", fields: [
-                        "curveId": observation.curveId,
-                        "reason": reason.rawValue,
-                    ])
+
+        if let effectiveObservation, let lagStore = adaptiveStopLagStore {
+            Task { [weak self] in
+                let outcome = try? await lagStore.recordObservation(effectiveObservation, nowMs: nowWallMs)
+                let updatedEntries = await lagStore.allEntries()
+                await MainActor.run { [weak self] in
+                    guard let self, self.runtimeMode == expectedMode else { return }
+                    self.adaptiveStopLagEntries = updatedEntries
+                    if case .accepted(let entry) = outcome {
+                        self.traceStore?.record(kind: "predictive_stop.lag_learned", fields: [
+                            "curveId": entry.curveId,
+                            "lagMs": String(entry.learnedLagMs),
+                            "overshootCg": String(entry.lastOvershootHundredthsGram),
+                            "samples": String(entry.sampleCount),
+                        ])
+                    } else if case .rejected(let reason) = outcome {
+                        self.traceStore?.record(kind: "predictive_stop.lag_rejected", fields: [
+                            "curveId": effectiveObservation.curveId,
+                            "reason": reason.rawValue,
+                        ])
+                    }
                 }
             }
         }
+
+        guard let pending = pendingPostStopDripShot, pending.runtimeMode == expectedMode else {
+            return
+        }
+        pendingPostStopDripTimeoutTask?.cancel()
+        pendingPostStopDripTimeoutTask = nil
+        pendingPostStopDripShot = nil
+
+        let shouldApplyWeight: Bool = {
+            guard let settled = effectiveSettled,
+                  settled.curveId == pending.curveId,
+                  settled.settledRawHundredthsGram >= 0 else {
+                return false
+            }
+            if let initial = pending.initialWeightHundredthsGram {
+                return settled.settledRawHundredthsGram > initial
+            }
+            return settled.settledRawHundredthsGram > 0
+        }()
+
+        guard shouldApplyWeight, let settled = effectiveSettled else {
+            if pending.shouldTriggerAiReview,
+               let entry = historyEntries.first(where: { $0.id == pending.shotId }) {
+                handlePersistedShotForAiReview(
+                    entry: entry,
+                    points: pending.points,
+                    observedRunning: pending.observedRunning
+                )
+            }
+            notifyCloudDriveShotSettled()
+            return
+        }
+
+        let updatedPoints = Self.appendingSettledPostStopPoint(
+            to: pending.points,
+            settled: settled
+        )
+        let historyStore = shotHistoryStore
+        let journalStore = brewJournalStore
+
+        Task { [weak self] in
+            if let historyStore {
+                _ = try? await historyStore.updateFinalWeight(
+                    id: pending.shotId,
+                    weightHundredthsGram: settled.settledRawHundredthsGram
+                )
+                if !updatedPoints.isEmpty {
+                    try? await historyStore.saveSamples(id: pending.shotId, points: updatedPoints)
+                }
+            }
+            if let journalStore {
+                _ = try? await journalStore.updateFinalWeight(
+                    id: pending.shotId,
+                    weightHundredthsGram: settled.settledRawHundredthsGram
+                )
+            }
+            await MainActor.run { [weak self] in
+                guard let self, self.runtimeMode == expectedMode else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.runtimeMode == expectedMode else { return }
+                    await self.refreshHistory()
+                    await self.refreshBeanAndJournalSnapshots()
+                    guard self.runtimeMode == expectedMode else { return }
+                    self.traceStore?.record(kind: "shot.settled_weight_updated", fields: [
+                        "initialCg": String(pending.initialWeightHundredthsGram ?? -1),
+                        "settledRawCg": String(settled.settledRawHundredthsGram),
+                        "settledNetCg": String(settled.settledNetHundredthsGram),
+                        "dripCg": String(settled.actualDripHundredthsGram),
+                        "fromCupLiftPeak": settled.settledFromPeakBeforeCupRemoval ? "true" : "false",
+                    ])
+                    if pending.shouldTriggerAiReview,
+                       let updatedEntry = self.historyEntries.first(where: { $0.id == pending.shotId }) {
+                        self.handlePersistedShotForAiReview(
+                            entry: updatedEntry,
+                            points: updatedPoints,
+                            observedRunning: pending.observedRunning
+                        )
+                    }
+                    self.notifyCloudDriveShotSettled()
+                }
+            }
+        }
+    }
+
+    private static func appendingSettledPostStopPoint(
+        to points: [ShotPoint],
+        settled: PostStopSettledWeight
+    ) -> [ShotPoint] {
+        guard let last = points.last, points.count < ShotHistoryStore.maxPoints else {
+            return points
+        }
+        let dripElapsedDelta = min(max(settled.settledAtMs - settled.stopAtMs, 200), 4_500)
+        let settledPoint = ShotPoint(
+            elapsedMs: last.elapsedMs + dripElapsedDelta,
+            pressureTenthsBar: 0,
+            machineFlowTenthsMlPerSecond: 0,
+            waterTenthsMl: last.waterTenthsMl,
+            temperatureHundredthsC: last.temperatureHundredthsC,
+            weightHundredthsGram: settled.settledRawHundredthsGram,
+            scaleFlowHundredths: 0,
+            brewing: false,
+            statusBits: 0,
+            beverageHundredthsGram: settled.settledNetHundredthsGram,
+            beverageSource: last.beverageSource ?? .confirmed,
+            beverageSegmentId: last.beverageSegmentId ?? 1,
+            brewCompensationTenthsC: last.brewCompensationTenthsC,
+            leverOpeningPercent: nil
+        )
+        return points + [settledPoint]
     }
 }

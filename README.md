@@ -6,7 +6,7 @@
 
 **面向 iPad 吧台与 iPhone 的原生 HOYI 咖啡机中控应用**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.9.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Release-v0.9.1-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-步免费自签安装)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#源码编译)
@@ -95,14 +95,14 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 
 ### 自适应预测停机与 12 类蓝牙秤
 - **5 大品牌 12 类蓝牙秤即连即用**：覆盖 BOOKOO、Felicita、TIMEMORE、Acaia、DiFluid 常见型号，支持硬件去皮、软件去皮与按重停液。
-- **越用越准的提前停泵**：连上蓝牙秤后，App 会结合实时出液流速预测提前停泵，并在每次停泵后观察余滴滞后自动校准，尽量贴近目标液重；遇到电子秤中途断开也会按保护规则及时停机。
+- **越用越准的提前停泵与余滴终重记录**：连上蓝牙秤后，App 会结合实时出液流速预测提前停泵，并在停泵后非阻塞观察余滴滞后，既自动校准后续提前量，也将余滴落定后的真实成杯净重回写到历史曲线与 AI 复盘中（不拉长萃取时长，提前拿杯则保留拿杯前峰值）；遇到电子秤中途断开也会按保护规则及时停机。
 
 ### 实时参考曲线与粉饼物理诊断
 - **萃中实时对照好杯**：开始萃取时，可自动或手动把同豆、同曲线的 5 星记录叠在实时图表底层作半透明参考轨，当下这一杯偏快还是偏慢一眼看清。
 - **复盘不只看压力和重量**：历史单杯曲线支持直接横滑查看每个实测时刻的压力、注水流速、出液流速、温度与净液重；展开「粉饼物理诊断」即可看到粉饼阻力走势、导流变化、通道尖峰提醒与首滴时间，帮助定位研磨度与布粉问题。
 
 ### HOYI.AI 冲煮顾问、全模块确认卡片与高清长图分享
-- **原生接入四大主流模型，深度分析不限步数**：支持 **DeepSeek 官方、OpenAI 兼容接口（含本地 Ollama）、Anthropic Claude、Google Gemini**；取消默认的分析次数和总时长上限，复杂跨杯对比与深度复盘一气呵成（随时可一键停止）；可开启冲后自动三行简评，也能发豆袋照片或 PDF 冲煮笔记一起讨论。
+- **原生接入四大主流模型，深度分析不限步数**：支持 **DeepSeek 官方、OpenAI 兼容接口（含本地 Ollama）、Anthropic Claude、Google Gemini**；取消默认的分析次数和总时长上限，复杂跨杯对比与深度复盘一气呵成（随时可一键停止）；可开启冲后自动三行简评（自动跟随 App 当前中文 / English 界面语言，并在余滴落定后基于真实成杯液重生成），也能发豆袋照片或 PDF 冲煮笔记一起讨论。
 - **全模块智能提案卡片，一点生效、随时撤销**：对话里可直接请 AI 帮你盘点校准豆仓余量、标记豆子喝完或恢复、切换默认豆、称豆备粉、调整曲线名称与烘焙分类、绑定快捷槽位，或批量清理无效萃取记录与旧曲线（单轮最多 6 张卡片）。常规调整支持卡片内一键生效并原位撤销，删除类操作保留红色二次确认与按条勾选；所有变更均须先查询再建议，绝不静默改写你的数据，也绝不直接控机。
 - **AI 报告导出高清长图，支持与历史曲线自由组合**：每条 AI 分析都能一键排成 1080px 瓷白或深黑高清长图，按需勾选附带 6+1 萃取曲线、豆种品鉴、粉饼状态与吧台署名；在历史曲线分享页里也可以勾选附带该杯的 AI 分析报告，支持保存到相册、系统分享或复制纯文本。
 - **和曲线编辑器双向配合**：在曲线编辑器里可以按当前默认豆一键请 AI 起草推荐曲线，也可以把 AI 提案带进编辑器点图微调，或者把写到一半的草稿发给 AI 复核优化。
@@ -123,7 +123,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 一个安装包同时支持 **iPad 和 iPhone**，使用个人免费 Apple ID 自签仅占 **1 个名额**，无需越狱，也无需付费开发者账号。
 
 1. **下载未签名安装包**
-   前往 [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) 下载最新的 `OpenHOYI-v0.9.0-unsigned.ipa`（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
+   前往 [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) 下载最新的 `OpenHOYI-v0.9.1-unsigned.ipa`（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
 2. **使用任意自签工具安装**
    - **SideStore（推荐，日常免连电脑）**：在 iPad / iPhone 上打开 SideStore，点左上角「+」选中刚下载的 IPA 即可签名安装。
    - **AltStore**：电脑启动 AltServer 并连在同一 Wi-Fi（或 USB），在设备端用 AltStore 导入 IPA 安装。
@@ -190,18 +190,18 @@ open OpenHOYI.xcodeproj
 以上真机与实网场景均建议你在初次使用时留在咖啡机旁逐步确认，发现问题欢迎提交 [Issue](https://github.com/Venom93Pu/openhoyi-iOS/issues)。
 
 <details>
-<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.9.0）</strong></summary>
+<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.9.1）</strong></summary>
 
-#### 自动测试与发布门禁实测（`v0.9.0`）
+#### 自动测试与发布门禁实测（`v0.9.1`）
 
 | 门禁项目 | 实测结果 |
 |---|---|
-| SwiftPM 全量单元测试（8 个 Target） | **605 / 605 PASS**（48 XCTest + 557 Swift Testing，78 suites；覆盖协议编解码、安全状态机、12 类秤适配器、备份往返、历史净化对账、预测停机、粉饼物理诊断、语义向导、HOYI.AI 无上限深度分析与历史分页、**豆仓 v4 软删除自动降级 v3 与 `BeanLifecycleOps` 事务/撤销/活跃萃取门禁**、**HOYI.AI 23/24 工具与同轮先读后改防幻觉 + 6 张确认卡片 + 风险分级**、iCloud / 局域网全量增量同步与软删除传播、BeanShelf 软删除隔离、及 Open MCP 28 工具环回测试） |
-| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" + iPhone 18 Pro Max） | 9 类分片全量基线双端全通过；`v0.9.0` 定向复验 4 类受影响套件双端 **4 / 4 PASS**：`M2BeansAndHistoryUITests`（iPad 107.9s / iPhone 87.8s）、`M2SettingsAndBackupUITests`（iPad 147.7s / iPhone 220.0s）、`M5bAiWorkbenchUITests`（iPad 122.6s / iPhone 130.3s）、`M5cDeviceHubLanUITests`（iPad 98.6s / iPhone 114.0s） |
-| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`115,644` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 9,227`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
-| OpenSpec 严格校验 & `Info.plist` | Active **25 / 25 PASS** & Archived **23 / 23 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`；零 `.entitlements` 新增 |
+| SwiftPM 全量单元测试（8 个 Target） | **607 / 607 PASS**（48 XCTest + 559 Swift Testing；覆盖协议编解码、安全状态机、12 类秤适配器、备份往返、历史净化对账、**预测停机与非阻塞余滴终重回写（含提前拿杯峰值与异常跳变防护）**、粉饼物理诊断、语义向导、**自动 AI 单杯点评与对话随 App 语言（简中/英文）自适应**、HOYI.AI 无上限深度分析与全模块 6 张确认卡片、豆仓 v4 软删除与 `BeanLifecycleOps`、iCloud / 局域网全量增量同步、BeanShelf 软删除隔离及 Open MCP 28 工具环回测试） |
+| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" + iPhone 18 Pro Max） | 9 类分片全量基线双端全通过；`v0.9.1` 定向复验 3 类受影响套件双端 **3 / 3 PASS**：`CoreBrewFlowUITests`（iPad 91.3s / iPhone 101.4s）、`M2BeansAndHistoryUITests`（iPad 129.0s / iPhone 101.9s）、`M5bAiWorkbenchUITests`（iPad 250.9s / iPhone 252.1s） |
+| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`115,900` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 9,227`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
+| OpenSpec 严格校验 & `Info.plist` | Active **26 / 26 PASS** & Archived **24 / 24 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`；零 `.entitlements` 新增 |
 | 公开仓隐私与安全审计（`scripts/audit_public_safety.py`） | **0 findings**（零公司信息、零密钥、零本机绝对路径） |
-| `v0.9.0` 未签名 IPA SHA-256 | `80110151b2729ede92491ddff037138e36ff174f0f2dbed51a5371f4e78f5c76` |
+| `v0.9.1` 未签名 IPA SHA-256 | `e0792eafc530fce28f2e8ac2d5702e59008383ac51b518cf06ae4e00cf1a560d` |
 
 #### 待真机硬件与实网验收明细
 

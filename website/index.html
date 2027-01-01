@@ -15,7 +15,7 @@
   <meta property="og:image:alt" content="OpenHOYI for iOS &amp; iPadOS Studio Preview">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="OpenHOYI for iOS &amp; iPadOS — 原生 iPad 与 iPhone 咖啡机工作台">
-  <meta name="twitter:description" content="OpenHOYI v0.9.0：原生 iPad / iPhone 咖啡机工作台、HOYI.AI 全模块确认卡片与一键撤销、豆仓标记喝完/软删除、局域网 Wi-Fi 全量增量同步与粉饼诊断。">
+  <meta name="twitter:description" content="OpenHOYI v0.9.1：原生 iPad / iPhone 咖啡机工作台、余滴稳定终重记录、中英文自适应 AI 自动单杯点评、HOYI.AI 全模块确认卡片与局域网 Wi-Fi 全量增量同步。">
   <meta name="twitter:image" content="./assets/brand/social-preview.png">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/brand/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/brand/apple-touch-icon-180.png">
@@ -78,14 +78,14 @@
           <div class="release-bar" aria-label="Latest Release Download">
             <div class="release-meta">
               <div class="release-row">
-                <span class="release-tag" id="rel-tag">v0.9.0</span>
+                <span class="release-tag" id="rel-tag">v0.9.1</span>
                 <span class="release-spec" id="rel-spec" data-i18n="rel_spec">iPad &amp; iPhone 通用安装包（未签名 IPA）· iOS 17+</span>
               </div>
               <div class="release-hash-row">
                 <span data-i18n="rel_sha_label">SHA-256</span>
                 <span class="hash-chip">
-                  <code id="rel-sha-short">80110151…8f5c76</code>
-                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="80110151b2729ede92491ddff037138e36ff174f0f2dbed51a5371f4e78f5c76" data-i18n="copy_btn">复制</button>
+                  <code id="rel-sha-short">e0792eaf…1a560d</code>
+                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="e0792eafc530fce28f2e8ac2d5702e59008383ac51b518cf06ae4e00cf1a560d" data-i18n="copy_btn">复制</button>
                 </span>
                 <span id="rel-status" data-i18n="rel_status_fallback">当前最新发行版 · 免费个人 Apple ID 即可自签安装</span>
               </div>
@@ -373,7 +373,7 @@
     <section class="section section-alt" id="features">
       <div class="wrap">
         <header class="section-head">
-          <p class="section-eyebrow">WHAT'S IN v0.9.0</p>
+          <p class="section-eyebrow">WHAT'S IN v0.9.1</p>
           <h2 data-i18n="feat_title">把每天做咖啡的每一步，打磨得更顺手</h2>
           <p class="section-lede" data-i18n="feat_lede">没有多余装饰，也不堆砌难懂的参数表。把控温、调曲线、复盘粉饼、管豆仓和多设备同步，都做成打开就能上手的样子。</p>
         </header>
@@ -642,7 +642,7 @@
                   <span class="step-num">1</span>
                   <div>
                     <h4 data-i18n="ss_1_t">下载未签名安装包并核对校验码</h4>
-                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-v0.9.0-unsigned.ipa 到 iPad / iPhone 的「文件」App，核对同页 SHA-256 校验值。</p>
+                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-v0.9.1-unsigned.ipa 到 iPad / iPhone 的「文件」App，核对同页 SHA-256 校验值。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -674,7 +674,7 @@
                   <span class="step-num">2</span>
                   <div>
                     <h4 data-i18n="as_2_t">把安装包导入 AltStore</h4>
-                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 左上角点「+」导入 OpenHOYI-v0.9.0-unsigned.ipa。</p>
+                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 左上角点「+」导入 OpenHOYI-v0.9.1-unsigned.ipa。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -692,7 +692,7 @@
                   <span class="step-num">1</span>
                   <div>
                     <h4 data-i18n="sl_1_t">连接数据线并拖入安装包</h4>
-                    <p data-i18n="sl_1_d">在电脑上打开 Sideloadly，插上 iPad / iPhone，将 OpenHOYI-v0.9.0-unsigned.ipa 拖进窗口。</p>
+                    <p data-i18n="sl_1_d">在电脑上打开 Sideloadly，插上 iPad / iPhone，将 OpenHOYI-v0.9.1-unsigned.ipa 拖进窗口。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -766,7 +766,7 @@
 
         <div class="boundary-grid">
           <article class="boundary-card is-verified">
-            <h3 data-i18n="bnd_ok_t">✓ 软件逻辑与双端界面已完整验证（v0.9.0）</h3>
+            <h3 data-i18n="bnd_ok_t">✓ 软件逻辑与双端界面已完整验证（v0.9.1）</h3>
             <ul>
               <li data-i18n="bnd_ok_1">数百项自动化测试全部通过：覆盖咖啡机通信、安全告警拦截、12 款蓝牙秤、安卓兼容备份、局域网 Wi-Fi 跨设备全量增量同步、iCloud 云盘同步、预测提前停泵、粉饼阻力与通道计算、向导式曲线创作以及 HOYI.AI 对话流程。</li>
               <li data-i18n="bnd_ok_2">在 iPad 横屏与 iPhone 竖/横屏模拟环境下跑通了全部日常冲煮、曲线编辑、单杯复盘与 AI 互动场景，安全区和按钮热区均清晰无遮挡。</li>

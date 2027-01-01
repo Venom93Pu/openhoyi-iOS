@@ -607,6 +607,39 @@ public actor ShotHistoryStore {
         }
     }
 
+    /// Atomically updates the persisted final weight of an already-finalized `.ended` shot
+    /// (e.g., once the 3.5-second post-stop drip observation settles) without altering `elapsedMs`,
+    /// `endedAtMs`, `startedAtMs`, `status`, `reason`, or machine timing evidence.
+    @discardableResult
+    public func updateFinalWeight(id: String, weightHundredthsGram: Int) throws -> Bool {
+        guard weightHundredthsGram >= 0,
+              activeId != id,
+              let index = records.firstIndex(where: { $0.id == id }),
+              records[index].status == .ended else {
+            return false
+        }
+        guard timingReadable else {
+            throw ShotHistoryError.unreadableTimingEvidence
+        }
+        guard records[index].weightHundredthsGram != weightHundredthsGram else {
+            return false
+        }
+        var next = records
+        next[index].weightHundredthsGram = weightHundredthsGram
+        Self.trimEntries(&next, nowMs: nowMs())
+        let nextTiming = Self.mergeTiming(existing: timingRows, from: next)
+        try Self.persist(
+            entries: next,
+            timing: nextTiming,
+            previousTiming: timingRows,
+            historyURL: historyURL,
+            timingURL: timingURL
+        )
+        records = next
+        timingRows = nextTiming
+        return true
+    }
+
     public func observeRunning() throws -> String? {
         guard let index = records.firstIndex(where: { $0.id == activeId }) else { return nil }
         let entry = records[index]

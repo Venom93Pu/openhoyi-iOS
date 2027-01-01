@@ -687,7 +687,8 @@ public actor AiMockDemoEngine {
     public func generateSyntheticShotReview(
         shotId: String,
         points: [ShotPoint],
-        retainedShotIds: Set<String>? = nil
+        retainedShotIds: Set<String>? = nil,
+        localeIsZh: Bool = true
     ) async throws -> ShotReviewResult {
         guard ExtractionSamplesProjection.isValidShotId(shotId), !points.isEmpty else {
             throw AiFailure(kind: .attachmentInvalid)
@@ -701,9 +702,16 @@ public actor AiMockDemoEngine {
         let peakBarText = String(format: "%.1f", Double(peakPressureTenths) / 10.0)
         let avgTempText = String(format: "%.1f", Double(avgTempHundredths) / 100.0)
 
-        let rawJSON = """
-        {"good":"亮点：峰值压力 \(peakBarText) bar 平稳建压，均温 \(avgTempText)°C 稳定。","deviation":"偏差：整体耗时约 \(durationSec) 秒，尾段流速略有波动。","nextCup":"下一杯：保持当前水温，微调研磨半格观察中后段流速。"}
-        """
+        let rawJSON: String
+        if localeIsZh {
+            rawJSON = """
+            {"good":"亮点：峰值压力 \(peakBarText) bar 平稳建压，均温 \(avgTempText)°C 稳定。","deviation":"偏差：整体耗时约 \(durationSec) 秒，尾段流速略有波动。","nextCup":"下一杯：保持当前水温，微调研磨半格观察中后段流速。"}
+            """
+        } else {
+            rawJSON = """
+            {"good":"Peak pressure built cleanly to \(peakBarText) bar with stable \(avgTempText)°C mean temp.","deviation":"Total duration reached \(durationSec)s with slight late-stage flow drift.","nextCup":"Keep brew temperature steady and nudge grind half a step finer to tighten tail flow."}
+            """
+        }
         guard let parsed = ShotReviewWire.parseThreeSlotJSON(rawJSON) else {
             throw AiFailure(kind: .protocol)
         }

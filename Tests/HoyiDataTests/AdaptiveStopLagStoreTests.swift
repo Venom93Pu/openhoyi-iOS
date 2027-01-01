@@ -210,4 +210,65 @@ struct AdaptiveStopLagStoreTests {
         let recovered = AdaptiveStopLagStore(sandbox: liveSandbox)
         #expect(await recovered.allEntries().isEmpty)
     }
+
+    @Test("ShotHistoryStore and BrewJournalStore updateFinalWeight atomically preserve elapsedMs and user notes")
+    func shotHistoryAndBrewJournalUpdateFinalWeightPreserveDurationAndUserNotes() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+        let sandbox = StorageSandbox(mode: .live, baseDirectory: dir)
+        try sandbox.prepareDirectories()
+
+        let history = try ShotHistoryStore(sandbox: sandbox, nowMs: { nowMs })
+        let journal = try BrewJournalStore(sandbox: sandbox, clock: { nowMs })
+
+        let shotId = try await history.begin(curveId: "factory-v3-001", atMs: nowMs - 32_200)
+        // Active shot MUST NOT accept updateFinalWeight before ending.
+        #expect(try await history.updateFinalWeight(id: shotId, weightHundredthsGram: 3_600) == false)
+
+        try await history.transition(
+            status: .ended,
+            reason: "TARGET_WEIGHT",
+            weightHundredthsGram: 3_450,
+            atMs: nowMs,
+            timing: ShotTimingEvidence(shotId: shotId, seconds: 32, sampleCoverageMs: 32_200, interrupted: false)
+        )
+        try await journal.observe(BrewJournalObservation(
+            id: shotId,
+            curveId: "factory-v3-001",
+            startedAtMs: nowMs - 32_200,
+            endedAtMs: nowMs,
+            elapsedMs: 32_200,
+            status: .ended,
+            reason: "TARGET_WEIGHT",
+            weightHundredthsGram: 3_450
+        ))
+        try await journal.editUserNotes(
+            id: shotId,
+            notes: BrewJournalNotes(taste: "甜感均衡", rating: 5),
+            nowMs: nowMs + 1_000
+        )
+        let notesTsBefore = await journal.find(id: shotId)?.notes.notesUpdatedAtMs
+
+        // Update both stores once post-stop drip settles at 36.0 g (3600 cg).
+        #expect(try await history.updateFinalWeight(id: shotId, weightHundredthsGram: 3_600) == true)
+        #expect(try await history.updateFinalWeight(id: shotId, weightHundredthsGram: -10) == false)
+        #expect(try await journal.updateFinalWeight(id: shotId, weightHundredthsGram: 3_600) == true)
+
+        // Reload both stores from disk to verify durable atomic persistence & untouched duration/notes.
+        let reloadedHistory = try ShotHistoryStore(sandbox: sandbox, nowMs: { nowMs })
+        let savedShot = try #require(await reloadedHistory.find(id: shotId))
+        #expect(savedShot.weightHundredthsGram == 3_600)
+        #expect(savedShot.elapsedMs == 32_200)
+        #expect(savedShot.endedAtMs == nowMs)
+
+        let reloadedJournal = try BrewJournalStore(sandbox: sandbox, clock: { nowMs })
+        let savedJournal = try #require(await reloadedJournal.find(id: shotId))
+        #expect(savedJournal.observation.weightHundredthsGram == 3_600)
+        #expect(savedJournal.observation.elapsedMs == 32_200)
+        #expect(savedJournal.notes.taste == "甜感均衡")
+        #expect(savedJournal.notes.rating == 5)
+        #expect(savedJournal.notes.notesUpdatedAtMs == notesTsBefore)
+    }
 }

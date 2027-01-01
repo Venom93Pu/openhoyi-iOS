@@ -59,7 +59,7 @@ struct HistoryListAndDetailView: View {
 
     private var sampleReloadKey: String {
         guard let entry = selectedEntry else { return "none" }
-        return "\(entry.id)|\(entry.status.rawValue)|\(entry.endedAtMs ?? 0)|\(store.selectedDestination == .history)"
+        return "\(entry.id)|\(entry.status.rawValue)|\(entry.endedAtMs ?? 0)|\(entry.weightHundredthsGram ?? -1)|\(store.selectedDestination == .history)"
     }
 
     private var displayedHistoryEntries: [ShotHistoryEntry] {

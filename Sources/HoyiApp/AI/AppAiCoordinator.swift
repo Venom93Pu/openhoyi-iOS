@@ -2109,7 +2109,8 @@ final class AppAiCoordinator {
                 let result = try await mockEngine.generateSyntheticShotReview(
                     shotId: entry.id,
                     points: points,
-                    retainedShotIds: retainedShotIds
+                    retainedShotIds: retainedShotIds,
+                    localeIsZh: localeIsZhProvider()
                 )
                 guard lifecycleGeneration == expectedGen, !isBackupRestoreInFlight, !Task.isCancelled else {
                     return .cancelledForBackupRestore
@@ -2156,7 +2157,9 @@ final class AppAiCoordinator {
             status: entry.status,
             observedRunning: observedRunning,
             machineTimingInterrupted: entry.machineTimingInterrupted,
-            points: points
+            points: points,
+            localeIsZh: localeIsZhProvider(),
+            finalSettledWeightHundredthsGram: entry.weightHundredthsGram
         )
 
         guard lifecycleGeneration == expectedGen, !isBackupRestoreInFlight else {

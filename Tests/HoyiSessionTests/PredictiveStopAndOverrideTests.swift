@@ -508,5 +508,60 @@ struct PredictiveStopAndOverrideTests {
             stopSettledAtMs: 25_200
         )
         #expect(epochObserver.observeWeight(rawHundredthsGram: 3_600, receivedAtMs: 26_000, scaleEpoch: 3, scaleReady: true) == .rejected(.epochChanged))
+        #expect(epochObserver.lastResolution?.observation == nil)
+        #expect(epochObserver.lastResolution?.settledWeight == nil)
+        #expect(spikeObserver.lastResolution?.observation == nil)
+        #expect(spikeObserver.lastResolution?.settledWeight == nil)
+
+        // Normal settle populates BOTH lag observation AND settledWeight (raw = net + baseline)
+        let normalRes = try #require(observer.lastResolution)
+        #expect(normalRes.observation?.settledRawHundredthsGram == 3_800)
+        #expect(normalRes.settledWeight?.settledNetHundredthsGram == 3_700)
+        #expect(normalRes.settledWeight?.settledRawHundredthsGram == 3_800)
+        #expect(normalRes.settledWeight?.settledFromPeakBeforeCupRemoval == false)
+
+        // Early cup lift after rising drip rejects lag learning BUT preserves pre-lift peak weight!
+        let cupRes = try #require(cupRemovedObserver.lastResolution)
+        #expect(cupRes.observation == nil)
+        #expect(cupRes.rejectionReason == .cupRemovedOrNegativeJump)
+        #expect(cupRes.settledWeight?.settledNetHundredthsGram == 3_550)
+        #expect(cupRes.settledWeight?.settledRawHundredthsGram == 3_650)
+        #expect(cupRes.settledWeight?.settledFromPeakBeforeCupRemoval == true)
+
+        // Slow-flow ristretto (<0.3 g/s): rejects lag learning while still capturing 3.5s settled final weight!
+        let slowTrigger = PredictiveStopTriggerSnapshot(
+            triggeredAtMs: 30_000,
+            targetHundredthsGram: 2_800,
+            netAtTriggerHundredthsGram: 2_720,
+            rateHundredthsGramPerSecond: 20.0, // 0.2 g/s < 0.3 g/s
+            predictedAddedHundredthsGram: 80,
+            effectiveLagMs: 750,
+            usedPredictiveMode: true
+        )
+        let slowObs = PostStopDripObserver()
+        slowObs.begin(curveId: "factory-v3-002", trigger: slowTrigger, baselineHundredthsGram: 50, scaleEpoch: 1, stopSettledAtMs: 30_200)
+        #expect(slowObs.isObserving == true)
+        _ = slowObs.observeWeight(rawHundredthsGram: 2_830, receivedAtMs: 32_500, scaleEpoch: 1, scaleReady: true)
+        let slowStatus = slowObs.observeWeight(rawHundredthsGram: 2_850, receivedAtMs: 33_700, scaleEpoch: 1, scaleReady: true)
+        #expect(slowStatus == .rejected(.insufficientFlowRate))
+        #expect(slowObs.lastResolution?.observation == nil)
+        #expect(slowObs.lastResolution?.settledWeight?.settledNetHundredthsGram == 2_800)
+        #expect(slowObs.lastResolution?.settledWeight?.settledRawHundredthsGram == 2_850)
+
+        // Non-target-weight scale stop (settled-weight-only mode): never emits lag observation, emits settled weight!
+        let manualObs = PostStopDripObserver()
+        manualObs.beginSettledWeightOnly(
+            curveId: "factory-v3-003",
+            netAtStopHundredthsGram: 3_400,
+            baselineHundredthsGram: 0,
+            scaleEpoch: 4,
+            stopSettledAtMs: 40_000
+        )
+        #expect(manualObs.isObserving == true)
+        _ = manualObs.observeWeight(rawHundredthsGram: 3_520, receivedAtMs: 42_500, scaleEpoch: 4, scaleReady: true)
+        _ = manualObs.observeWeight(rawHundredthsGram: 3_540, receivedAtMs: 43_500, scaleEpoch: 4, scaleReady: true)
+        #expect(manualObs.lastResolution?.observation == nil)
+        #expect(manualObs.lastResolution?.settledWeight?.settledNetHundredthsGram == 3_540)
+        #expect(manualObs.lastResolution?.settledWeight?.settledRawHundredthsGram == 3_540)
     }
 }

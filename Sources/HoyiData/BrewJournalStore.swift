@@ -408,6 +408,45 @@ public actor BrewJournalStore {
         }
     }
 
+    /// Atomically updates the recorded final weight of an already-ended shot observation
+    /// (e.g., after post-stop drip settles) while leaving user tasting notes and `notesUpdatedAtMs` untouched.
+    @discardableResult
+    public func updateFinalWeight(id: String, weightHundredthsGram: Int) throws -> Bool {
+        guard weightHundredthsGram >= 0,
+              let previous = records[id],
+              previous.observation.status == .ended,
+              previous.observation.weightHundredthsGram != weightHundredthsGram else {
+            return false
+        }
+        let obs = previous.observation
+        let updatedObs = BrewJournalObservation(
+            id: obs.id,
+            curveId: obs.curveId,
+            startedAtMs: obs.startedAtMs,
+            endedAtMs: obs.endedAtMs,
+            elapsedMs: obs.elapsedMs,
+            status: obs.status,
+            reason: obs.reason,
+            weightHundredthsGram: weightHundredthsGram,
+            observedMachineElapsedSeconds: obs.observedMachineElapsedSeconds,
+            timingEvidenceVersion: obs.timingEvidenceVersion,
+            machineTimingInterrupted: obs.machineTimingInterrupted,
+            slot: obs.slot
+        )
+        try Self.validate(updatedObs)
+        var nextOrder = recordOrder
+        var nextRecords = records
+        let updated = BrewJournalEntry(observation: updatedObs, notes: previous.notes)
+        Self.retainObservation(
+            updated,
+            order: &nextOrder,
+            records: &nextRecords,
+            canClassifyRinses: canClassifyRinses
+        )
+        try commit(order: nextOrder, records: nextRecords)
+        return true
+    }
+
     public func edit(id: String, notes: BrewJournalNotes) throws {
         try Self.validate(notes)
         guard let previous = records[id] else {

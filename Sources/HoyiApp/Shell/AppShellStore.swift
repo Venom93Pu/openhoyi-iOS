@@ -176,11 +176,22 @@ final class AppShellStore {
     @ObservationIgnored var pendingBeanUndoExpiryTask: Task<Void, Never>? = nil
 
     // M7 Module B: One-Shot Brew Override & Adaptive Predictive Stop state
+    struct PendingPostStopDripShot {
+        let shotId: String
+        let curveId: String
+        let initialWeightHundredthsGram: Int?
+        let points: [ShotPoint]
+        let observedRunning: Bool
+        let shouldTriggerAiReview: Bool
+        let runtimeMode: AppRuntimeMode
+    }
     var oneShotBrewOverride: OneShotBrewOverride?
     var predictiveStopEnabled: Bool = false
     var adaptiveStopLagStore: AdaptiveStopLagStore?
     var adaptiveStopLagEntries: [String: AdaptiveStopLagEntry] = [:]
     var lastAppliedPostStopDripSeq: UInt64 = 0
+    @ObservationIgnored var pendingPostStopDripShot: PendingPostStopDripShot? = nil
+    @ObservationIgnored var pendingPostStopDripTimeoutTask: Task<Void, Never>? = nil
 
     // M7 Eco-Care state (Maintenance Schedule, 20s Boiler Stability, Visualizer, Post-Shot Quick Review)
     var maintenanceScheduleStore: MaintenanceScheduleStore?
@@ -1635,6 +1646,7 @@ final class AppShellStore {
 
     func startExtraction() async {
         guard !isStartingExtraction && !isStoppingExtraction else { return }
+        flushPendingPostStopDripShot(reason: "new_shot")
         if let block = startBlockReason {
             statusBannerMessage = block
             return
@@ -1956,6 +1968,7 @@ final class AppShellStore {
         startWallMs: Int64
     ) async {
         guard activeShotId == nil, !activeShotIsPassive else { return }
+        flushPendingPostStopDripShot(reason: "passive_shot")
         let expectedMode = runtimeMode
         let curveId = rightLeverAuto ? ShotHistoryStore.leverAutoCurveId : ShotHistoryStore.manualCurveId
         let slot = rightLeverAuto ? ShotHistoryStore.rightLeverSlot : 6
@@ -1985,7 +1998,11 @@ final class AppShellStore {
         }
     }
 
-    private func finalizeActiveShotIfNeeded(status: ShotStatus, reason: String?) async {
+    private func finalizeActiveShotIfNeeded(
+        status: ShotStatus,
+        reason: String?,
+        deferPostStopDripWeight: Bool = false
+    ) async {
         guard let shotId = activeShotId, let history = shotHistoryStore else {
             activeShotId = nil
             activeShotCurveId = nil
@@ -2010,7 +2027,7 @@ final class AppShellStore {
         let capturedObservedRunning = activeShotObservedRunning
         let capturedSequenceDoc = activeShotSequenceDoc
         let endWallMs = Self.wallNowMs()
-        let finalWeight = liveShotPoints.last?.weightHundredthsGram
+        let finalWeight = liveShotPoints.reversed().compactMap(\.weightHundredthsGram).first
         let elapsedSeconds = activeShotElapsedMs > 0 ? Int(activeShotElapsedMs / 1_000) : nil
         let timing = elapsedSeconds.map { secs in
             ShotTimingEvidence(
@@ -2079,15 +2096,30 @@ final class AppShellStore {
                 await recordMaintenanceWaterFromShot(points: capturedPoints)
                 presentPostShotQuickReviewIfEligible(shotId: shotId)
             }
-            if persistedShotSuccessfully && status == .ended && capturedObservedRunning && !capturedPoints.isEmpty {
-                handlePersistedShotForAiReview(
-                    entry: persistedEntry,
+            let canTriggerAi = persistedShotSuccessfully && status == .ended && capturedObservedRunning && !capturedPoints.isEmpty
+            let effectiveObservedRunning = persistedEntry.observedRunning || capturedObservedRunning
+            if deferPostStopDripWeight && persistedShotSuccessfully && status == .ended {
+                armPendingPostStopDripShot(
+                    shotId: shotId,
+                    curveId: capturedCurveId,
+                    initialWeightHundredthsGram: finalWeight,
                     points: capturedPoints,
-                    observedRunning: persistedEntry.observedRunning || capturedObservedRunning
+                    observedRunning: effectiveObservedRunning,
+                    shouldTriggerAiReview: canTriggerAi
                 )
+            } else {
+                if canTriggerAi {
+                    handlePersistedShotForAiReview(
+                        entry: persistedEntry,
+                        points: capturedPoints,
+                        observedRunning: effectiveObservedRunning
+                    )
+                }
+                notifyCloudDriveShotSettled()
             }
+        } else {
+            notifyCloudDriveShotSettled()
         }
-        notifyCloudDriveShotSettled()
     }
 
     // MARK: - History
@@ -3640,7 +3672,11 @@ final class AppShellStore {
             let rawReason = snap.sequenceTerminalReason ?? snap.lastStopReason?.rawValue
             let displayReason = localizedStopReasonText(rawReason)
             lastStopReasonText = displayReason
-            await finalizeActiveShotIfNeeded(status: .ended, reason: displayReason)
+            await finalizeActiveShotIfNeeded(
+                status: .ended,
+                reason: displayReason,
+                deferPostStopDripWeight: snap.isPostStopDripObserving
+            )
             guard ownsLiveBridge(bridge), liveSnapshotEpoch == epoch else { return }
         } else if !activeShotIsPassive && previousShot != .outcomeUnknown && snap.shotState == .outcomeUnknown && activeShotId != nil {
             let displayReason = localizedStopReasonText(snap.sequenceTerminalReason, fallback: strings("history_unknown_warning"))
@@ -3709,6 +3745,7 @@ final class AppShellStore {
 
         handleCompletedPostStopDripIfNeeded(
             observation: snap.completedPostStopDripObservation,
+            resolution: snap.completedPostStopDripResolution,
             seq: snap.completedPostStopDripSeq
         )
 

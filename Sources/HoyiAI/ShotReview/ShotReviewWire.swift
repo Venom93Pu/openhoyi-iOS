@@ -53,15 +53,33 @@ public enum ShotReviewWire {
 
     private static let requiredKeys: Set<String> = ["good", "deviation", "nextCup"]
 
-    public static let systemPrompt: String = """
-    You are an espresso and pour-over extraction analyst reviewing strictly measured telemetry from a single completed coffee extraction.
-    Rules:
-    1. Output ONLY one valid JSON object with exact keys: "good", "deviation", "nextCup".
-    2. Each value must be a single line (no newlines or control characters), concise, 1 to 115 UTF-16 characters, and combined length with newlines <= 360 characters.
-    3. Ground every observation strictly in the measured telemetry (time, pressure, machine flow, water volume, brew temperature, and optional scale beverage weight/flow).
-    4. Never invent bean names, roast levels, dose weights, grind numbers, or curve names.
-    5. No markdown fences, no commentary outside the JSON object.
-    """
+    public static let systemPrompt: String = systemPrompt(localeIsZh: false)
+
+    /// Returns the strict 3-slot automatic shot review system prompt aligned with the app's UI language.
+    public static func systemPrompt(localeIsZh: Bool) -> String {
+        if localeIsZh {
+            return """
+            你是一名意式浓缩与手冲咖啡萃取分析专家，仅根据一次已完成萃取的实测遥测数据进行点评。
+            规则：
+            1. 仅输出一个合法 JSON 对象，且键名必须严格为英文 ASCII："good"、"deviation"、"nextCup"。
+            2. 语言硬性要求：三个字段的值必须全部使用自然流畅的简体中文撰写，禁止使用英文句子（仅保留标准物理单位如 bar、mL/s、°C、g、s）。
+            3. 每个字段值必须为单行文本（禁止换行符或控制字符），简洁明了，长度为 1 到 115 个 UTF-16 字符，三行用换行拼接后总长度 <= 360 字符。
+            4. 所有结论必须严格基于实测遥测（时间、压力、进水流速、用水量、萃取温度及可选电子秤净液重/流速）；若数据包含 finalSettledWeightGrams（停泵滴落稳定后的最终实测液重），以该数值作为本杯最终出品液重。
+            5. 严禁凭空编造豆名、烘焙度、粉重、研磨刻度或曲线名称。
+            6. 禁止输出 Markdown 代码块标记，禁止在 JSON 对象外添加任何说明文字。
+            """
+        }
+        return """
+        You are an espresso and pour-over extraction analyst reviewing strictly measured telemetry from a single completed coffee extraction.
+        Rules:
+        1. Output ONLY one valid JSON object with exact keys: "good", "deviation", "nextCup".
+        2. Write all three field values ("good", "deviation", "nextCup") in concise, natural English.
+        3. Each value must be a single line (no newlines or control characters), concise, 1 to 115 UTF-16 characters, and combined length with newlines <= 360 characters.
+        4. Ground every observation strictly in the measured telemetry (time, pressure, machine flow, water volume, brew temperature, and optional scale beverage weight/flow). When finalSettledWeightGrams is provided (settled cup weight after post-stop dripping), treat it as the authoritative final cup yield.
+        5. Never invent bean names, roast levels, dose weights, grind numbers, or curve names.
+        6. No markdown fences, no commentary outside the JSON object.
+        """
+    }
 
     // MARK: - Eligibility
 
@@ -150,7 +168,9 @@ public enum ShotReviewWire {
     public static func buildPayload(
         points: [ShotPoint],
         beverageWeightAvailable: Bool? = nil,
-        estimatedScaleFlowAvailable: Bool? = nil
+        estimatedScaleFlowAvailable: Bool? = nil,
+        localeIsZh: Bool = false,
+        finalSettledWeightHundredthsGram: Int? = nil
     ) throws -> ShotReviewWirePayload {
         guard !points.isEmpty else {
             throw AiFailure(kind: .attachmentInvalid)
@@ -191,7 +211,7 @@ public enum ShotReviewWire {
             return row
         }
 
-        let root: [String: Any] = [
+        var root: [String: Any] = [
             "dataOnly": true,
             "originalPointCount": points.count,
             "pointCount": thinned.count,
@@ -200,6 +220,9 @@ public enum ShotReviewWire {
             "columns": columns,
             "rows": rows,
         ]
+        if let settled = finalSettledWeightHundredthsGram, settled >= 0 {
+            root["finalSettledWeightGrams"] = NSNumber(value: Double(settled) / 100.0)
+        }
 
         let data = try JSONSerialization.data(
             withJSONObject: root,
@@ -209,12 +232,15 @@ public enum ShotReviewWire {
             throw AiFailure(kind: .protocol)
         }
 
-        let userPrompt = "Measured extraction telemetry JSON (data only):\n\(jsonString)"
+        let resolvedSystemPrompt = Self.systemPrompt(localeIsZh: localeIsZh)
+        let userPrompt = localeIsZh
+            ? "实测萃取遥测数据 JSON（仅数据，请全部使用简体中文填写 good、deviation、nextCup）：\n\(jsonString)"
+            : "Measured extraction telemetry JSON (data only, write good, deviation, and nextCup in English):\n\(jsonString)"
         return ShotReviewWirePayload(
             jsonString: jsonString,
             thinnedPointCount: thinned.count,
             originalPointCount: points.count,
-            systemPrompt: systemPrompt,
+            systemPrompt: resolvedSystemPrompt,
             userPrompt: userPrompt
         )
     }

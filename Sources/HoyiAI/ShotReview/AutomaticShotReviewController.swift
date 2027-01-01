@@ -108,7 +108,9 @@ public actor AutomaticShotReviewController {
         machineTimingInterrupted: Bool?,
         points: [ShotPoint],
         beverageWeightAvailable: Bool? = nil,
-        estimatedScaleFlowAvailable: Bool? = nil
+        estimatedScaleFlowAvailable: Bool? = nil,
+        localeIsZh: Bool = false,
+        finalSettledWeightHundredthsGram: Int? = nil
     ) async -> AutomaticShotReviewOutcome {
         guard !isMockMode, !cancelledForRestore else {
             return .skipped
@@ -147,7 +149,9 @@ public actor AutomaticShotReviewController {
             wirePayload = try ShotReviewWire.buildPayload(
                 points: points,
                 beverageWeightAvailable: beverageWeightAvailable,
-                estimatedScaleFlowAvailable: estimatedScaleFlowAvailable
+                estimatedScaleFlowAvailable: estimatedScaleFlowAvailable,
+                localeIsZh: localeIsZh,
+                finalSettledWeightHundredthsGram: finalSettledWeightHundredthsGram
             )
         } catch {
             return .skipped
@@ -212,7 +216,9 @@ public actor AutomaticShotReviewController {
         entry: ShotHistoryEntry,
         points: [ShotPoint],
         beverageWeightAvailable: Bool? = nil,
-        estimatedScaleFlowAvailable: Bool? = nil
+        estimatedScaleFlowAvailable: Bool? = nil,
+        localeIsZh: Bool = false,
+        finalSettledWeightHundredthsGram: Int? = nil
     ) async -> AutomaticShotReviewOutcome {
         await reviewShotIfEligible(
             shotId: entry.id,
@@ -221,7 +227,9 @@ public actor AutomaticShotReviewController {
             machineTimingInterrupted: entry.machineTimingInterrupted,
             points: points,
             beverageWeightAvailable: beverageWeightAvailable,
-            estimatedScaleFlowAvailable: estimatedScaleFlowAvailable
+            estimatedScaleFlowAvailable: estimatedScaleFlowAvailable,
+            localeIsZh: localeIsZh,
+            finalSettledWeightHundredthsGram: finalSettledWeightHundredthsGram ?? entry.weightHundredthsGram
         )
     }
 

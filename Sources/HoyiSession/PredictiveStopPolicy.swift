@@ -182,6 +182,11 @@ public struct PostStopDripObservation: Codable, Equatable, Hashable, Sendable {
     public let overshootHundredthsGram: Int
     public let rateAtStopHundredthsGramPerSecond: Double
     public let impliedLagMs: Int64
+    public let baselineHundredthsGram: Int
+
+    public var settledRawHundredthsGram: Int {
+        settledNetHundredthsGram + baselineHundredthsGram
+    }
 
     public init(
         curveId: String,
@@ -193,7 +198,8 @@ public struct PostStopDripObservation: Codable, Equatable, Hashable, Sendable {
         actualDripHundredthsGram: Int,
         overshootHundredthsGram: Int,
         rateAtStopHundredthsGramPerSecond: Double,
-        impliedLagMs: Int64
+        impliedLagMs: Int64,
+        baselineHundredthsGram: Int = 0
     ) {
         self.curveId = curveId
         self.stopAtMs = stopAtMs
@@ -205,6 +211,83 @@ public struct PostStopDripObservation: Codable, Equatable, Hashable, Sendable {
         self.overshootHundredthsGram = overshootHundredthsGram
         self.rateAtStopHundredthsGramPerSecond = rateAtStopHundredthsGramPerSecond
         self.impliedLagMs = impliedLagMs
+        self.baselineHundredthsGram = baselineHundredthsGram
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case curveId, stopAtMs, settledAtMs, targetHundredthsGram, netAtStopHundredthsGram,
+             settledNetHundredthsGram, actualDripHundredthsGram, overshootHundredthsGram,
+             rateAtStopHundredthsGramPerSecond, impliedLagMs, baselineHundredthsGram
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.curveId = try c.decode(String.self, forKey: .curveId)
+        self.stopAtMs = try c.decode(Int64.self, forKey: .stopAtMs)
+        self.settledAtMs = try c.decode(Int64.self, forKey: .settledAtMs)
+        self.targetHundredthsGram = try c.decode(Int.self, forKey: .targetHundredthsGram)
+        self.netAtStopHundredthsGram = try c.decode(Int.self, forKey: .netAtStopHundredthsGram)
+        self.settledNetHundredthsGram = try c.decode(Int.self, forKey: .settledNetHundredthsGram)
+        self.actualDripHundredthsGram = try c.decode(Int.self, forKey: .actualDripHundredthsGram)
+        self.overshootHundredthsGram = try c.decode(Int.self, forKey: .overshootHundredthsGram)
+        self.rateAtStopHundredthsGramPerSecond = try c.decode(Double.self, forKey: .rateAtStopHundredthsGramPerSecond)
+        self.impliedLagMs = try c.decode(Int64.self, forKey: .impliedLagMs)
+        self.baselineHundredthsGram = try c.decodeIfPresent(Int.self, forKey: .baselineHundredthsGram) ?? 0
+    }
+}
+
+/// Validated final settled cup weight captured after pump stop (decoupled from lag-learning gates
+/// so slow ristrettos, non-target-weight stops, or early cup removal after dripping still retain
+/// an accurate final cup yield without polluting `AdaptiveStopLagStore`).
+public struct PostStopSettledWeight: Codable, Equatable, Hashable, Sendable {
+    public let curveId: String
+    public let stopAtMs: Int64
+    public let settledAtMs: Int64
+    public let netAtStopHundredthsGram: Int
+    public let settledNetHundredthsGram: Int
+    public let settledRawHundredthsGram: Int
+    public let actualDripHundredthsGram: Int
+    public let settledFromPeakBeforeCupRemoval: Bool
+
+    public init(
+        curveId: String,
+        stopAtMs: Int64,
+        settledAtMs: Int64,
+        netAtStopHundredthsGram: Int,
+        settledNetHundredthsGram: Int,
+        settledRawHundredthsGram: Int,
+        actualDripHundredthsGram: Int,
+        settledFromPeakBeforeCupRemoval: Bool = false
+    ) {
+        self.curveId = curveId
+        self.stopAtMs = stopAtMs
+        self.settledAtMs = settledAtMs
+        self.netAtStopHundredthsGram = netAtStopHundredthsGram
+        self.settledNetHundredthsGram = settledNetHundredthsGram
+        self.settledRawHundredthsGram = settledRawHundredthsGram
+        self.actualDripHundredthsGram = actualDripHundredthsGram
+        self.settledFromPeakBeforeCupRemoval = settledFromPeakBeforeCupRemoval
+    }
+}
+
+/// Combined terminal outcome emitted whenever `PostStopDripObserver` finishes observing a shot.
+public struct PostStopDripResolution: Equatable, Hashable, Sendable {
+    /// Non-nil only when strict lag-learning gates succeeded (safe to feed into `AdaptiveStopLagStore`).
+    public let observation: PostStopDripObservation?
+    /// Non-nil whenever a validated post-stop settled cup yield was captured (including slow flow
+    /// or pre-lift peak before early cup removal, strictly excluding spikes and epoch changes).
+    public let settledWeight: PostStopSettledWeight?
+    /// Non-nil when lag learning was rejected or observation was terminated early.
+    public let rejectionReason: PostStopDripObserver.RejectionReason?
+
+    public init(
+        observation: PostStopDripObservation?,
+        settledWeight: PostStopSettledWeight?,
+        rejectionReason: PostStopDripObserver.RejectionReason?
+    ) {
+        self.observation = observation
+        self.settledWeight = settledWeight
+        self.rejectionReason = rejectionReason
     }
 }
 
@@ -245,16 +328,19 @@ public final class PostStopDripObserver {
     private struct Session {
         let curveId: String
         let trigger: PredictiveStopTriggerSnapshot
+        let allowLagLearning: Bool
         let baselineHundredthsGram: Int
         let scaleEpoch: Int64
         let windowStartMs: Int64
         let deadlineMs: Int64
         var peakNetHundredthsGram: Int
+        var peakAtMs: Int64
         var samples: [VolumetricRateCalculator.Sample]
     }
 
     public let windowDurationMs: Int64
     public private(set) var status: Status = .idle
+    public private(set) var lastResolution: PostStopDripResolution?
     private var session: Session?
 
     public var isObserving: Bool {
@@ -271,31 +357,80 @@ public final class PostStopDripObserver {
         trigger: PredictiveStopTriggerSnapshot,
         baselineHundredthsGram: Int,
         scaleEpoch: Int64,
-        stopSettledAtMs: Int64
+        stopSettledAtMs: Int64,
+        allowLagLearning: Bool = true
     ) {
         let trimmedCurveId = curveId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedCurveId.isEmpty, trigger.targetHundredthsGram > 0 else {
+        guard !trimmedCurveId.isEmpty else {
             reset()
             return
         }
-        guard trigger.rateHundredthsGramPerSecond.isFinite,
-              trigger.rateHundredthsGramPerSecond >= Self.minFlowRateHundredthsGramPerSecond else {
-            session = nil
-            status = .rejected(.insufficientFlowRate)
+        let lagAllowed = allowLagLearning && trigger.targetHundredthsGram > 0
+        if lagAllowed && (!trigger.rateHundredthsGramPerSecond.isFinite
+            || trigger.rateHundredthsGramPerSecond < Self.minFlowRateHundredthsGramPerSecond) {
+            // Continue observing for final settled cup weight, while strictly refusing lag learning
+            // with `.insufficientFlowRate` when the window concludes.
+            let deadline = stopSettledAtMs + windowDurationMs
+            lastResolution = nil
+            session = Session(
+                curveId: trimmedCurveId,
+                trigger: trigger,
+                allowLagLearning: false,
+                baselineHundredthsGram: baselineHundredthsGram,
+                scaleEpoch: scaleEpoch,
+                windowStartMs: stopSettledAtMs,
+                deadlineMs: deadline,
+                peakNetHundredthsGram: trigger.netAtTriggerHundredthsGram,
+                peakAtMs: stopSettledAtMs,
+                samples: []
+            )
+            status = .observing(curveId: trimmedCurveId, deadlineMs: deadline)
             return
         }
         let deadline = stopSettledAtMs + windowDurationMs
+        lastResolution = nil
         session = Session(
             curveId: trimmedCurveId,
             trigger: trigger,
+            allowLagLearning: lagAllowed,
             baselineHundredthsGram: baselineHundredthsGram,
             scaleEpoch: scaleEpoch,
             windowStartMs: stopSettledAtMs,
             deadlineMs: deadline,
             peakNetHundredthsGram: trigger.netAtTriggerHundredthsGram,
+            peakAtMs: stopSettledAtMs,
             samples: []
         )
         status = .observing(curveId: trimmedCurveId, deadlineMs: deadline)
+    }
+
+    /// Starts a read-only post-stop drip observation strictly for capturing final settled cup weight
+    /// on non-target-weight stops (e.g., natural curve completion or manual stop while on a scale).
+    /// Never feeds `AdaptiveStopLagStore` lag learning.
+    public func beginSettledWeightOnly(
+        curveId: String,
+        netAtStopHundredthsGram: Int,
+        baselineHundredthsGram: Int,
+        scaleEpoch: Int64,
+        stopSettledAtMs: Int64
+    ) {
+        let syntheticTrigger = PredictiveStopTriggerSnapshot(
+            triggeredAtMs: stopSettledAtMs,
+            targetHundredthsGram: 0,
+            netAtTriggerHundredthsGram: max(0, netAtStopHundredthsGram),
+            rateHundredthsGramPerSecond: 0,
+            predictedAddedHundredthsGram: 0,
+            effectiveLagMs: 0,
+            usedPredictiveMode: false
+        )
+        begin(
+            curveId: curveId,
+            trigger: syntheticTrigger,
+            baselineHundredthsGram: baselineHundredthsGram,
+            scaleEpoch: scaleEpoch,
+            stopSettledAtMs: stopSettledAtMs,
+            allowLagLearning: false
+        )
     }
 
     @discardableResult
@@ -307,10 +442,10 @@ public final class PostStopDripObserver {
     ) -> Status {
         guard var current = session else { return status }
         guard scaleReady else {
-            return reject(.scaleDisconnected)
+            return reject(.scaleDisconnected, settledWeight: peakSettledWeightIfPlausible(current, fromCupLift: false))
         }
         guard scaleEpoch == current.scaleEpoch else {
-            return reject(.epochChanged)
+            return reject(.epochChanged, settledWeight: nil)
         }
         guard receivedAtMs >= current.windowStartMs else {
             return status
@@ -320,19 +455,24 @@ public final class PostStopDripObserver {
         }
 
         let net = rawHundredthsGram - current.baselineHundredthsGram
-        // Reject cup removal or sharp negative drop.
+        // Reject cup removal or sharp negative drop from lag learning, while preserving any plausible
+        // peak weight dripped BEFORE the cup was lifted.
         if net < (current.peakNetHundredthsGram - Self.cupRemovalDropThresholdHundredthsGram)
             || net < (current.trigger.netAtTriggerHundredthsGram - Self.belowStopDropThresholdHundredthsGram) {
-            return reject(.cupRemovedOrNegativeJump)
+            return reject(
+                .cupRemovedOrNegativeJump,
+                settledWeight: peakSettledWeightIfPlausible(current, fromCupLift: true)
+            )
         }
 
         let dripSoFar = net - current.trigger.netAtTriggerHundredthsGram
         if dripSoFar > Self.maxPlausibleDripHundredthsGram {
-            return reject(.abnormalDripTooLarge)
+            return reject(.abnormalDripTooLarge, settledWeight: nil)
         }
 
         if net > current.peakNetHundredthsGram {
             current.peakNetHundredthsGram = net
+            current.peakAtMs = receivedAtMs
         }
         current.samples.append(VolumetricRateCalculator.Sample(timestampMs: receivedAtMs, netHundredthsGram: net))
         session = current
@@ -350,28 +490,61 @@ public final class PostStopDripObserver {
         return finalize(current, nowMs: nowMs)
     }
 
-    public func cancel() {
-        guard session != nil else { return }
-        session = nil
-        status = .rejected(.cancelled)
+    @discardableResult
+    public func cancel() -> PostStopDripResolution? {
+        guard let current = session else { return nil }
+        let fallback = peakSettledWeightIfPlausible(current, fromCupLift: false)
+        _ = reject(.cancelled, settledWeight: fallback)
+        return lastResolution
     }
 
     public func reset() {
         session = nil
+        lastResolution = nil
         status = .idle
     }
 
-    private func reject(_ reason: RejectionReason) -> Status {
+    private func reject(
+        _ reason: RejectionReason,
+        settledWeight: PostStopSettledWeight? = nil
+    ) -> Status {
         session = nil
+        lastResolution = PostStopDripResolution(
+            observation: nil,
+            settledWeight: settledWeight,
+            rejectionReason: reason
+        )
         status = .rejected(reason)
         return status
+    }
+
+    private func peakSettledWeightIfPlausible(
+        _ current: Session,
+        fromCupLift: Bool
+    ) -> PostStopSettledWeight? {
+        guard !current.samples.isEmpty else { return nil }
+        let drip = current.peakNetHundredthsGram - current.trigger.netAtTriggerHundredthsGram
+        guard drip > 0, drip <= Self.maxPlausibleDripHundredthsGram else { return nil }
+        return PostStopSettledWeight(
+            curveId: current.curveId,
+            stopAtMs: current.trigger.triggeredAtMs,
+            settledAtMs: current.peakAtMs,
+            netAtStopHundredthsGram: current.trigger.netAtTriggerHundredthsGram,
+            settledNetHundredthsGram: current.peakNetHundredthsGram,
+            settledRawHundredthsGram: current.peakNetHundredthsGram + current.baselineHundredthsGram,
+            actualDripHundredthsGram: drip,
+            settledFromPeakBeforeCupRemoval: fromCupLift
+        )
     }
 
     private func finalize(_ current: Session, nowMs: Int64) -> Status {
         let minSampleTime = current.windowStartMs + Self.minSettledElapsedMs
         let settledCandidates = current.samples.filter { $0.timestampMs >= minSampleTime }
         guard let lastSample = settledCandidates.last else {
-            return reject(.insufficientSettledSamples)
+            return reject(
+                .insufficientSettledSamples,
+                settledWeight: peakSettledWeightIfPlausible(current, fromCupLift: false)
+            )
         }
 
         let tailCutoff = lastSample.timestampMs - Self.tailAveragingWindowMs
@@ -386,40 +559,65 @@ public final class PostStopDripObserver {
 
         let actualDrip = settledNet - current.trigger.netAtTriggerHundredthsGram
         if actualDrip < 0 {
-            return reject(.cupRemovedOrNegativeJump)
+            return reject(
+                .cupRemovedOrNegativeJump,
+                settledWeight: peakSettledWeightIfPlausible(current, fromCupLift: true)
+            )
         }
         if actualDrip > Self.maxPlausibleDripHundredthsGram {
-            return reject(.abnormalDripTooLarge)
+            return reject(.abnormalDripTooLarge, settledWeight: nil)
+        }
+
+        let settledAtMs = max(lastSample.timestampMs, nowMs)
+        let settledWeight = PostStopSettledWeight(
+            curveId: current.curveId,
+            stopAtMs: current.trigger.triggeredAtMs,
+            settledAtMs: settledAtMs,
+            netAtStopHundredthsGram: current.trigger.netAtTriggerHundredthsGram,
+            settledNetHundredthsGram: settledNet,
+            settledRawHundredthsGram: settledNet + current.baselineHundredthsGram,
+            actualDripHundredthsGram: actualDrip,
+            settledFromPeakBeforeCupRemoval: false
+        )
+
+        guard current.allowLagLearning else {
+            return reject(.insufficientFlowRate, settledWeight: settledWeight)
         }
 
         let rate = current.trigger.rateHundredthsGramPerSecond
         guard rate.isFinite, rate >= Self.minFlowRateHundredthsGramPerSecond else {
-            return reject(.insufficientFlowRate)
+            return reject(.insufficientFlowRate, settledWeight: settledWeight)
         }
 
         let impliedRaw = (Double(actualDrip) / rate) * 1_000.0
         guard impliedRaw.isFinite, impliedRaw >= 0 else {
-            return reject(.abnormalImpliedLag)
+            return reject(.abnormalImpliedLag, settledWeight: settledWeight)
         }
         let impliedLagMs = Int64(impliedRaw.rounded())
         if impliedLagMs > Self.maxPlausibleImpliedLagMs {
-            return reject(.abnormalImpliedLag)
+            return reject(.abnormalImpliedLag, settledWeight: settledWeight)
         }
 
         let overshoot = settledNet - current.trigger.targetHundredthsGram
         let observation = PostStopDripObservation(
             curveId: current.curveId,
             stopAtMs: current.trigger.triggeredAtMs,
-            settledAtMs: max(lastSample.timestampMs, nowMs),
+            settledAtMs: settledAtMs,
             targetHundredthsGram: current.trigger.targetHundredthsGram,
             netAtStopHundredthsGram: current.trigger.netAtTriggerHundredthsGram,
             settledNetHundredthsGram: settledNet,
             actualDripHundredthsGram: actualDrip,
             overshootHundredthsGram: overshoot,
             rateAtStopHundredthsGramPerSecond: rate,
-            impliedLagMs: impliedLagMs
+            impliedLagMs: impliedLagMs,
+            baselineHundredthsGram: current.baselineHundredthsGram
         )
         session = nil
+        lastResolution = PostStopDripResolution(
+            observation: observation,
+            settledWeight: settledWeight,
+            rejectionReason: nil
+        )
         status = .completed(observation)
         return status
     }

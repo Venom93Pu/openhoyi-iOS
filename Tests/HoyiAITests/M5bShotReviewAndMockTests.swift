@@ -786,5 +786,45 @@ struct M5bShotReviewAndMockTests {
         #expect(mockLedgerURL.path.contains("mock-sandbox"))
         let mockLedgerBytes = try Data(contentsOf: mockLedgerURL)
         try PassthroughDocumentValidator.validateShotReviewAttempts(mockLedgerBytes)
+
+        // Verify English locale synthetic review matches English app language and passes strict 3-slot parser.
+        let englishResult = try await engine.generateSyntheticShotReview(
+            shotId: "mock-shot-review-en-100",
+            points: makeSamplePoints(count: 60),
+            localeIsZh: false
+        )
+        #expect(englishResult.status == .ready)
+        let enText = try #require(englishResult.text)
+        #expect(enText.contains("Peak pressure"))
+        #expect(!enText.contains("亮点"))
+    }
+
+    @Test("shotReviewWireMatchesAppLocaleZhAndEnAndIncludesFinalSettledWeightGrams")
+    func shotReviewWireMatchesAppLocaleZhAndEnAndIncludesFinalSettledWeightGrams() throws {
+        let points = makeSamplePoints(count: 24)
+
+        let zhPayload = try ShotReviewWire.buildPayload(
+            points: points,
+            localeIsZh: true,
+            finalSettledWeightHundredthsGram: 3_600
+        )
+        #expect(zhPayload.systemPrompt.contains("简体中文"))
+        #expect(zhPayload.systemPrompt.contains("finalSettledWeightGrams"))
+        #expect(zhPayload.userPrompt.contains("简体中文"))
+        #expect(zhPayload.jsonString.contains(#""finalSettledWeightGrams":36"#))
+
+        let enPayload = try ShotReviewWire.buildPayload(
+            points: points,
+            localeIsZh: false,
+            finalSettledWeightHundredthsGram: 3_620
+        )
+        #expect(enPayload.systemPrompt.contains("English"))
+        #expect(enPayload.userPrompt.contains("English"))
+        #expect(enPayload.jsonString.contains(#""finalSettledWeightGrams":36.2"#))
+
+        // Interactive HOYI.AI chat prompt also carries explicit reply-language rule for both locales.
+        let caps = AiProviderPresetCatalog.defaultDeepSeekProfile().capabilities
+        #expect(AiPromptTemplates.buildSystemPrompt(capabilities: caps, localeIsZh: true).contains("简体中文"))
+        #expect(AiPromptTemplates.buildSystemPrompt(capabilities: caps, localeIsZh: false).contains("English"))
     }
 }
