@@ -69,7 +69,11 @@ final class AppShellStore {
     var mockSequenceController: SequenceExecutionController?
     var mockSequenceStopRequested: Bool = false
     var mockSequenceStopReason: String = StopReason.manual.rawValue
-    var activeHotSwitchStatus: HotSwitchExecutionController.LiveStatus?
+    var activeHotSwitchStatus: HotSwitchExecutionController.LiveStatus? {
+        didSet {
+            observeHotSwitchStatusChangeForAcousticRadar(oldValue: oldValue, newValue: activeHotSwitchStatus)
+        }
+    }
     var advancedScaleDisconnectAlertActive: Bool = false
     var mockHotSwitchTask: Task<Void, Never>?
     var mockHotSwitchController: HotSwitchExecutionController?
@@ -222,6 +226,33 @@ final class AppShellStore {
     var pendingQuickReviewShotId: String?
     var visualizerHasCredentials: Bool = false
     var visualizerUsernameHint: String?
+
+    // V0.11.0 Barista Presence, Acoustic Radar, Preheat ETA & OLED Dim Standby state
+    var baristaPresencePreferencesStore: BaristaPresencePreferencesStore?
+    var baristaPresenceSettings: BaristaPresenceSettings = BaristaPresenceSettings()
+    var preheatEtaSnapshot: PreheatEtaSnapshot = .unavailable
+    var preheatNotificationDenied: Bool = false
+    var lastAcousticCue: BrewAcousticCue?
+    var acousticPulseNonce: Int = 0
+    var isAppForegroundActive: Bool = true
+    var cupWakeTriggerEvent: CupWakeEvent?
+    var cupWakeTriggerNonce: Int = 0
+    @ObservationIgnored let screenBrightnessController = ScreenBrightnessController()
+    @ObservationIgnored let brewAcousticSynthPlayer = BrewAcousticSynthPlayer()
+    @ObservationIgnored let preheatNotificationBridge = PreheatReadyNotificationBridge()
+    @ObservationIgnored var preheatEtaEstimator = PreheatEtaEstimator()
+    @ObservationIgnored var lastNotifiedPreheatAlertCycleId: UInt64 = 0
+    @ObservationIgnored var preheatSlopePersistTask: Task<Void, Never>?
+    @ObservationIgnored var brewAcousticRadarEngine = BrewAcousticRadarEngine()
+    @ObservationIgnored var brewAcousticRadarShotActive: Bool = false
+    @ObservationIgnored var brewAcousticRadarActiveShotId: String?
+    @ObservationIgnored var brewAcousticRadarActiveKind: BrewRadarShotKind?
+    @ObservationIgnored var brewAcousticRadarConfiguredTargetWeightHg: Int?
+    @ObservationIgnored var brewAcousticRadarLastHotSwitchStageIndex: Int = 0
+    @ObservationIgnored var brewAcousticRadarLastHotSwitchTargetTenths: Int?
+    @ObservationIgnored var brewAcousticRadarLastHotSwitchIsPressure: Bool = false
+    @ObservationIgnored var cupWakeDetector = CupWakeDetector()
+    @ObservationIgnored var lastCupWakeSampleReceivedAtMs: Int64?
 
     // Live / mock hardware telemetry projections driving shell status, Home, Extraction & locks
     private(set) var shotState: ExtractionState = .idle
@@ -924,6 +955,7 @@ final class AppShellStore {
             brewCompensationTenthsC: compensationTenths
         )
         liveShotPoints.append(point)
+        observeAcousticRadarSample(point: point, nowMs: nowMonoMs, scaleConnected: scaleReady)
     }
 
     func setActiveShotMetadataInternal(
@@ -1921,6 +1953,16 @@ final class AppShellStore {
                 if let createdShotId {
                     notifyShotCameraStarted(shotId: createdShotId, startedAtMs: startWallMs)
                     await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: item, slot: 8)
+                } else {
+                    beginAcousticRadarForShot(
+                        shotId: nil,
+                        kind: .singleCurve,
+                        targetWeightHundredthsGram: resolveAcousticRadarTargetWeightHundredthsGram(
+                            kind: .singleCurve,
+                            curveItem: item
+                        ),
+                        startedAtMs: startMonoMs
+                    )
                 }
                 await refreshHistory()
                 guard ownsMockRuntime(mock) else { return }
@@ -2047,6 +2089,16 @@ final class AppShellStore {
                 }
                 await claimAndBeginFeedbackOnShotStart(shotId: createdShotId, curveItem: item, slot: 8)
                 guard ownsLiveBridge(bridge) else { return }
+            } else {
+                beginAcousticRadarForShot(
+                    shotId: nil,
+                    kind: .singleCurve,
+                    targetWeightHundredthsGram: resolveAcousticRadarTargetWeightHundredthsGram(
+                        kind: .singleCurve,
+                        curveItem: item
+                    ),
+                    startedAtMs: startMonoMs
+                )
             }
             liveSnapshotEpoch &+= 1
             if emergencyStopRequestedDuringStart {
@@ -2144,6 +2196,12 @@ final class AppShellStore {
         activeShotObservedRunning = true
         lastStopReasonText = nil
         pendingQuickReviewShotId = nil
+        beginAcousticRadarForShot(
+            shotId: nil,
+            kind: .passiveLever,
+            targetWeightHundredthsGram: nil,
+            startedAtMs: startMonoMs
+        )
 
         if let history = shotHistoryStore {
             if let createdShotId = try? await history.begin(curveId: curveId, atMs: startWallMs, slot: slot) {
@@ -2153,6 +2211,7 @@ final class AppShellStore {
                 }
                 activeShotId = createdShotId
                 notifyShotCameraStarted(shotId: createdShotId, startedAtMs: startWallMs)
+                updateAcousticRadarActiveShotId(createdShotId)
                 _ = try? await claimBeanDoseIfReady(shotId: createdShotId, passive: true)
             }
         }
@@ -2175,6 +2234,7 @@ final class AppShellStore {
             activeShotStartWallMs = nil
             activeShotStartMonotonicMs = nil
             activeShotObservedRunning = false
+            resetAcousticRadarTrackingState()
             return
         }
         let expectedMode = runtimeMode
@@ -3207,6 +3267,7 @@ final class AppShellStore {
 
     func handleForegroundStateChange(isActive: Bool) {
         appInForeground = isActive
+        updateAppSceneActive(isActive)
         syncIdleTimer()
         handleCloudDriveSyncForegroundChange(isActive: isActive)
         handleLanFullSyncForegroundChange(isActive: isActive)
@@ -3509,6 +3570,7 @@ final class AppShellStore {
         advancedScaleDisconnectAlertActive = false
         beverageWeightEstimator.reset()
         resetBoilerStability()
+        resetPreheatEtaSessionState()
         pendingQuickReviewShotId = nil
         mockReadOnlyScaleMode = false
         islandController.reset()
@@ -3925,6 +3987,7 @@ final class AppShellStore {
             activeShotStartWallMs = nil
             activeShotStartMonotonicMs = nil
             activeShotObservedRunning = false
+            resetAcousticRadarTrackingState()
             if let shotId = abandonedShotId {
                 notifyShotCameraAbortedBeforeStart(shotId: shotId)
                 await cleanupAbandonedShotBeanClaim(shotId: shotId)
@@ -3961,6 +4024,18 @@ final class AppShellStore {
             frameAtMs: snap.coffeeAtMs,
             nowMs: snap.nowMs,
             isExtracting: isShotActiveOrUnsettled || manualShotActive
+        )
+        observePreheatEta(
+            frame: snap.coffeeFrame,
+            settings: snap.settings,
+            frameAtMs: snap.coffeeAtMs,
+            nowMs: snap.nowMs,
+            isExtracting: isShotActiveOrUnsettled || manualShotActive
+        )
+        observeScaleSampleForCupWakeIfArmed(
+            observation: snap.scaleObservation,
+            scaleReady: snap.scaleState == .ready,
+            nowMs: snap.nowMs
         )
         forwardCurrentDeviceTelemetryToLanIfActive()
         syncIslandState()
@@ -4158,6 +4233,18 @@ final class AppShellStore {
             nowMs: now,
             isExtracting: isShotActiveOrUnsettled || manualShotActive
         )
+        observePreheatEta(
+            frame: snapshot.coffee,
+            settings: snapshot.settings,
+            frameAtMs: snapshot.coffeeAt,
+            nowMs: now,
+            isExtracting: isShotActiveOrUnsettled || manualShotActive
+        )
+        observeScaleSampleForCupWakeIfArmed(
+            observation: snapshot.scaleObservation,
+            scaleReady: snapshot.scaleState == .ready,
+            nowMs: now
+        )
         forwardCurrentDeviceTelemetryToLanIfActive()
         syncIslandState()
         syncIdleTimer()
@@ -4226,6 +4313,7 @@ final class AppShellStore {
             leverOpeningPercent: leverOpening
         )
         liveShotPoints.append(point)
+        observeAcousticRadarSample(point: point, nowMs: nowMonoMs, scaleConnected: scaleReady)
     }
 
     private static func makeSandbox(mode: AppRuntimeMode, baseDirectory: URL?) -> StorageSandbox {

@@ -6,7 +6,7 @@
 
 **面向 iPad 吧台与 iPhone 的原生 HOYI 咖啡机中控应用**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.10.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0)
+[![Latest Release](https://img.shields.io/badge/Release-v0.11.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-步免费自签安装)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#源码编译)
@@ -85,16 +85,20 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 
 ### 顺手又踏实的原生咖啡机中控
 - **清晰好读的吧台控制台**：冲煮与蒸汽锅炉温度采用大尺寸点阵显示，站在吧台旁一眼看清；首页顶部提供轻巧无框的「豆单」快捷入口，也可直接微调当次水温、按粉液比算目标液重、单杯覆写高级曲线末段目标液重或临时关闭到重停机，不必改乱原曲线模板。
+- **自学习预热倒计时与后台就绪提醒**：冷机开机后自动学习机器在各温区的升温速率，稳定估算剩余预热时间，并可按需衔接冲煮头热透计时（不把锅炉温度伪装成冲煮头实测温）。首次就绪时前台轻音播报、切到后台或锁屏也会推送本地通知（全程去重，日常 `±1°C` 微调不反复打扰，开启提醒时才询问系统通知权限）。
+- **OLED 护眼暗屏与放杯唤醒**：全屏吧台待机看板闲置后可自动切入纯黑 5×7 LED 点阵护眼暗屏（关闭熄灭底点并定时微移防烧屏，退出时安全恢复原屏幕亮度）。轻点屏幕先回明亮看板查看细节；把杯子稳稳放上蓝牙秤则直接退出看板进入备萃，出现机器阻断告警瞬间全亮退出。
 - **把硬件安全放第一位**：仅对已核验的 **`1.1.3`–`1.1.6`** 固件开放控机，其他固件强制只读；机器报阻断告警时立刻拦截危险操作；直接拉机身物理左拨杆冲煮时自动切入只读观察，绝不误弹蓝牙停机；内置无秤启动拦截与萃中断秤急停保护，针对真机做了防闪退与防误触保护，放在吧台长时间挂机更踏实。
-- **省心的日常照料**：自带全屏吧台待机看板、20 秒锅炉温稳提示、蓝牙秤低电提醒、带蒸汽关闭与降温检查的除垢/反冲洗向导，以及基于 Siri / 快捷指令的豆仓查询与安全休眠。
+- **省心的日常照料**：20 秒锅炉温稳提示、蓝牙秤低电提醒、带蒸汽关闭与降温检查的除垢/反冲洗向导，以及基于 Siri / 快捷指令的豆仓查询与安全休眠。
 
-### 1–20 段液重优先高级曲线与零门槛向导
+### 1–20 段液重优先高级曲线与更清晰的好用编辑器
 - **突破 4 段限制的高级曲线**：支持 1–20 段液重优先编排，在同一条曲线里自由混搭**恒压、跟随、控流与中途停泵闷蒸**，并按实时杯重（g）、时间（s）或水量（mL）自动推进切段；内置 4 套开箱即用的只读高级模板，支持传统曲线无损升级为高级曲线、带差异提示的降级互转，以及曲线库「高级」分类与「仅我的自建」筛选。
+- **更自然直观的编辑体验与一键套用模板**：顶栏统一提供 `传统 | 高级` 切换胶囊，编辑器内即可通过「套用模板」一键载入 4 套内置高级模板（带确认防误覆写）与查看「仅 App」说明；2×2 概要格一眼看清温度、段数、切段方式与本杯目标，每个动作自带一句自然释义，明确区分中间段切段与末段停机条件；每段安全超时与水量上限默认收折为单行「安全兜底」（携带末段液重补偿时自动展开），底部提供「保存」与「保存并使用 →」一步启用。
 - **像调风味一样写曲线**：无需背参数，打开「语义向导」选好 **经典 9 bar / 模拟拉杆渐降 / 浅烘长焖高流 / 低压柔和** 四种常用风格，调好预浸、峰值与尾段衰减就能搭出可用曲线，也能随时切回专业分段精调每一段。
-- **点图直接切段**：顶部平滑曲线预览图支持直接点选，点到哪一段就自动滚动定位到对应参数，改起来更直观。
+- **点图直接切段**：顶部平滑曲线预览图支持直接点选，点到哪一段就自动滚动定位到对应参数，改起来更直观；编辑器已禁用误触下拉关窗，横屏上下滚动不再误丢草稿。
 - **Share v3 与广泛社区兼容**：工厂曲线、传统自建与 1–20 段高级曲线统一平滑绘制，升级至 **Share v3** 分享码与二维码（内置网页配方解析页可在浏览器本地直接预览 1–20 段高级曲线并一键导入 App），同时支持从 **Decent / GaggiMate / Meticulous** 近似导入曲线。
 
-### 自适应预测停机与 12 类蓝牙秤
+### 听音辨萃、自适应预测停机与 12 类蓝牙秤
+- **听音辨萃（三档纯内存声学与触觉雷达）**：拉萃时把目光留给无底手柄液柱，不必一直盯屏幕。内置纯内存合成轻音与背景音乐自然混播、绝不卡顿界面，支持「关键节点（默认）/ 完整监听 / 关闭」三档并在萃取页顶栏随时一键切换；自动播报首滴、高级曲线切段、最后 3/2/1g 收尾倒数与自然完成（与鼓励人声自动避让，手冲序列自动静音），「完整监听」还可额外提醒参考曲线偏离与稳压阶段粉饼通道骤降。
 - **5 大品牌 12 类蓝牙秤即连即用**：覆盖 BOOKOO、Felicita、TIMEMORE、Acaia、DiFluid 常见型号，支持硬件去皮、软件去皮与按重停液。
 - **越用越准的提前停泵与余滴终重记录**：连上蓝牙秤后，App 会结合实时出液流速预测提前停泵，并在停泵后非阻塞观察余滴滞后，既自动校准后续提前量，也将余滴落定后的真实成杯净重回写到历史曲线与 AI 复盘中（不拉长萃取时长，提前拿杯则保留拿杯前峰值）；高级曲线运行中遇到未连秤自动拦截，电子秤中途断开或心跳超时则立即触发保护停机。
 
@@ -131,7 +135,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 一个安装包同时支持 **iPad 和 iPhone**，使用个人免费 Apple ID 自签仅占 **1 个名额**，无需越狱，也无需付费开发者账号。
 
 1. **下载未签名安装包**
-   前往 [GitHub Releases（v0.10.0）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0) 下载 [`OpenHOYI-v0.10.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.10.0/OpenHOYI-v0.10.0-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
+   前往 [GitHub Releases（v0.11.0）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0) 下载 [`OpenHOYI-v0.11.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.11.0/OpenHOYI-v0.11.0-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
 2. **使用任意自签工具安装**
    - **SideStore（推荐，日常免连电脑）**：在 iPad / iPhone 上打开 SideStore，点左上角「+」选中刚下载的 IPA 即可签名安装。
    - **AltStore**：电脑启动 AltServer 并连在同一 Wi-Fi（或 USB），在设备端用 AltStore 导入 IPA 安装。
@@ -191,35 +195,39 @@ open OpenHOYI.xcodeproj
 
 本应用的全部核心逻辑、安全门禁与双端界面已在单元测试、隔离模拟沙盒及 iPad / iPhone 双模拟器上完整跑通（**单测 / Mock / 模拟器已验**）。但**模拟和单元测试绝不等同于真实咖啡机验收**，以下实机场景均为**待真机验收**：
 
-- 连接真实 HOYI 咖啡机（`1.1.3`–`1.1.6`）执行 **1–20 段高级曲线实时控机热切**（含恒压/跟随/控流/停泵闷蒸切换与物理电子秤中途断连急停）、蓝牙断线重连恢复、真实蓝牙秤去皮与预测停泵自学习、除垢降温实操；
+- 连接真实 HOYI 咖啡机（`1.1.3`–`1.1.6`）执行 **1–20 段高级曲线实时控机热切**（含恒压/跟随/控流/停泵闷蒸切换与物理电子秤中途断连急停）、冷机自学习预热斜率收敛与冲煮头热透节奏、蓝牙断线重连恢复、真实蓝牙秤去皮与预测停泵自学习、除垢降温实操；
+- 真机音频、通知、亮度与实秤防误触表现：包括萃取声学轻音与手机/平板背景音乐的 CoreAudio 混音和触觉反馈、iPhone 锁屏与 Apple Watch 预热就绪本地通知送达、OLED 暗屏自动压暗及退出/告警/退后台后的真实屏幕亮度恢复，以及真实蓝牙秤放杯唤醒对磨豆机与桌面震动的过滤；
 - 跨真实 iPad / iPhone 的局域网 Wi-Fi 自动发现、6 位配对码/扫码与全量增量同步、iCloud 云盘长期增量同步，以及真实局域网 BeanShelf / Open MCP 跨机发现与连接；
 - 真实 iPhone / iPad 相机无底录拍（含对焦锁定与补光灯）、iPadOS 17+ USB-C 外接 UVC 摄像头、跨实机 iPad ↔ iPhone 无线镜头伴侣录拍回传、物理 ESP32-CAM / 树莓派开源开发摄像头，以及使用真实多模态 API Key 的联网视觉复盘；
-- 真机 Siri / 快捷指令实测、真机震动反馈、以及使用真实付费 API Key 联网与 HOYI.AI 对话和 Visualizer.coffee 线上直传；
+- 真机 Siri / 快捷指令实测、以及使用真实付费 API Key 联网与 HOYI.AI 对话和 Visualizer.coffee 线上直传；
 
 以上真机与实网场景均建议你在初次使用时留在咖啡机旁逐步确认，发现问题欢迎提交 [Issue](https://github.com/Venom93Pu/openhoyi-iOS/issues)。
 
 <details>
-<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.10.0）</strong></summary>
+<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.11.0）</strong></summary>
 
-#### 自动测试与发布门禁实测（`v0.10.0` · 单测 / Mock / 模拟器已验）
+#### 自动测试与发布门禁实测（`v0.11.0` · 单测 / Mock / 模拟器已验）
 
 | 门禁项目 | 实测结果 |
 |---|---|
-| SwiftPM 全量单元测试（8 个 Target） | **669 / 669 PASS**（48 XCTest + 621 Swift Testing：`HoyiProtocolTests` 54、`HoyiSessionTests` 72、`HoyiBluetoothTests` 81、`HoyiDataTests` 167、`HoyiDiagnosticsTests` 18、`HoyiPresentationTests` 122、`HoyiAITests` 93、`HoyiNetworkTests` 62；覆盖 Schema 4 高级曲线、Share v3、`HotSwitchExecutionController` 热切引擎与断秤保护、`stage-markers` 旁路与跨端兼容同步、`BeanGrindRecommendation` 加权研磨度推荐、9 档动态岛、6+3 CSV、HOYI.AI / Open MCP 全量 1–20 段与防降级校验） |
+| SwiftPM 全量单元测试（8 个 Target） | **685 / 685 PASS**（48 XCTest + 637 Swift Testing：`HoyiProtocolTests` 54、`HoyiSessionTests` 72、`HoyiBluetoothTests` 81、`HoyiDataTests` 171、`HoyiDiagnosticsTests` 18、`HoyiPresentationTests` 134、`HoyiAITests` 93、`HoyiNetworkTests` 62；含 `BaristaPresencePreferencesStore` 沙盒与 23 组同步隔离、`PreheatEtaEstimator` 三温区斜率/热透/去重、`BrewAcousticRadarEngine` 声学雷达与热切通道抑制、`CupWakeDetector` 抗震放杯、`BarStandbyDimPolicy` 亮度安全归还与分层唤醒、`AdvancedCurveEditorCopyPolicy` 措辞与补偿自动展开） |
 | Web Share v3 跨端解码测试（Node） | **17 / 17 PASS**（`scripts/test_web_curve_v3.mjs`；`node --check website/curve/curve.js` & `website/app.js` 均 OK，零 RUM/统计代码） |
-| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | 9 类分片全量基线双端全通过；`v0.10.0` 定向复验 5 类受影响套件双端 **5 / 5 PASS**：`CoreBrewFlowUITests`（iPad 103.6s / iPhone 107.5s）、`M2CurvesAndSequencesUITests`（`testM7b` 98.4s / 89.9s，`testM2` 53.5s / 147.4s）、`M2BeansAndHistoryUITests`（iPad 169.3s / iPhone 135.9s）、`M5aUpstreamSyncUITests`（iPad 96.6s / iPhone 91.0s）、`M5bAiWorkbenchUITests`（iPad 210.5s / iPhone 229.6s） |
-| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`122,052` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
-| OpenSpec 严格校验 & `Info.plist` | Active **30 / 30 PASS** & Archived **25 / 25 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`；零 `.entitlements` 新增 |
+| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | `v0.11.0` 受影响 5 类套件双端 **5 / 5 PASS**：`CoreBrewFlowUITests`（iPad 95.0s / iPhone 103.6s）、`M2CurvesAndSequencesUITests`（iPad 227.2s + `testM7b` 77.8s / iPhone `testM2` 204.0s + `testM7b` 74.4s）、`M5bAiWorkbenchUITests`（iPad 388.9s / iPhone 388.8s）、`M5cDeviceHubLanUITests`（iPad 274.2s / iPhone 318.1s）、`M6bExperienceUITests`（iPad 113.3s / iPhone 44.2s） |
+| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`125,545` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
+| OpenSpec 严格校验 & `Info.plist` | Active **32 / 32 PASS** & Archived **26 / 26 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`；零 `.entitlements` 新增 |
 | 公开仓隐私与安全审计（`scripts/audit_public_safety.py`） | **0 findings**（全量提交历史、远端配置与工作树零公司信息、零密钥、零本机绝对路径） |
-| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.10.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.10.0/OpenHOYI-v0.10.0-unsigned.ipa)：`6a13a70ca1cd142e704e19ed2bbadcde35238a796ae9eb3fa88fb528840964bd`（[Release v0.10.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0)） |
+| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.11.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.11.0/OpenHOYI-v0.11.0-unsigned.ipa)：`f83001e12c490316d35e42e72e6b17f78e3cd9b0a2da824056885eef5d782a59`（[Release v0.11.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0)） |
 
 #### 待真机验收明细（真实 HOYI 硬件与实网环境）
 
+- **真实 HOYI 冷机预热与后台通知（`v0.11.0`）**：验证真实冷机三温区升温斜率 EMA 收敛与 ETA 准确度、冲煮头热透计时节奏，以及真机锁屏与 Apple Watch 本地通知送达和权限拒绝降级体验。
+- **真实物理镜头、无线伴侣与开源开发摄像头**：验证真实 iPhone / iPad 相机无底静默录拍（对焦/AE-AF 锁与补光灯）、iPadOS 17+ USB-C 外接 UVC 摄像头、跨实机 iPad ↔ iPhone 局域网 `Shot Camera v1` 配对录拍与分片回传、物理 ESP32-CAM / 树莓派开发摄像头及真实多模态 API Key 视觉复盘。
+- **真机声学雷达混音、OLED 亮度恢复与放杯抗误触（`v0.11.0`）**：验证 `BrewAcousticSynthPlayer` 与后台音乐 App 的 CoreAudio 混音及 Taptic 触觉手感、真实 `UIScreen.brightness` 降暗并在点屏/放杯/退后台/告警退出时准确归还，以及真实蓝牙秤放杯唤醒在磨豆机与吧台桌面震动下的抗误触表现。
 - **真实 HOYI 咖啡机（`1.1.3`–`1.1.6`）物理 `0x02` 实时热切与断秤急停**：验证 1–20 段高级曲线（恒压 / 跟随 / 控流 / 停泵闷蒸）按液重、时间、水量切段时的真机连续承压与无泄压切换、单杯末段液重覆写、物理蓝牙秤中途关机/断连触发急停，以及 `0x08` 拨杆保护拦截。
 - 真实 HOYI 咖啡机（`1.1.3`–`1.1.6`）执行语义向导生成的 4 套风格曲线、单次覆盖水温/目标重、预测到重停机与余滴滞后自学习、被动左拨杆观测、萃取中 BLE 重连帧边界重同步、除垢安全门禁与 20 秒锅炉温稳观察。
 - 真实蓝牙秤（5 品牌 12 类）去皮确认、切秤/重连断段净液重落盘与低电提醒。
 - 跨真实 iPad / iPhone 同一 Wi-Fi 下的局域网全量同步：iOS 本地网络权限弹窗、Bonjour 自动发现、6 位配对码/扫码/主机手动批准配对、Schema 4 高级曲线与 `stage-markers` 切段标记跨端同步、DHCP 换 IP 自动刷新及大壁纸分片传输；以及真实 iCloud Drive 选目录同步与相册权限流程。
-- 真机系统 MetricKit 崩溃/退出异步投递、Siri / 快捷指令 / Action Button 进程内调用（含真机休眠门禁）、Taptic Engine 触觉手感与真机告警退场吧台看板。
+- 真机系统 MetricKit 崩溃/退出异步投递、Siri / 快捷指令 / Action Button 进程内调用（含真机休眠门禁）与真机告警退场吧台看板。
 - 真实局域网 BeanShelf / Open MCP 客户端联调、切后台排空停服及回前台重建。
 - 真实付费多模型 API Key 联网长推理深度分析（不限工具步数）、豆仓 AI 推荐起草与复核往返、DeepSeek OCR 确认条与 Visualizer.coffee 线上直传。
 

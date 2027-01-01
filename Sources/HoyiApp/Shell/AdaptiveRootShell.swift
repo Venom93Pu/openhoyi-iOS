@@ -75,6 +75,8 @@ struct AdaptiveRootShell: View {
     @State private var showingExtraction: Bool = false
     @State private var showingScaleConnectionSheet: Bool = false
     @State private var showingBarStandby: Bool = false
+    @State private var barStandbyDisplayMode: BarStandbyDisplayMode = .bright
+    @State private var barStandbyIdleResetNonce: Int = 0
     @State private var pendingIntentOpenAiLatestShot: Bool = false
     @State private var loadedWallpaperImage: UIImage?
     @State private var loadedWallpaperCacheKey: String?
@@ -117,8 +119,24 @@ struct AdaptiveRootShell: View {
         )
     }
 
+    private struct CupWakeArmSyncKey: Equatable {
+        let visible: Bool
+        let enabled: Bool
+    }
+
+    private var cupWakeArmSyncKey: CupWakeArmSyncKey {
+        CupWakeArmSyncKey(
+            visible: barStandbyVisible,
+            enabled: store.baristaPresenceSettings.barStandbyCupWakeEnabled
+        )
+    }
+
     private var barStandbyVisible: Bool {
         showingBarStandby && !mustDismissBarStandby
+    }
+
+    private var preheatRailEtaInlineText: String? {
+        store.preheatEtaSnapshot.railInlineStatusText(language: store.language)
     }
 
     private var wallpaperLoadKey: String {
@@ -187,7 +205,13 @@ struct AdaptiveRootShell: View {
                     BarStandbyDashboardView(
                         store: store,
                         decision: decision,
-                        onExit: { showingBarStandby = false }
+                        displayMode: barStandbyDisplayMode,
+                        mustDismiss: mustDismissBarStandby,
+                        isForegroundActive: scenePhase == .active,
+                        idleResetNonce: barStandbyIdleResetNonce,
+                        onRequestEnterDim: { enterBarStandbyDim() },
+                        onWakeTrigger: { trigger in handleBarStandbyWake(trigger: trigger) },
+                        onExit: { closeBarStandbyAndRestoreBrightness() }
                     )
                     .transition(.opacity)
                     .zIndex(50)
@@ -196,15 +220,61 @@ struct AdaptiveRootShell: View {
             .hoyiTypeBoundary()
             .onAppear {
                 bindAppIntentBridge()
+                store.updateAppSceneActive(scenePhase == .active)
+                syncCupWakeArming()
                 syncBarStandbyIdleTimer()
+            }
+            .onDisappear {
+                store.screenBrightnessController.restoreIfNeeded()
+                store.disarmCupWake()
             }
             .task(id: wallpaperLoadKey) {
                 await reloadWallpaperImageIfNeeded()
             }
+            .onChange(of: scenePhase) { _, newPhase in
+                store.updateAppSceneActive(newPhase == .active)
+                if newPhase != .active {
+                    store.screenBrightnessController.restoreIfNeeded()
+                    if barStandbyDisplayMode == .dimmed {
+                        barStandbyDisplayMode = .bright
+                    }
+                }
+                barStandbyIdleResetNonce &+= 1
+            }
             .onChange(of: mustDismissBarStandby) { _, blocked in
                 if blocked {
-                    showingBarStandby = false
+                    handleBarStandbyWake(trigger: .safetyMustDismiss)
                 }
+            }
+            .onChange(of: showingBarStandby) { _, visible in
+                if !visible {
+                    store.screenBrightnessController.restoreIfNeeded()
+                    barStandbyDisplayMode = .bright
+                    store.disarmCupWake()
+                }
+            }
+            .onChange(of: cupWakeArmSyncKey) { _, _ in
+                syncCupWakeArming()
+            }
+            .onChange(of: store.runtimeMode) { _, _ in
+                store.screenBrightnessController.restoreIfNeeded()
+                barStandbyDisplayMode = .bright
+                barStandbyIdleResetNonce &+= 1
+                syncCupWakeArming()
+            }
+            .onChange(of: store.sleepRaw) { oldSleep, newSleep in
+                if barStandbyVisible && oldSleep == 1 && newSleep == 0 {
+                    handleBarStandbyWake(trigger: .machineAwoke)
+                }
+            }
+            .onChange(of: store.cupWakeTriggerNonce) { _, _ in
+                guard barStandbyVisible,
+                      case .cupPlaced = store.cupWakeTriggerEvent else {
+                    return
+                }
+                // `AppShellStore.evaluateBarStandbyCupWake` already plays `.cupWake` chime + haptic
+                // atomically when bumping `cupWakeTriggerNonce`; do not play a duplicate cue here.
+                handleBarStandbyWake(trigger: .cupPlaced)
             }
             .onChange(of: standbyIdleSyncKey) { oldKey, newKey in
                 if oldKey.visible != newKey.visible {
@@ -220,7 +290,7 @@ struct AdaptiveRootShell: View {
             }
             .onChange(of: store.shotState) { _, newState in
                 if newState == .starting || newState == .running || newState == .stopRequested || newState == .outcomeUnknown {
-                    showingBarStandby = false
+                    closeBarStandbyAndRestoreBrightness()
                     showingScaleConnectionSheet = false
                     store.closeAiWorkbench()
                     store.closeMcpEditorHandoff()
@@ -231,7 +301,7 @@ struct AdaptiveRootShell: View {
             }
             .onChange(of: store.isShotActiveOrUnsettled) { _, active in
                 if active {
-                    showingBarStandby = false
+                    closeBarStandbyAndRestoreBrightness()
                     showingScaleConnectionSheet = false
                     store.closeAiWorkbench()
                     store.closeMcpEditorHandoff()
@@ -395,12 +465,67 @@ struct AdaptiveRootShell: View {
     }
 
     private func openAiForLatestShotFromIntent() {
-        showingBarStandby = false
+        closeBarStandbyAndRestoreBrightness()
         showingScaleConnectionSheet = false
         if let latestEnded = store.historyEntries.first(where: { $0.status == .ended }) {
             store.openAiDeepAnalysis(forShotId: latestEnded.id)
         } else {
             store.openAiWorkbench()
+        }
+    }
+
+    private func enterBarStandbyDim() {
+        guard barStandbyVisible,
+              scenePhase == .active,
+              !mustDismissBarStandby else {
+            return
+        }
+        barStandbyDisplayMode = .dimmed
+        store.screenBrightnessController.enterDim()
+    }
+
+    private func closeBarStandbyAndRestoreBrightness() {
+        store.screenBrightnessController.restoreIfNeeded()
+        barStandbyDisplayMode = .bright
+        showingBarStandby = false
+        store.disarmCupWake()
+    }
+
+    private func syncCupWakeArming() {
+        if barStandbyVisible && store.baristaPresenceSettings.barStandbyCupWakeEnabled {
+            store.armCupWake()
+        } else {
+            store.disarmCupWake()
+        }
+    }
+
+    private func handleBarStandbyWake(trigger: BarStandbyWakeTrigger) {
+        let action = BarStandbyDimPolicy.wakeAction(
+            currentMode: barStandbyDisplayMode,
+            trigger: trigger,
+            cupWakeDestination: store.baristaPresenceSettings.barStandbyCupWakeDestination
+        )
+        switch action {
+        case .none:
+            break
+        case .brightenToStandby:
+            store.screenBrightnessController.restoreIfNeeded()
+            barStandbyDisplayMode = .bright
+            barStandbyIdleResetNonce &+= 1
+            if barStandbyVisible && store.baristaPresenceSettings.barStandbyCupWakeEnabled {
+                store.armCupWake()
+            }
+        case .exitStandby(let destination):
+            closeBarStandbyAndRestoreBrightness()
+            store.selectDestination(.brew)
+            switch destination {
+            case .home:
+                showingExtraction = false
+            case .extraction:
+                showingExtraction = true
+            }
+        case .forceDismissSafety:
+            closeBarStandbyAndRestoreBrightness()
         }
     }
 
@@ -443,6 +568,7 @@ struct AdaptiveRootShell: View {
                         isBrewing: store.isNavigationLocked,
                         variant: .rail,
                         compact: true,
+                        etaInlineText: preheatRailEtaInlineText,
                         onAction: { Task { await store.handleStatusCardAction() } }
                     )
                 }
@@ -488,6 +614,7 @@ struct AdaptiveRootShell: View {
                         isBrewing: store.isNavigationLocked,
                         variant: .rail,
                         compact: false,
+                        etaInlineText: preheatRailEtaInlineText,
                         onAction: { Task { await store.handleStatusCardAction() } }
                     )
 
@@ -602,6 +729,7 @@ struct AdaptiveRootShell: View {
                 sleepRaw: store.sleepRaw,
                 isBrewing: store.isNavigationLocked,
                 variant: .compactChip,
+                etaInlineText: preheatRailEtaInlineText,
                 onAction: { Task { await store.handleStatusCardAction() } }
             )
 
@@ -726,6 +854,8 @@ struct AdaptiveRootShell: View {
                     onOpenExtraction: { showingExtraction = true },
                     onOpenStandbyDashboard: {
                         if !mustDismissBarStandby {
+                            barStandbyDisplayMode = .bright
+                            barStandbyIdleResetNonce &+= 1
                             showingBarStandby = true
                         }
                     }

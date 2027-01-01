@@ -136,6 +136,7 @@ extension AppShellStore {
         isBackupOperationInFlight = false
         resetBrewOverrideStateForSandboxSwitch()
         resetEcoCareSnapshotsForSandboxSwitch()
+        resetBaristaPresenceStateForSandboxSwitch()
     }
 
     func instantiateM2Stores(sandbox targetSandbox: StorageSandbox) async {
@@ -198,6 +199,7 @@ extension AppShellStore {
         )
         await instantiateBrewOverrideStores(sandbox: targetSandbox)
         await instantiateEcoCareStores(sandbox: targetSandbox)
+        await instantiateBaristaPresenceStores(sandbox: targetSandbox)
     }
 
     func rebuildLocalizedCurveLibraryForLanguage() async {
@@ -237,6 +239,7 @@ extension AppShellStore {
         await refreshBeanAndJournalSnapshots()
         await refreshAiAnalysisReports()
         await refreshEcoCareSnapshots()
+        await reloadBaristaPresencePreferences()
     }
 
     private func reloadM2MediaPreferences() async {
@@ -898,6 +901,7 @@ extension AppShellStore {
         activeShotSequenceDoc = nil
         activeFeedbackShotId = nil
         brewFeedbackTracker = BrewFeedbackTracker()
+        resetAcousticRadarTrackingState()
         setLiveShotPointsInternal([])
         setActiveShotMetadataInternal(
             shotId: nil,
@@ -1815,6 +1819,17 @@ extension AppShellStore {
     // MARK: - Post-Shot Lifecycle Wiring (Usage Ledger, Journal, Bean Settlement, Feedback)
 
     func claimAndBeginFeedbackOnShotStart(shotId: String, curveItem: CurveLibraryItem?, slot: Int) async {
+        let radarKind = resolveAcousticRadarShotKind(curveItem: curveItem)
+        let radarTargetWeight = resolveAcousticRadarTargetWeightHundredthsGram(
+            kind: radarKind,
+            curveItem: curveItem
+        )
+        beginAcousticRadarForShot(
+            shotId: shotId,
+            kind: radarKind,
+            targetWeightHundredthsGram: radarTargetWeight,
+            startedAtMs: activeShotStartMonotonicMs ?? monotonicNowMsInternal()
+        )
         _ = try? await claimBeanDoseIfReady(shotId: shotId, passive: false)
         let preinfusion = curveItem?.factoryCurve?.preinfusionSeconds
             ?? curveItem?.customDocument?.configuration?.preinfusionSeconds
@@ -1995,6 +2010,9 @@ extension AppShellStore {
                 onBrewFeedbackReady?(feedback.level)
             }
         }
+
+        // 5. v0.11.0 Brew Acoustic Radar finish cue (yields `.shotComplete` when voice encouragement is on).
+        finishAcousticRadarForShot(status: status, reason: reason, isPassiveShot: isPassiveShot)
 
         await refreshCurveLibrarySnapshots()
     }

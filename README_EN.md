@@ -6,7 +6,7 @@
 
 **A native SwiftUI control center for HOYI espresso machines on iPad &amp; iPhone**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.10.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0)
+[![Latest Release](https://img.shields.io/badge/Release-v0.11.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-step-free-self-signing-install)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#build-from-source)
@@ -85,16 +85,20 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 
 ### Reliable Native Espresso Machine Control
 - **Readable bar console**: Large dot-matrix brew and steam boiler temperatures stay legible from across the counter. Tap the frameless **Menu** button at the top of Home to open today's bean lineup, or adjust temperature, brew-ratio yield, or an advanced curve's final target weight for a single shot without altering your saved recipe.
+- **Self-learning preheat countdown &amp; background ready alerts**: Learns your machine's heating pace across temperature zones to estimate remaining warmup time, with an optional grouphead soak timer (never disguising boiler temperature as a grouphead sensor). Plays a gentle foreground chime when ready and delivers a single deduplicated local notification when in the background or locked (quiet on everyday `±1°C` tweaks, and requests notification permission only when you opt in).
+- **5×7 LED dot-matrix OLED dim standby &amp; cup-drop wake**: After idle time, the full-screen bar standby screen smoothly enters a pure-black 5×7 dot-matrix dim view (hiding unlit dots with periodic subtle pixel shift to protect OLED panels and restoring your original brightness on exit). Tap the screen to return to bright standby, or set a cup steadily onto your Bluetooth scale to leave standby straight into brew prep—with instant full-brightness dismissal on any blocking machine alarm.
 - **Hardware safety first**: Control is enabled only on verified **`1.1.3`–`1.1.6`** firmware; all other versions stay read-only. Blocking machine alarms halt commands immediately, pulling the physical left brew lever enters read-only observation without showing misleading stop buttons, scale-required advanced curves refuse to start without a scale and stop immediately if the scale drops mid-shot, and real-device stability safeguards keep long countertop standby sessions dependable.
-- **Everyday station polish**: Full-screen bar standby mode, 20-second boiler stability cues, low-battery Bluetooth scale alerts, guided descaling and backflush care checks (verifying steam is off and boiler cooled down), plus Siri and Shortcuts queries and safe sleep.
+- **Everyday station polish**: 20-second boiler stability cues, low-battery Bluetooth scale alerts, guided descaling and backflush care checks (verifying steam is off and boiler cooled down), plus Siri and Shortcuts queries and safe sleep.
 
-### Liquid-Weight-First 1–20 Stage Advanced Curves &amp; Guided Wizard
+### Liquid-Weight-First 1–20 Stage Advanced Curves &amp; Clearer Curve Editor
 - **Go beyond 4 firmware stages**: Compose **1–20 stage advanced curves** freely mixing **constant pressure, pressure follow, flow control, and pump-off bloom pauses**—advancing automatically by live cup weight (g), time (s), or water volume (mL). Includes 4 built-in read-only advanced templates, lossless upgrade from traditional curves, lossy downgrade with clear notices, and **Advanced** category + **My Custom Only** library filters.
+- **Upstream-aligned natural copy &amp; one-tap quick templates**: A unified **Classic | Advanced** bar switch sits at the top of both editors, with an in-editor **Apply Template** menu for all 4 built-in advanced presets (with replacement confirmation) and an **App-Only** info badge. A 2×2 summary grid presents temperature, stages, cut mode, and cup target cleanly; every stage action shows a live plain-language explanation, separates mid-shot cuts from final stop rules, folds safety limits into a single expandable **Safety Fallback** row (auto-expanding whenever a curve carries a non-zero final weight offset), and offers **Save** alongside **Save &amp; Use →** for one-tap activation.
 - **Build curves without memorizing raw numbers**: Pick from four familiar styles—**Classic 9 bar**, **Lever Decline**, **Light-Roast Long Bloom**, and **Gentle Low Pressure**—then tune pre-infusion, peak, and taper. Switch into full stage-by-stage editing whenever you want fine control.
-- **Tap the chart to jump straight to a stage**: Tap any section on the top spline preview to highlight it and scroll right to its parameters.
+- **Tap the chart to jump straight to a stage**: Tap any section on the top spline preview to highlight it and scroll right to its parameters; modal editors disable accidental pull-to-dismiss so scrolling in landscape never drops unsaved edits.
 - **Share v3 &amp; community imports**: Factory, traditional, and 1–20 stage advanced curves share one smooth chart renderer. **Share v3** links and QR codes decode locally in the built-in web relay (`website/curve/`) with full 1–20 stage previews and one-tap app import, alongside approximate imports from **Decent, GaggiMate, and Meticulous**.
 
-### Predictive Stop-by-Weight &amp; 12 Bluetooth Scale Adapters
+### Acoustic Espresso Radar, Predictive Stop-by-Weight &amp; 12 Bluetooth Scale Adapters
+- **Eyes-free acoustic &amp; haptic espresso radar**: Keep your eyes on the naked portafilter stream instead of staring at the chart. Pure-memory synthesized audio cues mix gently with your background music without ever blocking controls, with a 3-mode toggle (**Key Events** default / **Full** / **Off**) right in the Extraction top bar. Announces first drip, advanced stage transitions, final 3/2/1 g countdown, and natural finish (yielding automatically to encouraging voice cues and staying silent on pour-over sequences), while **Full** mode adds Ghost-curve drift and steady-pressure channeling alerts.
 - **5 brands, 12 scale variants**: Works with popular models from BOOKOO, Felicita, TIMEMORE, Acaia, and DiFluid, supporting hardware/software tare and automatic stop-by-weight.
 - **Gets closer to your target weight &amp; records true settled yield**: While connected to a scale, the app predicts pump stop early from live flow rate, observes post-stop dripping non-blockingly to refine future lag calibration, and saves the settled final cup weight to your shot history and AI review without inflating shot duration (preserving the pre-lift peak if you lift the cup early)—while stopping immediately if a scale disconnects or times out during a weight-driven shot.
 
@@ -131,7 +135,7 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 One Universal installer covers both **iPad and iPhone** and uses just **1 free Apple ID App ID**—no jailbreak and no paid Apple Developer account required.
 
 1. **Download the unsigned IPA**
-   Download [`OpenHOYI-v0.10.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.10.0/OpenHOYI-v0.10.0-unsigned.ipa) from [GitHub Releases (v0.10.0)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0) (and optionally verify integrity with `SHA256SUMS.txt` on the same page).
+   Download [`OpenHOYI-v0.11.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.11.0/OpenHOYI-v0.11.0-unsigned.ipa) from [GitHub Releases (v0.11.0)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0) (and optionally verify integrity with `SHA256SUMS.txt` on the same page).
 2. **Install with your preferred sideloading tool**
    - **SideStore (recommended, computer-free refresh)**: Open SideStore on your iPad/iPhone, tap `+`, and choose the downloaded IPA.
    - **AltStore**: Run AltServer on macOS/Windows over the same Wi-Fi (or USB) and import the IPA in AltStore.
@@ -189,35 +193,39 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for full setup details and pre-PR checks.
 
 All core logic, safety guards, and iPad/iPhone UI flows have been verified through unit tests, the isolated offline Mock sandbox, and dual-simulator UI testing (**verified in unit tests / Mock / simulators**). However, **simulated tests are never a substitute for real espresso hardware**—the following real-hardware items remain **pending physical-device acceptance**:
 
-- Live **1–20 stage advanced curve real-time hot-switching** (`0x02`) on a physical HOYI machine (`1.1.3`–`1.1.6`) across pressure, follow, flow, and bloom transitions—plus physical Bluetooth scale mid-shot disconnect emergency stop, mid-shot BLE recovery, real scale tare and adaptive drip-lag learning, and guided descaling checks;
+- Live **1–20 stage advanced curve real-time hot-switching** (`0x02`) on a physical HOYI machine (`1.1.3`–`1.1.6`) across pressure, follow, flow, and bloom transitions—plus real cold-start boiler heating slope convergence, physical Bluetooth scale mid-shot disconnect emergency stop, mid-shot BLE recovery, real scale tare and adaptive drip-lag learning, and guided descaling checks;
+- Real-device audio, notifications, brightness, and vibration handling: CoreAudio background music mixing and Taptic Engine feel during acoustic cues, iPhone lock-screen and Apple Watch preheat local notification delivery, real `UIScreen.brightness` dimming and restoration on exit/background/alarm, and physical Bluetooth scale cup-drop wake vs grinder/countertop vibration rejection;
 - Local Wi-Fi auto-discovery, 6-digit PIN / QR pairing, and full incremental sync between physical iPads/iPhones, long-term iCloud Drive folder sync, plus local-network Bonjour discovery for BeanShelf and Open MCP;
 - Physical iPhone/iPad camera recording (focus/AE-AF lock and torch), iPadOS 17+ USB-C external UVC cameras, cross-device physical iPad ↔ iPhone Wireless Camera Companion recording/transfer, physical ESP32-CAM / Raspberry Pi `OpenHOYI Shot Camera v1` cameras, and live multimodal API visual reviews;
-- On-device Siri / Shortcuts invocation, Taptic Engine feedback, paid live AI provider calls, and direct Visualizer.coffee uploads;
+- On-device Siri / Shortcuts invocation, paid live AI provider calls, and direct Visualizer.coffee uploads;
 
 Please stay beside the machine during your first real runs and report any hardware quirks via [GitHub Issues](https://github.com/Venom93Pu/openhoyi-iOS/issues).
 
 <details>
-<summary><strong>Developer Verification &amp; Release Audit Details (v0.10.0)</strong></summary>
+<summary><strong>Developer Verification &amp; Release Audit Details (v0.11.0)</strong></summary>
 
-#### Automated Gates &amp; Audits (`v0.10.0` · Verified in Unit Tests / Mock / Simulators)
+#### Automated Gates &amp; Audits (`v0.11.0` · Verified in Unit Tests / Mock / Simulators)
 
 | Check | Result |
 |---|---|
-| SwiftPM unit tests (8 test targets) | **669 / 669 PASS** (48 XCTest + 621 Swift Testing: `HoyiProtocolTests` 54, `HoyiSessionTests` 72, `HoyiBluetoothTests` 81, `HoyiDataTests` 167, `HoyiDiagnosticsTests` 18, `HoyiPresentationTests` 122, `HoyiAITests` 93, `HoyiNetworkTests` 62 — covering Schema 4 advanced curves, Share v3, `HotSwitchExecutionController` &amp; scale-disconnect emergency stop, `stage-markers` sidecars &amp; backward-compatible sync, `BeanGrindRecommendation`, 9-tier Dynamic Island, 6+3 CSV, and full 1–20 stage HOYI.AI / Open MCP parity + anti-downgrade guards) |
+| SwiftPM unit tests (8 test targets) | **685 / 685 PASS** (48 XCTest + 637 Swift Testing: `HoyiProtocolTests` 54, `HoyiSessionTests` 72, `HoyiBluetoothTests` 81, `HoyiDataTests` 171, `HoyiDiagnosticsTests` 18, `HoyiPresentationTests` 134, `HoyiAITests` 93, `HoyiNetworkTests` 62 — including `BaristaPresencePreferencesStore` live/mock isolation &amp; 23-group sync invariance, `PreheatEtaEstimator` 3-zone EMA slopes &amp; alert dedup, `BrewAcousticRadarEngine` &amp; post-hotswitch channeling suppression, `CupWakeDetector` vibration rejection, `BarStandbyDimPolicy` brightness capture/restore &amp; two-tier wake, and `AdvancedCurveEditorCopyPolicy` copy &amp; non-zero compensation auto-expand) |
 | Web Share v3 cross-codec tests (Node) | **17 / 17 PASS** (`scripts/test_web_curve_v3.mjs`; `node --check website/curve/curve.js` &amp; `website/app.js` OK, zero RUM/analytics) |
-| Dual-simulator sharded Mock XCUITests (iPad Pro 11" M5 + iPhone 18 Pro Max) | 9-suite baseline all passing on both devices; `v0.10.0` targeted 5-suite regression **5 / 5 PASS** on both devices: `CoreBrewFlowUITests` (iPad 103.6s / iPhone 107.5s), `M2CurvesAndSequencesUITests` (`testM7b` 98.4s / 89.9s, `testM2` 53.5s / 147.4s), `M2BeansAndHistoryUITests` (iPad 169.3s / iPhone 135.9s), `M5aUpstreamSyncUITests` (iPad 96.6s / iPhone 91.0s), `M5bAiWorkbenchUITests` (iPad 210.5s / iPhone 229.6s) |
-| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `122,052` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 10,903` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
-| OpenSpec strict validation &amp; `Info.plist` | Active **30 / 30 PASS** &amp; Archived **25 / 25 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK`; zero `.entitlements` added |
+| Dual-simulator sharded Mock XCUITests (iPad Pro 11" M5 + iPhone 18 Pro Max) | `v0.11.0` targeted 5-suite verification **5 / 5 PASS** on both devices: `CoreBrewFlowUITests` (iPad 95.0s / iPhone 103.6s), `M2CurvesAndSequencesUITests` (iPad 227.2s + `testM7b` 77.8s / iPhone `testM2` 204.0s + `testM7b` 74.4s), `M5bAiWorkbenchUITests` (iPad 388.9s / iPhone 388.8s), `M5cDeviceHubLanUITests` (iPad 274.2s / iPhone 318.1s), `M6bExperienceUITests` (iPad 113.3s / iPhone 44.2s) |
+| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `125,545` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 10,903` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
+| OpenSpec strict validation &amp; `Info.plist` | Active **32 / 32 PASS** &amp; Archived **26 / 26 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK`; zero `.entitlements` added |
 | Public safety &amp; privacy audit (`scripts/audit_public_safety.py`) | **0 findings** (across remotes, git config, commit history, and tracked/historical blobs) |
-| Unsigned IPA SHA-256 | [`OpenHOYI-v0.10.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.10.0/OpenHOYI-v0.10.0-unsigned.ipa): `6a13a70ca1cd142e704e19ed2bbadcde35238a796ae9eb3fa88fb528840964bd` ([Release v0.10.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0)) |
+| Release Unsigned IPA SHA-256 | [`OpenHOYI-v0.11.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.11.0/OpenHOYI-v0.11.0-unsigned.ipa): `f83001e12c490316d35e42e72e6b17f78e3cd9b0a2da824056885eef5d782a59` ([Release v0.11.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0)) |
 
 #### Pending Physical Hardware &amp; Live Network Acceptance
 
+- **Physical HOYI cold-start heating slope &amp; lock-screen alerts (`v0.11.0`)**: real 3-zone EMA heating slope convergence and ETA accuracy, optional grouphead soak timing, and physical iPhone lock-screen / Apple Watch local notification delivery and permission-denied fallback.
+- **Physical cameras, Wireless Companion &amp; DIY LAN cameras**: real iPhone/iPad silent capture (focus/AE-AF lock and torch), iPadOS 17+ USB-C external UVC capture, cross-device physical iPad ↔ iPhone `Shot Camera v1` pairing/transfer, physical ESP32-CAM / Raspberry Pi cameras, and live multimodal API visual reviews.
+- **Physical audio mixing, OLED brightness restoration &amp; cup-drop vibration rejection (`v0.11.0`)**: `BrewAcousticSynthPlayer` CoreAudio background music mixing and Taptic feel, real `UIScreen.brightness` dim/restore across tap, cup wake, backgrounding, and alarm exits, plus physical Bluetooth scale cup-drop wake under grinder and countertop vibration.
 - **Physical HOYI machine (`1.1.3`–`1.1.6`) live `0x02` stage hot-switching &amp; physical scale disconnect stop**: real-machine transitions across 1–20 stage constant pressure / follow / flow / bloom steps (weight, time, and water triggers), single-shot final target weight override, immediate emergency stop on physical Bluetooth scale power-off/disconnect, and `0x08` lever-write guard.
 - Physical HOYI machine (`1.1.3`–`1.1.6`) runs across all 4 semantic curve styles, single-shot overrides, predictive stop-by-weight &amp; drip-lag learning, passive physical left-lever observation, mid-shot BLE frame resynchronization, descaling safety gates, and 20-second boiler thermal stability.
 - Physical Bluetooth scale tare confirmation, scale switch/reconnect beverage-weight segmentation, and low-battery alerts.
 - Cross-device physical iPad / iPhone Local Wi-Fi Full Sync: Local Network permission prompts, Bonjour peer discovery, 6-digit PIN / QR / host-approval pairing, Schema 4 curves &amp; `stage-markers` cross-device sync, DHCP IP refresh, and chunked large-wallpaper transfer; plus native iCloud Drive folder sync and Photos add-only permission prompts.
-- On-device MetricKit crash/exit payload delivery, Siri / Shortcuts / Action Button execution (including live machine sleep safety gates), Taptic feedback, and live alarm auto-dismissal on the bar standby screen.
+- On-device MetricKit crash/exit payload delivery, Siri / Shortcuts / Action Button execution (including live machine sleep safety gates), and live alarm auto-dismissal on the bar standby screen.
 - On-device cross-device Bonjour discovery for BeanShelf / Open MCP, and background drain/resume lifecycle.
 - Live paid multi-provider HOYI.AI long-reasoning conversations (unbounded tool calls), AI curve drafting &amp; review round-trips, DeepSeek OCR consent flow, and live Visualizer.coffee uploads.
 

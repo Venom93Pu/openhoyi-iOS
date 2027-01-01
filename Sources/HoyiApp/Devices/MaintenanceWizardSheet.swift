@@ -3,24 +3,272 @@ import HoyiPresentation
 import HoyiProtocol
 import SwiftUI
 
-// MARK: - Boiler Thermal Stability Badge ("锅炉温稳", never grouphead thermal saturation)
+// MARK: - Boiler Thermal Stability & Preheat ETA Badge
 
-/// Compact indicator displaying the brew boiler's 20-second sliding-window temperature stability.
-/// Explicitly labels `.boilerStable` as **「锅炉温稳」** ("Boiler Temp Stable") so users never
-/// mistake boiler stability for full grouphead thermal saturation.
+/// Compact in-place indicator displaying boiler preheat ETA, 20-second thermal stabilization,
+/// optional grouphead soak countdown (with inline Skip), and honest ready state.
+/// Explicitly distinguishes boiler-only stability from completed grouphead soak and never
+/// misrepresents boiler temperature as measured grouphead temperature.
 struct BoilerStabilityBadgeView: View {
     let assessment: BoilerStabilityAssessment
     let compact: Bool
+    var etaSnapshot: PreheatEtaSnapshot? = nil
+    var store: AppShellStore? = nil
+
+    @State private var showPreheatPopover: Bool = false
+    @State private var hapticTick: Int = 0
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+    @Environment(\.hoyiIsNarrow) private var isNarrow
+
+    private var effectiveEtaSnapshot: PreheatEtaSnapshot? {
+        etaSnapshot ?? store?.preheatEtaSnapshot
+    }
 
     var body: some View {
+        if let snapshot = effectiveEtaSnapshot, snapshot.phase != .unavailable {
+            etaPhaseBadgeRow(snapshot: snapshot)
+                .hoyiHaptic(.selection, trigger: hapticTick)
+        } else {
+            legacyAssessmentBadge
+                .hoyiHaptic(.selection, trigger: hapticTick)
+        }
+    }
+
+    @ViewBuilder
+    private func etaPhaseBadgeRow(snapshot: PreheatEtaSnapshot) -> some View {
+        let lang = strings.language
+        let primary = snapshot.primaryStatusText(language: lang)
+        let secondary = compact ? nil : snapshot.secondaryStatusText(language: lang)
+        let isSoaking: Bool = {
+            if case .soaking = snapshot.phase { return true }
+            return false
+        }()
+
+        if let primary {
+            HStack(spacing: 8) {
+                if let store {
+                    Button {
+                        hapticTick &+= 1
+                        showPreheatPopover = true
+                    } label: {
+                        etaCapsuleContent(
+                            phase: snapshot.phase,
+                            primary: primary,
+                            secondary: secondary,
+                            interactive: true
+                        )
+                        .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt), alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.hoyiChrome)
+                    .accessibilityIdentifier(etaAccessibilityIdentifier(for: snapshot.phase))
+                    .popover(isPresented: $showPreheatPopover, arrowEdge: .bottom) {
+                        BoilerPreheatPopoverView(
+                            store: store,
+                            onDismiss: { showPreheatPopover = false }
+                        )
+                        .hoyiTypeBoundary()
+                    }
+                } else {
+                    etaCapsuleContent(
+                        phase: snapshot.phase,
+                        primary: primary,
+                        secondary: secondary,
+                        interactive: false
+                    )
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier(etaAccessibilityIdentifier(for: snapshot.phase))
+                }
+
+                if isSoaking, let store {
+                    Button {
+                        hapticTick &+= 1
+                        store.skipPreheatSoak()
+                    } label: {
+                        Text(HoyiV011Strings.string("preheat_soak_skip", language: lang))
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                            .padding(.horizontal, 12)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .capsule))
+                    .accessibilityIdentifier("boiler_preheat_skip_soak_button")
+                }
+            }
+            .hoyiTypeBoundary()
+        }
+    }
+
+    private func etaCapsuleContent(
+        phase: PreheatPhase,
+        primary: String,
+        secondary: String?,
+        interactive: Bool
+    ) -> some View {
+        let style = badgeStyle(for: phase)
+        let stackSecondary = isNarrow && !compact && secondary != nil && !(secondary?.isEmpty ?? true)
+        let shape = RoundedRectangle(cornerRadius: stackSecondary ? 14 : 999, style: .continuous)
+
+        return HStack(spacing: 6) {
+            badgeLeadingGlyph(for: phase, tint: style.iconTint)
+
+            if stackSecondary, let secondary {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(primary)
+                        .hoyiTypography(.caption, weightOverride: style.primaryWeight, singleLine: true)
+                        .foregroundStyle(style.primaryInk)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(secondary.replacingOccurrences(of: "· ", with: ""))
+                        .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            } else {
+                Text(primary)
+                    .hoyiTypography(.caption, weightOverride: style.primaryWeight, singleLine: true)
+                    .foregroundStyle(style.primaryInk)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                if let secondary, !secondary.isEmpty {
+                    Text(secondary)
+                        .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+
+            if interactive {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(theme.muted)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(shape.fill(style.fill))
+        .overlay {
+            if let stroke = style.stroke {
+                shape.strokeBorder(stroke, lineWidth: 0.75)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func badgeLeadingGlyph(for phase: PreheatPhase, tint: Color) -> some View {
+        switch phase {
+        case .ready:
+            Image(systemName: "thermometer.medium")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(tint)
+        case .cooling:
+            Image(systemName: "thermometer.snowflake")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+        case .soaking:
+            Image(systemName: "timer")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(tint)
+        case .heating, .estimating, .stabilizing, .unavailable:
+            Circle()
+                .fill(tint)
+                .frame(width: 7, height: 7)
+        }
+    }
+
+    private struct BadgeVisualStyle {
+        let iconTint: Color
+        let primaryInk: Color
+        let primaryWeight: Int
+        let fill: Color
+        let stroke: Color?
+    }
+
+    private func badgeStyle(for phase: PreheatPhase) -> BadgeVisualStyle {
+        switch phase {
+        case .ready:
+            return BadgeVisualStyle(
+                iconTint: theme.success,
+                primaryInk: theme.success,
+                primaryWeight: 700,
+                fill: theme.success.opacity(theme.isDark ? 0.18 : 0.12),
+                stroke: nil
+            )
+        case .heating, .soaking:
+            return BadgeVisualStyle(
+                iconTint: theme.preheatAmber,
+                primaryInk: theme.ink,
+                primaryWeight: 700,
+                fill: theme.warningSurface,
+                stroke: theme.warningBorder.opacity(0.65)
+            )
+        case .stabilizing:
+            return BadgeVisualStyle(
+                iconTint: theme.preheatAmber,
+                primaryInk: theme.ink,
+                primaryWeight: 550,
+                fill: theme.innerCellFill,
+                stroke: nil
+            )
+        case .estimating:
+            return BadgeVisualStyle(
+                iconTint: theme.preheatAmber,
+                primaryInk: theme.ink,
+                primaryWeight: 550,
+                fill: theme.innerCellFill,
+                stroke: nil
+            )
+        case .cooling:
+            return BadgeVisualStyle(
+                iconTint: theme.water,
+                primaryInk: theme.ink,
+                primaryWeight: 550,
+                fill: theme.innerCellFill,
+                stroke: nil
+            )
+        case .unavailable:
+            return BadgeVisualStyle(
+                iconTint: theme.muted,
+                primaryInk: theme.muted,
+                primaryWeight: 500,
+                fill: theme.innerCellFill,
+                stroke: nil
+            )
+        }
+    }
+
+    private func etaAccessibilityIdentifier(for phase: PreheatPhase) -> String {
+        switch phase {
+        case .ready:
+            return "boiler_stability_stable_badge"
+        case .stabilizing:
+            return "boiler_stability_stabilizing_badge"
+        case .soaking:
+            return "boiler_preheat_soaking_badge"
+        case .heating:
+            return "boiler_preheat_heating_badge"
+        case .estimating:
+            return "boiler_preheat_estimating_badge"
+        case .cooling:
+            return "boiler_preheat_cooling_badge"
+        case .unavailable:
+            return "boiler_stability_unavailable_badge"
+        }
+    }
+
+    @ViewBuilder
+    private var legacyAssessmentBadge: some View {
         switch assessment.status {
         case .unavailable:
             EmptyView()
         case .boilerStable:
-            HStack(spacing: 5) {
+            let pill = HStack(spacing: 5) {
                 Image(systemName: "thermometer.medium")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(theme.success)
@@ -37,8 +285,30 @@ struct BoilerStabilityBadgeView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(Capsule(style: .continuous).fill(theme.success.opacity(theme.isDark ? 0.18 : 0.12)))
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("boiler_stability_stable_badge")
+
+            if let store {
+                Button {
+                    hapticTick &+= 1
+                    showPreheatPopover = true
+                } label: {
+                    pill
+                        .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt), alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.hoyiChrome)
+                .accessibilityIdentifier("boiler_stability_stable_badge")
+                .popover(isPresented: $showPreheatPopover, arrowEdge: .bottom) {
+                    BoilerPreheatPopoverView(
+                        store: store,
+                        onDismiss: { showPreheatPopover = false }
+                    )
+                    .hoyiTypeBoundary()
+                }
+            } else {
+                pill
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("boiler_stability_stable_badge")
+            }
         case .stabilizing:
             if let remaining = assessment.remainingStableSeconds {
                 HStack(spacing: 5) {
@@ -78,6 +348,221 @@ struct BoilerStabilityBadgeView: View {
                 .padding(.vertical, 5)
                 .background(Capsule(style: .continuous).fill(theme.innerCellFill))
             }
+        }
+    }
+}
+
+/// Interactive popover attached to `BoilerStabilityBadgeView` allowing instant adjustment of
+/// optional grouphead soak duration, preheat ready alert mode, and chime preview.
+private struct BoilerPreheatPopoverView: View {
+    @Bindable var store: AppShellStore
+    let onDismiss: () -> Void
+
+    @State private var hapticTick: Int = 0
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private var alertOptions: [PreheatReadyAlertMode] {
+        [.chime, .chimeVoice, .off]
+    }
+
+    var body: some View {
+        let lang = strings.language
+        let settings = store.baristaPresenceSettings
+        let liveSnapshot = store.preheatEtaSnapshot
+        let isSoaking: Bool = {
+            if case .soaking = liveSnapshot.phase { return true }
+            return false
+        }()
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(strings.bi("预热与到温提醒", "Preheat & Ready Alert"))
+                        .hoyiTypography(.section, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                    if let primary = liveSnapshot.primaryStatusText(language: lang) {
+                        Text(primary)
+                            .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .monospacedDigit()
+                    }
+                }
+                Spacer(minLength: 8)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(theme.muted)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiChrome)
+                .accessibilityLabel(strings("island_pop_close"))
+            }
+
+            HoyiHairlineDivider()
+
+            soakSection(currentMinutes: settings.preheatSoakMinutes, isSoaking: isSoaking, lang: lang)
+                .hoyiTypeBoundary()
+
+            HoyiHairlineDivider()
+
+            alertSection(currentMode: settings.preheatReadyAlertMode, lang: lang)
+                .hoyiTypeBoundary()
+        }
+        .padding(16)
+        .frame(minWidth: 300, idealWidth: 340, maxWidth: 380, alignment: .leading)
+        .background(theme.surface)
+        .task {
+            await store.refreshPreheatNotificationStatus()
+        }
+        .hoyiHaptic(.selection, trigger: hapticTick)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("boiler_preheat_popover")
+    }
+
+    private func soakSection(currentMinutes: Int, isSoaking: Bool, lang: AppLanguage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(HoyiV011Strings.string("preheat_soak_setting_title", language: lang))
+                    .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.ink)
+                Spacer(minLength: 4)
+                if isSoaking {
+                    Button {
+                        hapticTick &+= 1
+                        store.skipPreheatSoak()
+                    } label: {
+                        Text(HoyiV011Strings.string("preheat_soak_skip", language: lang))
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                            .padding(.horizontal, 12)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .capsule))
+                    .accessibilityIdentifier("preheat_popover_skip_soak_button")
+                }
+            }
+
+            HStack(spacing: 6) {
+                ForEach(BaristaPresenceSettings.allowedPreheatSoakMinutes, id: \.self) { minutes in
+                    let selected = currentMinutes == minutes
+                    let label = minutes == 0
+                        ? HoyiV011Strings.string("preheat_soak_off", language: lang)
+                        : HoyiV011Strings.format("preheat_soak_minutes_format", language: lang, minutes)
+                    Button {
+                        hapticTick &+= 1
+                        Task { await store.updatePreheatSoakMinutes(minutes) }
+                    } label: {
+                        Text(label)
+                            .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(
+                        selected
+                            ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                            : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+                    )
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("preheat_popover_soak_\(minutes)")
+                }
+            }
+
+            HoyiInlineFooterNote(
+                text: strings.bi(
+                    "在锅炉稳温后附加习惯热透倒计时（非冲煮头实测温度），可随时跳过。",
+                    "Optional habit timer after boiler stabilizes (not measured grouphead temp). Skip anytime."
+                )
+            )
+        }
+    }
+
+    private func alertSection(currentMode: PreheatReadyAlertMode, lang: AppLanguage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(HoyiV011Strings.string("preheat_alert_setting_title", language: lang))
+                .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.ink)
+
+            VStack(spacing: 6) {
+                ForEach(alertOptions, id: \.self) { mode in
+                    let selected = currentMode == mode
+                    Button {
+                        hapticTick &+= 1
+                        Task { await store.updatePreheatReadyAlertMode(mode) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: alertModeIcon(mode))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(selected ? theme.onPrimary : theme.muted)
+                                .frame(width: 20)
+                            Text(alertModeLabel(mode, lang: lang))
+                                .hoyiTypography(.auxiliary, weightOverride: selected ? 700 : 500, singleLine: true)
+                                .foregroundStyle(selected ? theme.onPrimary : theme.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if selected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(theme.onPrimary)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(
+                        selected
+                            ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius))
+                            : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+                    )
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("preheat_popover_alert_\(mode.rawValue)")
+                }
+            }
+
+            Button {
+                hapticTick &+= 1
+                store.previewPreheatReadyChime()
+            } label: {
+                Label(
+                    HoyiV011Strings.string("preheat_alert_preview", language: lang),
+                    systemImage: "bell.and.waves.left.and.right"
+                )
+                .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+            .accessibilityIdentifier("preheat_popover_preview_chime_button")
+
+            if store.preheatNotificationDenied && currentMode != .off {
+                HoyiInlineFooterNote(
+                    text: HoyiV011Strings.string("preheat_notification_denied_note", language: lang)
+                )
+                .accessibilityIdentifier("preheat_popover_notification_denied_note")
+            }
+        }
+    }
+
+    private func alertModeLabel(_ mode: PreheatReadyAlertMode, lang: AppLanguage) -> String {
+        switch mode {
+        case .chime:
+            return HoyiV011Strings.string("preheat_alert_chime", language: lang)
+        case .chimeVoice:
+            return HoyiV011Strings.string("preheat_alert_chime_voice", language: lang)
+        case .off:
+            return HoyiV011Strings.string("preheat_alert_off", language: lang)
+        }
+    }
+
+    private func alertModeIcon(_ mode: PreheatReadyAlertMode) -> String {
+        switch mode {
+        case .chime: return "bell.fill"
+        case .chimeVoice: return "waveform.and.mic"
+        case .off: return "bell.slash"
         }
     }
 }
