@@ -26,6 +26,9 @@ struct HistoryListAndDetailView: View {
     @State private var aiReportSharePayload: AiReportShareSheetPayload? = nil
     @State private var showPhysicsOverlayOnMainChart: Bool = false
     @State private var filterCriteria = ShotHistoryFilterCriteria()
+    @State private var videoCursorElapsedMs: Int64? = nil
+    @State private var chartScrubSeekRequest: ShotVideoScrubSeekRequest? = nil
+    @State private var chartScrubSeekCounter: UInt64 = 0
 
     // Inline BrewJournal review editor state (never mutated in View.body)
     @State private var loadedJournalShotId: String?
@@ -132,6 +135,8 @@ struct HistoryListAndDetailView: View {
         .hoyiHaptic(.selection, trigger: selectionHapticTrigger)
         .hoyiHaptic(.success, trigger: saveHapticTrigger)
         .onChange(of: selectedEntry?.id) { _, _ in
+            videoCursorElapsedMs = nil
+            chartScrubSeekRequest = nil
             syncReviewDraftIfNeeded(force: false)
         }
         .task(id: sampleReloadKey) {
@@ -419,6 +424,12 @@ struct HistoryListAndDetailView: View {
                                 .foregroundStyle(theme.ink)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
+                            if let mediaRec = store.mediaRecord(forShotId: entry.id) {
+                                Image(systemName: mediaRec.transferState == .ready ? "video.fill" : "arrow.down.circle")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(mediaRec.transferState == .ready ? theme.pressure : theme.preheatAmber)
+                                    .fixedSize()
+                            }
                             if let rating = notes?.rating, rating > 0 {
                                 HStack(spacing: 2) {
                                     Image(systemName: "star.fill")
@@ -570,6 +581,25 @@ struct HistoryListAndDetailView: View {
                         }
                     }
 
+                    let mediaRecord = store.mediaRecord(forShotId: entry.id)
+                    if let mediaRecord {
+                        ShotVideoPlaybackPanelView(
+                            store: store,
+                            shotId: entry.id,
+                            record: mediaRecord,
+                            videoURL: store.shotVideoFileURL(forShotId: entry.id),
+                            compactLandscape: decision.compactLandscapeExtraction,
+                            photoWallpaper: isPhotoWallpaper,
+                            scrubSeekRequest: chartScrubSeekRequest,
+                            onPlaybackElapsedMsChanged: { elapsedMs in
+                                videoCursorElapsedMs = elapsedMs
+                            },
+                            onOpenAiVisualDeepReview: {
+                                store.openAiDeepAnalysis(forShotId: entry.id)
+                            }
+                        )
+                    }
+
                     // Unified 6+1 saved TSV sample curve replay (`曲线 N/6` / `N/7` + `#378` static zero-phase smoother + stage cut markers)
                     LiveExtractionCanvasChart(
                         points: currentSamples,
@@ -583,6 +613,19 @@ struct HistoryListAndDetailView: View {
                         height: decision.compactLandscapeExtraction ? 182 : 240,
                         photoWallpaper: isPhotoWallpaper,
                         physicsOverlay: showPhysicsOverlayOnMainChart ? physicsCardModel.overlay : nil,
+                        externalCursorElapsedMs: mediaRecord != nil ? videoCursorElapsedMs : nil,
+                        onScrubElapsedMsChanged: mediaRecord != nil ? { elapsedMs in
+                            if let elapsedMs {
+                                videoCursorElapsedMs = nil
+                                chartScrubSeekCounter &+= 1
+                                chartScrubSeekRequest = ShotVideoScrubSeekRequest(
+                                    id: chartScrubSeekCounter,
+                                    elapsedMs: elapsedMs
+                                )
+                            } else {
+                                videoCursorElapsedMs = nil
+                            }
+                        } : nil,
                         onToggleMetric: { metric in
                             Task { await store.toggleChartSeriesMetric(metric) }
                         }
