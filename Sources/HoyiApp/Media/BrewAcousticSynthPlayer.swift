@@ -361,6 +361,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
 final class BrewAcousticSynthPlayer: NSObject {
     fileprivate struct SharedState: Sendable {
         var requestToken: UInt64 = 0
+        var enqueuedSeq: UInt64 = 0
         var desiredSessionActive: Bool = false
         var actualSessionActive: Bool = false
         var interrupted: Bool = false
@@ -385,8 +386,10 @@ final class BrewAcousticSynthPlayer: NSObject {
             onFinished: { finishedToken in
                 Task { @MainActor in
                     guard let owner = weakBox.player else { return }
-                    let stillSame = owner.sharedState.withLock { $0.requestToken == finishedToken }
-                    if stillSame {
+                    let finished = owner.sharedState.withLock {
+                        $0.requestToken == finishedToken && !$0.desiredSessionActive
+                    }
+                    if finished {
                         owner.isPlaying = false
                     }
                 }
@@ -448,16 +451,17 @@ final class BrewAcousticSynthPlayer: NSObject {
 
     private func enqueue(sounds: [BrewAcousticSound], spokenAfter: SpokenCue?, preempt: Bool) {
         guard !sounds.isEmpty || spokenAfter != nil else { return }
-        let token = sharedState.withLock { state in
+        let (token, seq) = sharedState.withLock { state -> (UInt64, UInt64) in
             if preempt || !state.desiredSessionActive || state.interrupted {
                 state.requestToken &+= 1
                 state.interrupted = false
                 state.desiredSessionActive = true
             }
-            return state.requestToken
+            state.enqueuedSeq &+= 1
+            return (state.requestToken, state.enqueuedSeq)
         }
         isPlaying = true
-        worker.enqueueAsync(token: token, sounds: sounds, spokenAfter: spokenAfter, preempt: preempt)
+        worker.enqueueAsync(token: token, seq: seq, sounds: sounds, spokenAfter: spokenAfter, preempt: preempt)
     }
 
     private func installInterruptionObserver() {
@@ -508,6 +512,7 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
     // Strictly confined to `queue`:
     private var waveBank: [BrewAcousticSound: Data]?
     private var activeToken: UInt64 = 0
+    private var lastHandledSeq: UInt64 = 0
     private var pendingSounds: [BrewAcousticSound] = []
     private var pendingSpeech: BrewAcousticSynthPlayer.SpokenCue?
     private var activePlayer: AVAudioPlayer?
@@ -528,12 +533,13 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
 
     func enqueueAsync(
         token: UInt64,
+        seq: UInt64,
         sounds: [BrewAcousticSound],
         spokenAfter: BrewAcousticSynthPlayer.SpokenCue?,
         preempt: Bool
     ) {
         queue.async { [weak self] in
-            self?.handleEnqueue(token: token, sounds: sounds, spokenAfter: spokenAfter, preempt: preempt)
+            self?.handleEnqueue(token: token, seq: seq, sounds: sounds, spokenAfter: spokenAfter, preempt: preempt)
         }
     }
 
@@ -563,10 +569,12 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
 
     private func handleEnqueue(
         token: UInt64,
+        seq: UInt64,
         sounds: [BrewAcousticSound],
         spokenAfter: BrewAcousticSynthPlayer.SpokenCue?,
         preempt: Bool
     ) {
+        lastHandledSeq = max(lastHandledSeq, seq)
         guard stateLock.withLock({ $0.requestToken == token && !$0.interrupted && $0.desiredSessionActive }) else {
             deactivateSessionIfNeeded()
             return
@@ -701,13 +709,25 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
 
     private func finishQueue(token: UInt64) {
         guard activeToken == token else { return }
-        stateLock.withLock { state in
-            if state.requestToken == token {
-                state.desiredSessionActive = false
+        let handledSeq = lastHandledSeq
+        let decision = stateLock.withLock { state -> (shouldFinish: Bool, hasPendingSameToken: Bool) in
+            guard state.requestToken == token else {
+                return (false, false)
             }
+            if state.enqueuedSeq > handledSeq {
+                return (false, true)
+            }
+            state.desiredSessionActive = false
+            return (true, false)
+        }
+        if decision.hasPendingSameToken {
+            // Another enqueue for this same token is already queued on `queue`; keep the session warm.
+            return
         }
         handleStopAndDeactivateIfNeeded()
-        onFinished?(token)
+        if decision.shouldFinish {
+            onFinished?(token)
+        }
     }
 
     private func handleStopAndDeactivateIfNeeded() {
