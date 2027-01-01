@@ -197,10 +197,10 @@ final class CoreBrewFlowUITests: HoyiAppUITestBase {
         )
         attachScreenshot("04-history-detail")
 
-        // 9. Navigate to Settings -> export Diagnostics ZIP.
-        tapNav("settings")
+        // 9. Navigate to Settings → System & Diagnostics -> export Diagnostics ZIP.
+        openSettingsCategory("system")
         let exportBtn = button("settings_export_diagnostics")
-        XCTAssertTrue(scrollInRightPaneToElement(exportBtn) || scrollToElement(exportBtn), "Expected Export Diagnostics button")
+        XCTAssertTrue(scrollInSettingsDetailToElement(exportBtn, maxSwipes: 6), "Expected Export Diagnostics button")
         exportBtn.tap()
         let shareLink = button("settings_diagnostics_share_link")
         let shareOther = anyEl("settings_diagnostics_share_link")

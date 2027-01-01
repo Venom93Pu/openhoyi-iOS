@@ -131,7 +131,7 @@ struct PostShotQuickReviewBar: View {
                         if isSaving {
                             ProgressView().tint(theme.onPrimary)
                         }
-                        Text(strings.bi("保存快评", "Save Quick Review"))
+                        Text(strings.bi("保存速记", "Save Note"))
                             .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                     }
                     .frame(maxWidth: .infinity)
@@ -165,7 +165,7 @@ struct PostShotQuickReviewBar: View {
                 .foregroundStyle(theme.primary)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(strings.bi("冲后快评", "Quick Review"))
+                Text(strings.bi("个人冲后速记", "Quick Tasting Note"))
                     .hoyiTypography(.auxiliary, weightOverride: 700, singleLine: true)
                     .foregroundStyle(theme.ink)
                 if isCollapsed {
@@ -187,7 +187,7 @@ struct PostShotQuickReviewBar: View {
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             }
             .buttonStyle(.hoyiSubtle(shape: .circle))
-            .accessibilityLabel(isCollapsed ? strings.bi("展开快评", "Expand") : strings.bi("折叠快评", "Collapse"))
+            .accessibilityLabel(isCollapsed ? strings.bi("展开速记", "Expand") : strings.bi("折叠速记", "Collapse"))
             .accessibilityIdentifier("quick_review_collapse_button")
 
             Button {
@@ -200,7 +200,7 @@ struct PostShotQuickReviewBar: View {
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
             }
             .buttonStyle(.hoyiSubtle(shape: .circle))
-            .accessibilityLabel(strings.bi("忽略快评", "Dismiss"))
+            .accessibilityLabel(strings.bi("忽略速记", "Dismiss"))
             .accessibilityIdentifier("quick_review_dismiss_button")
         }
     }

@@ -10,17 +10,18 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
         let capturePortrait = !isPadDevice || isIPad11Device
         let portraitPrefix = devicePortraitPrefix
 
-        // 0. Ensure Chinese + Medium + Studio Light + Solid baseline in Settings.
+        // 0. Ensure Chinese + Medium + Studio Light + Solid baseline in Settings → Appearance & Display.
         setDarkMode(false)
+        openSettingsCategory("appearance")
         let langPickerInit = segmented("settings_language_picker")
-        if scrollInRightPaneToElement(langPickerInit, maxSwipes: 5) || scrollToElement(langPickerInit, maxSwipes: 5) {
+        if scrollInSettingsDetailToElement(langPickerInit, maxSwipes: 8) {
             if !langPickerInit.buttons.element(boundBy: 0).isSelected {
                 langPickerInit.buttons.element(boundBy: 0).tap()
                 _ = waitUntil(timeout: 2.0) { langPickerInit.buttons.element(boundBy: 0).isSelected }
             }
         }
         let fontPickerInit = segmented("settings_font_picker")
-        if scrollInLeftPaneToElement(fontPickerInit, maxSwipes: 5) || scrollToElement(fontPickerInit, maxSwipes: 5) {
+        if scrollInSettingsDetailToElement(fontPickerInit, maxSwipes: 6, upFirst: true) {
             if !fontPickerInit.buttons.element(boundBy: 1).isSelected {
                 fontPickerInit.buttons.element(boundBy: 1).tap()
                 let applyBtn = button("settings_font_apply")
@@ -31,7 +32,7 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
             }
         }
         let solidInit = button("settings_wallpaper_mode_solid")
-        if scrollInLeftPaneToElement(solidInit, maxSwipes: 5) && solidInit.isHittable {
+        if scrollInSettingsDetailToElement(solidInit, maxSwipes: 6, upFirst: true) && solidInit.isHittable {
             solidInit.tap()
         }
 
@@ -43,32 +44,40 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
         attachQAScreenshot("\(landscapePrefix)_05b_beans_today_menu_dark")
         setDarkMode(false)
 
-        // 2. Settings M2 (already on Settings tab): Mist wallpaper + mask slider + 14-clip audio preview + backup controls.
+        // 2. Settings 5-Category IA: Appearance (Mist wallpaper + mask slider), Bar & Sound (audio previews), Sync & Backup.
+        openSettingsCategory("appearance")
         let mistBtn = button("settings_wallpaper_mode_mist")
-        XCTAssertTrue(scrollInLeftPaneToElement(mistBtn) || scrollToElement(mistBtn), "Expected Mist wallpaper button")
+        XCTAssertTrue(scrollInSettingsDetailToElement(mistBtn, maxSwipes: 6), "Expected Mist wallpaper button")
         mistBtn.tap()
 
         let maskSlider = slider("settings_wallpaper_mask_slider")
-        XCTAssertTrue(scrollInLeftPaneToElement(maskSlider) || scrollToElement(maskSlider), "Expected wallpaper mask slider")
+        XCTAssertTrue(scrollInSettingsDetailToElement(maskSlider, maxSwipes: 6), "Expected wallpaper mask slider")
         maskSlider.adjust(toNormalizedSliderPosition: 0.5)
 
+        openSettingsCategory("bar_sound")
         let feedbackToggle = resolveSwitch("settings_brew_feedback_toggle")
-        XCTAssertTrue(scrollInRightPaneToElement(feedbackToggle) || scrollToElement(feedbackToggle), "Expected brew feedback toggle")
+        XCTAssertTrue(scrollInSettingsDetailToElement(feedbackToggle, maxSwipes: 8), "Expected brew feedback toggle")
         setSwitch(feedbackToggle, to: true)
         let previewBravoBtn = button("settings_brew_feedback_preview_button")
-        XCTAssertTrue(scrollInRightPaneToElement(previewBravoBtn) || scrollToElement(previewBravoBtn), "Expected Preview Bravo button")
+        XCTAssertTrue(scrollInSettingsDetailToElement(previewBravoBtn, maxSwipes: 6), "Expected Preview Encouragement button")
+        XCTAssertGreaterThanOrEqual(previewBravoBtn.frame.height, 47.5)
         previewBravoBtn.tap()
+        let stopBravoBtn = button("settings_brew_feedback_stop_button")
+        if stopBravoBtn.exists && stopBravoBtn.isHittable {
+            stopBravoBtn.tap()
+        }
 
+        openSettingsCategory("sync_backup")
         XCTAssertTrue(
-            scrollInRightPaneToElement(button("settings_backup_export_button")) || scrollToElement(button("settings_backup_export_button")),
+            scrollInSettingsDetailToElement(button("settings_backup_export_button"), maxSwipes: 10),
             "Expected Backup Export button"
         )
         XCTAssertTrue(
-            scrollInRightPaneToElement(button("settings_backup_restore_button")) || scrollToElement(button("settings_backup_restore_button")),
+            scrollInSettingsDetailToElement(button("settings_backup_restore_button"), maxSwipes: 6),
             "Expected Backup Restore button"
         )
         XCTAssertTrue(
-            scrollInRightPaneToElement(button("settings_backup_select_folder_button")) || scrollToElement(button("settings_backup_select_folder_button")),
+            scrollInSettingsDetailToElement(button("settings_backup_select_folder_button"), maxSwipes: 6),
             "Expected Backup Folder button"
         )
         attachQAScreenshot("\(landscapePrefix)_09_settings_wallpaper_audio_backup")
@@ -77,25 +86,32 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
         tapNav("brew")
         attachQAScreenshot("\(landscapePrefix)_01_home_mist_wallpaper")
 
-        // 4. Portrait bottom-bar shell & Settings QA on iPhone 18 Pro Max and iPad Pro 11"
-        // (verifying iPad 11" portrait 834pt < 840pt threshold transitions cleanly to bottom bar + single pane).
+        // 4. Portrait bottom-bar shell & 5-category Settings NavigationStack QA on iPhone 18 Pro Max and iPad Pro 11"
+        // (verifying iPad 11" portrait 834pt < 840pt threshold transitions cleanly to bottom bar + NavigationStack).
         if capturePortrait {
             setOrientation(.portrait)
             XCTAssertTrue(waitForElement(button("nav_bottom_brew"), timeout: 4), "Portrait layout (<840pt / portrait) must use bottom bar shell")
             attachQAScreenshot("\(portraitPrefix)_01_home_mist_wallpaper")
 
             tapNav("settings")
-            _ = scrollToElement(button("settings_wallpaper_mode_mist"), maxSwipes: 5)
+            XCTAssertTrue(waitForElement(anyEl("settings_narrow_overview"), timeout: 5), "Portrait Settings must show 5-category NavigationStack overview")
+            for catId in ["appearance", "bar_sound", "ai", "sync_backup", "system"] {
+                XCTAssertTrue(
+                    button("settings_nav_item_\(catId)").exists,
+                    "Expected settings_nav_item_\(catId) in narrow Settings overview"
+                )
+            }
+            openSettingsCategory("appearance")
+            _ = scrollInSettingsDetailToElement(button("settings_wallpaper_mode_mist"), maxSwipes: 6)
             attachQAScreenshot("\(portraitPrefix)_09_settings_wallpaper_audio_backup")
         } else {
-            tapNav("settings")
+            openSettingsCategory("appearance")
         }
 
         // 5. Restore Wallpaper back to Solid and capture clean Portrait Studio Light Home.
         let solidRestore = button("settings_wallpaper_mode_solid")
-        let foundSolid = capturePortrait
-            ? scrollToElement(solidRestore, maxSwipes: 6)
-            : (scrollInLeftPaneToElement(solidRestore, maxSwipes: 6) || scrollToElement(solidRestore, maxSwipes: 6))
+        let foundSolid = scrollInSettingsDetailToElement(solidRestore, maxSwipes: 6, upFirst: true)
+            || scrollInSettingsDetailToElement(solidRestore, maxSwipes: 6)
         if foundSolid && solidRestore.isHittable {
             solidRestore.tap()
             settle(0.15)
@@ -111,12 +127,12 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
         launchApp()
 
         let landscapePrefix = deviceLandscapePrefix
-        tapNav("settings")
+        openSettingsCategory("sync_backup")
 
         let selectFolderBtn = button("settings_backup_select_folder_button")
         XCTAssertTrue(
-            scrollInRightPaneToElement(selectFolderBtn, maxSwipes: 8) || scrollToElement(selectFolderBtn, maxSwipes: 8),
-            "Expected Auto-Backup Select Folder button in Settings"
+            scrollInSettingsDetailToElement(selectFolderBtn, maxSwipes: 12),
+            "Expected Auto-Backup Select Folder button in Settings → Sync & Backup"
         )
         XCTAssertTrue(selectFolderBtn.isEnabled, "Select Folder button must be enabled")
         selectFolderBtn.tap()
@@ -190,12 +206,12 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
     func testM2AutoBackupAppDocumentsOneTapAndRealPickerOpen() throws {
         setOrientation(.landscapeLeft)
         launchApp()
-        tapNav("settings")
+        openSettingsCategory("sync_backup")
 
         // 1. One-tap App Documents auto-backup folder works without needing the system folder picker.
         let useAppFolderBtn = button("settings_backup_use_app_folder_button")
         XCTAssertTrue(
-            scrollInRightPaneToElement(useAppFolderBtn, maxSwipes: 8) || scrollToElement(useAppFolderBtn, maxSwipes: 8),
+            scrollInSettingsDetailToElement(useAppFolderBtn, maxSwipes: 12),
             "Expected one-tap Use App Folder button in Auto-Backup settings"
         )
         XCTAssertTrue(useAppFolderBtn.isEnabled)
@@ -212,7 +228,7 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
 
         // Run an actual auto-backup into the mock-isolated app folder and verify completion without error.
         if !runAutoNowBtn.isHittable {
-            _ = scrollInRightPaneToElement(runAutoNowBtn, maxSwipes: 4) || scrollToElement(runAutoNowBtn, maxSwipes: 4)
+            _ = scrollInSettingsDetailToElement(runAutoNowBtn, maxSwipes: 4)
         }
         runAutoNowBtn.tap()
         let backupSuccessOrIdle = waitUntil(timeout: 12.0) {
@@ -222,7 +238,7 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
 
         // Clear and verify clean reset.
         if !clearBtn.isHittable {
-            _ = scrollInRightPaneToElement(clearBtn, maxSwipes: 4) || scrollToElement(clearBtn, maxSwipes: 4)
+            _ = scrollInSettingsDetailToElement(clearBtn, maxSwipes: 4, upFirst: true)
         }
         clearBtn.tap()
         XCTAssertTrue(
@@ -232,7 +248,7 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
 
         // 2. Real folder picker selection when a local simulator directory is present (e.g. HoyiTestSync).
         let selectFolderBtn = button("settings_backup_select_folder_button")
-        XCTAssertTrue(scrollInRightPaneToElement(selectFolderBtn, maxSwipes: 4) || scrollToElement(selectFolderBtn, maxSwipes: 4))
+        XCTAssertTrue(scrollInSettingsDetailToElement(selectFolderBtn, maxSwipes: 4))
         selectFolderBtn.tap()
 
         let openBtn = app.buttons.matching(
@@ -282,17 +298,17 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
     func testM2LanFullSyncSettingsCardRendersAboveCloudSyncWithMockGuard() throws {
         setOrientation(.landscapeLeft)
         launchApp()
-        tapNav("settings")
+        openSettingsCategory("sync_backup")
 
         let lanSection = anyEl("settings_lan_full_sync_section")
         XCTAssertTrue(
-            scrollInRightPaneToElement(lanSection, maxSwipes: 10) || scrollToElement(lanSection, maxSwipes: 10),
-            "Expected LAN Full Sync section in Settings"
+            scrollInSettingsDetailToElement(lanSection, maxSwipes: 6),
+            "Expected LAN Full Sync section in Settings → Sync & Backup"
         )
 
         let pairBtn = button("settings_lan_full_sync_pair_button")
         XCTAssertTrue(
-            scrollInRightPaneToElement(pairBtn, maxSwipes: 6) || scrollToElement(pairBtn, maxSwipes: 6),
+            scrollInSettingsDetailToElement(pairBtn, maxSwipes: 6),
             "Expected Connect to LAN Host button in LAN Full Sync section"
         )
         XCTAssertGreaterThanOrEqual(pairBtn.frame.height, 47.5, "Connect to LAN Host button must be >= 48pt")
@@ -304,7 +320,7 @@ final class M2SettingsAndBackupUITests: HoyiAppUITestBase {
 
         let cloudSection = anyEl("settings_cloud_sync_section")
         XCTAssertTrue(
-            scrollInRightPaneToElement(cloudSection, maxSwipes: 6) || scrollToElement(cloudSection, maxSwipes: 6),
+            scrollInSettingsDetailToElement(cloudSection, maxSwipes: 6),
             "Expected iCloud Drive Sync section preserved below LAN Full Sync"
         )
         attachQAScreenshot("\(deviceLandscapePrefix)_09c_settings_lan_full_sync")

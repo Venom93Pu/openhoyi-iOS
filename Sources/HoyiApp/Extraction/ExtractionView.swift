@@ -1704,6 +1704,13 @@ private struct ExtractionAiCompletionReviewSheet: View {
                             isMockMode: store.isAiMockMode,
                             photoWallpaper: photoWallpaper,
                             hasShareableReport: !associatedReports.isEmpty,
+                            hasShotVideo: store.mediaRecord(forShotId: ticket.completionShotId)?.transferState == .ready
+                                && store.shotVideoFileURL(forShotId: ticket.completionShotId) != nil,
+                            activeModelSupportsVision: store.aiCoordinator?.activeModelSupportsVision ?? true,
+                            isVisualAutoReviewAuthorized: (store.aiCoordinator?.effectiveShotReviewSupportsVision == true)
+                                && (store.aiCoordinator?.isVisualAutoShotReviewAuthorized == true),
+                            autoAttachVideoInDeepReview: store.shotCaptureCoordinator?.autoAttachShotVideoInDeepReview ?? true,
+                            showVideoHandoffHint: true,
                             onOpenDeepAnalysis: {
                                 let shotId = ticket.completionShotId
                                 onDismiss()

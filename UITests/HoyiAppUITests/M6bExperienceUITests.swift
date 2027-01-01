@@ -83,12 +83,11 @@ final class M6bExperienceUITests: HoyiAppUITestBase {
         }
         settle(0.15)
 
-        // 4. Settings global haptics toggle (`settings_haptics_toggle`): toggle off and restore on cleanly.
-        tapNav("settings")
+        // 4. Settings global haptics toggle (`settings_haptics_toggle`) in Bar & Sound: toggle off and restore on cleanly.
+        openSettingsCategory("bar_sound")
         let hapticsToggle = resolveSwitch("settings_haptics_toggle")
-        let foundHaptics = scrollInRightPaneToElement(hapticsToggle, maxSwipes: 6)
-            || scrollToElement(hapticsToggle, maxSwipes: 6)
-        XCTAssertTrue(foundHaptics && hapticsToggle.exists, "Expected settings_haptics_toggle in Settings")
+        let foundHaptics = scrollInSettingsDetailToElement(hapticsToggle, maxSwipes: 8)
+        XCTAssertTrue(foundHaptics && hapticsToggle.exists, "Expected settings_haptics_toggle in Settings → Bar & Sound")
         setSwitch(hapticsToggle, to: false)
         setSwitch(hapticsToggle, to: true)
     }

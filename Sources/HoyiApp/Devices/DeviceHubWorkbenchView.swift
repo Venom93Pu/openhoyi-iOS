@@ -75,6 +75,12 @@ struct DeviceHubWorkbenchView: View {
         .background(store.pageBackgroundConfig.isBackdropActive ? Color.clear : theme.page)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("device_hub_root")
+        .onAppear {
+            applyRequestedSectionIfNeeded()
+        }
+        .onChange(of: store.requestedDeviceHubSectionNonce) { _, _ in
+            applyRequestedSectionIfNeeded()
+        }
         .onChange(of: decision.twoPaneAllowed) { _, wide in
             if wide && !narrowNavigationPath.isEmpty {
                 if let last = narrowNavigationPath.last {
@@ -85,6 +91,14 @@ struct DeviceHubWorkbenchView: View {
         }
         .hoyiHaptic(.selection, trigger: selectionHapticTick)
         .hoyiTypeBoundary()
+    }
+
+    private func applyRequestedSectionIfNeeded() {
+        guard let target = store.consumeRequestedDeviceHubSection() else { return }
+        selectedSection = target
+        if !decision.twoPaneAllowed {
+            narrowNavigationPath = [target]
+        }
     }
 
     // MARK: - Wide Two-Pane Layout (iPad Landscape / iPhone 18 Pro Max Landscape)

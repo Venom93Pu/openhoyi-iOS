@@ -102,6 +102,29 @@ final class M8ShotVideoCaptureUITests: HoyiAppUITestBase {
 
         XCTAssertTrue(waitUntilElementGone(companionRoot, timeout: 5), "Companion full-screen cover must dismiss cleanly")
         XCTAssertTrue(waitForElement(anyEl("shot_camera_settings_root"), timeout: 4), "Expected return to shot_camera_settings_root")
+
+        // 5. Verify v0.12.1 AI review guidance note replaced the duplicate auto-attach toggle on Camera,
+        //    and tapping "Settings → HOYI.AI" deep-links straight into Settings → HOYI.AI Advisor.
+        let guidanceNote = anyEl("shot_camera_ai_review_guidance_note")
+        XCTAssertTrue(
+            scrollInRightPaneToElement(guidanceNote, maxSwipes: 10) || waitForElement(guidanceNote, timeout: 4),
+            "Expected shot_camera_ai_review_guidance_note in DeviceHub → Camera"
+        )
+        XCTAssertFalse(
+            switchEl("shot_camera_auto_attach_ai_toggle").exists,
+            "Duplicate shot_camera_auto_attach_ai_toggle must be removed from Camera settings"
+        )
+        let openAiSettingsBtn = button("shot_camera_open_ai_settings_button")
+        XCTAssertTrue(
+            scrollInRightPaneToElement(openAiSettingsBtn, maxSwipes: 4) || waitForElement(openAiSettingsBtn, timeout: 4),
+            "Expected shot_camera_open_ai_settings_button"
+        )
+        XCTAssertGreaterThanOrEqual(openAiSettingsBtn.frame.height, 47.5, "Camera -> AI Settings shortcut must be >= 48pt")
+        tapFixedButton(openAiSettingsBtn)
+        XCTAssertTrue(
+            waitForElement(anyEl("settings_detail_ai"), timeout: 6),
+            "Tapping shot_camera_open_ai_settings_button must land directly on Settings → HOYI.AI Advisor"
+        )
     }
 
     // MARK: - Test 2: Extraction Camera Pill, Mock Capture, History Synced Playback & HOYI.AI Deep Review
@@ -220,11 +243,16 @@ final class M8ShotVideoCaptureUITests: HoyiAppUITestBase {
         )
         attachQAScreenshot("\(deviceLandscapePrefix)_m8_03_history_video_panel")
 
-        // 4d. Launch "AI 结合画面深度复盘" -> verify HOYI.AI opens with staged visual contact sheet attachment.
-        let aiReviewBtn = button("history_video_ai_review_button")
+        // 4d. Duplicate AI button on video panel MUST be removed; unified `history_ai_deep_analysis_button`
+        //     launches HOYI.AI with staged visual contact sheet attachment.
+        XCTAssertFalse(
+            button("history_video_ai_review_button").exists,
+            "Duplicate history_video_ai_review_button must be removed from ShotVideoPlaybackPanelView"
+        )
+        let aiReviewBtn = button("history_ai_deep_analysis_button")
         XCTAssertTrue(
-            scrollInRightPaneUpFirstToElement(aiReviewBtn, maxSwipes: 6) || scrollInRightPaneToElement(aiReviewBtn, maxSwipes: 6),
-            "Expected history_video_ai_review_button"
+            scrollInRightPaneToElement(aiReviewBtn, maxSwipes: 10) || scrollInRightPaneUpFirstToElement(aiReviewBtn, maxSwipes: 8),
+            "Expected unified history_ai_deep_analysis_button in History detail"
         )
         XCTAssertGreaterThanOrEqual(aiReviewBtn.frame.height, 47.5)
         tapFixedButton(aiReviewBtn)
@@ -255,30 +283,37 @@ final class M8ShotVideoCaptureUITests: HoyiAppUITestBase {
         }
     }
 
-    // MARK: - Test 3: AI Settings Visual Auto-Review Requires Explicit Privacy Confirmation
+    // MARK: - Test 3: Unified Settings AI Cockpit, Visual Auto-Review Privacy Dialog & 3 Audio Previews
 
     func test03AiSettingsVisualAutoReviewRequiresExplicitPrivacyConfirmation() throws {
         setOrientation(.landscapeLeft)
         launchApp()
         ensureChineseLanguageIfNeeded()
 
-        tapNav("settings")
+        openSettingsCategory("ai")
 
-        // Verify deep-review auto-attach toggle defaults ON.
-        let deepAttachToggle = resolveSwitch("ai_deep_review_auto_attach_video_toggle")
+        // 1. Verify vision capability badge + direct parent auto-review toggle in Settings → HOYI.AI Advisor.
         XCTAssertTrue(
-            scrollInLeftPaneToElement(deepAttachToggle, maxSwipes: 12) || scrollToElement(deepAttachToggle, maxSwipes: 12),
-            "Expected ai_deep_review_auto_attach_video_toggle in Settings left column"
+            scrollInSettingsDetailToElement(anyEl("settings_ai_vision_badge"), maxSwipes: 4, upFirst: true)
+                || anyEl("settings_ai_vision_badge").exists,
+            "Expected settings_ai_vision_badge in Settings → HOYI.AI Advisor"
         )
-        XCTAssertEqual(deepAttachToggle.value as? String, "1", "Deep review auto-attach video toggle must default ON")
 
-        // Verify visual auto-review toggle defaults OFF and requires privacy confirmation dialog before enabling.
+        let parentAutoReviewToggle = resolveSwitch("settings_ai_auto_review_toggle")
+        XCTAssertTrue(
+            scrollInSettingsDetailToElement(parentAutoReviewToggle, maxSwipes: 8),
+            "Expected direct parent settings_ai_auto_review_toggle in Settings → HOYI.AI Advisor"
+        )
+        if (parentAutoReviewToggle.value as? String) != "1" {
+            setSwitch(parentAutoReviewToggle, to: true)
+        }
+        XCTAssertEqual(parentAutoReviewToggle.value as? String, "1", "Parent auto-review toggle must be ON before testing visual child toggle")
+
+        // 2. Verify visual auto-review child toggle defaults OFF and requires explicit privacy confirmation dialog.
         let visualToggle = resolveSwitch("ai_visual_auto_review_toggle")
         XCTAssertTrue(
-            scrollInLeftPaneUpFirstToElement(visualToggle, maxSwipes: 4)
-                || scrollInLeftPaneToElement(visualToggle, maxSwipes: 6)
-                || waitForElement(visualToggle, timeout: 4),
-            "Expected ai_visual_auto_review_toggle in Settings left column"
+            scrollInSettingsDetailToElement(visualToggle, maxSwipes: 6),
+            "Expected ai_visual_auto_review_toggle below parent toggle in Settings → HOYI.AI Advisor"
         )
         if (visualToggle.value as? String) == "1" {
             setSwitch(visualToggle, to: false)
@@ -319,6 +354,62 @@ final class M8ShotVideoCaptureUITests: HoyiAppUITestBase {
 
         // Clean up back to OFF.
         setSwitch(visualToggle, to: false)
+
+        // 3. Verify single-source deep-review auto-attach toggle defaults ON & camera hub shortcut exists.
+        let deepAttachToggle = resolveSwitch("ai_deep_review_auto_attach_video_toggle")
+        XCTAssertTrue(
+            scrollInSettingsDetailToElement(deepAttachToggle, maxSwipes: 8),
+            "Expected single-source ai_deep_review_auto_attach_video_toggle in Settings → HOYI.AI Advisor"
+        )
+        XCTAssertEqual(deepAttachToggle.value as? String, "1", "Deep review auto-attach video toggle must default ON")
+
+        let openCameraBtn = button("settings_ai_open_camera_hub_button")
+        XCTAssertTrue(
+            scrollInSettingsDetailToElement(openCameraBtn, maxSwipes: 4),
+            "Expected settings_ai_open_camera_hub_button in Settings → HOYI.AI Advisor"
+        )
+        XCTAssertGreaterThanOrEqual(openCameraBtn.frame.height, 47.5)
+
+        // 4. Verify all 3 consolidated audio preview buttons in Settings → Bar & Sound.
+        openSettingsCategory("bar_sound")
+
+        let preheatPreviewBtn = button("settings_bar_presence_preview_chime_button")
+        XCTAssertTrue(
+            scrollInSettingsDetailToElement(preheatPreviewBtn, maxSwipes: 8),
+            "Expected settings_bar_presence_preview_chime_button in Settings → Bar & Sound"
+        )
+        XCTAssertGreaterThanOrEqual(preheatPreviewBtn.frame.height, 47.5)
+        tapFixedButton(preheatPreviewBtn)
+        settle(0.15)
+        if preheatPreviewBtn.label.contains("正在试听") || preheatPreviewBtn.label.contains("Playing") {
+            tapFixedButton(preheatPreviewBtn)
+        }
+
+        let radarPreviewBtn = button("settings_bar_presence_preview_radar_button")
+        XCTAssertTrue(
+            scrollInSettingsDetailToElement(radarPreviewBtn, maxSwipes: 8),
+            "Expected settings_bar_presence_preview_radar_button in Settings → Bar & Sound"
+        )
+        XCTAssertGreaterThanOrEqual(radarPreviewBtn.frame.height, 47.5)
+        tapFixedButton(radarPreviewBtn)
+        settle(0.15)
+        if radarPreviewBtn.label.contains("正在试听") || radarPreviewBtn.label.contains("Playing") {
+            tapFixedButton(radarPreviewBtn)
+        }
+
+        let bravoPreviewBtn = button("settings_brew_feedback_preview_button")
+        XCTAssertTrue(
+            scrollInSettingsDetailToElement(bravoPreviewBtn, maxSwipes: 8),
+            "Expected settings_brew_feedback_preview_button in Settings → Bar & Sound"
+        )
+        XCTAssertGreaterThanOrEqual(bravoPreviewBtn.frame.height, 47.5)
+        tapFixedButton(bravoPreviewBtn)
+        settle(0.15)
+        let stopBravoBtn = button("settings_brew_feedback_stop_button")
+        if stopBravoBtn.exists && stopBravoBtn.isHittable {
+            tapFixedButton(stopBravoBtn)
+        }
+        attachQAScreenshot("\(deviceLandscapePrefix)_m8_06_settings_bar_sound_previews")
     }
 
     // MARK: - Helpers
@@ -376,11 +467,11 @@ final class M8ShotVideoCaptureUITests: HoyiAppUITestBase {
     private func tapSwitchExpectingModal(_ sw: XCUIElement, modal: XCUIElement) {
         let winFrame = currentWindowFrame()
         if !isSafelyHittableInViewport(sw) {
-            _ = scrollInLeftPaneToElement(sw, maxSwipes: 6)
+            _ = scrollInSettingsDetailToElement(sw, maxSwipes: 6)
         }
         if sw.exists && winFrame.height > 1 {
             let f = sw.frame
-            let xNorm = f.width > 1 && winFrame.width > 1 ? min(0.80, max(0.24, f.midX / winFrame.width)) : 0.32
+            let xNorm = f.width > 1 && winFrame.width > 1 ? min(0.80, max(0.24, f.midX / winFrame.width)) : 0.70
             let win = app.windows.firstMatch
             if f.maxY > winFrame.maxY - 36 {
                 fineDrag(

@@ -18,7 +18,7 @@ import UIKit
 /// - Live test framing preview snapshot & torch toggle
 /// - Full-screen "将本机作为无线镜头" Companion launcher with extraction safety lock
 /// - Resolution, rolling cache quota, live storage usage, unpinned cleanup, 30-day pin explanation,
-///   and AI Deep Review auto-attach toggle.
+///   and unified HOYI.AI review guidance linking to Settings → HOYI.AI.
 ///
 /// Flat subview hierarchy with `.hoyiTypeBoundary()`, non-lazy small button groups, `>= 48×48pt`
 /// touch targets, and `Text(verbatim:)` for all IPs, ports, and PINs.
@@ -157,15 +157,12 @@ struct ShotCameraSettingsView: View {
                     }
                 )
 
-                ShotCameraAiVisualReviewSection(
-                    autoAttach: Binding(
-                        get: { coordinator.autoAttachShotVideoInDeepReview },
-                        set: { newValue in
-                            hapticTick &+= 1
-                            Task { await coordinator.setAutoAttachShotVideoInDeepReview(newValue) }
-                        }
-                    ),
-                    photoWallpaper: photoWallpaper
+                ShotCameraAiReviewGuidanceSection(
+                    photoWallpaper: photoWallpaper,
+                    onOpenAiSettings: {
+                        hapticTick &+= 1
+                        store.openSettings(categoryId: "ai")
+                    }
                 )
             }
             .hoyiReadableContentWidth(enabled: true)
@@ -1547,37 +1544,52 @@ private struct ShotCameraRecordingStorageSection: View {
     }
 }
 
-// MARK: - Section 5: AI Visual Review Auto-Attach Toggle
+// MARK: - Section 5: HOYI.AI Review Guidance (Single Source of Truth in Settings → HOYI.AI)
 
-private struct ShotCameraAiVisualReviewSection: View {
-    @Binding var autoAttach: Bool
+private struct ShotCameraAiReviewGuidanceSection: View {
     let photoWallpaper: Bool
+    let onOpenAiSettings: () -> Void
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
     var body: some View {
         HoyiGroupedSection(
-            title: strings.bi("AI 视觉复盘", "AI Visual Review"),
-            photoWallpaper: photoWallpaper
+            title: strings.bi("HOYI.AI 复盘联动", "HOYI.AI Review Integration"),
+            photoWallpaper: photoWallpaper,
+            spacing: 10
         ) {
-            Toggle(isOn: $autoAttach) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(strings.bi("AI 深度复盘自动附带无底画面", "Auto-Attach Bottomless Frames in AI Deep Review"))
-                        .hoyiTypography(.auxiliary, weightOverride: 550)
-                        .foregroundStyle(theme.ink)
-                    Text(strings.bi(
-                        "从单杯历史发起深度复盘时，自动预挂 3×3 无底关键帧拼图到对话框，发送前可预览或移除。",
-                        "Stages a 3×3 keyframe contact sheet in the AI composer when reviewing a recorded shot; preview or remove before sending."
-                    ))
-                    .hoyiTypography(.caption)
-                    .foregroundStyle(theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "sparkles.rectangle.stack")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(theme.pressure)
+                    .padding(.top, 2)
+
+                Text(strings.bi(
+                    "录制的无底视频会自动用于 HOYI.AI 复盘，可在「设置 → HOYI.AI 顾问」调整附带策略。",
+                    "Recorded videos feed HOYI.AI reviews automatically. Adjust attachment options in Settings → HOYI.AI."
+                ))
+                .hoyiTypography(.auxiliary, weightOverride: 500)
+                .foregroundStyle(theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .tint(theme.switchOn)
-            .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
-            .accessibilityIdentifier("shot_camera_auto_attach_ai_toggle")
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("shot_camera_ai_review_guidance_note")
+
+            Button(action: onOpenAiSettings) {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(strings.bi("前往设置 → HOYI.AI 顾问", "Open Settings → HOYI.AI"))
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.84)
+                }
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+            .accessibilityIdentifier("shot_camera_open_ai_settings_button")
         }
         .hoyiTypeBoundary()
     }

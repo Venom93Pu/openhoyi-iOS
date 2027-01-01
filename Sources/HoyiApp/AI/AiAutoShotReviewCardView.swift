@@ -20,6 +20,11 @@ struct AiAutoShotReviewCardView: View {
     let isMockMode: Bool
     var photoWallpaper: Bool = false
     var hasShareableReport: Bool = false
+    var hasShotVideo: Bool = false
+    var activeModelSupportsVision: Bool = true
+    var isVisualAutoReviewAuthorized: Bool = false
+    var autoAttachVideoInDeepReview: Bool = true
+    var showVideoHandoffHint: Bool = false
     let onOpenDeepAnalysis: () -> Void
     var onShareReport: (() -> Void)? = nil
 
@@ -38,14 +43,68 @@ struct AiAutoShotReviewCardView: View {
         return false
     }
 
+    private var autoReviewIncludesVisualContext: Bool {
+        hasShotVideo && isVisualAutoReviewAuthorized
+    }
+
+    private var deepReviewIncludesVisualContext: Bool {
+        hasShotVideo && activeModelSupportsVision && autoAttachVideoInDeepReview
+    }
+
     private var sourcePillText: String {
+        let modalityZh = autoReviewIncludesVisualContext ? "曲线 + 无底画面" : "仅曲线"
+        let modalityEn = autoReviewIncludesVisualContext ? "Curve + Video" : "Curve Only"
         if isMockMode {
-            return strings.bi("模拟演示 · 仅曲线数据", "Demo · Curve Only")
+            return strings.bi("模拟演示 · \(modalityZh)", "Demo · \(modalityEn)")
         }
         if let activeProfileName, !activeProfileName.isEmpty {
-            return strings.bi("\(activeProfileName) · 仅曲线数据", "\(activeProfileName) · Curve Only")
+            return strings.bi("\(activeProfileName) · \(modalityZh)", "\(activeProfileName) · \(modalityEn)")
         }
-        return strings.bi("仅曲线数据", "Curve Only")
+        return strings.bi(modalityZh, modalityEn)
+    }
+
+    private var deepAnalysisButtonTitle: String {
+        if hasShotVideo && activeModelSupportsVision && autoAttachVideoInDeepReview {
+            return strings.bi(
+                "用 HOYI.AI 深度复盘（含无底画面）",
+                "Deep Review with HOYI.AI (Curve + Video)"
+            )
+        }
+        if hasShotVideo && activeModelSupportsVision && !autoAttachVideoInDeepReview {
+            return strings.bi(
+                "用 HOYI.AI 深度复盘（仅曲线）",
+                "Deep Review with HOYI.AI (Curve Only)"
+            )
+        }
+        if hasShotVideo && !activeModelSupportsVision {
+            return strings.bi(
+                "用 HOYI.AI 深度复盘（仅曲线 · 当前模型不支持看图）",
+                "Deep Review with HOYI.AI (Curve Only · Text Model)"
+            )
+        }
+        return strings.bi(
+            "用 HOYI.AI 深度复盘",
+            "Deep Review with HOYI.AI"
+        )
+    }
+
+    private var videoHandoffHintText: String {
+        if !activeModelSupportsVision {
+            return strings.bi(
+                "本杯已保存无底录像 · 当前模型不支持看图，本次仅基于曲线复盘",
+                "Video saved · Active model is text-only, analyzing curve only"
+            )
+        }
+        if !autoAttachVideoInDeepReview {
+            return strings.bi(
+                "本杯已保存无底录像 · 已关闭深度复盘自动附带画面，本次仅基于曲线复盘（可在「设置 → HOYI.AI 顾问」开启）",
+                "Video saved · Auto-attach is off, analyzing curve only (enable in Settings → HOYI.AI)"
+            )
+        }
+        return strings.bi(
+            "本杯已保存无底录像 · 点下方深入复盘将自动附带 3×3 关键帧拼图",
+            "Bottomless video saved · Deep review auto-attaches a 3×3 keyframe sheet"
+        )
     }
 
     var body: some View {
@@ -60,24 +119,58 @@ struct AiAutoShotReviewCardView: View {
                 Spacer(minLength: 4)
                 Text(sourcePillText)
                     .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
-                    .foregroundStyle(theme.muted)
+                    .foregroundStyle(autoReviewIncludesVisualContext ? theme.success : theme.muted)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Capsule(style: .continuous).fill(theme.surface))
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(autoReviewIncludesVisualContext
+                                ? theme.success.opacity(theme.isDark ? 0.20 : 0.12)
+                                : theme.surface)
+                    )
+                    .accessibilityIdentifier("history_ai_review_source_pill")
             }
 
             statusContentBody
 
+            if showVideoHandoffHint && hasShotVideo {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: deepReviewIncludesVisualContext ? "film.stack" : "info.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(
+                            deepReviewIncludesVisualContext
+                                ? theme.pressure
+                                : (!activeModelSupportsVision ? theme.preheatAmber : theme.muted)
+                        )
+                        .padding(.top, 2)
+                    Text(videoHandoffHintText)
+                        .hoyiTypography(.caption, weightOverride: 500)
+                        .foregroundStyle(theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(
+                    !activeModelSupportsVision ? .semanticWarning : .card,
+                    cornerRadius: theme.innerCellRadius,
+                    photoWallpaper: photoWallpaper
+                )
+                .accessibilityIdentifier("ai_review_video_handoff_hint")
+            }
+
             HStack(spacing: 10) {
                 Button(action: onOpenDeepAnalysis) {
                     HStack(spacing: 6) {
-                        Image(systemName: "bubble.left.and.text.bubble.right")
+                        Image(systemName: deepReviewIncludesVisualContext ? "sparkles.rectangle.stack" : "bubble.left.and.text.bubble.right")
                             .font(.system(size: 14, weight: .semibold))
-                        Text(strings.bi("用 HOYI.AI 分析本杯", "Analyze This Shot with AI"))
-                            .hoyiTypography(.action, weightOverride: 700, singleLine: true)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.82)
+                        Text(deepAnalysisButtonTitle)
+                            .hoyiTypography(.action, weightOverride: 700)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.78)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget()
                 }
@@ -195,8 +288,8 @@ struct AiAutoShotReviewCardView: View {
             }
         } else {
             Text(strings.bi(
-                "本杯暂无自动点评（可在设置中开启出杯后自动点评）。点击下方可让 HOYI.AI 分析本杯。",
-                "No automatic review yet. Enable it in settings, or tap below to analyze this shot with HOYI.AI."
+                "本杯暂无自动点评（可在「设置 → HOYI.AI 顾问」开启出杯后自动点评）。点击下方可让 HOYI.AI 深度复盘本杯。",
+                "No automatic review yet. Enable it in Settings → HOYI.AI, or tap below to start a deep review."
             ))
             .hoyiTypography(.caption)
             .foregroundStyle(theme.muted)

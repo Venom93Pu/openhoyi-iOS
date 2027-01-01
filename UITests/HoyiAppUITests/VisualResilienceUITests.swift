@@ -8,28 +8,28 @@ final class VisualResilienceUITests: HoyiAppUITestBase {
 
         // Switch to Large (1.1x) font via Preview -> Apply (idempotent even if a prior run left Large active),
         // and switch language to English.
-        tapNav("settings")
+        openSettingsCategory("appearance")
         let fontPicker = segmented("settings_font_picker")
         XCTAssertTrue(
-            scrollInLeftPaneToElement(fontPicker, maxSwipes: 6) || scrollToElement(fontPicker),
+            scrollInSettingsDetailToElement(fontPicker, maxSwipes: 8),
             "Expected font size segmented picker"
         )
         if fontPicker.buttons.element(boundBy: 2).isSelected {
             fontPicker.buttons.element(boundBy: 0).tap()
             let resetApply = button("settings_font_apply")
             XCTAssertTrue(
-                scrollInLeftPaneToElement(resetApply, maxSwipes: 4) || scrollToElement(resetApply),
+                scrollInSettingsDetailToElement(resetApply, maxSwipes: 4),
                 "Previewing 0.9x font must show Apply button"
             )
             resetApply.tap()
             _ = waitUntilElementGone(resetApply, timeout: 3)
         }
-        XCTAssertTrue(scrollInLeftPaneToElement(fontPicker, maxSwipes: 4) || scrollToElement(fontPicker))
+        XCTAssertTrue(scrollInSettingsDetailToElement(fontPicker, maxSwipes: 4, upFirst: true))
         fontPicker.buttons.element(boundBy: 2).tap()
 
         let applyFont = button("settings_font_apply")
         XCTAssertTrue(
-            scrollInLeftPaneToElement(applyFont, maxSwipes: 4) || scrollToElement(applyFont),
+            scrollInSettingsDetailToElement(applyFont, maxSwipes: 4),
             "Previewing 1.1x font must show Apply button before persisting"
         )
         applyFont.tap()
@@ -37,7 +37,7 @@ final class VisualResilienceUITests: HoyiAppUITestBase {
 
         let langPicker = segmented("settings_language_picker")
         XCTAssertTrue(
-            scrollInRightPaneToElement(langPicker, maxSwipes: 6) || scrollToElement(langPicker),
+            scrollInSettingsDetailToElement(langPicker, maxSwipes: 6),
             "Expected language segmented picker"
         )
         langPicker.buttons["English"].tap()
@@ -87,13 +87,13 @@ final class VisualResilienceUITests: HoyiAppUITestBase {
         // Restore Chinese + Medium font so simulator clone sandbox remains clean for subsequent classes.
         let backBtn = button("extraction_back_button")
         if backBtn.exists && backBtn.isHittable { backBtn.tap() }
-        tapNav("settings")
+        openSettingsCategory("appearance")
         let langPickerRestore = segmented("settings_language_picker")
-        if scrollToElement(langPickerRestore) {
+        if scrollInSettingsDetailToElement(langPickerRestore, maxSwipes: 8) {
             langPickerRestore.buttons.element(boundBy: 0).tap()
         }
         let fontPickerRestore = segmented("settings_font_picker")
-        if scrollToElement(fontPickerRestore) {
+        if scrollInSettingsDetailToElement(fontPickerRestore, maxSwipes: 6, upFirst: true) {
             fontPickerRestore.buttons.element(boundBy: 1).tap()
             let applyRestore = button("settings_font_apply")
             if waitForElement(applyRestore, timeout: 2) {

@@ -8,21 +8,22 @@ final class M5aUpstreamSyncUITests: HoyiAppUITestBase {
         let landscapePrefix = deviceLandscapePrefix
 
         // Ensure Chinese + Medium baseline for deterministic assertions.
-        tapNav("settings")
+        openSettingsCategory("appearance")
         let langPickerInit = segmented("settings_language_picker")
-        if scrollInRightPaneToElement(langPickerInit, maxSwipes: 5) || scrollToElement(langPickerInit, maxSwipes: 5) {
+        if scrollInSettingsDetailToElement(langPickerInit, maxSwipes: 8) {
             if !langPickerInit.buttons.element(boundBy: 0).isSelected {
                 langPickerInit.buttons.element(boundBy: 0).tap()
                 _ = waitUntil(timeout: 2.0) { langPickerInit.buttons.element(boundBy: 0).isSelected }
             }
         }
 
-        // 1. Settings left-column bottom `#378` Chart Display smoothing toggle.
+        // 1. Settings → Bar & Sound `#378` Chart Display smoothing toggle.
+        openSettingsCategory("bar_sound")
         let chartDisplaySection = anyEl("settings_chart_display_section")
         let smoothingToggle = resolveSwitch("settings_chart_smoothing_toggle")
         XCTAssertTrue(
-            scrollInLeftPaneToElement(smoothingToggle, maxSwipes: 12) || scrollToElement(smoothingToggle, maxSwipes: 12),
-            "Expected settings_chart_smoothing_toggle at bottom of Settings left column"
+            scrollInSettingsDetailToElement(smoothingToggle, maxSwipes: 12),
+            "Expected settings_chart_smoothing_toggle in Settings → Bar & Sound"
         )
         XCTAssertTrue(chartDisplaySection.exists, "Expected settings_chart_display_section header")
         let initialSmoothing = (smoothingToggle.value as? String) ?? "1"

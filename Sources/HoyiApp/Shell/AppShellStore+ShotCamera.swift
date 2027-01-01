@@ -3,10 +3,98 @@ import Foundation
 import HoyiData
 import HoyiNetwork
 import HoyiSession
+import Observation
+
+// MARK: - Cross-Tab Deep-Link Routers (DeviceHub & Settings)
+
+@MainActor
+@Observable
+final class DeviceHubNavigationRouter {
+    static let shared = DeviceHubNavigationRouter()
+
+    private(set) var pendingSection: DeviceHubSection? = nil
+    private(set) var requestNonce: UInt64 = 0
+
+    func request(_ section: DeviceHubSection) {
+        pendingSection = section
+        requestNonce &+= 1
+    }
+
+    func consumePendingSection() -> DeviceHubSection? {
+        let next = pendingSection
+        pendingSection = nil
+        return next
+    }
+}
+
+@MainActor
+@Observable
+final class SettingsCategoryNavigationRouter {
+    static let shared = SettingsCategoryNavigationRouter()
+
+    private(set) var pendingCategoryId: String? = nil
+    private(set) var requestNonce: UInt64 = 0
+
+    func request(_ categoryId: String) {
+        pendingCategoryId = categoryId
+        requestNonce &+= 1
+    }
+
+    func consumePendingCategoryId() -> String? {
+        let next = pendingCategoryId
+        pendingCategoryId = nil
+        return next
+    }
+}
 
 // MARK: - AppShellStore Shot Camera Facade, Sandbox Lifecycle & Companion BLE Isolation
 
 extension AppShellStore {
+    // MARK: - Cross-Tab Deep-Link Navigation (DeviceHub `.camera` & Settings Categories)
+
+    var requestedDeviceHubSection: DeviceHubSection? {
+        DeviceHubNavigationRouter.shared.pendingSection
+    }
+
+    var requestedDeviceHubSectionNonce: UInt64 {
+        DeviceHubNavigationRouter.shared.requestNonce
+    }
+
+    func openDeviceHub(section: DeviceHubSection) {
+        guard !isNavigationLocked else {
+            statusBannerMessage = strings("extraction_nav_locked_toast")
+            return
+        }
+        selectDestination(.scale)
+        guard selectedDestination == .scale else { return }
+        DeviceHubNavigationRouter.shared.request(section)
+    }
+
+    func consumeRequestedDeviceHubSection() -> DeviceHubSection? {
+        DeviceHubNavigationRouter.shared.consumePendingSection()
+    }
+
+    var requestedSettingsCategoryId: String? {
+        SettingsCategoryNavigationRouter.shared.pendingCategoryId
+    }
+
+    var requestedSettingsCategoryNonce: UInt64 {
+        SettingsCategoryNavigationRouter.shared.requestNonce
+    }
+
+    func openSettings(categoryId: String) {
+        guard !isNavigationLocked else {
+            statusBannerMessage = strings("extraction_nav_locked_toast")
+            return
+        }
+        selectDestination(.settings)
+        guard selectedDestination == .settings else { return }
+        SettingsCategoryNavigationRouter.shared.request(categoryId)
+    }
+
+    func consumeRequestedSettingsCategoryId() -> String? {
+        SettingsCategoryNavigationRouter.shared.consumePendingCategoryId()
+    }
     // MARK: - UI Convenience Projections (Wave 2B Task 8 & Task 9)
 
     var shotCameraMode: ShotCameraMode {
