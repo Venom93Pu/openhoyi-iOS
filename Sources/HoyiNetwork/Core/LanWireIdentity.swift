@@ -6,12 +6,14 @@ import Security
 public enum LanServiceKind: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case beanShelf = "beanshelf"
     case openMcp = "open_mcp"
+    case shotCamera = "shot_camera"
 
     /// Apple Bonjour / DNS-SD service type (without trailing dot, matching `NSBonjourServices`).
     public var serviceType: String {
         switch self {
         case .beanShelf: return "_openhoyi-sync._tcp"
         case .openMcp: return "_openhoyi-mcp._tcp"
+        case .shotCamera: return "_openhoyi-cam._tcp"
         }
     }
 
@@ -19,6 +21,7 @@ public enum LanServiceKind: String, Codable, CaseIterable, Equatable, Hashable, 
         switch self {
         case .beanShelf: return "OpenHOYI-"
         case .openMcp: return "OpenHOYI-MCP-"
+        case .shotCamera: return "OpenHOYI-Cam-"
         }
     }
 
@@ -28,6 +31,8 @@ public enum LanServiceKind: String, Codable, CaseIterable, Equatable, Hashable, 
         case (.beanShelf, .mock): return LanWireIdentity.mockBeanShelfPort
         case (.openMcp, .live): return LanWireIdentity.liveOpenMcpPort
         case (.openMcp, .mock): return LanWireIdentity.mockOpenMcpPort
+        case (.shotCamera, .live): return LanWireIdentity.liveShotCameraPort
+        case (.shotCamera, .mock): return LanWireIdentity.mockShotCameraPort
         }
     }
 }
@@ -61,6 +66,8 @@ public struct LanWireIdentity: Equatable, Hashable, Sendable {
     public static let mockBeanShelfPort: UInt16 = 19732
     public static let liveOpenMcpPort: UInt16 = 19733
     public static let mockOpenMcpPort: UInt16 = 19734
+    public static let liveShotCameraPort: UInt16 = 19735
+    public static let mockShotCameraPort: UInt16 = 19736
 
     public static let maxBonjourDisplayNameBytes = 32
     public static let maxBonjourServerIdBytes = 64
@@ -74,6 +81,7 @@ public struct LanWireIdentity: Equatable, Hashable, Sendable {
     public let serverBuildType: String
     public let beanShelfDefaultPort: UInt16
     public let openMcpDefaultPort: UInt16
+    public let shotCameraDefaultPort: UInt16
     public let displayName: String
     public let bonjourDisplayName: String
 
@@ -84,6 +92,7 @@ public struct LanWireIdentity: Equatable, Hashable, Sendable {
         serverBuildType: String,
         beanShelfDefaultPort: UInt16,
         openMcpDefaultPort: UInt16,
+        shotCameraDefaultPort: UInt16? = nil,
         displayName: String
     ) {
         self.mode = mode
@@ -92,6 +101,7 @@ public struct LanWireIdentity: Equatable, Hashable, Sendable {
         self.serverBuildType = serverBuildType
         self.beanShelfDefaultPort = beanShelfDefaultPort
         self.openMcpDefaultPort = openMcpDefaultPort
+        self.shotCameraDefaultPort = shotCameraDefaultPort ?? (mode == .live ? Self.liveShotCameraPort : Self.mockShotCameraPort)
         self.displayName = displayName
         self.bonjourDisplayName = Self.truncateUTF8(displayName, maxBytes: Self.maxBonjourDisplayNameBytes)
     }
@@ -111,6 +121,7 @@ public struct LanWireIdentity: Equatable, Hashable, Sendable {
                 serverBuildType: liveServerBuildType,
                 beanShelfDefaultPort: liveBeanShelfPort,
                 openMcpDefaultPort: liveOpenMcpPort,
+                shotCameraDefaultPort: liveShotCameraPort,
                 displayName: resolvedDisplayName
             )
         case .mock:
@@ -121,6 +132,7 @@ public struct LanWireIdentity: Equatable, Hashable, Sendable {
                 serverBuildType: mockServerBuildType,
                 beanShelfDefaultPort: mockBeanShelfPort,
                 openMcpDefaultPort: mockOpenMcpPort,
+                shotCameraDefaultPort: mockShotCameraPort,
                 displayName: resolvedDisplayName
             )
         }
@@ -130,6 +142,7 @@ public struct LanWireIdentity: Equatable, Hashable, Sendable {
         switch service {
         case .beanShelf: return beanShelfDefaultPort
         case .openMcp: return openMcpDefaultPort
+        case .shotCamera: return shotCameraDefaultPort
         }
     }
 
@@ -181,6 +194,7 @@ public actor LanDeviceIdentityStore {
     public static let aliasKey = "alias"
     public static let beanShelfServerIdKey = "beanshelf_server_id"
     public static let openMcpServerIdKey = "open_mcp_server_id"
+    public static let shotCameraServerIdKey = "shot_camera_server_id"
 
     private let preferencesStore: PreferencesStore
 
@@ -222,11 +236,13 @@ public actor LanDeviceIdentityStore {
     /// Returns a durable, per-sandbox, per-service random `serverId` (never included in backups).
     /// - `.beanShelf`: `"hoyi-srv-<uuid>"`
     /// - `.openMcp`: `"ohmcp-srv-<16 lowercase hex>"`
+    /// - `.shotCamera`: `"ohcam-srv-<16 lowercase hex>"`
     public func serverId(for service: LanServiceKind) async throws -> String {
         let key: String
         switch service {
         case .beanShelf: key = Self.beanShelfServerIdKey
         case .openMcp: key = Self.openMcpServerIdKey
+        case .shotCamera: key = Self.shotCameraServerIdKey
         }
         var entries = try await preferencesStore.readEntries(group: Self.preferenceGroup)
         if case .string(let existing) = entries[key],
@@ -245,6 +261,8 @@ public actor LanDeviceIdentityStore {
             return "hoyi-srv-\(UUID().uuidString.lowercased())"
         case .openMcp:
             return "ohmcp-srv-\(randomLowerHex(byteCount: 8))"
+        case .shotCamera:
+            return "ohcam-srv-\(randomLowerHex(byteCount: 8))"
         }
     }
 

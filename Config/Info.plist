@@ -48,6 +48,7 @@
 	<array>
 		<string>_openhoyi-sync._tcp</string>
 		<string>_openhoyi-mcp._tcp</string>
+		<string>_openhoyi-cam._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>OpenHOYI uses the camera to scan pairing QR codes and capture coffee beans or recipes.</string>
