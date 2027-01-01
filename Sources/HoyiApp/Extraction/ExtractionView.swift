@@ -114,6 +114,7 @@ struct ExtractionView: View {
                         store: store,
                         elapsedText: elapsedText,
                         compact: decision.compactLandscapeExtraction || isPhonePortrait,
+                        isPhonePortrait: isPhonePortrait,
                         photoWallpaper: isPhotoWallpaper,
                         onBack: {
                             softHapticTrigger &+= 1
@@ -485,6 +486,7 @@ private struct ExtractionHeaderBarView: View {
     @Bindable var store: AppShellStore
     let elapsedText: String
     let compact: Bool
+    let isPhonePortrait: Bool
     let photoWallpaper: Bool
     let onBack: () -> Void
     let onToggleMockPanel: () -> Void
@@ -493,6 +495,13 @@ private struct ExtractionHeaderBarView: View {
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+
+    private var activeShotCameraCoordinator: ShotCaptureCoordinator? {
+        guard let coordinator = store.shotCaptureCoordinator, coordinator.mode != .off else {
+            return nil
+        }
+        return coordinator
+    }
 
     private var reviewDotColor: Color? {
         switch store.aiExtractionReviewDotState {
@@ -541,6 +550,15 @@ private struct ExtractionHeaderBarView: View {
                     photoWallpaper: photoWallpaper
                 )
 
+                if let cameraCoordinator = activeShotCameraCoordinator, !isPhonePortrait {
+                    ExtractionCameraPillView(
+                        store: store,
+                        coordinator: cameraCoordinator,
+                        compact: compact,
+                        photoWallpaper: photoWallpaper
+                    )
+                }
+
                 aiReviewToolButton
 
                 if store.runtimeMode == .mock && !compact {
@@ -549,10 +567,20 @@ private struct ExtractionHeaderBarView: View {
                 }
             }
 
-            if store.runtimeMode == .mock && compact {
+            if (store.runtimeMode == .mock && compact) || (activeShotCameraCoordinator != nil && isPhonePortrait) {
                 HStack(spacing: 8) {
-                    mockManualLeverButton
-                    mockInjectToggleButton
+                    if let cameraCoordinator = activeShotCameraCoordinator, isPhonePortrait {
+                        ExtractionCameraPillView(
+                            store: store,
+                            coordinator: cameraCoordinator,
+                            compact: false,
+                            photoWallpaper: photoWallpaper
+                        )
+                    }
+                    if store.runtimeMode == .mock && compact {
+                        mockManualLeverButton
+                        mockInjectToggleButton
+                    }
                     Spacer(minLength: 0)
                 }
             }
