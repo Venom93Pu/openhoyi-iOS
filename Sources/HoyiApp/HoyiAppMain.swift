@@ -42,6 +42,7 @@ struct HoyiAppMain: App {
             .preferredColorScheme(store.appearance.dark ? .dark : .light)
             .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
             .task {
+                bindAudioHookIfNeeded()
                 await store.bootstrap()
                 bindAudioHookIfNeeded()
                 await runBackupLifecycleCheck()
@@ -70,8 +71,15 @@ struct HoyiAppMain: App {
 
     private func bindAudioHookIfNeeded() {
         let player = audioPlayer
-        store.onBrewFeedbackReady = { level in
-            player.play(level: level)
+        let shellStore = store
+        shellStore.onBrewFeedbackReady = { [weak player] level in
+            player?.play(level: level)
+        }
+        shellStore.onStopBrewFeedbackAudio = { [weak player] in
+            player?.stop()
+        }
+        player.onBeforePreviewStart = { [weak shellStore] in
+            shellStore?.brewAcousticSynthPlayer.stop()
         }
     }
 
