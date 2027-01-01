@@ -30,7 +30,7 @@ IPA packaging, or GitHub Releases in `openhoyi-iOS`.
    ```bash
    bash scripts/run_dual_sim_uitests.sh --suite <Class1,Class2>
    ```
-   Available 9 classes: `CoreBrewFlowUITests`, `VisualResilienceUITests`, `M2CurvesAndSequencesUITests`, `M2BeansAndHistoryUITests`, `M2SettingsAndBackupUITests`, `M5aUpstreamSyncUITests`, `M5bAiWorkbenchUITests`, `M5cDeviceHubLanUITests`, `M6bExperienceUITests`.
+   Available 10 classes: `CoreBrewFlowUITests`, `VisualResilienceUITests`, `M2CurvesAndSequencesUITests`, `M2BeansAndHistoryUITests`, `M2SettingsAndBackupUITests`, `M5aUpstreamSyncUITests`, `M5bAiWorkbenchUITests`, `M5cDeviceHubLanUITests`, `M6bExperienceUITests`, `M8ShotVideoCaptureUITests`.
    - Default concurrency is `--workers 2` (4 warm simulators). Do **not** raise to `--workers 3` unless benchmarking on higher-core hardware.
    - Use `--full` only for major milestones or shared test-base refactors.
 
