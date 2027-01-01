@@ -96,8 +96,8 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
     }
 
     init(sandbox: StorageSandbox) {
-        self.scratchDirectory = sandbox.rootDirectory
-            .appendingPathComponent("shot_camera_scratch", isDirectory: true)
+        self.scratchDirectory = sandbox.shotMediaDirectory
+            .appendingPathComponent(".scratch", isDirectory: true)
             .standardizedFileURL
         super.init()
     }
@@ -352,7 +352,7 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
         )
 
         let clipId = "local-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased())"
-        try FileManager.default.createDirectory(at: scratchDirectory, withIntermediateDirectories: true)
+        try ShotCameraScratchDirectory.prepareHardenedSubdirectory(at: scratchDirectory)
         let outputURL = scratchDirectory.appendingPathComponent("\(clipId).mp4")
         try? FileManager.default.removeItem(at: outputURL)
 
@@ -718,8 +718,8 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
             if connection.isVideoRotationAngleSupported(90) {
                 connection.videoRotationAngle = 90
             }
-            if targetDevice.position == .front && connection.isVideoMirroringSupported {
-                connection.isVideoMirrored = true
+            if connection.isVideoMirroringSupported {
+                connection.isVideoMirrored = (targetDevice.position == .front)
             }
         }
 
@@ -1118,8 +1118,8 @@ actor LocalCompanionServerDelegate: ShotCameraServerDelegate {
         onRecordingStateChanged: (@Sendable (Bool, String?) async -> Void)? = nil
     ) {
         self.source = source
-        self.spoolDirectory = sandbox.rootDirectory
-            .appendingPathComponent("shot_camera_spool", isDirectory: true)
+        self.spoolDirectory = sandbox.shotMediaDirectory
+            .appendingPathComponent(".spool", isDirectory: true)
             .standardizedFileURL
         self.onRecordingStateChanged = onRecordingStateChanged
     }
@@ -1316,11 +1316,7 @@ actor LocalCompanionServerDelegate: ShotCameraServerDelegate {
     // MARK: - Spool Hygiene (Max 5 Clips / 24h TTL)
 
     private func ensureSpoolDirectoryLocked() throws {
-        try FileManager.default.createDirectory(at: spoolDirectory, withIntermediateDirectories: true)
-        var url = spoolDirectory
-        var resourceValues = URLResourceValues()
-        resourceValues.isExcludedFromBackup = true
-        try? url.setResourceValues(resourceValues)
+        try ShotCameraScratchDirectory.prepareHardenedSubdirectory(at: spoolDirectory)
     }
 
     private func pruneSpoolLocked() {

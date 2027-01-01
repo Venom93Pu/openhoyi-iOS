@@ -40,8 +40,8 @@ actor MockShotCameraSource: ShotCameraSource {
     ]
 
     init(sandbox: StorageSandbox) {
-        self.scratchDirectory = sandbox.rootDirectory
-            .appendingPathComponent("shot_camera_mock_tmp", isDirectory: true)
+        self.scratchDirectory = sandbox.shotMediaDirectory
+            .appendingPathComponent(".mock_tmp", isDirectory: true)
             .standardizedFileURL
     }
 
@@ -113,7 +113,7 @@ actor MockShotCameraSource: ShotCameraSource {
         let rawElapsed = max(0, nowMs - session.startedAtMs) + max(0, request.tailMs)
         let durationMs = min(max(rawElapsed, 3_000), 45_000)
 
-        try FileManager.default.createDirectory(at: scratchDirectory, withIntermediateDirectories: true)
+        try ShotCameraScratchDirectory.prepareHardenedSubdirectory(at: scratchDirectory)
         let outputURL = scratchDirectory.appendingPathComponent("\(session.clipId).mp4")
         try? FileManager.default.removeItem(at: outputURL)
 
@@ -492,8 +492,8 @@ actor MockShotCameraServerDelegate: ShotCameraServerDelegate {
         onRecordingStateChanged: (@Sendable (Bool, String?) async -> Void)? = nil
     ) {
         self.mockSource = mockSource
-        self.spoolDirectory = sandbox.rootDirectory
-            .appendingPathComponent("shot_camera_mock_spool", isDirectory: true)
+        self.spoolDirectory = sandbox.shotMediaDirectory
+            .appendingPathComponent(".mock_spool", isDirectory: true)
             .standardizedFileURL
         self.onRecordingStateChanged = onRecordingStateChanged
     }
@@ -553,7 +553,7 @@ actor MockShotCameraServerDelegate: ShotCameraServerDelegate {
             guard let url = completed.videoFileURL else {
                 throw ShotCameraServerDelegateError.captureFailed("Mock video URL missing")
             }
-            try FileManager.default.createDirectory(at: spoolDirectory, withIntermediateDirectories: true)
+            try ShotCameraScratchDirectory.prepareHardenedSubdirectory(at: spoolDirectory)
             let dest = spoolDirectory.appendingPathComponent("\(completed.clipId).mp4")
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: url, to: dest)

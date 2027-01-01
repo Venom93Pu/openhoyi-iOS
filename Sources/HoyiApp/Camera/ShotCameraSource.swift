@@ -355,3 +355,30 @@ extension ShotCameraResolutionPreset {
         }
     }
 }
+
+// MARK: - Hardened Scratch & Spool Subdirectory Helper (Inside `<sandbox>/shot_media/`)
+
+enum ShotCameraScratchDirectory {
+    /// Creates or hardens a dot-prefixed scratch/spool directory strictly inside
+    /// `sandbox.shotMediaDirectory` (`0o700`, `isExcludedFromBackup = true`) so it stays
+    /// sandbox-isolated, excluded from iCloud/ZIP backups, and ignored by `ShotMediaStore.reconcile`.
+    @discardableResult
+    static func prepareHardenedSubdirectory(
+        at url: URL
+    ) throws -> URL {
+        try FileManager.default.createDirectory(
+            at: url,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o700],
+            ofItemAtPath: url.path
+        )
+        var mutableURL = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutableURL.setResourceValues(values)
+        return url
+    }
+}

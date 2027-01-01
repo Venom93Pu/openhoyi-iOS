@@ -50,7 +50,7 @@ final class ShotCaptureCoordinator {
     @ObservationIgnored private let traceStore: TraceStore?
     @ObservationIgnored private let localSource: LocalAVShotCameraSource?
     @ObservationIgnored private let mockSource: MockShotCameraSource?
-    @ObservationIgnored private var remoteSource: RemoteHttpShotCameraSource!
+    @ObservationIgnored private var remoteSource: RemoteHttpShotCameraSource?
     @ObservationIgnored private var localServerDelegate: LocalCompanionServerDelegate?
     @ObservationIgnored private var mockServerDelegate: MockShotCameraServerDelegate?
 
@@ -513,9 +513,7 @@ final class ShotCaptureCoordinator {
         clientDeviceName: String
     ) async throws -> ShotCameraPairedHost {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ShotCameraLanAddressPolicy.isAllowedPrivateHost(trimmedHost) else {
-            throw ShotCameraClientError.disallowedHost(trimmedHost)
-        }
+        try ensureHostAllowedForCurrentMode(trimmedHost)
         let localClientId = await secretsStore.localClientId()
         let appId = runtimeMode == .mock ? LanWireIdentity.mockServerAppId : LanWireIdentity.liveServerAppId
         let endpoint = ShotCameraEndpoint(
@@ -558,9 +556,7 @@ final class ShotCaptureCoordinator {
         clientDeviceName: String
     ) async throws -> ShotCameraPairPollResponse {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ShotCameraLanAddressPolicy.isAllowedPrivateHost(trimmedHost) else {
-            throw ShotCameraClientError.disallowedHost(trimmedHost)
-        }
+        try ensureHostAllowedForCurrentMode(trimmedHost)
         let localClientId = await secretsStore.localClientId()
         let appId = runtimeMode == .mock ? LanWireIdentity.mockServerAppId : LanWireIdentity.liveServerAppId
         let endpoint = ShotCameraEndpoint(
@@ -584,6 +580,7 @@ final class ShotCaptureCoordinator {
         pairSessionId: String
     ) async throws -> ShotCameraPairedHost? {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        try ensureHostAllowedForCurrentMode(trimmedHost)
         let localClientId = await secretsStore.localClientId()
         let endpoint = ShotCameraEndpoint(
             host: trimmedHost,
@@ -752,8 +749,13 @@ final class ShotCaptureCoordinator {
             return false
         }
 
-        guard let endpoint = await resolveEndpointForPendingRetry(peerId: existing.remotePeerId) else {
+        guard let remoteSource,
+              let endpoint = await resolveEndpointForPendingRetry(peerId: existing.remotePeerId) else {
             lastErrorNotice = "Remote camera peer is unavailable for retry."
+            return false
+        }
+        if runtimeMode == .mock && endpoint.host != "127.0.0.1" {
+            lastErrorNotice = "Mock mode blocks real LAN camera transfers."
             return false
         }
 
@@ -1233,30 +1235,37 @@ final class ShotCaptureCoordinator {
         }
     }
 
+    private func ensureHostAllowedForCurrentMode(_ trimmedHost: String) throws {
+        guard ShotCameraLanAddressPolicy.isAllowedPrivateHost(trimmedHost) else {
+            throw ShotCameraClientError.disallowedHost(trimmedHost)
+        }
+        if runtimeMode == .mock && trimmedHost != "127.0.0.1" {
+            throw ShotCameraClientError.disallowedHost(trimmedHost)
+        }
+    }
+
     private func resolveRecordingSource() -> (any ShotCameraSource)? {
+        if runtimeMode == .mock {
+            return mode == .off ? nil : mockSource
+        }
         switch mode {
         case .off:
             return nil
         case .local:
-            return runtimeMode == .mock ? mockSource : localSource
+            return localSource
         case .remoteCompanion:
-            if runtimeMode == .mock {
-                return activeRemoteEndpointId != nil ? remoteSource : mockSource
-            }
             return remoteSource
         }
     }
 
     private func resolvePreviewSource() -> (any ShotCameraSource)? {
+        if runtimeMode == .mock {
+            return mockSource
+        }
         switch mode {
-        case .off:
-            return runtimeMode == .mock ? mockSource : localSource
-        case .local:
-            return runtimeMode == .mock ? mockSource : localSource
+        case .off, .local:
+            return localSource
         case .remoteCompanion:
-            if runtimeMode == .mock && activeRemoteEndpointId == nil {
-                return mockSource
-            }
             return remoteSource
         }
     }

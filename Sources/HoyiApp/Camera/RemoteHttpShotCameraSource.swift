@@ -44,8 +44,8 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
         onDownloadProgress: (@Sendable (ShotCameraDownloadProgress) async -> Void)? = nil
     ) {
         self.client = client
-        self.workingDirectory = sandbox.rootDirectory
-            .appendingPathComponent("shot_camera_remote_tmp", isDirectory: true)
+        self.workingDirectory = sandbox.shotMediaDirectory
+            .appendingPathComponent(".remote_tmp", isDirectory: true)
             .standardizedFileURL
         self.endpointProvider = endpointProvider
         self.onDownloadProgress = onDownloadProgress
@@ -125,7 +125,7 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
             // Best-effort `/start`: `ShotCameraClient` treats 404/501 as non-fatal no-op.
             let startResult = try? await client.startRecording(endpoint: endpoint, request: request)
             let clipId = startResult?.clipId ?? "bridge-\(request.shotId)"
-            try FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
+            try ShotCameraScratchDirectory.prepareHardenedSubdirectory(at: workingDirectory)
             let outputURL = workingDirectory.appendingPathComponent("\(clipId).mp4")
             try? FileManager.default.removeItem(at: outputURL)
 
@@ -244,7 +244,7 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
         endpoint: ShotCameraEndpoint,
         previousRecord: ShotMediaRecord?
     ) async throws -> ShotCameraCompletedClip {
-        try FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
+        try ShotCameraScratchDirectory.prepareHardenedSubdirectory(at: workingDirectory)
         let destURL = workingDirectory.appendingPathComponent("retry-\(clipId)-\(UUID().uuidString.prefix(8)).mp4")
         try? FileManager.default.removeItem(at: destURL)
 
@@ -297,7 +297,7 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
         session: ActiveRemoteSession,
         tailMs: Int64
     ) async throws -> ShotCameraCompletedClip {
-        try FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
+        try ShotCameraScratchDirectory.prepareHardenedSubdirectory(at: workingDirectory)
         let destURL = workingDirectory.appendingPathComponent("\(session.clipId).mp4")
         try? FileManager.default.removeItem(at: destURL)
 
