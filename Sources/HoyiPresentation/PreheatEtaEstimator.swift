@@ -273,8 +273,9 @@ public struct PreheatEtaEstimator: Equatable, Sendable {
         let deltaHundredths = currentHundredths - targetHundredths
         let deficitHundredths = targetHundredths - currentHundredths
 
-        // Arm cold cycle strictly when boiler is >= 5.0°C below target.
+        // Arm cold cycle strictly when boiler is >= 5.0°C below target, clearing any active soak.
         if deficitHundredths >= Self.coldArmThresholdHundredthsC {
+            soakState = nil
             if !coldArmed {
                 coldArmed = true
                 alertFiredForCycle = false
@@ -307,34 +308,46 @@ public struct PreheatEtaEstimator: Equatable, Sendable {
                         activeSoak.elapsedMs += dtMs
                     }
                 } else {
-                    if activeSoak.outOfBandSinceMs == nil {
-                        activeSoak.outOfBandSinceMs = nowMs
-                    }
-                    let oobStart = activeSoak.outOfBandSinceMs ?? nowMs
-                    let oobDuration = max(0, nowMs - oobStart)
-                    if oobDuration > Self.soakOutOfBandGraceMs {
-                        if !activeSoak.isPaused {
-                            let pauseAtMs = oobStart + Self.soakOutOfBandGraceMs
-                            if pauseAtMs > prevTickMs {
-                                activeSoak.elapsedMs += (pauseAtMs - prevTickMs)
-                            }
-                            activeSoak.isPaused = true
+                    if dtMs > Self.soakOutOfBandGraceMs {
+                        // Telemetry gap arriving out-of-band: immediately pause without crediting the gap.
+                        if activeSoak.outOfBandSinceMs == nil {
+                            activeSoak.outOfBandSinceMs = prevTickMs
                         }
-                    } else if !activeSoak.isPaused {
-                        activeSoak.elapsedMs += dtMs
+                        activeSoak.isPaused = true
+                    } else {
+                        if activeSoak.outOfBandSinceMs == nil {
+                            activeSoak.outOfBandSinceMs = nowMs
+                        }
+                        let oobStart = activeSoak.outOfBandSinceMs ?? nowMs
+                        let oobDuration = max(0, nowMs - oobStart)
+                        if oobDuration > Self.soakOutOfBandGraceMs {
+                            if !activeSoak.isPaused {
+                                let pauseAtMs = oobStart + Self.soakOutOfBandGraceMs
+                                if pauseAtMs > prevTickMs {
+                                    activeSoak.elapsedMs += (pauseAtMs - prevTickMs)
+                                }
+                                activeSoak.isPaused = true
+                            }
+                        } else if !activeSoak.isPaused {
+                            activeSoak.elapsedMs += dtMs
+                        }
                     }
                 }
 
-                activeSoak.lastTickMs = nowMs
+                activeSoak.lastTickMs = max(prevTickMs, nowMs)
                 let totalMs = Int64(activeSoak.totalSeconds) * 1_000
-                if activeSoak.elapsedMs >= totalMs {
+                if inBand && activeSoak.elapsedMs >= totalMs {
                     soakState = nil
                     soakCompletedForCycle = true
                     return makeReadySnapshot(currentC: currentC, targetC: targetTempC, completedSoak: true)
                 } else {
+                    if !inBand {
+                        activeSoak.elapsedMs = min(activeSoak.elapsedMs, totalMs)
+                    }
                     soakState = activeSoak
                     let remMs = max(0, totalMs - activeSoak.elapsedMs)
-                    let remSec = Int((remMs + 999) / 1_000)
+                    let rawRemSec = Int((remMs + 999) / 1_000)
+                    let remSec = inBand ? rawRemSec : max(1, rawRemSec)
                     return PreheatEtaSnapshot(
                         phase: .soaking(
                             remainingSeconds: remSec,

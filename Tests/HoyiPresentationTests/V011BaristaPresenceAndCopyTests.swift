@@ -580,6 +580,152 @@ struct V011BaristaPresenceAndCopyTests {
         #expect(afterSkip.phase == .ready(currentC: 93.0, targetC: 93, completedSoak: false))
         // Honest copy: never claim grouphead is saturated when soak was skipped/off
         #expect(afterSkip.secondaryStatusText(language: .chinese)?.contains("冲煮头未另计热透") == true)
+
+        // Regression A: Cold drop (>= 5.0°C below target) after long gap during soak MUST clear soak and never report .ready
+        var coldDropEstimator = PreheatEtaEstimator(slopeProfile: .defaultPrior)
+        _ = coldDropEstimator.update(
+            boilerTempHundredthsC: 4000,
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeOutOfBandStability(tempHundredthsC: 4000, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 0
+        )
+        let startedSoak = coldDropEstimator.update(
+            boilerTempHundredthsC: 9300,
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeStableAssessment(tempHundredthsC: 9300, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 100_000
+        )
+        #expect(startedSoak.phase == .soaking(remainingSeconds: 300, totalSeconds: 300, currentC: 93.0, targetC: 93))
+
+        let coldReconnect = coldDropEstimator.update(
+            boilerTempHundredthsC: 5000, // cooled to 50.0°C after 400s gap
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeOutOfBandStability(tempHundredthsC: 5000, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 500_000
+        )
+        #expect(coldReconnect.phase == .estimating(currentC: 50.0, targetC: 93))
+        #expect(coldReconnect.shouldFireReadyAlert == false)
+        #expect(coldReconnect.alertCycleId == 0)
+
+        // Regression B: Out-of-band telemetry gap (dtMs > 10s, deficit < 5°C) during soak pauses without crediting gap
+        var oobGapEstimator = PreheatEtaEstimator(slopeProfile: .defaultPrior)
+        _ = oobGapEstimator.update(
+            boilerTempHundredthsC: 4000,
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeOutOfBandStability(tempHundredthsC: 4000, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 0
+        )
+        _ = oobGapEstimator.update(
+            boilerTempHundredthsC: 9300,
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeStableAssessment(tempHundredthsC: 9300, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 100_000
+        )
+        let afterOobGap = oobGapEstimator.update(
+            boilerTempHundredthsC: 9100, // 2.0°C below target (< 5°C cold arm, outside ±0.50°C) after 400s gap
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeOutOfBandStability(tempHundredthsC: 9100, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 500_000
+        )
+        #expect(afterOobGap.phase == .soaking(remainingSeconds: 300, totalSeconds: 300, currentC: 91.0, targetC: 93))
+        #expect(afterOobGap.shouldFireReadyAlert == false)
+
+        // Regression C: Out-of-band dip crossing end of soak timer MUST NOT complete soak until temp returns in-band
+        var tailOobEstimator = PreheatEtaEstimator(slopeProfile: .defaultPrior)
+        _ = tailOobEstimator.update(
+            boilerTempHundredthsC: 4000,
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeOutOfBandStability(tempHundredthsC: 4000, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 0
+        )
+        _ = tailOobEstimator.update(
+            boilerTempHundredthsC: 9300,
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeStableAssessment(tempHundredthsC: 9300, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 100_000
+        )
+        // Advance to 298s of 300s in band
+        _ = tailOobEstimator.update(
+            boilerTempHundredthsC: 9300,
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeStableAssessment(tempHundredthsC: 9300, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 398_000
+        )
+        // Slip out of band (92.0°C) for 5s crossing 300s -> MUST remain .soaking and NOT fire ready alert
+        let oobAtTail = tailOobEstimator.update(
+            boilerTempHundredthsC: 9200,
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeOutOfBandStability(tempHundredthsC: 9200, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 403_000
+        )
+        #expect(oobAtTail.phase == .soaking(remainingSeconds: 1, totalSeconds: 300, currentC: 92.0, targetC: 93))
+        #expect(oobAtTail.shouldFireReadyAlert == false)
+
+        // Return in-band (93.0°C) -> completes cleanly and fires ready alert once
+        let recoveredReady = tailOobEstimator.update(
+            boilerTempHundredthsC: 9300,
+            targetTempC: targetC,
+            heatingEnabled: true,
+            coffeeReady: true,
+            isAsleep: false,
+            isShotActive: false,
+            stability: makeStableAssessment(tempHundredthsC: 9300, targetC: targetC),
+            soakMinutes: 5,
+            nowMs: 405_000
+        )
+        #expect(recoveredReady.phase == .ready(currentC: 93.0, targetC: 93, completedSoak: true))
+        #expect(recoveredReady.shouldFireReadyAlert == true)
+        #expect(recoveredReady.alertCycleId == 1)
     }
 
     // MARK: - 4. PreheatEtaEstimator: Single Ready Alert Per Cold Cycle Only (Review Focus #3)
