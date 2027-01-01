@@ -1,26 +1,31 @@
 import AVFoundation
 import Foundation
 import HoyiPresentation
+import Observation
 import os
 
 /// Local 2-clip `[intro, voice]` audio encouragement player backed by the 14 bundled clips.
-/// All `AVAudioSession` and `AVAudioPlayer` work runs strictly on a serial background `queue`
-/// inside `AudioPlaybackWorker` so CoreAudio/Bluetooth routing latency can never block
-/// `@MainActor` UI or the emergency stop control.
+/// All `AVAudioSession` (via `HoyiAudioSessionCoordinator`) and `AVAudioPlayer` work runs strictly
+/// on a serial background `queue` inside `AudioPlaybackWorker` so CoreAudio/Bluetooth routing latency
+/// can never block `@MainActor` UI or the emergency stop control.
 @MainActor
-final class BrewFeedbackAudioPlayer: NSObject {
+@Observable
+final class BrewFeedbackAudioPlayer {
     fileprivate struct SharedState: Sendable {
         var requestToken: UInt64 = 0
         var desiredSessionActive: Bool = false
-        var actualSessionActive: Bool = false
         var interrupted: Bool = false
     }
 
     private(set) var isPlaying: Bool = false
+    private(set) var showZeroVolumeHint: Bool = false
 
-    private let sharedState = OSAllocatedUnfairLock(initialState: SharedState())
-    private let worker: AudioPlaybackWorker
-    nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
+    @ObservationIgnored var onBeforePreviewStart: (() -> Void)? = nil
+
+    @ObservationIgnored private let sharedState = OSAllocatedUnfairLock(initialState: SharedState())
+    @ObservationIgnored private let worker: AudioPlaybackWorker
+    @ObservationIgnored nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var outputVolumeObservation: NSKeyValueObservation?
 
     init(bundle: Bundle = .main) {
         let lock = sharedState
@@ -38,15 +43,16 @@ final class BrewFeedbackAudioPlayer: NSObject {
                 }
             }
         )
-        super.init()
         weakBox.player = self
         installInterruptionObserver()
+        installOutputVolumeObserver()
     }
 
     deinit {
         if let observer = interruptionObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        outputVolumeObservation?.invalidate()
         sharedState.withLock { state in
             state.requestToken &+= 1
             state.interrupted = true
@@ -56,6 +62,9 @@ final class BrewFeedbackAudioPlayer: NSObject {
     }
 
     func play(level: BrewFeedbackLevel, voiceIndex: Int? = nil) {
+        if !HoyiAudioSessionCoordinator.shared.isHardwareOutputVolumeMuted() && showZeroVolumeHint {
+            showZeroVolumeHint = false
+        }
         let variant: Int
         if let voiceIndex {
             variant = ((voiceIndex % 4) + 4) % 4
@@ -74,7 +83,17 @@ final class BrewFeedbackAudioPlayer: NSObject {
     }
 
     func previewBravo() {
+        onBeforePreviewStart?()
+        showZeroVolumeHint = HoyiAudioSessionCoordinator.shared.isHardwareOutputVolumeMuted()
         play(level: .bravo, voiceIndex: nil)
+    }
+
+    func togglePreviewBravo() {
+        if isPlaying {
+            stop()
+        } else {
+            previewBravo()
+        }
     }
 
     func stop() {
@@ -83,6 +102,7 @@ final class BrewFeedbackAudioPlayer: NSObject {
             state.desiredSessionActive = false
         }
         isPlaying = false
+        showZeroVolumeHint = false
         worker.stopAsync()
     }
 
@@ -117,14 +137,34 @@ final class BrewFeedbackAudioPlayer: NSObject {
         }
         #endif
     }
+
+    private func installOutputVolumeObserver() {
+        #if os(iOS) || os(tvOS)
+        outputVolumeObservation = AVAudioSession.sharedInstance().observe(
+            \.outputVolume,
+            options: [.new]
+        ) { [weak self] _, change in
+            guard let newVolume = change.newValue,
+                  !HoyiAudioSessionPolicy.isHardwareVolumeEffectivelyMuted(newVolume) else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.showZeroVolumeHint else { return }
+                self.showZeroVolumeHint = false
+            }
+        }
+        #endif
+    }
 }
 
 private final class WeakPlayerHolder: @unchecked Sendable {
     weak var player: BrewFeedbackAudioPlayer?
 }
 
-/// Serial-queue confined worker owning all `AVAudioSession` and `AVAudioPlayer` calls.
+/// Serial-queue confined worker owning all `AVAudioPlayer` calls and `HoyiAudioSessionCoordinator` leases.
 nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
+    private static let sessionOwnerId = "brew-feedback"
+
     private let bundle: Bundle
     private let stateLock: OSAllocatedUnfairLock<BrewFeedbackAudioPlayer.SharedState>
     private let onFinished: (@Sendable (UInt64) -> Void)?
@@ -136,6 +176,7 @@ nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDele
     private var clipIndex: Int = -1
     private var activePlayer: AVAudioPlayer?
     private var activePlayerID: ObjectIdentifier?
+    private var holdsSessionLease: Bool = false
 
     init(
         bundle: Bundle,
@@ -155,10 +196,10 @@ nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDele
     }
 
     /// Strongly captures `self` (finite one-shot block not stored on `self`, zero retain cycle)
-    /// so `deactivateSessionIfNeeded()` always executes even after `BrewFeedbackAudioPlayer.deinit`.
+    /// so `releaseSessionIfNeeded()` always executes even after `BrewFeedbackAudioPlayer.deinit`.
     func stopAsync() {
         queue.async {
-            self.handleStopAndDeactivateIfNeeded()
+            self.handleStopAndReleaseIfNeeded()
         }
     }
 
@@ -172,31 +213,31 @@ nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDele
     private func handleStart(token: UInt64, clips: [String]) {
         clearPlayer()
         guard stateLock.withLock({ $0.requestToken == token && !$0.interrupted && $0.desiredSessionActive }) else {
-            deactivateSessionIfNeeded()
+            releaseSessionIfNeeded()
             return
         }
         activeToken = token
         activeClips = clips
         clipIndex = -1
-        activateSessionIfNeeded()
+        acquireSessionIfNeeded()
         guard isTokenCurrent(token) else {
-            handleStopAndDeactivateIfNeeded()
+            handleStopAndReleaseIfNeeded()
             return
         }
         startClip(token: token, index: 0)
     }
 
-    private func handleStopAndDeactivateIfNeeded() {
+    private func handleStopAndReleaseIfNeeded() {
         activeToken = 0
         activeClips = []
         clipIndex = -1
         clearPlayer()
-        deactivateSessionIfNeeded()
+        releaseSessionIfNeeded()
     }
 
     private func startClip(token: UInt64, index: Int) {
         guard isTokenCurrent(token) else {
-            handleStopAndDeactivateIfNeeded()
+            handleStopAndReleaseIfNeeded()
             return
         }
         guard index < activeClips.count else {
@@ -222,7 +263,7 @@ nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDele
             guard isTokenCurrent(token) else {
                 player.delegate = nil
                 player.stop()
-                handleStopAndDeactivateIfNeeded()
+                handleStopAndReleaseIfNeeded()
                 return
             }
             activePlayer = player
@@ -250,7 +291,7 @@ nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDele
                 state.desiredSessionActive = false
             }
         }
-        handleStopAndDeactivateIfNeeded()
+        handleStopAndReleaseIfNeeded()
         onFinished?(token)
     }
 
@@ -278,39 +319,30 @@ nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDele
         return bundle.url(forResource: stem, withExtension: extArg)
     }
 
-    private func activateSessionIfNeeded() {
-        #if os(iOS) || os(tvOS)
-        let needsActivate = stateLock.withLock { state in
-            state.desiredSessionActive && !state.actualSessionActive
+    private func acquireSessionIfNeeded() {
+        let desired = stateLock.withLock { $0.desiredSessionActive }
+        guard desired, !holdsSessionLease else { return }
+        let acquired = HoyiAudioSessionCoordinator.shared.acquire(
+            ownerId: Self.sessionOwnerId,
+            role: .encouragementDuck
+        )
+        guard acquired else {
+            holdsSessionLease = false
+            return
         }
-        guard needsActivate else { return }
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.ambient, options: [.duckOthers])
-            try session.setActive(true, options: [])
-            let shouldImmediatelyDeactivate = stateLock.withLock { state in
-                state.actualSessionActive = true
-                return !state.desiredSessionActive
-            }
-            if shouldImmediatelyDeactivate {
-                try? session.setActive(false, options: [.notifyOthersOnDeactivation])
-                stateLock.withLock { $0.actualSessionActive = false }
-            }
-        } catch {
-            stateLock.withLock { $0.actualSessionActive = false }
+        holdsSessionLease = true
+        let stillDesired = stateLock.withLock { $0.desiredSessionActive }
+        if !stillDesired {
+            HoyiAudioSessionCoordinator.shared.release(ownerId: Self.sessionOwnerId)
+            holdsSessionLease = false
         }
-        #endif
     }
 
-    private func deactivateSessionIfNeeded() {
-        #if os(iOS) || os(tvOS)
-        let needsDeactivate = stateLock.withLock { state in
-            !state.desiredSessionActive && state.actualSessionActive
-        }
-        guard needsDeactivate else { return }
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-        stateLock.withLock { $0.actualSessionActive = false }
-        #endif
+    private func releaseSessionIfNeeded() {
+        let shouldRelease = stateLock.withLock { !$0.desiredSessionActive }
+        guard shouldRelease, holdsSessionLease else { return }
+        HoyiAudioSessionCoordinator.shared.release(ownerId: Self.sessionOwnerId)
+        holdsSessionLease = false
     }
 
     // MARK: - AVAudioPlayerDelegate
@@ -336,6 +368,7 @@ nonisolated private final class AudioPlaybackWorker: NSObject, AVAudioPlayerDele
     }
 
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+        _ = error
         let playerID = ObjectIdentifier(player)
         let token = stateLock.withLock { $0.interrupted ? UInt64(0) : $0.requestToken }
         guard token != 0 else { return }

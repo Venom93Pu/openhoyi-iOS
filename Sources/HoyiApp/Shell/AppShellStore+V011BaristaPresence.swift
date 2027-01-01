@@ -141,14 +141,37 @@ extension AppShellStore {
         recomputePreheatEtaImmediately(nowMs: nowMs)
     }
 
+    /// Mutual-exclusion hook bound by `HoyiAppMain` so starting any acoustic preview
+    /// (preheat alert or acoustic brew radar) immediately stops `BrewFeedbackAudioPlayer`.
+    var onStopBrewFeedbackAudio: (() -> Void)? {
+        get { brewAcousticSynthPlayer.onBeforePreviewStart }
+        set { brewAcousticSynthPlayer.onBeforePreviewStart = newValue }
+    }
+
     func previewPreheatReadyChime() {
         let targetC = effectiveBrewTargetC ?? latestSettings?.brewTemperatureC ?? activeCurveTemperatureC ?? 93
         let includeVoice = (baristaPresenceSettings.preheatReadyAlertMode == .chimeVoice)
-        brewAcousticSynthPlayer.playPreheatReady(
+        brewAcousticSynthPlayer.previewPreheatReady(
             temperatureText: "\(targetC)",
             language: language,
             includeVoice: includeVoice
         )
+        emitPresenceHaptic(.softImpact)
+    }
+
+    func togglePreviewPreheatReadyChime() {
+        let targetC = effectiveBrewTargetC ?? latestSettings?.brewTemperatureC ?? activeCurveTemperatureC ?? 93
+        let includeVoice = (baristaPresenceSettings.preheatReadyAlertMode == .chimeVoice)
+        brewAcousticSynthPlayer.togglePreviewPreheatReady(
+            temperatureText: "\(targetC)",
+            language: language,
+            includeVoice: includeVoice
+        )
+        emitPresenceHaptic(.softImpact)
+    }
+
+    func togglePreviewBrewAcousticRadar() {
+        brewAcousticSynthPlayer.togglePreviewAcousticRadar()
         emitPresenceHaptic(.softImpact)
     }
 

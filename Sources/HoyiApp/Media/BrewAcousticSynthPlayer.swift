@@ -2,9 +2,16 @@ import AVFoundation
 import Foundation
 import HoyiData
 import HoyiPresentation
+import Observation
 import os
 
-/// Discrete pure-memory synthesized sound cues used by v0.11.0 Barista Presence & Acoustic Radar.
+/// Active preview kind driven by Settings → Bar & Sound preview controls.
+enum BrewAcousticPreviewKind: String, Equatable, Hashable, Sendable {
+    case preheatReady
+    case acousticRadar
+}
+
+/// Discrete pure-memory synthesized sound cues used by Barista Presence & Acoustic Radar.
 enum BrewAcousticSound: String, CaseIterable, Equatable, Hashable, Sendable {
     case preheatReadyChime
     case firstDrop
@@ -31,14 +38,17 @@ enum BrewAcousticSound: String, CaseIterable, Equatable, Hashable, Sendable {
 
 /// Pure-Swift 44.1 kHz 16-bit mono PCM WAV synthesizer.
 ///
-/// Synthesizes click-free short cues with >= 15 ms cosine fade-in / fade-out envelopes
-/// purely in memory (< 150 KB total across all 9 cues, zero external audio asset files).
+/// Synthesizes click-free short cues with a 35 ms DAC wake-up silent lead-in,
+/// >= 15 ms cosine fade-in / fade-out envelopes, and clean non-clipping headroom (clamped <= 0.90)
+/// purely in memory (< 220 KB total across all 9 cues, zero external audio asset files).
 nonisolated enum BrewAcousticWaveBank: Sendable {
     static let sampleRate: Int = 44_100
     static let bitsPerSample: Int = 16
     static let channels: Int = 1
     static let minFadeMs: Double = 15.0
-    static let maxTotalBytesBudget: Int = 150 * 1_024
+    static let dacLeadInMs: Double = HoyiAudioSessionPolicy.dacLeadInMilliseconds
+    static let maxSampleMagnitude: Double = 0.90
+    static let maxTotalBytesBudget: Int = 220 * 1_024
 
     private struct ToneSegment: Sendable {
         let startMs: Double
@@ -63,29 +73,29 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
     static func synthesize(_ sound: BrewAcousticSound) -> Data {
         switch sound {
         case .preheatReadyChime:
-            // Warm two-note wind chime (A5 -> E6, 260 ms total)
+            // Warm two-note wind chime (A5 -> E6, 420 ms tone + 35 ms DAC lead-in)
             return renderWav(
-                totalDurationMs: 260.0,
+                totalDurationMs: 420.0,
                 segments: [
                     ToneSegment(
                         startMs: 0.0,
-                        durationMs: 135.0,
+                        durationMs: 210.0,
                         frequencyHz: 880.0,
                         harmonic2Gain: 0.14,
-                        amplitude: 0.26,
-                        fadeInMs: 15.0,
-                        fadeOutMs: 24.0,
-                        decayRate: 4.5
+                        amplitude: 0.62,
+                        fadeInMs: 16.0,
+                        fadeOutMs: 40.0,
+                        decayRate: 3.8
                     ),
                     ToneSegment(
-                        startMs: 115.0,
-                        durationMs: 145.0,
+                        startMs: 175.0,
+                        durationMs: 245.0,
                         frequencyHz: 1_318.51,
                         harmonic2Gain: 0.10,
-                        amplitude: 0.24,
-                        fadeInMs: 15.0,
-                        fadeOutMs: 32.0,
-                        decayRate: 5.0
+                        amplitude: 0.60,
+                        fadeInMs: 16.0,
+                        fadeOutMs: 55.0,
+                        decayRate: 3.6
                     ),
                 ]
             )
@@ -100,7 +110,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 180.0,
                         frequencyHz: 1_046.50,
                         harmonic2Gain: 0.12,
-                        amplitude: 0.26,
+                        amplitude: 0.62,
                         fadeInMs: 15.0,
                         fadeOutMs: 28.0,
                         decayRate: 7.5
@@ -118,7 +128,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 120.0,
                         frequencyHz: 523.25,
                         harmonic2Gain: 0.08,
-                        amplitude: 0.25,
+                        amplitude: 0.60,
                         fadeInMs: 15.0,
                         fadeOutMs: 18.0,
                         decayRate: 3.0
@@ -128,7 +138,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 130.0,
                         frequencyHz: 783.99,
                         harmonic2Gain: 0.08,
-                        amplitude: 0.25,
+                        amplitude: 0.62,
                         fadeInMs: 15.0,
                         fadeOutMs: 26.0,
                         decayRate: 4.0
@@ -146,7 +156,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 100.0,
                         frequencyHz: 311.13,
                         harmonic2Gain: 0.05,
-                        amplitude: 0.28,
+                        amplitude: 0.66,
                         fadeInMs: 15.0,
                         fadeOutMs: 18.0,
                         decayRate: 1.5
@@ -156,7 +166,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 100.0,
                         frequencyHz: 293.66,
                         harmonic2Gain: 0.05,
-                        amplitude: 0.28,
+                        amplitude: 0.66,
                         fadeInMs: 15.0,
                         fadeOutMs: 20.0,
                         decayRate: 1.5
@@ -174,7 +184,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 100.0,
                         frequencyHz: 740.0,
                         harmonic2Gain: 0.06,
-                        amplitude: 0.22,
+                        amplitude: 0.56,
                         fadeInMs: 15.0,
                         fadeOutMs: 20.0,
                         decayRate: 6.0
@@ -192,7 +202,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 100.0,
                         frequencyHz: 830.0,
                         harmonic2Gain: 0.06,
-                        amplitude: 0.23,
+                        amplitude: 0.60,
                         fadeInMs: 15.0,
                         fadeOutMs: 20.0,
                         decayRate: 6.0
@@ -210,7 +220,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 120.0,
                         frequencyHz: 988.0,
                         harmonic2Gain: 0.08,
-                        amplitude: 0.25,
+                        amplitude: 0.64,
                         fadeInMs: 15.0,
                         fadeOutMs: 24.0,
                         decayRate: 6.5
@@ -228,7 +238,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 110.0,
                         frequencyHz: 783.99,
                         harmonic2Gain: 0.08,
-                        amplitude: 0.24,
+                        amplitude: 0.60,
                         fadeInMs: 15.0,
                         fadeOutMs: 18.0,
                         decayRate: 4.0
@@ -238,7 +248,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 120.0,
                         frequencyHz: 1_046.50,
                         harmonic2Gain: 0.10,
-                        amplitude: 0.25,
+                        amplitude: 0.64,
                         fadeInMs: 15.0,
                         fadeOutMs: 26.0,
                         decayRate: 4.5
@@ -256,7 +266,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
                         durationMs: 110.0,
                         frequencyHz: 880.0,
                         harmonic2Gain: 0.12,
-                        amplitude: 0.22,
+                        amplitude: 0.58,
                         fadeInMs: 15.0,
                         fadeOutMs: 22.0,
                         decayRate: 6.5
@@ -267,13 +277,15 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
     }
 
     private static func renderWav(totalDurationMs: Double, segments: [ToneSegment]) -> Data {
-        let totalSamples = max(1, Int((totalDurationMs / 1_000.0 * Double(sampleRate)).rounded()))
+        let sr = Double(sampleRate)
+        let leadInSamples = max(0, Int((dacLeadInMs / 1_000.0 * sr).rounded()))
+        let toneSamples = max(1, Int((totalDurationMs / 1_000.0 * sr).rounded()))
+        let totalSamples = leadInSamples + toneSamples
         var mix = [Double](repeating: 0.0, count: totalSamples)
         let twoPi = 2.0 * Double.pi
-        let sr = Double(sampleRate)
 
         for seg in segments {
-            let startSample = max(0, Int((seg.startMs / 1_000.0 * sr).rounded()))
+            let startSample = leadInSamples + max(0, Int((seg.startMs / 1_000.0 * sr).rounded()))
             let lengthSamples = max(1, Int((seg.durationMs / 1_000.0 * sr).rounded()))
             let endSample = min(totalSamples, startSample + lengthSamples)
             let effectiveFadeIn = max(minFadeMs, seg.fadeInMs) / 1_000.0 * sr
@@ -332,7 +344,7 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
 
         let maxInt16 = Double(Int16.max)
         for sample in mix {
-            let clamped = min(max(sample, -0.95), 0.95)
+            let clamped = min(max(sample, -maxSampleMagnitude), maxSampleMagnitude)
             let quantized = Int16((clamped * maxInt16).rounded())
             appendUInt16LE(&wav, UInt16(bitPattern: quantized))
         }
@@ -354,16 +366,16 @@ nonisolated enum BrewAcousticWaveBank: Sendable {
 /// Off-main-thread PCM acoustic synth and optional spoken preheat cue player.
 ///
 /// Mirrors `BrewFeedbackAudioPlayer`'s strict thread-isolation pattern:
-/// - All `AVAudioSession` (`.ambient` + `.mixWithOthers`), `AVAudioPlayer`, and `AVSpeechSynthesizer`
-///   work executes exclusively on a dedicated serial background `DispatchQueue`.
+/// - All `AVAudioSession` (via shared `HoyiAudioSessionCoordinator` using `.playback` + `.mixWithOthers`),
+///   `AVAudioPlayer`, and `AVSpeechSynthesizer` work executes exclusively on a dedicated serial background `DispatchQueue`.
 /// - `@MainActor` UI and the emergency stop control can NEVER be stalled by CoreAudio/Bluetooth routing.
 @MainActor
-final class BrewAcousticSynthPlayer: NSObject {
+@Observable
+final class BrewAcousticSynthPlayer {
     fileprivate struct SharedState: Sendable {
         var requestToken: UInt64 = 0
         var enqueuedSeq: UInt64 = 0
         var desiredSessionActive: Bool = false
-        var actualSessionActive: Bool = false
         var interrupted: Bool = false
     }
 
@@ -373,12 +385,17 @@ final class BrewAcousticSynthPlayer: NSObject {
     }
 
     private(set) var isPlaying: Bool = false
+    private(set) var activePreviewKind: BrewAcousticPreviewKind? = nil
+    private(set) var showZeroVolumeHint: Bool = false
 
-    private let sharedState = OSAllocatedUnfairLock(initialState: SharedState())
-    private let worker: AcousticSynthWorker
-    nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
+    @ObservationIgnored var onBeforePreviewStart: (() -> Void)? = nil
 
-    override init() {
+    @ObservationIgnored private let sharedState = OSAllocatedUnfairLock(initialState: SharedState())
+    @ObservationIgnored private let worker: AcousticSynthWorker
+    @ObservationIgnored nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var outputVolumeObservation: NSKeyValueObservation?
+
+    init() {
         let lock = sharedState
         let weakBox = WeakAcousticPlayerHolder()
         self.worker = AcousticSynthWorker(
@@ -391,19 +408,21 @@ final class BrewAcousticSynthPlayer: NSObject {
                     }
                     if finished {
                         owner.isPlaying = false
+                        owner.activePreviewKind = nil
                     }
                 }
             }
         )
-        super.init()
         weakBox.player = self
         installInterruptionObserver()
+        installOutputVolumeObserver()
     }
 
     deinit {
         if let observer = interruptionObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        outputVolumeObservation?.invalidate()
         sharedState.withLock { state in
             state.requestToken &+= 1
             state.interrupted = true
@@ -413,25 +432,69 @@ final class BrewAcousticSynthPlayer: NSObject {
     }
 
     func play(_ sound: BrewAcousticSound) {
-        enqueue(sounds: [sound], spokenAfter: nil, preempt: false)
+        activePreviewKind = nil
+        clearZeroVolumeHintIfAudible()
+        enqueue(sounds: [sound], spokenAfter: nil, preempt: false, interCueGapSeconds: 0)
     }
 
     func play(cues: [BrewAcousticCue]) {
         guard !cues.isEmpty else { return }
-        enqueue(sounds: cues.map(BrewAcousticSound.init(cue:)), spokenAfter: nil, preempt: false)
+        activePreviewKind = nil
+        clearZeroVolumeHintIfAudible()
+        enqueue(
+            sounds: cues.map(BrewAcousticSound.init(cue:)),
+            spokenAfter: nil,
+            preempt: false,
+            interCueGapSeconds: 0
+        )
     }
 
     /// Plays the gentle preheat ready chime, optionally followed by a soft spoken cue
     /// (e.g. `"冲煮锅炉 93 度已就绪"` / `"Brew boiler ready at 93 degrees"`) when `.chimeVoice` is enabled.
     func playPreheatReady(temperatureText: String, language: AppLanguage, includeVoice: Bool) {
-        let spoken: SpokenCue?
-        if includeVoice {
-            let text = Self.spokenPreheatReadyText(temperatureText: temperatureText, language: language)
-            spoken = SpokenCue(text: text, language: language)
+        activePreviewKind = nil
+        clearZeroVolumeHintIfAudible()
+        enqueuePreheatReady(temperatureText: temperatureText, language: language, includeVoice: includeVoice)
+    }
+
+    func previewPreheatReady(temperatureText: String, language: AppLanguage, includeVoice: Bool) {
+        onBeforePreviewStart?()
+        showZeroVolumeHint = HoyiAudioSessionCoordinator.shared.isHardwareOutputVolumeMuted()
+        activePreviewKind = .preheatReady
+        enqueuePreheatReady(temperatureText: temperatureText, language: language, includeVoice: includeVoice)
+    }
+
+    func togglePreviewPreheatReady(temperatureText: String, language: AppLanguage, includeVoice: Bool) {
+        if isPlaying && activePreviewKind == .preheatReady {
+            stop()
         } else {
-            spoken = nil
+            previewPreheatReady(
+                temperatureText: temperatureText,
+                language: language,
+                includeVoice: includeVoice
+            )
         }
-        enqueue(sounds: [.preheatReadyChime], spokenAfter: spoken, preempt: true)
+    }
+
+    /// Previews `[.firstDrop, .stageSwitch, .shotComplete]` sequentially with a clean subtle gap.
+    func previewAcousticRadar() {
+        onBeforePreviewStart?()
+        showZeroVolumeHint = HoyiAudioSessionCoordinator.shared.isHardwareOutputVolumeMuted()
+        activePreviewKind = .acousticRadar
+        enqueue(
+            sounds: [.firstDrop, .stageSwitch, .shotComplete],
+            spokenAfter: nil,
+            preempt: true,
+            interCueGapSeconds: 0.14
+        )
+    }
+
+    func togglePreviewAcousticRadar() {
+        if isPlaying && activePreviewKind == .acousticRadar {
+            stop()
+        } else {
+            previewAcousticRadar()
+        }
     }
 
     func stop() {
@@ -440,6 +503,8 @@ final class BrewAcousticSynthPlayer: NSObject {
             state.desiredSessionActive = false
         }
         isPlaying = false
+        activePreviewKind = nil
+        showZeroVolumeHint = false
         worker.stopAsync()
     }
 
@@ -449,7 +514,29 @@ final class BrewAcousticSynthPlayer: NSObject {
         return HoyiV011Strings.format("preheat_voice_ready", language: language, degreeText)
     }
 
-    private func enqueue(sounds: [BrewAcousticSound], spokenAfter: SpokenCue?, preempt: Bool) {
+    private func enqueuePreheatReady(temperatureText: String, language: AppLanguage, includeVoice: Bool) {
+        let spoken: SpokenCue?
+        if includeVoice {
+            let text = Self.spokenPreheatReadyText(temperatureText: temperatureText, language: language)
+            spoken = SpokenCue(text: text, language: language)
+        } else {
+            spoken = nil
+        }
+        enqueue(sounds: [.preheatReadyChime], spokenAfter: spoken, preempt: true, interCueGapSeconds: 0)
+    }
+
+    private func clearZeroVolumeHintIfAudible() {
+        if showZeroVolumeHint && !HoyiAudioSessionCoordinator.shared.isHardwareOutputVolumeMuted() {
+            showZeroVolumeHint = false
+        }
+    }
+
+    private func enqueue(
+        sounds: [BrewAcousticSound],
+        spokenAfter: SpokenCue?,
+        preempt: Bool,
+        interCueGapSeconds: TimeInterval
+    ) {
         guard !sounds.isEmpty || spokenAfter != nil else { return }
         let (token, seq) = sharedState.withLock { state -> (UInt64, UInt64) in
             if preempt || !state.desiredSessionActive || state.interrupted {
@@ -461,7 +548,14 @@ final class BrewAcousticSynthPlayer: NSObject {
             return (state.requestToken, state.enqueuedSeq)
         }
         isPlaying = true
-        worker.enqueueAsync(token: token, seq: seq, sounds: sounds, spokenAfter: spokenAfter, preempt: preempt)
+        worker.enqueueAsync(
+            token: token,
+            seq: seq,
+            sounds: sounds,
+            spokenAfter: spokenAfter,
+            preempt: preempt,
+            interCueGapSeconds: interCueGapSeconds
+        )
     }
 
     private func installInterruptionObserver() {
@@ -488,7 +582,26 @@ final class BrewAcousticSynthPlayer: NSObject {
                 guard let self else { return }
                 if self.sharedState.withLock({ $0.requestToken }) == invalidatedToken {
                     self.isPlaying = false
+                    self.activePreviewKind = nil
                 }
+            }
+        }
+        #endif
+    }
+
+    private func installOutputVolumeObserver() {
+        #if os(iOS) || os(tvOS)
+        outputVolumeObservation = AVAudioSession.sharedInstance().observe(
+            \.outputVolume,
+            options: [.new]
+        ) { [weak self] _, change in
+            guard let newVolume = change.newValue,
+                  !HoyiAudioSessionPolicy.isHardwareVolumeEffectivelyMuted(newVolume) else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.showZeroVolumeHint else { return }
+                self.showZeroVolumeHint = false
             }
         }
         #endif
@@ -499,9 +612,10 @@ private final class WeakAcousticPlayerHolder: @unchecked Sendable {
     weak var player: BrewAcousticSynthPlayer?
 }
 
-/// Serial-queue confined worker owning all synthesized WAV playback, `AVAudioSession`,
+/// Serial-queue confined worker owning all synthesized WAV playback, `HoyiAudioSessionCoordinator` leases,
 /// and `AVSpeechSynthesizer` calls off the main actor.
 nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    private static let sessionOwnerId = "brew-acoustic-synth"
     private static let maxPendingQueueSize = 4
     private static let speechSafetyTimeoutSeconds: TimeInterval = 6.0
 
@@ -515,12 +629,15 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
     private var lastHandledSeq: UInt64 = 0
     private var pendingSounds: [BrewAcousticSound] = []
     private var pendingSpeech: BrewAcousticSynthPlayer.SpokenCue?
+    private var interCueGapSeconds: TimeInterval = 0
+    private var nextCueDelayWorkItem: DispatchWorkItem?
     private var activePlayer: AVAudioPlayer?
     private var activePlayerID: ObjectIdentifier?
     private var speechSynthesizer: AVSpeechSynthesizer?
     private var speechSpeakingToken: UInt64 = 0
     private var activeUtteranceID: ObjectIdentifier?
     private var speechTimeoutWorkItem: DispatchWorkItem?
+    private var holdsSessionLease: Bool = false
 
     init(
         stateLock: OSAllocatedUnfairLock<BrewAcousticSynthPlayer.SharedState>,
@@ -536,18 +653,26 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
         seq: UInt64,
         sounds: [BrewAcousticSound],
         spokenAfter: BrewAcousticSynthPlayer.SpokenCue?,
-        preempt: Bool
+        preempt: Bool,
+        interCueGapSeconds: TimeInterval
     ) {
         queue.async { [weak self] in
-            self?.handleEnqueue(token: token, seq: seq, sounds: sounds, spokenAfter: spokenAfter, preempt: preempt)
+            self?.handleEnqueue(
+                token: token,
+                seq: seq,
+                sounds: sounds,
+                spokenAfter: spokenAfter,
+                preempt: preempt,
+                interCueGapSeconds: interCueGapSeconds
+            )
         }
     }
 
     /// Strongly captures `self` (finite one-shot block not stored on `self`, zero retain cycle)
-    /// so session deactivation always completes even after owner `deinit`.
+    /// so session lease release always completes even after owner `deinit`.
     func stopAsync() {
         queue.async {
-            self.handleStopAndDeactivateIfNeeded()
+            self.handleStopAndReleaseIfNeeded()
         }
     }
 
@@ -572,11 +697,12 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
         seq: UInt64,
         sounds: [BrewAcousticSound],
         spokenAfter: BrewAcousticSynthPlayer.SpokenCue?,
-        preempt: Bool
+        preempt: Bool,
+        interCueGapSeconds: TimeInterval
     ) {
         lastHandledSeq = max(lastHandledSeq, seq)
         guard stateLock.withLock({ $0.requestToken == token && !$0.interrupted && $0.desiredSessionActive }) else {
-            deactivateSessionIfNeeded()
+            releaseSessionIfNeeded()
             return
         }
 
@@ -585,13 +711,15 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
             activeToken = token
             pendingSounds = Array(sounds.prefix(Self.maxPendingQueueSize))
             pendingSpeech = spokenAfter
-            activateSessionIfNeeded()
+            self.interCueGapSeconds = max(0, interCueGapSeconds)
+            acquireSessionIfNeeded()
             guard isTokenCurrent(token) else {
-                handleStopAndDeactivateIfNeeded()
+                handleStopAndReleaseIfNeeded()
                 return
             }
             playNextIfIdle(token: token)
         } else {
+            self.interCueGapSeconds = min(self.interCueGapSeconds, max(0, interCueGapSeconds))
             for sound in sounds {
                 if pendingSounds.last == sound { continue }
                 if pendingSounds.count >= Self.maxPendingQueueSize {
@@ -608,10 +736,10 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
 
     private func playNextIfIdle(token: UInt64) {
         guard isTokenCurrent(token) else {
-            handleStopAndDeactivateIfNeeded()
+            handleStopAndReleaseIfNeeded()
             return
         }
-        guard activePlayer == nil && speechSpeakingToken == 0 else { return }
+        guard activePlayer == nil && speechSpeakingToken == 0 && nextCueDelayWorkItem == nil else { return }
 
         if !pendingSounds.isEmpty {
             let nextSound = pendingSounds.removeFirst()
@@ -628,9 +756,29 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
         finishQueue(token: token)
     }
 
+    private func scheduleNextCueOrPlayImmediately(token: UInt64) {
+        guard isTokenCurrent(token) else {
+            handleStopAndReleaseIfNeeded()
+            return
+        }
+        if !pendingSounds.isEmpty && interCueGapSeconds > 0 {
+            nextCueDelayWorkItem?.cancel()
+            let gap = interCueGapSeconds
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.nextCueDelayWorkItem = nil
+                self.playNextIfIdle(token: token)
+            }
+            nextCueDelayWorkItem = work
+            queue.asyncAfter(deadline: .now() + gap, execute: work)
+        } else {
+            playNextIfIdle(token: token)
+        }
+    }
+
     private func startSound(token: UInt64, sound: BrewAcousticSound) {
         guard isTokenCurrent(token) else {
-            handleStopAndDeactivateIfNeeded()
+            handleStopAndReleaseIfNeeded()
             return
         }
         let bank = ensureWaveBank()
@@ -651,7 +799,7 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
             guard isTokenCurrent(token) else {
                 player.delegate = nil
                 player.stop()
-                handleStopAndDeactivateIfNeeded()
+                handleStopAndReleaseIfNeeded()
                 return
             }
             activePlayer = player
@@ -663,7 +811,7 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
 
     private func startSpeech(token: UInt64, cue: BrewAcousticSynthPlayer.SpokenCue) {
         guard isTokenCurrent(token) else {
-            handleStopAndDeactivateIfNeeded()
+            handleStopAndReleaseIfNeeded()
             return
         }
         let voiceCode = cue.language == .chinese ? "zh-CN" : "en-US"
@@ -685,7 +833,7 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
         let utterance = AVSpeechUtterance(string: cue.text)
         utterance.voice = voice
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.94
-        utterance.volume = 0.78
+        utterance.volume = 0.85
         utterance.preUtteranceDelay = 0.08
 
         speechSpeakingToken = token
@@ -724,21 +872,24 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
             // Another enqueue for this same token is already queued on `queue`; keep the session warm.
             return
         }
-        handleStopAndDeactivateIfNeeded()
+        handleStopAndReleaseIfNeeded()
         if decision.shouldFinish {
             onFinished?(token)
         }
     }
 
-    private func handleStopAndDeactivateIfNeeded() {
+    private func handleStopAndReleaseIfNeeded() {
         activeToken = 0
         pendingSounds.removeAll(keepingCapacity: false)
         pendingSpeech = nil
+        interCueGapSeconds = 0
         clearActiveAudioOnly()
-        deactivateSessionIfNeeded()
+        releaseSessionIfNeeded()
     }
 
     private func clearActiveAudioOnly() {
+        nextCueDelayWorkItem?.cancel()
+        nextCueDelayWorkItem = nil
         activePlayerID = nil
         if let player = activePlayer {
             player.delegate = nil
@@ -756,39 +907,30 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
         }
     }
 
-    private func activateSessionIfNeeded() {
-        #if os(iOS) || os(tvOS)
-        let needsActivate = stateLock.withLock { state in
-            state.desiredSessionActive && !state.actualSessionActive
+    private func acquireSessionIfNeeded() {
+        let desired = stateLock.withLock { $0.desiredSessionActive }
+        guard desired, !holdsSessionLease else { return }
+        let acquired = HoyiAudioSessionCoordinator.shared.acquire(
+            ownerId: Self.sessionOwnerId,
+            role: .acousticCueMix
+        )
+        guard acquired else {
+            holdsSessionLease = false
+            return
         }
-        guard needsActivate else { return }
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.ambient, options: [.mixWithOthers])
-            try session.setActive(true, options: [])
-            let shouldImmediatelyDeactivate = stateLock.withLock { state in
-                state.actualSessionActive = true
-                return !state.desiredSessionActive
-            }
-            if shouldImmediatelyDeactivate {
-                try? session.setActive(false, options: [.notifyOthersOnDeactivation])
-                stateLock.withLock { $0.actualSessionActive = false }
-            }
-        } catch {
-            stateLock.withLock { $0.actualSessionActive = false }
+        holdsSessionLease = true
+        let stillDesired = stateLock.withLock { $0.desiredSessionActive }
+        if !stillDesired {
+            HoyiAudioSessionCoordinator.shared.release(ownerId: Self.sessionOwnerId)
+            holdsSessionLease = false
         }
-        #endif
     }
 
-    private func deactivateSessionIfNeeded() {
-        #if os(iOS) || os(tvOS)
-        let needsDeactivate = stateLock.withLock { state in
-            !state.desiredSessionActive && state.actualSessionActive
-        }
-        guard needsDeactivate else { return }
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-        stateLock.withLock { $0.actualSessionActive = false }
-        #endif
+    private func releaseSessionIfNeeded() {
+        let shouldRelease = stateLock.withLock { !$0.desiredSessionActive }
+        guard shouldRelease, holdsSessionLease else { return }
+        HoyiAudioSessionCoordinator.shared.release(ownerId: Self.sessionOwnerId)
+        holdsSessionLease = false
     }
 
     // MARK: - AVAudioPlayerDelegate
@@ -807,7 +949,7 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
             self.activePlayerID = nil
             self.activePlayer?.delegate = nil
             self.activePlayer = nil
-            self.playNextIfIdle(token: token)
+            self.scheduleNextCueOrPlayImmediately(token: token)
         }
     }
 
@@ -825,7 +967,7 @@ nonisolated private final class AcousticSynthWorker: NSObject, AVAudioPlayerDele
             self.activePlayerID = nil
             self.activePlayer?.delegate = nil
             self.activePlayer = nil
-            self.playNextIfIdle(token: token)
+            self.scheduleNextCueOrPlayImmediately(token: token)
         }
     }
 
