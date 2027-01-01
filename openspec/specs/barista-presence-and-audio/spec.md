@@ -27,11 +27,15 @@
 - **THEN** 冷启动零权限弹窗；Mock 与 `±1°C` 微调均零通知；Live 后台首次就绪仅发送 1 条 `"openhoyi.preheat.ready"` 通知，切回前台不再重复播音。
 
 ### Requirement: Three-Mode Pure-Memory PCM Acoustic and Haptic Espresso Radar
-`BrewAcousticRadarEngine` 与 `BrewAcousticSynthPlayer` SHALL 覆盖单曲线、高级热切与物理拨杆萃取（自动跳过 `CurveSequence`），支持 `keyEvents`（默认）/`full`/`off` 三档，并采用 `< 150 KB` 纯内存 WAV 在独立后台串行队列以 `.ambient + .mixWithOthers` 播放，绝不阻塞 `@MainActor` 与急停按钮。`keyEvents` 播报首滴、热切切段、最后 `3/2/1g` 倒数与自然完成（启用鼓励人声时自动让渡）；`full` 额外支持 Ghost 偏离与独立线性阻力 `R = P / Q_in` 骤降提醒（热切或降压后 `2.5s` 抑制，共享 `5s` 冷却上限 `2` 次）。萃取页顶栏提供 `48×48pt` 三态胶囊。真机混音与触感标为 `待真机验收`。
+`BrewAcousticRadarEngine` 与 `BrewAcousticSynthPlayer` SHALL 覆盖单曲线、高级热切与拨杆萃取（跳过 `CurveSequence`），支持 `keyEvents`/`full`/`off` 三档；纯内存 WAV（`<= 256 KB`，`35 ms` DAC 前导、`>= 15 ms` 淡入淡出、`0.56–0.68` 振幅）MUST 经后台串行队列与 `HoyiAudioSessionCoordinator` 以 `.playback + [.mixWithOthers]` 播放，绝不阻塞主线程与急停，并提供「首滴 → 换段 → 收尾」试听。`keyEvents` 播首滴、换段、最后 `3/2/1g` 与完成（鼓励人声开时让渡）；`full` 增 Ghost 与 `R = P / Q_in` 骤降提醒（切段/降压后 `2.5s` 抑制，`5s` 冷却限 `2` 次）。真机混音标 `待真机验收`。
 
 #### Scenario: 9-to-6 bar hot-switch suppresses channeling while steady-pressure drop alerts
 - **WHEN** `full` 模式下高级曲线执行 `9 → 6 bar` 热切导致 `R = P / Q_in` 瞬降 `> 40%`，随后在稳压阶段过 `2.5s` 后再次发生 `> 40%` 阻力骤降，且另有手冲序列运行
 - **THEN** 热切后 `2.5s` 内仅发 `.stageSwitch` 不误报通道；稳压骤降触发 `.channelingWarning` 并进入 `5s` 冷却；手冲序列全程零提示音。
+
+#### Scenario: Synthesized cues carry 35 ms DAC lead-in, audible amplitude, and radar preview sequence
+- **WHEN** `BrewAcousticWaveBank` 合成全套 9 组提示音并触发 `previewAcousticRadar()`
+- **THEN** 每段 WAV 头部 SHALL 包含 `35 ms` 静音前导且峰值不削波（`<= 0.90`），总内存 `<= 256 KB`，试听依次在后台串行队列通过 `.playback + [.mixWithOthers]` 播放 `[.firstDrop, .stageSwitch, .shotComplete]` 且不阻塞主线程。
 
 ### Requirement: 5x7 LED Dot-Matrix OLED Dim Standby, Safe Brightness Restore, and Option 2A Cup Wake
 `BarStandbyDashboardView` SHALL 支持闲置自动（`0/3/5/10/15` 分钟，默认 `5` 分钟）或手动进入纯黑 `#000000` 5×7 无底点点阵暗屏（`showOffDots: false`，60s `±4pt` 防烧屏微移，适配 iPad 与 iPhone 18 Pro Max 安全区且分区包裹 `.hoyiTypeBoundary()`）。`ScreenBrightnessController` MUST 首次捕获 `savedBrightness` 并仅在高于 `0.12` 时降暗，且任何退出/告警/退后台/`onDisappear` 均无条件归还。选项 2A 分层唤醒 MUST 使暗屏点屏或主机唤醒先回明亮看板，暗屏或明亮看板下稳定放杯（`+10g` 连续 `>= 2` 帧 `>= 300ms` 且帧差 `<= 5g`，过滤单帧尖峰/桌震/拿杯）退看板进入首页或萃取页，`BarStandbyPolicy.mustDismiss` 0ms 强退。真机亮度恢复与实秤抗桌震标为 `待真机验收`。
@@ -39,3 +43,16 @@
 #### Scenario: Two-tier wake, vibration rejection, brightness restoration, and safety override
 - **WHEN** 屏幕由 `0.65` 降暗至 `0.12` 后分别发生单帧 `+15g` 桌震、轻点屏幕、退后台、稳定放杯 `+140g` 或 `0xBFFF` 阻断告警
 - **THEN** 桌震保持暗屏；点屏恢复 `0.65` 并回明亮看板；放杯恢复 `0.65` 并按配置退看板进备萃；退后台与 `0xBFFF` 告警 0ms 恢复 `0.65` 并立即强制解除暗屏/看板。
+
+### Requirement: Unified Reference-Counted Audio Session Coordinator, Interactive Previews, and Zero-Volume Hint
+`HoyiAudioSessionPolicy`、`HoyiAudioSessionLeaseCounter` 与 `HoyiAudioSessionCoordinator` SHALL 统一管理 `AVAudioSession` 引用计数租约（零新增权限）：`BrewAcousticSynthPlayer`（含约 `420 ms` 双音风铃与听音辨萃）MUST 用 `.playback + [.mixWithOthers]`，`BrewFeedbackAudioPlayer` MUST 用 `.playback + [.mixWithOthers, .duckOthers]`，严禁 `.ambient + .duckOthers` 或静音键失效，仅末租约释放时停用会话并通知恢复。两播放器 MUST 暴露 `@Observable` 播放态、跨路试听互斥与再点即停；媒体音量 `< 3%`（`< 0.03`）时原位展示温和提示。真机静音键发声与混音标 `待真机验收`。
+
+#### Scenario: Legal playback session policy eliminates OSStatus -50 and preserves overlapping leases
+- **GIVEN** `HoyiAudioSessionPolicy` 校验 `.acousticCueMix` 与 `.encouragementDuck` 角色，且 `HoyiAudioSessionLeaseCounter` 存在两路重叠租约
+- **WHEN** 鼓励播放器与合成器依次申请并交错释放租约
+- **THEN** 两角色均 MUST 映射为 `.playback`（禁止 `.ambient`），仅 `.encouragementDuck` 附带 `.duckOthers`；首路释放时绝不提前调用 `setActive(false)`，仅在最后一路释放后停用会话并附带 `.notifyOthersOnDeactivation`。
+
+#### Scenario: Preview buttons provide observable playback state, mutual exclusion, and zero-volume hint
+- **GIVEN** 用户位于「设置 → 吧台与音效」，分别触发预热提醒、听音辨萃与鼓励音效试听，且系统媒体音量低于 `3%`
+- **WHEN** 连续切换不同试听按钮或再次点击正在播放的试听按钮
+- **THEN** 启动新一路试听 SHALL 自动停止另一路并实时刷新 `@Observable` 按钮为「正在试听…（点击停止）」，再点立即停止；硬件媒体音量 `< 0.03` 时 SHALL 在原位显示调高系统媒体音量的温和提示，不弹窗阻断。

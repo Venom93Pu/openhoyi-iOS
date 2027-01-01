@@ -21,4 +21,4 @@
 
 - [x] 4.1 适配并运行受影响双模拟器 Mock UI 测试：`bash scripts/run_dual_sim_uitests.sh --suite M2SettingsAndBackupUITests,M5bAiWorkbenchUITests,M5cDeviceHubLanUITests,M6bExperienceUITests,M8ShotVideoCaptureUITests`（`--workers 2`），验证 iPad 与 iPhone 18 Pro Max 双端全部通过。
 - [x] 4.2 运行全量 SwiftPM 单测 `swift test`、Release `arm64` 构建与 `python3 scripts/audit_release_stack_depth.py`（验证 `DEMANGLE_BAILOUTS = 0` 且 `MAX_DEMANGLED < 12,000`），确认零回退。
-- [ ] 4.3 运行 `openspec validate --all --strict --no-interactive` 与 `python3 scripts/audit_public_safety.py` 确认 0 报错 0 警告 0 命中；合并验收完成后归档本 OpenSpec 变更（`openspec archive v0121-audio-preview-settings-ia-and-ai-flow --yes`）并同步更新 `README.md` / `README_EN.md`（如实标注实机静音键混音与蓝牙 DAC 听感为 `待真机验收`）。
+- [x] 4.3 运行 `openspec validate --all --strict --no-interactive` 与 `python3 scripts/audit_public_safety.py` 确认 0 报错 0 警告 0 命中；合并验收完成后归档本 OpenSpec 变更（`openspec archive v0121-audio-preview-settings-ia-and-ai-flow --yes`）并同步更新 `README.md` / `README_EN.md`（如实标注实机静音键混音与蓝牙 DAC 听感为 `待真机验收`）。

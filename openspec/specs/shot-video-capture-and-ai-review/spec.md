@@ -55,7 +55,7 @@
 - **THEN** 超配额新收藏 MUST 抛出 `ShotMediaStoreError.pinBudgetExceeded`；对账执行后已失去父记录的孤儿 `.mp4`/`.media.json`（含已收藏项）MUST 被彻底回收且磁盘零残留
 
 ### Requirement: Telemetry-Aligned Keyframe Contact Sheet and HOYI.AI Visual Deep Review
-`ShotVideoKeyframePlanner` SHALL 在 `.calibrated` 路径按物理锚点抽最多 9 帧（`<9s` 缩为 `2×2`/`3×2`）及 `0–2` 张通道峰值特写，越界锚点 MUST 严格跳过绝不 `clamp` 并在有效重叠窗补齐；`.uncalibrated` MUST 仅均匀抽帧压印 `V+XX.Xs`、零遥测/`[!]` 角标且 `detailFrames = []`。`ShotVideoContactSheetRenderer` MUST 经 `AiAttachmentImages.processImage` 输出去 EXIF `<=1 MiB` JPEG 与 `dataOnly: true` 索引；HOYI.AI 深度复盘默认预置拼图（可删、纯文本模型自动降级），提示词强制光线不清时如实告知。
+`ShotVideoKeyframePlanner` SHALL 在 `.calibrated` 按物理锚点抽最多 9 帧及 `0–2` 张特写（越界严格跳过不 `clamp`）；`.uncalibrated` MUST 仅均匀压印 `V+XX.Xs`、零遥测/`[!]` 且 `detailFrames = []`。`ShotVideoContactSheetRenderer` MUST 输出去 EXIF `<=1 MiB` JPEG。设置页 `HOYI.AI 顾问` SHALL 统一提供视觉徽章、外露自动点评总开关（`settings_ai_auto_review_toggle`）、Grant v2 视觉子开关及唯一深度附带开关；历史与出杯弹层共用 `history_ai_deep_analysis_button`（动态区分画面/仅曲线）与动态来源胶囊，出杯示录像交接提示，手写条更名「个人冲后速记 / Quick Tasting Note」。
 
 #### Scenario: Calibrated planner skips out-of-range anchors without clamping
 - **GIVEN** 一杯 30 秒已校准录像延迟 10 秒开始且仅录 12 秒（覆盖萃取 10s..22s），而 `firstDripSeconds = 5.0`、`peakChannelSpikeSeconds = 25.0` 均落于录制窗口之外
@@ -68,19 +68,29 @@
 - **THEN** 所有网格仅带 `V+XX.Xs` 水印、`timelineCalibrated == false` 且无通道特写；输出 JPEG MUST 无 EXIF/GPS/XMP 且字节数 `<= 1 MiB`
 
 #### Scenario: HOYI.AI deep review auto-stages contact sheet and degrades on text-only models
-- **GIVEN** 某杯历史记录存在就绪录像且默认开启深度复盘自动附画面
-- **WHEN** 用户从历史详情页点击「AI 结合画面深度复盘」
-- **THEN** 当前模型支持视觉时 SHALL 自动将 3×3 拼图（及已校准通道特写，总附件 `<= 3`）预置到输入框供确认或移除；纯文本模型 MUST 不附图片、提示纯遥测分析并正常完成复盘
+- **GIVEN** 某杯历史记录存在就绪录像且默认开启深度复盘自动附带无底关键帧
+- **WHEN** 用户点击历史详情页或出杯完成弹层的唯一主按钮 `history_ai_deep_analysis_button`
+- **THEN** 视觉模型下按钮 SHALL 显示「含无底画面」并自动将 3×3 拼图（及已校准特写，总附件 `<= 3`）预置到输入框供确认或移除；纯文本模型 MUST 显示「仅曲线」、不附图片并提示纯遥测分析
+
+#### Scenario: Unified HOYI.AI settings cockpit manages auto-review parent/child toggles and single video attach switch
+- **GIVEN** 用户打开「设置 → HOYI.AI 顾问」查看模型与自动点评设置
+- **WHEN** 用户切换 `settings_ai_auto_review_toggle`、点击 `ai_visual_auto_review_toggle` 或调整 `ai_deep_review_auto_attach_video_toggle`
+- **THEN** 界面 SHALL 显示「支持看图 / 仅文本」徽章并直接控制自动三行点评；开启视觉自动点评仍 MUST 弹出 `ai_visual_auto_review_confirm_dialog` 并保留切换服务商/地址/密钥归零与撤销红警；深度复盘附带开关仅保留此处且提供「去配置镜头 →」直达设备中心 `.camera`
+
+#### Scenario: Dynamic source pill, completion video handoff hint, and renamed tasting note stay consistent
+- **GIVEN** 萃取完成弹层、历史详情 AI 卡片与萃取页个人打星条处于不同录像/模型状态
+- **WHEN** 检查来源胶囊、出杯弹层交接提示与个人打星条文案
+- **THEN** 来源胶囊 SHALL 动态呈现「曲线 + 无底画面」或「仅曲线」；出杯弹层有录像时展示清晰交接提示；个人打星条 SHALL 展示「个人冲后速记 / 保存速记」（`Quick Tasting Note / Save Note`）
 
 ### Requirement: History Bidirectional Curve-Video Playback and Universal Responsive UI
-历史详情页 `ShotVideoPlaybackPanelView` SHALL 通过 `LiveExtractionCanvasChart` 与 UIKit `HorizontalChartScrubOverlay`（禁用 SwiftUI `DragGesture`）实现曲线↔视频双向同步（`0.5×`/`1×`、`±0.5s` 微调校准、30 天收藏说明、相册导出、删视频留曲线与断线补拉）。设备中心增 `.camera`，伴侣页全屏含参考框/焦锁/补光/亮屏，萃取页仅开启时示紧凑构图入口且不遮挡急停或挤占左 40% 顶栏。UI MUST 适配 iPad 11" 与 iPhone 18 Pro Max、`>=48×48pt` 触控、`.hoyiTypeBoundary()` 过 `arm64` 栈审，实机硬件标待真机验收。
+历史详情页 `ShotVideoPlaybackPanelView` SHALL 通过 `LiveExtractionCanvasChart` 与 UIKit `HorizontalChartScrubOverlay`（禁用 SwiftUI `DragGesture`）实现曲线↔视频双向同步（`0.5×`/`1×`、`±0.5s` 微调、30 天收藏说明、导出、删视频与断线补拉），并移除重复按钮 `history_video_ai_review_button`（统一收口至 `history_ai_deep_analysis_button`）。设备中心 `.camera` MUST 移除 `shot_camera_auto_attach_ai_toggle` 改为指向「设置 → HOYI.AI 顾问」的引导；伴侣页与萃取构图零遮挡急停与左 40% 顶栏。UI MUST 适配 iPad 11" 与 iPhone 18 Pro Max、`>=48×48pt`、`.hoyiTypeBoundary()` 过 `arm64` 栈审，实机硬件标 `待真机验收`。
 
 #### Scenario: History detail synchronizes chart scrubbing and video playback bidirectionally
 - **GIVEN** 在 iPad 11" 横屏或 iPhone 18 Pro Max 竖/横屏打开含就绪录像的历史详情页
 - **WHEN** 用户通过 `HorizontalChartScrubOverlay` 横滑曲线、切换 `0.5×` 慢放或点击 `±0.5s` 偏移微调并保存
-- **THEN** 横滑 SHALL 节流定位视频对应帧，视频播放 SHALL 同步推动曲线竖向游标，偏移微调 SHALL 原子落盘并刷新关键帧缓存，且页面纵滑手势不被拦截
+- **THEN** 横滑 SHALL 节流定位视频对应帧，视频播放 SHALL 同步推动曲线竖向游标，偏移微调 SHALL 原子落盘并刷新关键帧缓存，视频卡片内 MUST 无重复 AI 按钮且页面纵滑手势不被拦截
 
 #### Scenario: Universal layout, touch targets, stack depth, and verification boundaries hold in Mock UI tests
 - **GIVEN** 在 iPad 与 iPhone 双模拟器运行 `M8ShotVideoCaptureUITests` 及工程发布审计
-- **WHEN** 遍历设备中心 `.camera`、全屏伴侣页、萃取构图浮层、历史播放器与 AI 深度复盘入口
-- **THEN** 全部按钮满足 `>= 48×48pt`、灵动岛/安全区与急停按钮零遮挡、Release `arm64` 栈审（`DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED < 12,000`）与 `audit_public_safety.py` 0 违规，真实相机/USB-C UVC/开源硬件明确标注为待真机验收
+- **WHEN** 遍历设备中心 `.camera`、全屏伴侣页、萃取构图浮层、历史播放器与统一 AI 复盘入口
+- **THEN** `.camera` MUST 不再显示重复开关 `shot_camera_auto_attach_ai_toggle` 而展示指向「设置 → HOYI.AI 顾问」的引导；全部按钮满足 `>= 48×48pt`、灵动岛/安全区与急停按钮零遮挡、Release `arm64` 栈审（`DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED < 12,000`）与 `audit_public_safety.py` 0 违规，真实相机/USB-C UVC/开源硬件明确标注为待真机验收

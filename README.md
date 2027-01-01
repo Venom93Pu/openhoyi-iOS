@@ -6,7 +6,7 @@
 
 **面向 iPad 吧台与 iPhone 的原生 HOYI 咖啡机中控应用**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.12.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.0)
+[![Latest Release](https://img.shields.io/badge/Release-v0.12.1-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.1)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-步免费自签安装)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#源码编译)
@@ -88,6 +88,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 - **自学习预热倒计时与后台就绪提醒**：冷机开机后自动学习机器在各温区的升温速率，稳定估算剩余预热时间，并可按需衔接冲煮头热透计时（不把锅炉温度伪装成冲煮头实测温）。首次就绪时前台轻音播报、切到后台或锁屏也会推送本地通知（全程去重，日常 `±1°C` 微调不反复打扰，开启提醒时才询问系统通知权限）。
 - **OLED 护眼暗屏与放杯唤醒**：全屏吧台待机看板闲置后可自动切入纯黑 5×7 LED 点阵护眼暗屏（关闭熄灭底点并定时微移防烧屏，退出时安全恢复原屏幕亮度）。轻点屏幕先回明亮看板查看细节；把杯子稳稳放上蓝牙秤则直接退出看板进入备萃，出现机器阻断告警瞬间全亮退出。
 - **把硬件安全放第一位**：仅对已核验的 **`1.1.3`–`1.1.6`** 固件开放控机，其他固件强制只读；机器报阻断告警时立刻拦截危险操作；直接拉机身物理左拨杆冲煮时自动切入只读观察，绝不误弹蓝牙停机；内置无秤启动拦截与萃中断秤急停保护，针对真机做了防闪退与防误触保护，放在吧台长时间挂机更踏实。
+- **清晰的 5 分组设置中心**：将设置页收敛为「外观与显示 / 吧台与音效 / HOYI.AI 顾问 / 同步与备份 / 系统与诊断」5 个分组（宽屏采用 `268pt` 左侧目录边栏 + 单组详情，窄屏采用分组目录 + 二级导航页），并把预热风铃、听音辨萃与出杯鼓励三路试听统一收口在同一面板。
 - **省心的日常照料**：20 秒锅炉温稳提示、蓝牙秤低电提醒、带蒸汽关闭与降温检查的除垢/反冲洗向导，以及基于 Siri / 快捷指令的豆仓查询与安全休眠。
 
 ### 1–20 段液重优先高级曲线与更清晰的好用编辑器
@@ -98,7 +99,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 - **Share v3 与广泛社区兼容**：工厂曲线、传统自建与 1–20 段高级曲线统一平滑绘制，升级至 **Share v3** 分享码与二维码（内置网页配方解析页可在浏览器本地直接预览 1–20 段高级曲线并一键导入 App），同时支持从 **Decent / GaggiMate / Meticulous** 近似导入曲线。
 
 ### 听音辨萃、自适应预测停机与 12 类蓝牙秤
-- **听音辨萃（三档纯内存声学与触觉雷达）**：拉萃时把目光留给无底手柄液柱，不必一直盯屏幕。内置纯内存合成轻音与背景音乐自然混播、绝不卡顿界面，支持「关键节点（默认）/ 完整监听 / 关闭」三档并在萃取页顶栏随时一键切换；自动播报首滴、高级曲线切段、最后 3/2/1g 收尾倒数与自然完成（与鼓励人声自动避让，手冲序列自动静音），「完整监听」还可额外提醒参考曲线偏离与稳压阶段粉饼通道骤降。
+- **听音辨萃（三档纯内存声学与触觉雷达 + 静音键可靠试听）**：拉萃时把目光留给无底手柄液柱，不必一直盯屏幕。内置纯内存合成轻音通过共享音频会话协调器统一以 `.playback` 合法混音/闪避播放（修复静音键下试听无声与旧版鼓励音效 `OSStatus -50` 问题），补齐 `35 ms` DAC 唤醒前导与温润双音预热风铃；支持在「设置 → 吧台与音效」一键试听预热提醒、听音辨萃（首滴 → 换段 → 收尾）与出杯鼓励音效，实时显示播放态、跨路互斥，并在硬件媒体音量 `< 3%` 时温和提示。萃取页顶栏仍可一键切换「关键节点（默认）/ 完整监听 / 关闭」，手冲序列自动静音。
 - **5 大品牌 12 类蓝牙秤即连即用**：覆盖 BOOKOO、Felicita、TIMEMORE、Acaia、DiFluid 常见型号，支持硬件去皮、软件去皮与按重停液。
 - **越用越准的提前停泵与余滴终重记录**：连上蓝牙秤后，App 会结合实时出液流速预测提前停泵，并在停泵后非阻塞观察余滴滞后，既自动校准后续提前量，也将余滴落定后的真实成杯净重回写到历史曲线与 AI 复盘中（不拉长萃取时长，提前拿杯则保留拿杯前峰值）；高级曲线运行中遇到未连秤自动拦截，电子秤中途断开或心跳超时则立即触发保护停机。
 
@@ -110,7 +111,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 - **多来源静默无声录拍（零音频权限、零控机干扰）**：在「设备 → 镜头」里按需开启本机摄像头（支持 iPhone / iPad 内置镜头与 iPadOS 17+ 外接 USB-C UVC 摄像头）、无线镜头伴侣，或接入遵循开放局域网协议（`OpenHOYI Shot Camera v1`）的 ESP32-CAM / 树莓派等开源开发摄像头。萃取开始自动启停无声录拍并覆盖停泵后余滴尾段，任何相机或网络异常绝不阻塞蓝牙控机与急停。
 - **iPad 中控 + iPhone 无线镜头伴侣**：另一台 iPhone 进入全屏「镜头伴侣」界面即可自动暂停本机蓝牙防抢连、通过同一 Wi-Fi（6 位配对码或扫码）接受 iPad 触发录拍并分片回传，且仅停留在全屏伴侣页时允许拍摄与抓拍，杜绝后台静默拍摄。
 - **历史曲线 ↔ 视频双向同步回放**：单杯详情页中拖动曲线即可实时定位无底画面，播放录像（支持 `0.5×` 慢放与 `±0.5s` 时间微调对齐）时曲线游标同步推进；录像存放于独立防备份目录（默认滚动保留最近 30 段 / 1 GiB，支持 30 天历史期内收藏防淘汰与导出到相册）。
-- **全模型通用的 AI 视觉复盘**：打开单杯深度分析时，自动按本杯遥测节点与通道峰值抽帧并生成去 EXIF 的 3×3 关键帧时间轴拼图（外加异常特写，未校准片段自动降级仅标视频自身秒数，绝不误标遥测），支持 DeepSeek Flash / OpenAI / Claude / Gemini 四协议；自动三行快评默认保持纯遥测，附带画面需独立隐私确认并在切换模型服务商、接口地址或更换密钥后自动重置关闭。
+- **全模型通用的 AI 视觉复盘与统一入口**：在「设置 → HOYI.AI 顾问」一站式管理模型视觉能力标识、自动三行点评总开关、视觉快评子开关（保留 Keychain Grant v2 独立隐私确认并在切换模型服务商、接口地址或密钥后自动重置）以及全 App 唯一的深度复盘无底关键帧开关（可一键直达「设备 → 镜头」）。历史详情页收口为唯一动态复盘主按钮与真实数据来源徽章（`曲线 + 无底画面` / `仅曲线`），自动按本杯遥测节点与通道峰值抽帧生成去 EXIF 的 3×3 关键帧时间轴拼图（外加异常特写，未校准片段诚实仅标视频自身秒数），通配 DeepSeek Flash / OpenAI / Claude / Gemini 四协议；手写打星条更名为「个人冲后速记」，与 AI 自动点评彻底区分。
 
 ### HOYI.AI 冲煮顾问、全模块确认卡片与高清长图分享
 - **原生接入四大主流模型，深度分析不限步数**：支持 **DeepSeek 官方、OpenAI 兼容接口（含本地 Ollama）、Anthropic Claude、Google Gemini**；取消默认的分析次数和总时长上限，完整读懂 1–20 段高级曲线与内置高级模板（闷蒸段不虚报压力），并严格防止旧版提案意外降级覆写高级曲线；可开启冲后自动三行简评（自动跟随 App 当前中文 / English 界面语言，并在余滴落定后基于真实成杯液重生成），也能发豆袋照片或 PDF 冲煮笔记一起讨论。
@@ -135,7 +136,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 一个安装包同时支持 **iPad 和 iPhone**，使用个人免费 Apple ID 自签仅占 **1 个名额**，无需越狱，也无需付费开发者账号。
 
 1. **下载未签名安装包**
-   前往 [GitHub Releases（v0.12.0）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.0) 下载 [`OpenHOYI-v0.12.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.12.0/OpenHOYI-v0.12.0-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
+   前往 [GitHub Releases（v0.12.1）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.1) 下载 [`OpenHOYI-v0.12.1-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.12.1/OpenHOYI-v0.12.1-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
 2. **使用任意自签工具安装**
    - **SideStore（推荐，日常免连电脑）**：在 iPad / iPhone 上打开 SideStore，点左上角「+」选中刚下载的 IPA 即可签名安装。
    - **AltStore**：电脑启动 AltServer 并连在同一 Wi-Fi（或 USB），在设备端用 AltStore 导入 IPA 安装。
@@ -145,7 +146,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 
 > **7 天免费续签防丢数据提醒**
 > - 到期打不开时，**切勿先卸载 App**（卸载会清空本地数据）；直接用同一个 Apple ID 和包名覆盖重签即可原地恢复。
-> - 建议开启「局域网全量同步」或「iCloud 云盘文件夹同步」，或在「设置 → 备份与恢复」定期导出 ZIP 到「文件」App 留存。
+> - 建议开启「局域网全量同步」或「iCloud 云盘文件夹同步」，或在「设置 → 同步与备份」定期导出 ZIP 到「文件」App 留存。
 > - 想在连真机前先试用全部界面？可在 App 内开启内置离线模拟模式，模拟数据与真实设备数据完全隔离。
 
 ---
@@ -196,7 +197,7 @@ open OpenHOYI.xcodeproj
 本应用的全部核心逻辑、安全门禁与双端界面已在单元测试、隔离模拟沙盒及 iPad / iPhone 双模拟器上完整跑通（**单测 / Mock / 模拟器已验**）。但**模拟和单元测试绝不等同于真实咖啡机验收**，以下实机场景均为**待真机验收**：
 
 - 连接真实 HOYI 咖啡机（`1.1.3`–`1.1.6`）执行 **1–20 段高级曲线实时控机热切**（含恒压/跟随/控流/停泵闷蒸切换与物理电子秤中途断连急停）、冷机自学习预热斜率收敛与冲煮头热透节奏、蓝牙断线重连恢复、真实蓝牙秤去皮与预测停泵自学习、除垢降温实操；
-- 真机音频、通知、亮度与实秤防误触表现：包括萃取声学轻音与手机/平板背景音乐的 CoreAudio 混音和触觉反馈、iPhone 锁屏与 Apple Watch 预热就绪本地通知送达、OLED 暗屏自动压暗及退出/告警/退后台后的真实屏幕亮度恢复，以及真实蓝牙秤放杯唤醒对磨豆机与桌面震动的过滤；
+- 真机音频、通知、亮度与实秤防误触表现：包括真机静音键下三路音效试听与发声、萃取轻音/鼓励语音与手机平板背景音乐的 CoreAudio 混音与闪避、蓝牙扬声器 DAC 起音与触觉反馈、iPhone 锁屏与 Apple Watch 预热就绪本地通知送达、OLED 暗屏自动压暗及退出/告警/退后台后的真实屏幕亮度恢复，以及真实蓝牙秤放杯唤醒对磨豆机与桌面震动的过滤；
 - 跨真实 iPad / iPhone 的局域网 Wi-Fi 自动发现、6 位配对码/扫码与全量增量同步、iCloud 云盘长期增量同步，以及真实局域网 BeanShelf / Open MCP 跨机发现与连接；
 - 真实 iPhone / iPad 相机无底录拍（含对焦锁定与补光灯）、iPadOS 17+ USB-C 外接 UVC 摄像头、跨实机 iPad ↔ iPhone 无线镜头伴侣录拍回传、物理 ESP32-CAM / 树莓派开源开发摄像头，以及使用真实多模态 API Key 的联网视觉复盘；
 - 真机 Siri / 快捷指令实测、以及使用真实付费 API Key 联网与 HOYI.AI 对话和 Visualizer.coffee 线上直传；
@@ -204,22 +205,23 @@ open OpenHOYI.xcodeproj
 以上真机与实网场景均建议你在初次使用时留在咖啡机旁逐步确认，发现问题欢迎提交 [Issue](https://github.com/Venom93Pu/openhoyi-iOS/issues)。
 
 <details>
-<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.12.0）</strong></summary>
+<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.12.1）</strong></summary>
 
-#### 自动测试与发布门禁实测（`v0.12.0` · 单测 / Mock / 模拟器已验）
+#### 自动测试与发布门禁实测（`v0.12.1` · 单测 / Mock / 模拟器已验）
 
 | 门禁项目 | 实测结果 |
 |---|---|
-| SwiftPM 全量单元测试（8 个 Target） | **721 / 721 PASS**（48 XCTest + 673 Swift Testing：`HoyiProtocolTests` 54、`HoyiSessionTests` 72、`HoyiBluetoothTests` 81、`HoyiDataTests` 183、`HoyiDiagnosticsTests` 18、`HoyiPresentationTests` 134、`HoyiAITests` 104、`HoyiNetworkTests` 75；含 `ShotMediaStore` 沙盒/滚动淘汰/收藏配额/30 天孤儿回收、`ShotCaptureSessionTracker` 连杯尾拍、`ShotCameraProtocol`/`ShotCameraServerHost`/`ShotCameraClient` 开放协议与 `409 COMPANION_INACTIVE` 防偷拍锁、`ShotVideoKeyframePlanner`/`ShotVideoContactSheetRenderer` 遥测对齐 3×3 拼图、Keychain Grant v2 视觉门禁与有效 `request.modelId` 视觉校验） |
+| SwiftPM 全量单元测试（8 个 Target） | **726 / 726 PASS**（48 XCTest + 678 Swift Testing：`HoyiProtocolTests` 54、`HoyiSessionTests` 72、`HoyiBluetoothTests` 81、`HoyiDataTests` 183、`HoyiDiagnosticsTests` 18、`HoyiPresentationTests` 139、`HoyiAITests` 104、`HoyiNetworkTests` 75；新增 `AudioSessionPolicyTests` 覆盖 `.playback` + `.mixWithOthers`/`.duckOthers` 合法组合、拦截非法 `.ambient + .duckOthers`、共享租约引用计数不提前停用与 `< 3%` 零音量阈值，叠加 `ShotMediaStore`/`ShotCameraProtocol`/Keychain Grant v2 等全量回归） |
 | Web Share v3 跨端解码测试（Node） | **17 / 17 PASS**（`scripts/test_web_curve_v3.mjs`；`node --check website/curve/curve.js` & `website/app.js` 均 OK，零 RUM/统计代码） |
-| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | `v0.12.0` 受影响 5 类套件双端 **5 / 5 PASS**：`M8ShotVideoCaptureUITests`（iPad 137.3s / iPhone 145.5s）、`CoreBrewFlowUITests`（iPad 77.5s / iPhone 82.7s）、`M2BeansAndHistoryUITests`（iPad 106.0s / iPhone 88.3s）、`M5bAiWorkbenchUITests`（iPad 168.5s / iPhone 176.6s）、`M5cDeviceHubLanUITests`（iPad 218.7s / iPhone 216.6s） |
-| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`138,951` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
-| OpenSpec 严格校验 & `Info.plist` | Active **33 / 33 PASS** & Archived **27 / 27 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`（仅在 `NSBonjourServices` 追加 `_openhoyi-cam._tcp`，零音频权限、零 `.entitlements` 新增） |
+| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | `v0.12.1` 受影响 8 类套件双端 **8 / 8 PASS**（26 / 26 执行，0 失败）：`M2SettingsAndBackupUITests`（iPad 210.5s / iPhone 219.1s）、`M8ShotVideoCaptureUITests`（iPad 222.4s / iPhone 228.1s）、`CoreBrewFlowUITests`（iPad 83.4s / iPhone 81.9s）、`VisualResilienceUITests`（iPad 38.9s / iPhone 45.6s）、`M5aUpstreamSyncUITests`（iPad 86.7s / iPhone 105.7s）、`M5bAiWorkbenchUITests`（iPad 224.2s / iPhone 220.3s）、`M5cDeviceHubLanUITests`（iPad 151.8s / iPhone 147.9s）、`M6bExperienceUITests`（iPad 41.4s / iPhone 41.4s） |
+| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`140,050` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
+| OpenSpec 严格校验 & `Info.plist` | Active **34 / 34 PASS** & Archived **28 / 28 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`（零新增权限、零新增 `.entitlements`） |
 | 公开仓隐私与安全审计（`scripts/audit_public_safety.py`） | **0 findings**（全量提交历史、远端配置与工作树零公司信息、零密钥、零本机绝对路径） |
-| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.12.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.12.0/OpenHOYI-v0.12.0-unsigned.ipa)（约 28.18 MiB）：`836582568d9dae8c16e6da5bcd68ca0939f40c2653635a1ca0ea9cc1c0ff09d9`（[Release v0.12.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.0)） |
+| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.12.1-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.12.1/OpenHOYI-v0.12.1-unsigned.ipa)（约 28.31 MiB）：`9b1da21fb827f69f26e736f3f4e05b0ebfcec7b9c3b87cad428d1e32530fbe35`（[Release v0.12.1](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.1)） |
 
 #### 待真机验收明细（真实 HOYI 硬件与实网环境）
 
+- **真机静音键发声、CoreAudio 混音/闪避与蓝牙 DAC 听感（`v0.12.1`）**：验证实体 iPhone / iPad 开启静音键时三路音效（预热风铃、听音辨萃、出杯鼓励语音）清晰发声、与后台音乐 App 混音与 `.duckOthers` 柔和闪避恢复、硬件音量 `< 3%` 提示触发，以及蓝牙扬声器在 `35 ms` 前导下的完整起音听感。
 - **真实物理镜头、无线伴侣与开源开发摄像头（`v0.12.0`）**：验证真实 iPhone / iPad 相机无底静默录拍（对焦/AE-AF 锁与补光灯）、iPadOS 17+ USB-C 外接 UVC 摄像头、跨实机 iPad ↔ iPhone 局域网 `Shot Camera v1` 配对录拍与分片回传、物理 ESP32-CAM / 树莓派开发摄像头及真实多模态 API Key 视觉复盘。
 - **真实 HOYI 冷机预热与后台通知（`v0.11.0`）**：验证真实冷机三温区升温斜率 EMA 收敛与 ETA 准确度、冲煮头热透计时节奏，以及真机锁屏与 Apple Watch 本地通知送达和权限拒绝降级体验。
 - **真机声学雷达混音、OLED 亮度恢复与放杯抗误触（`v0.11.0`）**：验证 `BrewAcousticSynthPlayer` 与后台音乐 App 的 CoreAudio 混音及 Taptic 触觉手感、真实 `UIScreen.brightness` 降暗并在点屏/放杯/退后台/告警退出时准确归还，以及真实蓝牙秤放杯唤醒在磨豆机与吧台桌面震动下的抗误触表现。
