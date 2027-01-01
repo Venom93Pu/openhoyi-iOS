@@ -211,7 +211,7 @@
     hero_badge: 'Native iPad Bar Console + iPhone Companion · GPL-2.0 Open Source · Zero Tracking',
     hero_h1_line1: 'HOYI espresso craft,',
     hero_h1_line2: 'crafted natively for iPad & iPhone',
-    hero_lede: 'An independent native Apple app for HOYI espresso machines. Designed in Studio warm white and OLED pure black, featuring silent bottomless shot video capture with wireless iPhone Companion, unified AI visual review & 5-category adaptive Settings, Silent-Mode-safe acoustic radar & preheat alerts, 5×7 OLED dim standby with cup wake, 1–20 stage curves, and Local Wi-Fi sync. One app for both iPad and iPhone—all data stays yours.',
+    hero_lede: 'An independent native Apple app for HOYI espresso machines. Designed in Studio warm white and OLED pure black, now featuring the Extraction Lab (one-tap lever-to-auto Schema 4 curve cloning, anti-spoiler Blind A/B/C Cupping Lab, and video-synced P–Q phase portrait with consistency scoring) alongside silent bottomless capture, 5-category Settings, Silent-Mode-safe acoustic radar, 1–20 stage curves, and Local Wi-Fi sync. One app for both iPad and iPhone—all data stays yours.',
     rel_spec: 'Universal iPad & iPhone Package (Unsigned IPA) · iOS 17+',
     rel_sha_label: 'SHA-256',
     copy_btn: 'Copy',
@@ -246,18 +246,18 @@
     hl4_t: 'Preheat ETA, Acoustic Radar & Cup Wake',
     hl4_d: 'Self-learning preheat alerts, music-friendly audio espresso cues, and 5×7 OLED dim standby with cup-drop wake.',
     feat_title: 'Thoughtful tools for every cup at your bar',
-    feat_lede: 'Clean, legible, and free of clutter—from Silent-Mode-safe audio previews, a 5-category Settings hub, and streamlined AI visual review to bottomless video capture, preheat alerts, 1–20 stage curves, and multi-device sync.',
-    f0_tag: 'v0.12.1 · Audio Preview Fix · 5-Group Settings · Unified AI Visual Review',
-    f0_title: 'Audible Previews Even in Silent Mode, a 5-Category Settings Hub, and One Streamlined AI Visual Review Flow',
-    f0_desc: 'v0.12.1 refines three everyday touchpoints: a shared audio session coordinator fixes Silent-Mode muting and legacy OSStatus -50 failures with 35 ms DAC lead-in and live previews; 17 flat Settings cards become 5 clean adaptive categories across iPad and iPhone; and HOYI.AI settings, Camera guidance, and Shot History converge into one clear visual review path—building on bottomless capture, wireless iPhone Companion, USB-C UVC, and open Shot Camera v1.',
-    f0_g1_t: 'Unified Audio Session & 3 Live Previews',
-    f0_g1: 'Upgrades both players to legal .playback mixing/ducking (fixing OSStatus -50) so previews play clearly even in Silent Mode without stopping music, adding 35 ms DAC lead-in, 3-cue acoustic radar preview, and a < 3% media-volume banner.',
-    f0_g2_t: '5-Category Adaptive Settings IA',
-    f0_g2: 'Organizes all settings into Appearance & Display, Bar & Sound, HOYI.AI Advisor, Sync & Backup, and System & Diagnostics—268pt sidebar + active pane on wide iPad screens and NavigationStack drill-down on portrait iPhone.',
-    f0_g3_t: 'Streamlined AI Visual Review & Quick Tasting Note',
-    f0_g3: 'Exposes the auto-review switch, Grant v2 visual sub-toggle, and sole video-attach toggle in Settings; removes duplicate Camera & video-card controls; uses one dynamic History review CTA & truthful source badge; renames the manual bar to Quick Tasting Note.',
-    f0_g4_t: 'Multi-Source Bottomless Capture & Curve Sync',
-    f0_g4: 'Silent built-in/USB-C UVC, wireless iPhone Companion (409 anti-spyware lock), and open Shot Camera v1 capture with curve-synced replay and EXIF-stripped 3×3 keyframe contact sheets.',
+    feat_lede: 'Clean, legible, and free of clutter—from lever-to-auto curve cloning, anti-spoiler blind cupping, and video-synced P–Q phase portraits to the 5-category Settings hub, bottomless capture, 1–20 stage curves, and multi-device sync.',
+    f0_tag: 'v0.13.0 · Extraction Lab · Lever-to-Auto Clone · Blind Cupping · P–Q Phase Portrait',
+    f0_title: 'Clone Great Lever Shots into Advanced Curves, Run Anti-Spoiler Blind Tests, and Sync P–Q Phase Loops With Video',
+    f0_desc: 'v0.13.0 introduces the Extraction Lab while keeping the 5-category Settings hub and single-track AI review clean: deterministically fit any recorded shot into a valid Schema 4 advanced profile across Simple / Balanced / Detailed tiers; run 2–3 cup single-variable blind tastings (live brew or history pick) with masked recipes until reveal and snapshot-backed bean writeback; and switch Shot History or Dual-Shot Comparison into a video-synced P–Q phase portrait with honest 0–100 consistency scoring.',
+    f0_g1_t: 'Lever-to-Auto 3-Tier Curve Clone',
+    f0_g1: 'Compare Simple (3–4), Balanced (5–8), and Detailed (up to 16) fits with live measured-vs-fitted overlays & RMSE summaries; auto-maps low-flow soaks to bloom, degrades unscaled shots honestly to water/time exits, and prefills the Advanced Curve Editor.',
+    f0_g2_t: 'Anti-Spoiler Blind Cupping Lab (2–3 Cups)',
+    f0_g2: 'Open from the History toolbar to test grind, temp, curve, or brew ratio with shuffled codes; masks real variables until reveal, saves 30-day-trim-safe snapshots, appends idempotent bean notes, and offers one-tap HOYI.AI interpretation.',
+    f0_g3_t: 'Video-Synced P–Q Phase Portrait',
+    f0_g3: 'Switch Shot History between Timeline and P–Q Phase with iso-resistance guides, channeling spike diamonds, and bidirectional bottomless video cursor sync—plus full-width A/B P–Q overlays in Dual-Shot Comparison.',
+    f0_g4_t: 'Honest 0–100 Consistency & 4-Factor Drift',
+    f0_g4: 'Benchmarks against a pinned same-curve Ghost shot first, then a recent 5-shot median (honestly reporting Baseline Pending with zero fabricated scores on cold start), breaking down preinfusion, peak pressure, resistance stability, and finish flow/time for UI & HOYI.AI.',
     f1_tag: 'Cross-Device Sync · Local Wi-Fi First',
     f1_title: 'Automatic Local Wi-Fi Full Sync Across iPad & iPhone—No Folder Picker Needed',
     f1_desc: 'Enable Act as Sync Host on one device and pair your other device over the same Wi-Fi with a 6-digit PIN, QR code, or one-tap host approval. Beans (including soft-delete status), traditional and 1–20 stage advanced curves, stage markers, shot history, wallpapers, and AI reports stay incrementally in sync even under third-party re-signing, with iCloud Drive kept as an option.',
@@ -332,7 +332,7 @@
     tool_sidestore: 'SideStore (Recommended)',
     tool_xcode: 'Xcode Source Build',
     ss_1_t: 'Download the Unsigned IPA & Check SHA-256',
-    ss_1_d: 'Download OpenHOYI-v0.12.1-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
+    ss_1_d: 'Download OpenHOYI-v0.13.0-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
     ss_2_t: 'Tap "+" in SideStore to Install',
     ss_2_d: 'Open SideStore (with its local loopback VPN enabled) and pick the IPA. It uses only 1 free slot and installs in seconds.',
     ss_3_t: 'Trust Your Certificate & Enable Developer Mode',
@@ -340,11 +340,11 @@
     as_1_t: 'Run AltServer on Your Computer (Same Wi-Fi)',
     as_1_d: 'Start AltServer on macOS or Windows and keep your iPad/iPhone on the same Wi-Fi network (or connected via USB).',
     as_2_t: 'Import the IPA into AltStore',
-    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.12.1-unsigned.ipa.',
+    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.13.0-unsigned.ipa.',
     as_3_t: 'Refresh Every 7 Days Without Losing Data',
     as_3_d: 'Tap Refresh over Wi-Fi before the 7-day certificate expires—no uninstall needed.',
     sl_1_t: 'Connect via USB & Drop the IPA',
-    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.12.1-unsigned.ipa.',
+    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.13.0-unsigned.ipa.',
     sl_2_t: 'Sign with Your Personal Apple ID',
     sl_2_d: 'Keep standard install mode with no extra injections and click Start.',
     sl_3_t: 'Always Renew In-Place—Never Uninstall First',
@@ -361,13 +361,13 @@
     renew_3: 'Try offline before pairing: explore the curve studio, beans, and AI advisor in built-in demo mode without touching real machine data.',
     compat_title: 'Device Support & Honest Testing Progress',
     compat_lede: 'We clearly separate what is thoroughly verified in software from what benefits from ongoing real-machine testing.',
-    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.12.1)',
-    bnd_ok_1: '726 unit tests and 17 Web Share v3 cross-codec tests pass across shared audio session policy & lease counting (blocking .ambient + .duckOthers), isolated shot video storage & Shot Camera v1 anti-spyware lock, telemetry-aligned 3×3 contact sheets & Keychain Grant v2 visual auth, preheat ETA & acoustic radar, OLED dim & cup wake, 1–20 stage curves, 12 scales, LAN sync, HOYI.AI, and Open MCP.',
-    bnd_ok_2: '8/8 targeted v0.12.1 UI test suites (26/26 executions, 0 failures) pass on both iPad Pro 11" and iPhone 18 Pro Max simulators covering the 5-category adaptive Settings IA & 3 live audio previews, streamlined AI visual review & bottomless capture/Companion, daily brewing, visual resilience, upstream sync, and device hub.',
-    bnd_ok_3: 'Passed Release arm64 real-device stack-depth checks (140,050 symbols, 0 bailouts, max 10,903 < 12,000), strict OpenSpec validation (Active 34/34, Archived 28/28), and full open-source privacy audits (0 findings), with zero new permissions or entitlements.',
+    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.13.0)',
+    bnd_ok_1: '757 unit tests and 17 Web Share v3 cross-codec tests pass across 3-tier Schema 4 curve fitting & honest unscaled degradation, sandbox-isolated anti-spoiler blind cupping & 30-day-trim-safe snapshots, P–Q phase portrait & 0–100 consistency scoring, 1:1 HOYI.AI bridge contracts, plus unified audio sessions, bottomless capture, 1–20 stage curves, 12 scales, LAN sync, and Open MCP.',
+    bnd_ok_2: 'v0.13.0 core & regression dual-simulator UI suites pass 10/10 tests (20/20 device runs) across iPad Pro 11" and iPhone 18 Pro Max (M9ExtractionLabUITests 3/3, M8ShotVideoCaptureUITests 3/3, M2SettingsAndBackupUITests 4/4) covering P–Q switching, consistency, 3-tier clone to editor, 4-step anti-spoiler blind cupping, iPad keyboard focus stability, and 5-category Settings parity.',
+    bnd_ok_3: 'Passed Release arm64 real-device stack-depth checks (146,233 symbols, 0 bailouts, max 10,903 < 12,000; highest new v0.13.0 view 4,914), strict OpenSpec validation (Active 35/35, Archived 29/29), and full open-source privacy audits (0 findings), with zero new permissions or entitlements.',
     bnd_ok_4: 'Want the full engineering test suite numbers and technical audit log? Expand the developer details at the bottom of the GitHub README.',
     bnd_wait_t: '! Pending Physical Hardware & Live Network Acceptance',
-    bnd_wait_1: 'Physical machine (1.1.3–1.1.6) & Bluetooth scale runs: real cold-start heating slope convergence and soak cadence, live 1–20 stage hot-switching, physical scale disconnect stop, real scale cup-drop wake vs grinder/countertop vibration, after-drip learning, and ≤60°C descale checks.',
+    bnd_wait_1: 'Physical machine (1.1.3–1.1.6) & Bluetooth scale runs: real-machine pressure/flow tracking accuracy on lever-cloned Schema 4 hot-switch curves and live multi-cup blind brewing, real cold-start heating slope convergence and soak cadence, live 1–20 stage hot-switching, physical scale disconnect stop, real scale cup-drop wake vs grinder/countertop vibration, after-drip learning, and ≤60°C descale checks.',
     bnd_wait_2: 'Physical audio, cameras, device capabilities & live services: physical Silent-Mode audio previews, CoreAudio music mixing/ducking & Bluetooth speaker 35 ms DAC wake feel, physical iPhone/iPad bottomless capture (focus lock & torch), iPadOS 17+ external USB-C UVC webcams, physical iPad ↔ iPhone Wireless Companion, physical ESP32-CAM/Raspberry Pi cameras, live multimodal AI visual reviews, lock-screen alerts, brightness restoration, Local Wi-Fi / iCloud sync, and Visualizer uploads.',
     bnd_wait_3: 'Safety Notice: Never leave an active brew unattended. Stay beside the machine during initial runs, confirm live readings update normally, and keep the physical hardware stop within reach.',
     scale_summary: 'View All 12 Supported Bluetooth Scales (5 Brands)',
@@ -797,7 +797,7 @@
   });
 
   // =========================================================================
-  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.12.1)
+  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.13.0)
   // =========================================================================
   function hydrateLatestRelease() {
     if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
@@ -824,7 +824,7 @@
           }
         }
         if (dlBtn) {
-          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.12.1');
+          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.13.0');
         }
         if (ipa && Number.isFinite(ipa.size) && ipa.size > 0) {
           latestIpaSizeMb = (ipa.size / (1024 * 1024)).toFixed(1);
@@ -838,7 +838,7 @@
         }
       })
       .catch(() => {
-        // Repo may be private or network offline — static v0.12.1 fallback remains active and valid.
+        // Repo may be private or network offline — static v0.13.0 fallback remains active and valid.
       })
       .finally(() => clearTimeout(timer));
   }
