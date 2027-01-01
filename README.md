@@ -6,7 +6,7 @@
 
 **面向 iPad 吧台与 iPhone 的原生 HOYI 咖啡机中控应用**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.9.1-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Release-v0.10.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-步免费自签安装)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#源码编译)
@@ -125,7 +125,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 一个安装包同时支持 **iPad 和 iPhone**，使用个人免费 Apple ID 自签仅占 **1 个名额**，无需越狱，也无需付费开发者账号。
 
 1. **下载未签名安装包**
-   前往 [GitHub Releases](https://github.com/Venom93Pu/openhoyi-iOS/releases/latest) 下载最新的 `OpenHOYI-*-unsigned.ipa`（可选配合同页 `SHA256SUMS.txt` 校验文件完整性；`v0.10.0` 安装包待打包发布，当前最新已发布包为 `v0.9.1`）。
+   前往 [GitHub Releases（v0.10.0）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0) 下载 [`OpenHOYI-v0.10.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.10.0/OpenHOYI-v0.10.0-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
 2. **使用任意自签工具安装**
    - **SideStore（推荐，日常免连电脑）**：在 iPad / iPhone 上打开 SideStore，点左上角「+」选中刚下载的 IPA 即可签名安装。
    - **AltStore**：电脑启动 AltServer 并连在同一 Wi-Fi（或 USB），在设备端用 AltStore 导入 IPA 安装。
@@ -204,7 +204,7 @@ open OpenHOYI.xcodeproj
 | Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`122,052` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
 | OpenSpec 严格校验 & `Info.plist` | Active **30 / 30 PASS** & Archived **25 / 25 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`；零 `.entitlements` 新增 |
 | 公开仓隐私与安全审计（`scripts/audit_public_safety.py`） | **0 findings**（全量提交历史、远端配置与工作树零公司信息、零密钥、零本机绝对路径） |
-| Release 未签名 IPA SHA-256 | `v0.10.0` 待 GitHub Release 打包发布（当前 GitHub Releases 最新已发布包为 `v0.9.1`，SHA-256：`e0792eafc530fce28f2e8ac2d5702e59008383ac51b518cf06ae4e00cf1a560d`） |
+| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.10.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.10.0/OpenHOYI-v0.10.0-unsigned.ipa)：`6a13a70ca1cd142e704e19ed2bbadcde35238a796ae9eb3fa88fb528840964bd`（[Release v0.10.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0)） |
 
 #### 待真机验收明细（真实 HOYI 硬件与实网环境）
 

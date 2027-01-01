@@ -321,7 +321,7 @@
     tool_sidestore: 'SideStore (Recommended)',
     tool_xcode: 'Xcode Source Build',
     ss_1_t: 'Download the Unsigned IPA & Check SHA-256',
-    ss_1_d: 'Download the latest unsigned OpenHOYI IPA from GitHub Releases into the iOS Files app and check its SHA-256.',
+    ss_1_d: 'Download OpenHOYI-v0.10.0-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
     ss_2_t: 'Tap "+" in SideStore to Install',
     ss_2_d: 'Open SideStore (with its local loopback VPN enabled) and pick the IPA. It uses only 1 free slot and installs in seconds.',
     ss_3_t: 'Trust Your Certificate & Enable Developer Mode',
@@ -329,11 +329,11 @@
     as_1_t: 'Run AltServer on Your Computer (Same Wi-Fi)',
     as_1_d: 'Start AltServer on macOS or Windows and keep your iPad/iPhone on the same Wi-Fi network (or connected via USB).',
     as_2_t: 'Import the IPA into AltStore',
-    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install the latest unsigned OpenHOYI IPA.',
+    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.10.0-unsigned.ipa.',
     as_3_t: 'Refresh Every 7 Days Without Losing Data',
     as_3_d: 'Tap Refresh over Wi-Fi before the 7-day certificate expires—no uninstall needed.',
     sl_1_t: 'Connect via USB & Drop the IPA',
-    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in the latest unsigned OpenHOYI IPA.',
+    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.10.0-unsigned.ipa.',
     sl_2_t: 'Sign with Your Personal Apple ID',
     sl_2_d: 'Keep standard install mode with no extra injections and click Start.',
     sl_3_t: 'Always Renew In-Place—Never Uninstall First',
@@ -353,7 +353,7 @@
     bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.10.0)',
     bnd_ok_1: '669 unit tests and 17 Web Share v3 cross-codec tests pass across 1–20 stage liquid-weight curves, hot-switch state guards, scale-disconnect stops, stage-marker sync, weighted grind recommendations, 12 Bluetooth scales, LAN Wi-Fi + iCloud sync, puck diagnostics, HOYI.AI, and Open MCP.',
     bnd_ok_2: 'Verified across both iPad Pro 11" and iPhone 18 Pro Max simulators covering daily brewing, advanced curve editing & sharing, bean menu & shot review, sync, and AI workflows with clean spacing and tap targets.',
-    bnd_ok_3: 'Passed Release arm64 real-device stack-depth checks (0 bailouts, well below threshold) and full open-source privacy audits (0 findings)—no personal data bundled, and no paid Apple Developer entitlements required.',
+    bnd_ok_3: 'Passed Release arm64 real-device stack-depth checks (122,052 symbols, 0 bailouts, max 10,903 < 12,000) and full open-source privacy audits (0 findings)—no personal data bundled, and no paid Apple Developer entitlements required.',
     bnd_ok_4: 'Want the full engineering test suite numbers and technical audit log? Expand the developer details at the bottom of the GitHub README.',
     bnd_wait_t: '! Pending Physical Hardware & Live Network Acceptance',
     bnd_wait_1: 'Physical machine (1.1.3–1.1.6) & Bluetooth scale runs: live 1–20 stage real-time hot-switching, physical scale disconnect emergency stop, long-term after-drip convergence, manual left-lever monitoring, mid-shot BLE recovery, and the ≤60°C descale check.',
@@ -786,7 +786,7 @@
   });
 
   // =========================================================================
-  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.9.1)
+  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.10.0)
   // =========================================================================
   function hydrateLatestRelease() {
     if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
@@ -805,9 +805,15 @@
           a.browser_download_url.startsWith('https://github.com/Venom93Pu/openhoyi-iOS/releases/download/'));
         const tagEl = document.getElementById('rel-tag');
         const dlBtn = document.getElementById('rel-download-btn');
-        if (tagEl) tagEl.textContent = rel.tag_name;
+        if (tagEl) {
+          tagEl.textContent = rel.tag_name;
+          if (tagEl.tagName === 'A' && typeof rel.html_url === 'string' &&
+              rel.html_url.startsWith('https://github.com/Venom93Pu/openhoyi-iOS/releases/')) {
+            tagEl.href = rel.html_url;
+          }
+        }
         if (dlBtn) {
-          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/latest');
+          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0');
         }
         if (ipa && Number.isFinite(ipa.size) && ipa.size > 0) {
           latestIpaSizeMb = (ipa.size / (1024 * 1024)).toFixed(1);
@@ -821,7 +827,7 @@
         }
       })
       .catch(() => {
-        // Repo may be private or network offline — static v0.9.1 fallback remains active and valid.
+        // Repo may be private or network offline — static v0.10.0 fallback remains active and valid.
       })
       .finally(() => clearTimeout(timer));
   }
