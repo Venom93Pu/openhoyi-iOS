@@ -420,6 +420,7 @@ public struct CustomCurveDocument: Equatable, Sendable {
     public let totalWaterLimitMl: Int?
     public let configuration: Configuration?
     public let category: String?
+    public let advancedProfile: AdvancedCurveProfile?
 
     public init(
         id: String,
@@ -430,7 +431,8 @@ public struct CustomCurveDocument: Equatable, Sendable {
         stages: [Stage],
         totalWaterLimitMl: Int? = nil,
         configuration: Configuration? = nil,
-        category: String? = nil
+        category: String? = nil,
+        advancedProfile: AdvancedCurveProfile? = nil
     ) {
         self.id = id
         self.name = name
@@ -441,11 +443,17 @@ public struct CustomCurveDocument: Equatable, Sendable {
         self.totalWaterLimitMl = totalWaterLimitMl
         self.configuration = configuration
         self.category = category
+        self.advancedProfile = advancedProfile
     }
 
+    public var isAdvancedMode: Bool { advancedProfile != nil }
+    public var isBuiltInPreset: Bool { AdvancedCurveProfile.isPresetId(id) }
     public var isEditable: Bool { controlMode != .flowRaw }
 
     public func isFlowStage(index: Int) -> Bool {
+        if let advancedProfile, advancedProfile.stages.indices.contains(index) {
+            return advancedProfile.stages[index].action.isFlow
+        }
         guard let configuration else { return false }
         return configuration.variableFlowLogic && (index > 0 || configuration.firstSegmentFlowMode)
     }
@@ -464,7 +472,9 @@ public struct CustomCurveDocument: Equatable, Sendable {
     }
 
     public func validate() throws {
-        guard id.hasPrefix("draft-"), isCanonicalUUID(String(id.dropFirst("draft-".count))) else {
+        let validDraftId = id.hasPrefix("draft-") && isCanonicalUUID(String(id.dropFirst("draft-".count)))
+        let validPresetId = advancedProfile != nil && AdvancedCurveProfile.isPresetId(id)
+        guard validDraftId || validPresetId else {
             throw CurveShareError.invalidPayload("Invalid draft ID")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf16.count <= 100 else {
@@ -478,6 +488,19 @@ public struct CustomCurveDocument: Equatable, Sendable {
         }
         guard Self.targetWeightRange.contains(targetHundredthsGram) else {
             throw CurveShareError.invalidPayload("Target weight out of range")
+        }
+        if let advancedProfile {
+            guard controlMode != .flowRaw else {
+                throw CurveShareError.invalidPayload("Advanced mode cannot use flow-raw control mode")
+            }
+            guard configuration == nil else {
+                throw CurveShareError.invalidPayload("Advanced mode does not carry legacy configuration")
+            }
+            try advancedProfile.validate()
+            guard (1...4).contains(stages.count) else {
+                throw CurveShareError.invalidPayload("Stage count out of range")
+            }
+            return
         }
         guard (1...4).contains(stages.count) else {
             throw CurveShareError.invalidPayload("Stage count out of range")
@@ -558,7 +581,16 @@ public struct CustomCurveDocument: Equatable, Sendable {
     }
 
     fileprivate func toJSONObject() -> [String: Any] {
-        let schema = configuration != nil ? 3 : (totalWaterLimitMl == nil ? 1 : 2)
+        let schema: Int
+        if advancedProfile != nil {
+            schema = 4
+        } else if configuration != nil {
+            schema = 3
+        } else if totalWaterLimitMl == nil {
+            schema = 1
+        } else {
+            schema = 2
+        }
         var obj: [String: Any] = [
             "schema": schema,
             "kind": "openhoyi.local-curve",
@@ -569,7 +601,10 @@ public struct CustomCurveDocument: Equatable, Sendable {
             "controlMode": controlMode.rawValue,
             "stages": stages.map { ["target": $0.target, "waterTenthsMl": $0.waterTenthsMl] },
         ]
-        if let c = configuration {
+        if let advancedProfile {
+            obj["totalWaterLimitMl"] = totalWaterLimitMl ?? NSNull()
+            obj["advancedProfile"] = advancedProfile.toJSONObject()
+        } else if let c = configuration {
             obj["totalWaterLimitMl"] = totalWaterLimitMl ?? NSNull()
             obj["configuration"] = [
                 "pressureLogic": c.pressureLogic,
@@ -591,7 +626,7 @@ public struct CustomCurveDocument: Equatable, Sendable {
 
     fileprivate static func fromJSONObject(_ root: [String: Any]) throws -> CustomCurveDocument {
         let schema = try CurveJSON.int(root, "schema")
-        guard (1...3).contains(schema) else {
+        guard (1...4).contains(schema) else {
             throw CurveShareError.invalidPayload("Unsupported curve version")
         }
         let baseKeys: Set<String> = ["schema", "kind", "id", "name", "temperatureC", "targetHundredthsGram", "controlMode", "stages"]
@@ -599,7 +634,8 @@ public struct CustomCurveDocument: Equatable, Sendable {
         switch schema {
         case 1: expectedKeys = baseKeys
         case 2: expectedKeys = baseKeys.union(["totalWaterLimitMl"])
-        default: expectedKeys = baseKeys.union(["totalWaterLimitMl", "configuration"])
+        case 3: expectedKeys = baseKeys.union(["totalWaterLimitMl", "configuration"])
+        default: expectedKeys = baseKeys.union(["totalWaterLimitMl", "advancedProfile"])
         }
         let actualKeys = Set(root.keys)
         guard actualKeys == expectedKeys || actualKeys == expectedKeys.union(["category"]) else {
@@ -614,9 +650,11 @@ public struct CustomCurveDocument: Equatable, Sendable {
         switch modeText {
         case "pressure": mode = .pressure
         case "flow":
-            guard schema == 3 else { throw CurveShareError.invalidPayload("Flow mode requires schema 3") }
+            guard (3...4).contains(schema) else { throw CurveShareError.invalidPayload("Flow mode requires schema 3 or 4") }
             mode = .flow
-        case "flow-raw": mode = .flowRaw
+        case "flow-raw":
+            guard schema != 4 else { throw CurveShareError.invalidPayload("Advanced mode does not support flow-raw") }
+            mode = .flowRaw
         default: throw CurveShareError.invalidPayload("Unsupported control mode")
         }
         guard let stageArray = root["stages"] as? [[String: Any]], (1...4).contains(stageArray.count) else {
@@ -649,8 +687,15 @@ public struct CustomCurveDocument: Equatable, Sendable {
                 inactiveStages: try tailArray.map(parseStage)
             )
         }
+        var advancedProfile: AdvancedCurveProfile?
+        if schema == 4 {
+            guard let adv = root["advancedProfile"] as? [String: Any] else {
+                throw CurveShareError.invalidPayload("Missing advancedProfile object")
+            }
+            advancedProfile = try AdvancedCurveProfile.fromJSONObject(adv)
+        }
         let waterLimit: Int?
-        if schema == 1 || (schema == 3 && root["totalWaterLimitMl"] is NSNull) {
+        if schema == 1 || ((3...4).contains(schema) && root["totalWaterLimitMl"] is NSNull) {
             waterLimit = nil
         } else {
             waterLimit = try CurveJSON.int(root, "totalWaterLimitMl")
@@ -664,7 +709,8 @@ public struct CustomCurveDocument: Equatable, Sendable {
             stages: stages,
             totalWaterLimitMl: waterLimit,
             configuration: configuration,
-            category: category
+            category: category,
+            advancedProfile: advancedProfile
         )
         try doc.validate()
         return doc
@@ -896,7 +942,13 @@ public struct CurveSequenceDocument: Equatable, Sendable {
                       (Self.minSettleSeconds...180).contains(step.restAfterSeconds) else {
                     throw CurveShareError.invalidPayload("Invalid CUSTOM_GROUP step")
                 }
+                if let sourceCurveId = step.sourceCurveId, AdvancedCurveProfile.isPresetId(sourceCurveId) {
+                    throw CurveShareError.invalidPayload("Built-in advanced presets are not supported inside multi-curve sequences")
+                }
                 try step.curve.validate()
+                guard !step.curve.isAdvancedMode else {
+                    throw CurveShareError.invalidPayload("Advanced curves (schema 4) are not supported inside multi-curve sequences")
+                }
                 guard isExecutableOnSlot7(step.curve) else {
                     throw CurveShareError.invalidPayload("Step curve is not executable on slot 7")
                 }
@@ -910,6 +962,7 @@ public struct CurveSequenceDocument: Equatable, Sendable {
     }
 
     private func isExecutableOnSlot7(_ doc: CustomCurveDocument) -> Bool {
+        guard !doc.isAdvancedMode else { return false }
         if let c = doc.configuration {
             guard doc.targetHundredthsGram % 10 == 0,
                   c.compensationHundredthsGram % 10 == 0,
@@ -1130,20 +1183,27 @@ public enum DecodedCurveShare: Equatable, Sendable {
     }
 }
 
-// MARK: - Binary Curve Share Codec (v1 single, v2 sequence, CRC-16/CCITT-FALSE)
+// MARK: - Binary Curve Share Codec (v1 single, v2 sequence, v3 advanced, CRC-16/CCITT-FALSE)
 
 public enum CurveShareCodec {
     private static let versionV1: UInt8 = 0x01
     private static let versionV2: UInt8 = 0x02
-    public static let maxSupportedVersion = 2
+    private static let versionV3: UInt8 = 0x03
+    public static let maxSupportedVersion = 3
     private static let maxPayloadChars = 2048
     private static let maxNameBytes = 300
+    private static let v3Categories = ["深烘", "中烘", "浅烘", "超萃"]
 
     public static let pagesBaseUrl = "https://boolean93.github.io/openhoyi/curve/#"
     public static let deepLinkPrefix = "openhoyi://curve#"
 
     public static func encodeSingle(_ document: CustomCurveDocument, includeUuid: Bool = false) throws -> String {
-        let body = try encodeV1Body(document, includeUuid: includeUuid)
+        let body: [UInt8]
+        if document.isAdvancedMode {
+            body = try encodeV3Body(document, includeUuid: includeUuid)
+        } else {
+            body = try encodeV1Body(document, includeUuid: includeUuid)
+        }
         return try finalizeFrame(body)
     }
 
@@ -1268,6 +1328,8 @@ public enum CurveShareCodec {
             return .singleCurve(try decodeV1Body(bytes, start: 0, end: limit))
         case versionV2:
             return .sequence(try decodeV2Body(bytes, start: 0, end: limit))
+        case versionV3:
+            return .singleCurve(try decodeV3Body(bytes, start: 0, end: limit))
         default:
             throw CurveShareError.invalidPayload("Unsupported curve share version: \(version)")
         }
@@ -1502,6 +1564,9 @@ public enum CurveShareCodec {
 
     private static func encodeV1Body(_ document: CustomCurveDocument, includeUuid: Bool) throws -> [UInt8] {
         try document.validate()
+        guard !document.isAdvancedMode else {
+            throw CurveShareError.invalidPayload("Advanced curves (schema 4) cannot be encoded in v1 body")
+        }
         let nameBytes = Array(document.name.utf8)
         guard !nameBytes.isEmpty && nameBytes.count <= maxNameBytes else {
             throw CurveShareError.invalidPayload("Curve name UTF-8 size out of range")
@@ -1831,6 +1896,207 @@ public enum CurveShareCodec {
         return doc
     }
 
+    private static func encodeV3Body(_ document: CustomCurveDocument, includeUuid: Bool) throws -> [UInt8] {
+        try document.validate()
+        guard let advanced = document.advancedProfile else {
+            throw CurveShareError.invalidPayload("v3 share payload requires advancedProfile")
+        }
+        let nameBytes = Array(document.name.utf8)
+        guard !nameBytes.isEmpty && nameBytes.count <= maxNameBytes else {
+            throw CurveShareError.invalidPayload("Curve name UTF-8 size out of range")
+        }
+        let canEmbedUuid = includeUuid && document.id.hasPrefix("draft-")
+        let categoryIdx = document.category.flatMap { v3Categories.firstIndex(of: $0) }
+        let flags: UInt8 = (canEmbedUuid ? 0x01 : 0) | (categoryIdx != nil ? 0x02 : 0)
+
+        var out: [UInt8] = []
+        out.reserveCapacity(96 + nameBytes.count + advanced.stages.count * 16)
+        out.append(versionV3)
+        out.append(flags)
+        if canEmbedUuid {
+            let uuidText = String(document.id.dropFirst("draft-".count))
+            guard let uuid = UUID(uuidString: uuidText) else {
+                throw CurveShareError.invalidPayload("Invalid draft UUID")
+            }
+            let tuple = uuid.uuid
+            out.append(contentsOf: [
+                tuple.0, tuple.1, tuple.2, tuple.3, tuple.4, tuple.5, tuple.6, tuple.7,
+                tuple.8, tuple.9, tuple.10, tuple.11, tuple.12, tuple.13, tuple.14, tuple.15,
+            ])
+        }
+        out.append(UInt8(document.temperatureC & 0xFF))
+        appendU16(&out, document.targetHundredthsGram)
+        appendU16(&out, Int(UInt16(bitPattern: Int16(advanced.compensationHundredthsGram))))
+        if let categoryIdx {
+            out.append(UInt8(categoryIdx & 0xFF))
+        }
+        out.append(UInt8(advanced.stages.count & 0xFF))
+        for st in advanced.stages {
+            let stNameBytes = Array(st.name.utf8)
+            guard stNameBytes.count <= 120 else {
+                throw CurveShareError.invalidPayload("Stage name UTF-8 size out of range")
+            }
+            let packed: UInt8 = UInt8(st.action.code & 0x07)
+                | UInt8((st.exitType.code & 0x07) << 3)
+                | (st.safetyTimeoutSeconds != nil ? 0x40 : 0)
+                | (st.safetyWaterMl != nil ? 0x80 : 0)
+            out.append(packed)
+            out.append(UInt8(st.targetTenths & 0xFF))
+            appendU16(&out, st.exitValue)
+            if let safetyTimeout = st.safetyTimeoutSeconds {
+                out.append(UInt8(safetyTimeout & 0xFF))
+            }
+            if let safetyWater = st.safetyWaterMl {
+                appendU16(&out, safetyWater)
+            }
+            out.append(UInt8(stNameBytes.count & 0xFF))
+            out.append(contentsOf: stNameBytes)
+        }
+        appendU16(&out, nameBytes.count)
+        out.append(contentsOf: nameBytes)
+        return out
+    }
+
+    private static func decodeV3Body(_ bytes: [UInt8], start: Int, end: Int) throws -> CustomCurveDocument {
+        let bodyLen = end - start
+        guard bodyLen >= 10 else {
+            throw CurveShareError.invalidPayload("Advanced curve payload truncated")
+        }
+        var offset = start
+        func need(_ count: Int) throws {
+            guard offset + count <= end else {
+                throw CurveShareError.invalidPayload("Advanced curve payload truncated")
+            }
+        }
+        func nextU8() throws -> Int {
+            try need(1)
+            defer { offset += 1 }
+            return Int(bytes[offset])
+        }
+        func nextU16() throws -> Int {
+            try need(2)
+            defer { offset += 2 }
+            return ByteFrame.u16BE(bytes, at: offset)
+        }
+        func nextI16() throws -> Int {
+            Int(Int16(bitPattern: UInt16(try nextU16())))
+        }
+
+        let version = try nextU8()
+        guard version == Int(versionV3) else {
+            throw CurveShareError.invalidPayload("Invalid v3 curve version: \(version)")
+        }
+        let flags = try nextU8()
+        guard (flags & 0xFC) == 0 else {
+            throw CurveShareError.invalidPayload("Unknown v3 curve flag bits")
+        }
+        let hasUuid = (flags & 0x01) != 0
+        let hasCategory = (flags & 0x02) != 0
+
+        let id: String
+        if hasUuid {
+            try need(16)
+            let uuid = UUID(uuid: (
+                bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
+                bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7],
+                bytes[offset + 8], bytes[offset + 9], bytes[offset + 10], bytes[offset + 11],
+                bytes[offset + 12], bytes[offset + 13], bytes[offset + 14], bytes[offset + 15]
+            ))
+            offset += 16
+            id = "draft-\(uuid.uuidString.lowercased())"
+        } else {
+            var seed = Array("openhoyi-share-v3:".utf8)
+            seed.append(contentsOf: bytes[start..<end])
+            id = "draft-\(nameUUIDFromBytes(seed))"
+        }
+
+        let temperatureC = try nextU8()
+        let targetHundredthsGram = try nextU16()
+        let compensation = try nextI16()
+        let category: String?
+        if hasCategory {
+            let idx = try nextU8()
+            guard v3Categories.indices.contains(idx) else {
+                throw CurveShareError.invalidPayload("Invalid v3 category index")
+            }
+            category = v3Categories[idx]
+        } else {
+            category = nil
+        }
+
+        let stageCount = try nextU8()
+        guard (1...AdvancedCurveProfile.maxStages).contains(stageCount) else {
+            throw CurveShareError.invalidPayload("Advanced stage count out of range")
+        }
+        var stages: [AdvancedCurveProfile.Stage] = []
+        stages.reserveCapacity(stageCount)
+        for _ in 0..<stageCount {
+            let packed = try nextU8()
+            let action = try AdvancedCurveProfile.StageAction.fromCode(packed & 0x07)
+            let exitType = try AdvancedCurveProfile.ExitConditionType.fromCode((packed >> 3) & 0x07)
+            let hasTimeout = (packed & 0x40) != 0
+            let hasWater = (packed & 0x80) != 0
+            let targetTenths = try nextU8()
+            let exitValue = try nextU16()
+            let safetyTimeout = hasTimeout ? try nextU8() : nil
+            let safetyWater = hasWater ? try nextU16() : nil
+            let stNameLen = try nextU8()
+            guard stNameLen <= 120 else {
+                throw CurveShareError.invalidPayload("Invalid stage name length")
+            }
+            try need(stNameLen)
+            let stName: String
+            if stNameLen == 0 {
+                stName = ""
+            } else {
+                guard let decoded = String(bytes: bytes[offset..<(offset + stNameLen)], encoding: .utf8) else {
+                    throw CurveShareError.invalidPayload("Invalid UTF-8 in stage name")
+                }
+                stName = decoded
+            }
+            offset += stNameLen
+            stages.append(AdvancedCurveProfile.Stage(
+                name: stName,
+                action: action,
+                targetTenths: targetTenths,
+                exitType: exitType,
+                exitValue: exitValue,
+                safetyTimeoutSeconds: safetyTimeout,
+                safetyWaterMl: safetyWater
+            ))
+        }
+
+        let nameLen = try nextU16()
+        guard (1...maxNameBytes).contains(nameLen) else {
+            throw CurveShareError.invalidPayload("Invalid curve name length")
+        }
+        try need(nameLen)
+        guard let name = String(bytes: bytes[offset..<(offset + nameLen)], encoding: .utf8) else {
+            throw CurveShareError.invalidPayload("Invalid UTF-8 in curve name")
+        }
+        offset += nameLen
+        guard offset == end else {
+            throw CurveShareError.invalidPayload("Unexpected trailing bytes in v3 curve payload")
+        }
+
+        let advanced = AdvancedCurveProfile(stages: stages, compensationHundredthsGram: compensation)
+        try advanced.validate()
+        let doc = CustomCurveDocument(
+            id: id,
+            name: name,
+            temperatureC: temperatureC,
+            targetHundredthsGram: targetHundredthsGram,
+            controlMode: (advanced.hasFlow && !advanced.hasPressure) ? .flow : .pressure,
+            stages: advanced.legacySummaryStages(),
+            totalWaterLimitMl: advanced.totalSafetyWaterBudgetMl,
+            configuration: nil,
+            category: category,
+            advancedProfile: advanced
+        )
+        try doc.validate()
+        return doc
+    }
+
     private static func finalizeFrame(_ body: [UInt8]) throws -> String {
         var frame = body
         let crc = crc16(body)
@@ -1921,7 +2187,7 @@ private func isCanonicalUUID(_ text: String) -> Bool {
     return parsed.uuidString.lowercased() == text
 }
 
-private enum CurveJSON {
+internal enum CurveJSON {
     static func parseObject(_ raw: String) throws -> [String: Any] {
         guard let data = raw.data(using: .utf8) else {
             throw CurveShareError.invalidPayload("Invalid UTF-8 JSON")

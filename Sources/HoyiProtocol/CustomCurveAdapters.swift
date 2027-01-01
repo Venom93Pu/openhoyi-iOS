@@ -1,14 +1,29 @@
 import CryptoKit
 import Foundation
 
-/// Schema-3 curve adapter preserving all four wire slots and scale-stop compensation.
+/// Schema-3/4 curve adapter preserving all four wire slots, scale-stop compensation,
+/// and Stage-0 hot-switch profile resolution for Schema 4 advanced curves.
 /// Matches Android `CustomCurveAdapter`.
 public enum CustomCurveAdapter {
     public static func profile(
         _ document: CustomCurveDocument,
         scaleConnected: Bool,
-        slot: Int = 7
+        slot: Int = 7,
+        targetOverrideHundredthsGram: Int? = nil
     ) -> CurveProfile? {
+        if let advanced = document.advancedProfile {
+            guard slot == HotSwitchFrameBuilder.slot,
+                  (try? document.validate()) != nil else {
+                return nil
+            }
+            return advanced.firstStageProfile(
+                id: document.id,
+                name: document.name,
+                temperatureC: document.temperatureC,
+                scaleConnected: scaleConnected,
+                targetOverrideHundredthsGram: targetOverrideHundredthsGram
+            )
+        }
         guard let c = document.configuration else {
             return CustomPressureCurveAdapter.profile(document, scaleConnected: scaleConnected, slot: slot)
         }
@@ -67,6 +82,7 @@ public enum CustomPressureCurveAdapter {
     ) -> CurveProfile? {
         guard (try? document.validate()) != nil,
               document.configuration == nil,
+              document.advancedProfile == nil,
               document.controlMode == .pressure,
               (1...5).contains(slot) || slot == 7,
               document.targetHundredthsGram % 10 == 0,
@@ -134,6 +150,12 @@ public enum CustomCurveFingerprint {
             normalized.append("|configuration-v3=\(c.pressureLogic),\(c.variableFlowLogic),\(c.firstSegmentFlowMode),\(c.preinfusionSeconds),\(c.firstDurationSeconds),\(c.compensationHundredthsGram)")
             for stage in c.inactiveStages {
                 normalized.append(";\(stage.target),\(stage.waterTenthsMl)")
+            }
+        }
+        if let adv = document.advancedProfile {
+            normalized.append("|advanced-v4=\(adv.compensationHundredthsGram)")
+            for stage in adv.stages {
+                normalized.append(";\(stage.action.fingerprintName),\(stage.targetTenths),\(stage.exitType.fingerprintName),\(stage.exitValue),\(stage.safetyTimeoutSeconds ?? -1),\(stage.safetyWaterMl ?? -1)")
             }
         }
         return SHA256.hash(data: Data(normalized.utf8))

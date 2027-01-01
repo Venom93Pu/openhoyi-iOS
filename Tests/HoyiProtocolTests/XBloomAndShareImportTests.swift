@@ -426,13 +426,13 @@ struct XBloomAndShareImportTests {
         #expect(target == .shareId(id: "cn==", region: .china))
 
         // Unsupported version with valid CRC-16 preserved
-        let futureLink = makeFutureVersionShareLink(version: 3, corruptCRC: false)
-        #expect(throws: CurveShareError.unsupportedVersion(found: 3, maxSupported: 2)) {
+        let futureLink = makeFutureVersionShareLink(version: 4, corruptCRC: false)
+        #expect(throws: CurveShareError.unsupportedVersion(found: 4, maxSupported: 3)) {
             _ = try CurveImportRouter.decodeLocal(futureLink)
         }
 
-        // Corrupted CRC-16 on v3 link must report checksumMismatch, NOT unsupportedVersion
-        let corruptFutureLink = makeFutureVersionShareLink(version: 3, corruptCRC: true)
+        // Corrupted CRC-16 on v4 link must report checksumMismatch, NOT unsupportedVersion
+        let corruptFutureLink = makeFutureVersionShareLink(version: 4, corruptCRC: true)
         #expect(throws: CurveShareError.checksumMismatch) {
             _ = try CurveImportRouter.decodeLocal(corruptFutureLink)
         }

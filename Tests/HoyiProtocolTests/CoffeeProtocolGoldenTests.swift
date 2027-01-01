@@ -1019,13 +1019,13 @@ struct CoffeeProtocolGoldenTests {
             _ = try CurveShareCodec.decodeSequence(flippedV2)
         }
 
-        // Future protocol version (v3) with valid CRC reports unsupportedVersion; corrupted CRC reports checksumMismatch
-        var futureRaw: [UInt8] = [0x03, 0x01, 0x02, 0x03]
+        // Future protocol version (v4) with valid CRC reports unsupportedVersion; corrupted CRC reports checksumMismatch
+        var futureRaw: [UInt8] = [0x04, 0x01, 0x02, 0x03]
         let crc = CurveShareCodec.crc16(futureRaw)
         futureRaw.append(UInt8((crc >> 8) & 0xFF))
         futureRaw.append(UInt8(crc & 0xFF))
         let futurePayload = CurveShareCodec.encodeBase64UrlNoPadding(futureRaw)
-        #expect(throws: CurveShareError.unsupportedVersion(found: 3, maxSupported: 2)) {
+        #expect(throws: CurveShareError.unsupportedVersion(found: 4, maxSupported: 3)) {
             _ = try CurveShareCodec.decodeSharePayload(futurePayload)
         }
         futureRaw[futureRaw.count - 1] ^= 0xFF
