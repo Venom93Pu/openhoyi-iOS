@@ -6,7 +6,7 @@
 
 **面向 iPad 吧台与 iPhone 的原生 HOYI 咖啡机中控应用**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.10.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0)
+[![Latest Release](https://img.shields.io/badge/Release-v0.11.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-步免费自签安装)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#源码编译)
@@ -129,7 +129,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 一个安装包同时支持 **iPad 和 iPhone**，使用个人免费 Apple ID 自签仅占 **1 个名额**，无需越狱，也无需付费开发者账号。
 
 1. **下载未签名安装包**
-   前往 [GitHub Releases（v0.10.0）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0) 下载最新已发布的 [`OpenHOYI-v0.10.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.10.0/OpenHOYI-v0.10.0-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性；`v0.11.0` 已在源码分支通过全量自动门禁验证，待正式打包发布 Release，也可通过下方源码编译提前体验）。
+   前往 [GitHub Releases（v0.11.0）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0) 下载 [`OpenHOYI-v0.11.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.11.0/OpenHOYI-v0.11.0-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
 2. **使用任意自签工具安装**
    - **SideStore（推荐，日常免连电脑）**：在 iPad / iPhone 上打开 SideStore，点左上角「+」选中刚下载的 IPA 即可签名安装。
    - **AltStore**：电脑启动 AltServer 并连在同一 Wi-Fi（或 USB），在设备端用 AltStore 导入 IPA 安装。
@@ -197,9 +197,9 @@ open OpenHOYI.xcodeproj
 以上真机与实网场景均建议你在初次使用时留在咖啡机旁逐步确认，发现问题欢迎提交 [Issue](https://github.com/Venom93Pu/openhoyi-iOS/issues)。
 
 <details>
-<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.11.0 源码分支已验 / 已发布 v0.10.0）</strong></summary>
+<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.11.0）</strong></summary>
 
-#### 自动测试与发布门禁实测（`v0.11.0` 分支 · 单测 / Mock / 模拟器已验）
+#### 自动测试与发布门禁实测（`v0.11.0` · 单测 / Mock / 模拟器已验）
 
 | 门禁项目 | 实测结果 |
 |---|---|
@@ -209,7 +209,7 @@ open OpenHOYI.xcodeproj
 | Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`125,545` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 红线，守护真机 1 MB 主线程栈） |
 | OpenSpec 严格校验 & `Info.plist` | Active **32 / 32 PASS** & Archived **26 / 26 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist: OK`；零 `.entitlements` 新增 |
 | 公开仓隐私与安全审计（`scripts/audit_public_safety.py`） | **0 findings**（全量提交历史、远端配置与工作树零公司信息、零密钥、零本机绝对路径） |
-| 当前已发布未签名 IPA SHA-256 | [`OpenHOYI-v0.10.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.10.0/OpenHOYI-v0.10.0-unsigned.ipa)：`6a13a70ca1cd142e704e19ed2bbadcde35238a796ae9eb3fa88fb528840964bd`（[Release v0.10.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0)；`v0.11.0` 已在源码分支就绪，待正式打包发布 Release，不提前预填校验码） |
+| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.11.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.11.0/OpenHOYI-v0.11.0-unsigned.ipa)：`f83001e12c490316d35e42e72e6b17f78e3cd9b0a2da824056885eef5d782a59`（[Release v0.11.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0)） |
 
 #### 待真机验收明细（真实 HOYI 硬件与实网环境）
 

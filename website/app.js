@@ -215,7 +215,7 @@
     rel_spec: 'Universal iPad & iPhone Package (Unsigned IPA) · iOS 17+',
     rel_sha_label: 'SHA-256',
     copy_btn: 'Copy',
-    rel_status_fallback: 'Latest Published Release · v0.11.0 Verified on Source Branch Pending Packaging',
+    rel_status_fallback: 'Latest Release · Free Personal Apple ID Self-Sign Ready',
     hero_cta_download: 'Download Unsigned IPA',
     hero_cta_install: 'Install & Renewal Guide',
     tab_home: 'Bar Console',
@@ -321,7 +321,7 @@
     tool_sidestore: 'SideStore (Recommended)',
     tool_xcode: 'Xcode Source Build',
     ss_1_t: 'Download the Unsigned IPA & Check SHA-256',
-    ss_1_d: 'Download OpenHOYI-v0.10.0-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
+    ss_1_d: 'Download OpenHOYI-v0.11.0-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
     ss_2_t: 'Tap "+" in SideStore to Install',
     ss_2_d: 'Open SideStore (with its local loopback VPN enabled) and pick the IPA. It uses only 1 free slot and installs in seconds.',
     ss_3_t: 'Trust Your Certificate & Enable Developer Mode',
@@ -329,11 +329,11 @@
     as_1_t: 'Run AltServer on Your Computer (Same Wi-Fi)',
     as_1_d: 'Start AltServer on macOS or Windows and keep your iPad/iPhone on the same Wi-Fi network (or connected via USB).',
     as_2_t: 'Import the IPA into AltStore',
-    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.10.0-unsigned.ipa.',
+    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.11.0-unsigned.ipa.',
     as_3_t: 'Refresh Every 7 Days Without Losing Data',
     as_3_d: 'Tap Refresh over Wi-Fi before the 7-day certificate expires—no uninstall needed.',
     sl_1_t: 'Connect via USB & Drop the IPA',
-    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.10.0-unsigned.ipa.',
+    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.11.0-unsigned.ipa.',
     sl_2_t: 'Sign with Your Personal Apple ID',
     sl_2_d: 'Keep standard install mode with no extra injections and click Start.',
     sl_3_t: 'Always Renew In-Place—Never Uninstall First',
@@ -350,10 +350,10 @@
     renew_3: 'Try offline before pairing: explore the curve studio, beans, and AI advisor in built-in demo mode without touching real machine data.',
     compat_title: 'Device Support & Honest Testing Progress',
     compat_lede: 'We clearly separate what is thoroughly verified in software from what benefits from ongoing real-machine testing.',
-    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.11.0 Ready / v0.10.0 Published)',
+    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.11.0)',
     bnd_ok_1: '685 unit tests and 17 Web Share v3 cross-codec tests pass across self-learning preheat ETA & alert dedup, 3-mode acoustic radar & post-hotswitch channeling suppression, OLED dim brightness restore & cup-drop wake, clear curve editor copy, 1–20 stage curves, 12 scales, LAN sync, HOYI.AI, and Open MCP.',
     bnd_ok_2: '5/5 core UI test suites pass on both iPad Pro 11" and iPhone 18 Pro Max simulators covering daily brewing, advanced curve editing & landscape sheet safety, AI workbench, device sync, and bar standby workflows.',
-    bnd_ok_3: 'Passed Release arm64 real-device stack-depth checks (125,545 symbols, 0 bailouts, max 10,903 < 12,000) and full open-source privacy audits (0 findings) with zero extra entitlements; v0.10.0 is the latest published IPA while v0.11.0 awaits Release packaging.',
+    bnd_ok_3: 'Passed Release arm64 real-device stack-depth checks (125,545 symbols, 0 bailouts, max 10,903 < 12,000) and full open-source privacy audits (0 findings) with zero extra entitlements—ready to self-sign with a free Apple ID.',
     bnd_ok_4: 'Want the full engineering test suite numbers and technical audit log? Expand the developer details at the bottom of the GitHub README.',
     bnd_wait_t: '! Pending Physical Hardware & Live Network Acceptance',
     bnd_wait_1: 'Physical machine (1.1.3–1.1.6) & Bluetooth scale runs: real cold-start heating slope convergence and soak cadence, live 1–20 stage hot-switching, physical scale disconnect stop, real scale cup-drop wake vs grinder/countertop vibration, after-drip learning, and ≤60°C descale checks.',
@@ -786,7 +786,7 @@
   });
 
   // =========================================================================
-  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.10.0)
+  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.11.0)
   // =========================================================================
   function hydrateLatestRelease() {
     if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
@@ -813,7 +813,7 @@
           }
         }
         if (dlBtn) {
-          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.10.0');
+          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.11.0');
         }
         if (ipa && Number.isFinite(ipa.size) && ipa.size > 0) {
           latestIpaSizeMb = (ipa.size / (1024 * 1024)).toFixed(1);
@@ -827,7 +827,7 @@
         }
       })
       .catch(() => {
-        // Repo may be private or network offline — static v0.10.0 fallback remains active and valid.
+        // Repo may be private or network offline — static v0.11.0 fallback remains active and valid.
       })
       .finally(() => clearTimeout(timer));
   }
