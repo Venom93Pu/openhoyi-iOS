@@ -91,6 +91,7 @@ struct CurveEditorSheetHost: View {
             }
         }
         .hoyiTypeBoundary()
+        .interactiveDismissDisabled(true)
     }
 }
 
@@ -526,6 +527,7 @@ struct AdvancedCurveEditorView: View {
                 Button(strings.bi("取消", "Cancel"), role: .cancel) {}
             }
         }
+        .interactiveDismissDisabled(true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("advanced_curve_editor_root")
     }

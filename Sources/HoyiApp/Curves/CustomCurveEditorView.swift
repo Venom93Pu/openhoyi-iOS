@@ -500,6 +500,7 @@ struct CustomCurveEditorView: View {
                 Button(strings.bi("取消", "Cancel"), role: .cancel) {}
             }
         }
+        .interactiveDismissDisabled(true)
     }
 
     // MARK: - Top Experience Mode Switcher
