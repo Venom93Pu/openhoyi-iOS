@@ -2,15 +2,18 @@ import Foundation
 import HoyiProtocol
 import HoyiSession
 
-/// Strict 7-tier priority order matching upstream `ExtractionIslandQueue.Priority`.
+/// Strict 9-tier priority order matching upstream v0.10.0 `ExtractionIslandQueue.Priority`
+/// (adds rank 3 `p1AdvancedScaleDisconnected` and rank 6 `p2AdvancedScaleRequired`).
 public enum ExtractionIslandPriority: Int, Comparable, CaseIterable, Equatable, Hashable, Sendable {
     case p1CriticalAlarm = 1
     case p1ControlUnresponsive = 2
-    case p1StartUnresponsive = 3
-    case p2UnknownWrite = 4
-    case p3UnconfirmedDose = 5
-    case p4CoolingGuide = 6
-    case p5ReconnectedNotice = 7
+    case p1AdvancedScaleDisconnected = 3
+    case p1StartUnresponsive = 4
+    case p2UnknownWrite = 5
+    case p2AdvancedScaleRequired = 6
+    case p3UnconfirmedDose = 7
+    case p4CoolingGuide = 8
+    case p5ReconnectedNotice = 9
 
     public var rank: Int { rawValue }
 
@@ -36,8 +39,10 @@ public enum ExtractionIslandUnknownWriteKind: String, Equatable, Hashable, Senda
 public enum ExtractionIslandItem: Equatable, Hashable, Identifiable, Sendable {
     case criticalAlarm(code: String, shortLabel: String, isWaterTankEmpty: Bool, detail: String)
     case controlUnresponsive
+    case advancedScaleDisconnected
     case startUnresponsive
     case unknownWrite(isPreheatRecovery: Bool, detail: String, kind: ExtractionIslandUnknownWriteKind)
+    case advancedScaleRequired
     case unconfirmedDose(beanName: String, amountMg: Int64)
     case coolingGuide(correctedHundredthsC: Int, targetTempC: Int)
     case reconnectedNotice
@@ -46,8 +51,10 @@ public enum ExtractionIslandItem: Equatable, Hashable, Identifiable, Sendable {
         switch self {
         case .criticalAlarm: return "alarm"
         case .controlUnresponsive: return "downlink_unresponsive"
+        case .advancedScaleDisconnected: return "advanced_scale_disconnected"
         case .startUnresponsive: return "start_unresponsive"
         case .unknownWrite: return "unknown"
+        case .advancedScaleRequired: return "advanced_scale_required"
         case .unconfirmedDose: return "dose"
         case .coolingGuide: return "cooling"
         case .reconnectedNotice: return "downlink_reconnected"
@@ -58,8 +65,10 @@ public enum ExtractionIslandItem: Equatable, Hashable, Identifiable, Sendable {
         switch self {
         case .criticalAlarm: return .p1CriticalAlarm
         case .controlUnresponsive: return .p1ControlUnresponsive
+        case .advancedScaleDisconnected: return .p1AdvancedScaleDisconnected
         case .startUnresponsive: return .p1StartUnresponsive
         case .unknownWrite: return .p2UnknownWrite
+        case .advancedScaleRequired: return .p2AdvancedScaleRequired
         case .unconfirmedDose: return .p3UnconfirmedDose
         case .coolingGuide: return .p4CoolingGuide
         case .reconnectedNotice: return .p5ReconnectedNotice
@@ -68,16 +77,25 @@ public enum ExtractionIslandItem: Equatable, Hashable, Identifiable, Sendable {
 
     public var tone: ExtractionIslandTone {
         switch self {
-        case .criticalAlarm, .controlUnresponsive: return .crit
-        case .startUnresponsive, .unknownWrite, .unconfirmedDose: return .warn
-        case .coolingGuide: return .cool
-        case .reconnectedNotice: return .calm
+        case .criticalAlarm, .controlUnresponsive, .advancedScaleDisconnected:
+            return .crit
+        case .startUnresponsive, .unknownWrite, .advancedScaleRequired, .unconfirmedDose:
+            return .warn
+        case .coolingGuide:
+            return .cool
+        case .reconnectedNotice:
+            return .calm
         }
     }
 
     public var dismissible: Bool {
         switch self {
-        case .criticalAlarm, .controlUnresponsive, .startUnresponsive, .unknownWrite:
+        case .criticalAlarm,
+             .controlUnresponsive,
+             .advancedScaleDisconnected,
+             .startUnresponsive,
+             .unknownWrite,
+             .advancedScaleRequired:
             return false
         case .unconfirmedDose, .coolingGuide, .reconnectedNotice:
             return true
@@ -118,6 +136,8 @@ public struct ExtractionIslandFacts: Equatable, Sendable {
     public let controlUnresponsive: Bool
     public let startUnresponsive: Bool
     public let reconnectedNotice: Bool
+    public let advancedScaleDisconnected: Bool
+    public let advancedScaleRequired: Bool
 
     public init(
         extracting: Bool = false,
@@ -137,7 +157,9 @@ public struct ExtractionIslandFacts: Equatable, Sendable {
         correctedTempHundredthsC: Int? = nil,
         controlUnresponsive: Bool = false,
         startUnresponsive: Bool = false,
-        reconnectedNotice: Bool = false
+        reconnectedNotice: Bool = false,
+        advancedScaleDisconnected: Bool = false,
+        advancedScaleRequired: Bool = false
     ) {
         self.extracting = extracting
         self.observeOnly = observeOnly
@@ -157,6 +179,8 @@ public struct ExtractionIslandFacts: Equatable, Sendable {
         self.controlUnresponsive = controlUnresponsive
         self.startUnresponsive = startUnresponsive
         self.reconnectedNotice = reconnectedNotice
+        self.advancedScaleDisconnected = advancedScaleDisconnected
+        self.advancedScaleRequired = advancedScaleRequired
     }
 }
 
@@ -175,7 +199,7 @@ public struct ExtractionIslandEvaluation: Equatable, Sendable {
     }
 }
 
-/// Pure Swift 7-tier Dynamic Island priority policy (zero UIKit/SwiftUI/CoreBluetooth imports).
+/// Pure Swift 9-tier Dynamic Island priority policy (zero UIKit/SwiftUI/CoreBluetooth imports).
 /// Normal idle produces 0 items and 0pt height. At most 1 primary pill renders at a time;
 /// remaining alerts fold into `+N ▾`.
 public enum ExtractionIslandPolicy {
@@ -187,9 +211,9 @@ public enum ExtractionIslandPolicy {
 
     public static func build(_ facts: ExtractionIslandFacts) -> [ExtractionIslandItem] {
         var items: [ExtractionIslandItem] = []
-        items.reserveCapacity(6)
+        items.reserveCapacity(9)
 
-        // P1: Blocking hardware alarm (C1..C14, unknown bit15; C16 bit14 is advisory & non-blocking).
+        // P1 (rank 1): Blocking hardware alarm (C1..C14, unknown bit15; C16 bit14 is advisory & non-blocking).
         if facts.running, let bits = facts.alarmBits, !CoffeeAlarmPolicy.permitsNewControl(bits) {
             let firstBit = CoffeeAlarmPolicy.firstBlockingBit(for: bits)
             let code = firstBit.map { CoffeeAlarmCatalog.code(forBit: $0) } ?? ""
@@ -207,17 +231,22 @@ public enum ExtractionIslandPolicy {
             )
         }
 
-        // P1: Confirmed BLE downlink control unresponsive.
+        // P1 (rank 2): Confirmed BLE downlink control unresponsive.
         if !facts.observeOnly && facts.running && facts.controlUnresponsive {
             items.append(.controlUnresponsive)
         }
 
-        // P1: Start command sent, zero 0x80 response past threshold.
+        // P1 (rank 3): Active advanced curve aborted due to Bluetooth scale disconnect.
+        if !facts.observeOnly && facts.running && facts.advancedScaleDisconnected {
+            items.append(.advancedScaleDisconnected)
+        }
+
+        // P1 (rank 4): Start command sent, zero 0x80 response past threshold.
         if !facts.observeOnly && facts.running && !facts.controlUnresponsive && facts.startUnresponsive {
             items.append(.startUnresponsive)
         }
 
-        // P2: Unknown write / disconnect protection recovery.
+        // P2 (rank 5): Unknown write / disconnect protection recovery.
         // Quiet non-safety writes (.setting / .sleep) never surface an orange P2 capsule;
         // safety-critical .preheat (unconsumed BREW_WAIT) and .generic (SHOT / SPLIT / corrupted UNKNOWN) remain visible.
         if !facts.observeOnly && facts.running && (facts.preheatRecoveryUnknown || facts.genericWriteUnknown) {
@@ -232,6 +261,12 @@ public enum ExtractionIslandPolicy {
                     )
                 )
             }
+        }
+
+        // P2 (rank 6): Selected advanced curve requires a Bluetooth scale before starting.
+        if !facts.observeOnly && facts.running && !facts.extracting
+            && !facts.advancedScaleDisconnected && facts.advancedScaleRequired {
+            items.append(.advancedScaleRequired)
         }
 
         // P3: Unconfirmed prepared dose (auto-hidden when EXTRACTING).

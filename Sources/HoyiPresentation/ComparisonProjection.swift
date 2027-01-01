@@ -221,6 +221,8 @@ public struct ComparisonChartData: Equatable, Sendable {
     public let timeEndMs: Int64
     public let waterResetsMs: [Int64]
     public let referenceWaterResetsMs: [Int64]
+    public let stageMarkersMs: [Int64]
+    public let referenceStageMarkersMs: [Int64]
 
     public var hasAlignedSamples: Bool {
         series.contains { !$0.current.isEmpty || !$0.reference.isEmpty }
@@ -236,7 +238,9 @@ public struct ComparisonChartData: Equatable, Sendable {
         timeStartMs: Int64 = 0,
         timeEndMs: Int64,
         waterResetsMs: [Int64],
-        referenceWaterResetsMs: [Int64]
+        referenceWaterResetsMs: [Int64],
+        stageMarkersMs: [Int64] = [],
+        referenceStageMarkersMs: [Int64] = []
     ) {
         self.series = series
         self.observedThroughMs = observedThroughMs
@@ -244,6 +248,8 @@ public struct ComparisonChartData: Equatable, Sendable {
         self.timeEndMs = timeEndMs
         self.waterResetsMs = waterResetsMs
         self.referenceWaterResetsMs = referenceWaterResetsMs
+        self.stageMarkersMs = stageMarkersMs
+        self.referenceStageMarkersMs = referenceStageMarkersMs
     }
 
     public func series(for metric: ComparisonMetric) -> MetricChartSeries? {
@@ -444,6 +450,65 @@ public enum ExtractionReference {
         }
         return Timeline(points: Array(shifted), observedOrigin: actual != nil)
     }
+
+    /// Aligns raw shot stage-transition marker timestamps to the same extraction origin as `align(_:)`
+    /// (first `brewing == true` sample, falling back to first `brewing == nil` sample), returning
+    /// deduplicated ascending `>= 0` elapsed ms markers for overlay vertical lines.
+    public static func alignMarkers(
+        raw: [ShotPoint],
+        markersMs: [Int64]
+    ) -> [Int64] {
+        guard !raw.isEmpty, !markersMs.isEmpty else { return [] }
+        guard let origin = raw.first(where: { $0.brewing == true })?.elapsedMs
+            ?? raw.first(where: { $0.brewing == nil })?.elapsedMs else {
+            return []
+        }
+        var seen = Set<Int64>()
+        var aligned: [Int64] = []
+        aligned.reserveCapacity(markersMs.count)
+        for ms in markersMs {
+            let shifted = ms - origin
+            guard shifted >= 0 else { continue }
+            if seen.insert(shifted).inserted {
+                aligned.append(shifted)
+            }
+        }
+        aligned.sort()
+        return aligned
+    }
+
+    /// Aligns persisted `ShotStageMarker` metadata to the same extraction origin as `align(_:)`,
+    /// returning deduplicated ascending `>= 0` markers suitable for labeled overlay vertical lines.
+    public static func alignStageMarkers(
+        raw: [ShotPoint],
+        markers: [ShotStageMarker]
+    ) -> [ShotStageMarker] {
+        guard !raw.isEmpty, !markers.isEmpty else { return [] }
+        guard let origin = raw.first(where: { $0.brewing == true })?.elapsedMs
+            ?? raw.first(where: { $0.brewing == nil })?.elapsedMs else {
+            return []
+        }
+        let sorted = markers.sorted { lhs, rhs in
+            lhs.elapsedMs != rhs.elapsedMs ? lhs.elapsedMs < rhs.elapsedMs : lhs.stageNumber < rhs.stageNumber
+        }
+        var seen = Set<Int64>()
+        var aligned: [ShotStageMarker] = []
+        aligned.reserveCapacity(sorted.count)
+        for marker in sorted {
+            let shifted = marker.elapsedMs - origin
+            guard shifted >= 0, marker.stageNumber >= 1 else { continue }
+            if seen.insert(shifted).inserted {
+                aligned.append(
+                    ShotStageMarker(
+                        stageNumber: marker.stageNumber,
+                        elapsedMs: shifted,
+                        summary: marker.summary
+                    )
+                )
+            }
+        }
+        return aligned
+    }
 }
 
 /// Pure dual-shot projection across saved comparison metrics (including `waterFlow` and
@@ -451,7 +516,12 @@ public enum ExtractionReference {
 public enum ComparisonChartProjection {
     public static let maxGapMs: Int64 = 1_500
 
-    public static func build(points: [ShotPoint], reference: [ShotPoint]) throws -> ComparisonChartData {
+    public static func build(
+        points: [ShotPoint],
+        reference: [ShotPoint],
+        stageMarkersMs: [Int64] = [],
+        referenceStageMarkersMs: [Int64] = []
+    ) throws -> ComparisonChartData {
         try ExtractionReference.validate(points)
         try ExtractionReference.validate(reference)
 
@@ -488,7 +558,9 @@ public enum ComparisonChartProjection {
             timeStartMs: 0,
             timeEndMs: timeEnd,
             waterResetsMs: waterResets(in: points),
-            referenceWaterResetsMs: waterResets(in: reference)
+            referenceWaterResetsMs: waterResets(in: reference),
+            stageMarkersMs: stageMarkersMs,
+            referenceStageMarkersMs: referenceStageMarkersMs
         )
     }
 

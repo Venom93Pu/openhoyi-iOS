@@ -447,7 +447,10 @@ struct ComparisonAndShareTests {
                 weightHundredthsGram: nil,
                 scaleFlowHundredths: nil,
                 brewing: false,
-                statusBits: 0x00
+                statusBits: 0x00,
+                beverageHundredthsGram: nil,
+                beverageSource: nil,
+                beverageSegmentId: nil
             ),
             makePoint(
                 elapsedMs: 1_250,
@@ -457,7 +460,10 @@ struct ComparisonAndShareTests {
                 weightHundredthsGram: 1_835,
                 scaleFlowHundredths: 145,
                 brewing: true,
-                statusBits: 0x40
+                statusBits: 0x40,
+                beverageHundredthsGram: nil,
+                beverageSource: nil,
+                beverageSegmentId: nil
             ),
             makePoint(
                 elapsedMs: 2_000,
@@ -467,7 +473,10 @@ struct ComparisonAndShareTests {
                 weightHundredthsGram: 2_000,
                 scaleFlowHundredths: 165,
                 brewing: true,
-                statusBits: 0x40
+                statusBits: 0x40,
+                beverageHundredthsGram: nil,
+                beverageSource: nil,
+                beverageSegmentId: nil
             ),
             makePoint(
                 elapsedMs: 3_000,
@@ -477,7 +486,10 @@ struct ComparisonAndShareTests {
                 weightHundredthsGram: 2_100,
                 scaleFlowHundredths: nil,
                 brewing: true,
-                statusBits: 0x40
+                statusBits: 0x40,
+                beverageHundredthsGram: nil,
+                beverageSource: nil,
+                beverageSegmentId: nil
             ),
             makePoint(
                 elapsedMs: 4_000,
@@ -487,7 +499,10 @@ struct ComparisonAndShareTests {
                 weightHundredthsGram: nil,
                 scaleFlowHundredths: 50,
                 brewing: true,
-                statusBits: 0x40
+                statusBits: 0x40,
+                beverageHundredthsGram: nil,
+                beverageSource: nil,
+                beverageSegmentId: nil
             ),
         ]
 

@@ -270,17 +270,45 @@ public enum ShotShareTextFormatter {
     }
 }
 
-/// Exports raw shot samples as 6-column, no-BOM, LF-terminated UTF-8 POSIX CSV.
+/// Exports raw shot samples as backward-compatible 6+3 column, no-BOM, LF-terminated UTF-8 POSIX CSV.
+/// Always preserves the exact original 6 columns (`elapsed_s,pressure_bar,water_flow_ml_s,weight_g,scale_flow_g_s,temperature_c`)
+/// and conditionally appends `beverage_weight_g`, `stage`, and `lever_opening_pct` only when corresponding
+/// extended data exists.
 public enum ShotCsvExporter {
     public static let header = "elapsed_s,pressure_bar,water_flow_ml_s,weight_g,scale_flow_g_s,temperature_c"
+    public static let beverageColumn = "beverage_weight_g"
+    public static let stageColumn = "stage"
+    public static let leverOpeningColumn = "lever_opening_pct"
+
     private static let posix = Locale(identifier: "en_US_POSIX")
     private static let validTemperatureRangeC: ClosedRange<Double> = 40.0...120.0
 
-    public static func formatCSV(_ points: [ShotPoint]) -> String {
-        var lines: [String] = [header]
-        lines.reserveCapacity(points.count + 1)
+    public static func formatCSV(
+        _ points: [ShotPoint],
+        stageMarkers: [ShotStageMarker] = []
+    ) -> String {
+        let validPoints = points.filter { $0.elapsedMs >= 0 }
+        let sortedMarkers = stageMarkers
+            .filter { $0.stageNumber >= 1 && $0.elapsedMs >= 0 }
+            .sorted { lhs, rhs in
+                lhs.elapsedMs != rhs.elapsedMs ? lhs.elapsedMs < rhs.elapsedMs : lhs.stageNumber < rhs.stageNumber
+            }
 
-        for point in points where point.elapsedMs >= 0 {
+        let includeBeverage = validPoints.contains { $0.beverageHundredthsGram != nil }
+        let includeStage = !sortedMarkers.isEmpty
+        let includeLever = validPoints.contains { point in
+            point.brewing != false && point.leverOpeningPercent.map { (0...100).contains($0) } == true
+        }
+
+        var headerColumns = [header]
+        if includeBeverage { headerColumns.append(beverageColumn) }
+        if includeStage { headerColumns.append(stageColumn) }
+        if includeLever { headerColumns.append(leverOpeningColumn) }
+
+        var lines: [String] = [headerColumns.joined(separator: ",")]
+        lines.reserveCapacity(validPoints.count + 1)
+
+        for point in validPoints {
             let sec = String(format: "%.2f", locale: posix, Double(point.elapsedMs) / 1000.0)
             let pressure: String
             if let bar = point.chartPressureBar, bar >= 0 {
@@ -299,9 +327,103 @@ public enum ShotCsvExporter {
             let temp = validTemperatureRangeC.contains(tempC)
                 ? String(format: "%.1f", locale: posix, tempC)
                 : ""
-            lines.append("\(sec),\(pressure),\(waterFlow),\(weight),\(scaleFlow),\(temp)")
+
+            var row = "\(sec),\(pressure),\(waterFlow),\(weight),\(scaleFlow),\(temp)"
+            if includeBeverage {
+                let beverage = point.beverageHundredthsGram
+                    .map { String(format: "%.2f", locale: posix, Double($0) / 100.0) } ?? ""
+                row += ",\(beverage)"
+            }
+            if includeStage {
+                let stageText = sortedMarkers
+                    .last(where: { $0.elapsedMs <= point.elapsedMs })
+                    .map { "\($0.stageNumber)" } ?? ""
+                row += ",\(stageText)"
+            }
+            if includeLever {
+                let lever: String
+                if point.brewing != false, let pct = point.leverOpeningPercent, (0...100).contains(pct) {
+                    lever = "\(pct)"
+                } else {
+                    lever = ""
+                }
+                row += ",\(lever)"
+            }
+            lines.append(row)
         }
 
         return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+/// Non-overlapping horizontal placement for top `#1` / `#2` stage marker pills on shot share posters
+/// and detail charts (skips pills whose left edge would fall inside `lastRight + minGapPt` or past `plotRight`).
+public struct ShotStagePillPlacement: Equatable, Hashable, Sendable {
+    public let stageNumber: Int
+    public let label: String
+    public let markerX: Double
+    public let pillLeft: Double
+    public let pillRight: Double
+
+    public init(
+        stageNumber: Int,
+        label: String,
+        markerX: Double,
+        pillLeft: Double,
+        pillRight: Double
+    ) {
+        self.stageNumber = stageNumber
+        self.label = label
+        self.markerX = markerX
+        self.pillLeft = pillLeft
+        self.pillRight = pillRight
+    }
+}
+
+public enum ShotStagePillLayout: Sendable {
+    public static func place(
+        markers: [ShotStageMarker],
+        plotLeft: Double,
+        plotRight: Double,
+        timeStartMs: Int64,
+        timeEndMs: Int64,
+        pillWidthPt: Double = 24,
+        minGapPt: Double = 6
+    ) -> [ShotStagePillPlacement] {
+        guard plotRight > plotLeft, timeEndMs > timeStartMs, !markers.isEmpty else { return [] }
+        let sorted = markers
+            .filter { $0.stageNumber >= 1 && $0.elapsedMs >= timeStartMs && $0.elapsedMs <= timeEndMs }
+            .sorted { lhs, rhs in
+                lhs.elapsedMs != rhs.elapsedMs ? lhs.elapsedMs < rhs.elapsedMs : lhs.stageNumber < rhs.stageNumber
+            }
+        var placed: [ShotStagePillPlacement] = []
+        placed.reserveCapacity(sorted.count)
+        var lastRight: Double = -Double.infinity
+
+        for marker in sorted {
+            let x = ChartScrubMath.xForTime(
+                marker.elapsedMs,
+                plotLeft: plotLeft,
+                plotRight: plotRight,
+                timeStartMs: timeStartMs,
+                timeEndMs: timeEndMs
+            )
+            let half = pillWidthPt * 0.5
+            let left = max(plotLeft, x - half)
+            let right = left + pillWidthPt
+            if right > plotRight { continue }
+            if !placed.isEmpty && left < lastRight + minGapPt { continue }
+            placed.append(
+                ShotStagePillPlacement(
+                    stageNumber: marker.stageNumber,
+                    label: "#\(marker.stageNumber)",
+                    markerX: x,
+                    pillLeft: left,
+                    pillRight: right
+                )
+            )
+            lastRight = right
+        }
+        return placed
     }
 }

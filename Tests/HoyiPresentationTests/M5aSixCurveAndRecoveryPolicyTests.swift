@@ -290,13 +290,14 @@ struct M5aSixCurveAndRecoveryPolicyTests {
         ) == false)
     }
 
-    @Test("HomeTopBannerLayout reserves 76pt trailing clearance on wide tablet landscape only")
+    @Test("HomeTopBannerLayout reserves 124pt trailing clearance on wide tablet landscape only")
     func homeTopBannerLayoutClearance() {
-        #expect(HomeTopBannerLayout.topOverlayReservedEndPt == 76)
-        #expect(HomeTopBannerLayout.topOverlayEndMarginPt(isPhonePortrait: false, isCompactLandscape: false, pageSidePt: 22) == 54)
-        #expect(HomeTopBannerLayout.topOverlayEndMarginPt(isPhonePortrait: false, isCompactLandscape: false, pageSidePt: 16) == 60)
-        #expect(HomeTopBannerLayout.topOverlayEndMarginPt(isPhonePortrait: false, isCompactLandscape: false, pageSidePt: 12) == 64)
-        #expect(HomeTopBannerLayout.topOverlayEndMarginPt(isPhonePortrait: false, isCompactLandscape: false, pageSidePt: 80) == 0)
+        #expect(HomeTopBannerLayout.todayMenuWidthPt == 96)
+        #expect(HomeTopBannerLayout.topOverlayReservedEndPt == 124)
+        #expect(HomeTopBannerLayout.topOverlayEndMarginPt(isPhonePortrait: false, isCompactLandscape: false, pageSidePt: 22) == 102)
+        #expect(HomeTopBannerLayout.topOverlayEndMarginPt(isPhonePortrait: false, isCompactLandscape: false, pageSidePt: 16) == 108)
+        #expect(HomeTopBannerLayout.topOverlayEndMarginPt(isPhonePortrait: false, isCompactLandscape: false, pageSidePt: 12) == 112)
+        #expect(HomeTopBannerLayout.topOverlayEndMarginPt(isPhonePortrait: false, isCompactLandscape: false, pageSidePt: 124) == 0)
         #expect(HomeTopBannerLayout.topOverlayEndMarginPt(isPhonePortrait: true, isCompactLandscape: false, pageSidePt: 16) == 0)
         #expect(HomeTopBannerLayout.topOverlayEndMarginPt(isPhonePortrait: false, isCompactLandscape: true, pageSidePt: 12) == 0)
     }

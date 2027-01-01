@@ -1,4 +1,5 @@
 import Foundation
+import HoyiData
 import HoyiProtocol
 import HoyiSession
 
@@ -72,7 +73,43 @@ public enum BrewFeedbackCompletion {
         observedEnd
             && coffeeState == .ready
             && alarmBits == 0
-            && (stopReason == nil || stopReason == .manual || stopReason == .targetWeight)
+            && (stopReason == nil
+                || stopReason == .manual
+                || stopReason == .targetWeight
+                || stopReason == .stageComplete)
+    }
+
+    /// Natural bilingual display label for a `StopReason` (including `.stageComplete` -> `曲线阶段完成` / `Profile stages complete`).
+    public static func stopReasonLabel(
+        _ reason: StopReason,
+        language: AppLanguage
+    ) -> String {
+        switch reason {
+        case .targetWeight:
+            return HoyiV010Strings.string("extraction_stop_target_weight_label", language: language)
+        case .stageComplete:
+            return HoyiV010Strings.string("extraction_stop_stage_complete", language: language)
+        case .scaleUnavailable:
+            return HoyiV010Strings.string("extraction_stop_scale_unavailable_label", language: language)
+        case .tareUnconfirmed:
+            return HoyiV010Strings.string("extraction_stop_tare_unconfirmed_label", language: language)
+        case .startConditionsChanged:
+            return HoyiV010Strings.string("extraction_stop_start_conditions_changed_label", language: language)
+        case .manual:
+            return HoyiV010Strings.string("extraction_stop_manual_label", language: language)
+        }
+    }
+
+    /// Resolves a persisted wire stop-reason string (e.g. `"STAGE_COMPLETE"`) to its localized label.
+    /// Returns `nil` when absent or unrecognized so callers never silently downgrade unknown values.
+    public static func stopReasonLabel(
+        rawReason: String?,
+        language: AppLanguage
+    ) -> String? {
+        guard let rawReason else { return nil }
+        let trimmed = rawReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let reason = StopReason(rawValue: trimmed) else { return nil }
+        return stopReasonLabel(reason, language: language)
     }
 }
 

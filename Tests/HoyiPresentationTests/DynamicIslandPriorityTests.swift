@@ -87,17 +87,19 @@ struct DynamicIslandPriorityTests {
 
     @Test("dynamicIslandStrictSevenTierPriority")
     func dynamicIslandStrictSevenTierPriority() {
-        // Verify exact ascending rank ordering across all 7 priorities.
+        // Verify exact ascending rank ordering across all 9 v0.10.0 priorities.
         let ordered: [ExtractionIslandPriority] = [
             .p1CriticalAlarm,
             .p1ControlUnresponsive,
+            .p1AdvancedScaleDisconnected,
             .p1StartUnresponsive,
             .p2UnknownWrite,
+            .p2AdvancedScaleRequired,
             .p3UnconfirmedDose,
             .p4CoolingGuide,
             .p5ReconnectedNotice,
         ]
-        #expect(ordered.map(\.rank) == [1, 2, 3, 4, 5, 6, 7])
+        #expect(ordered.map(\.rank) == [1, 2, 3, 4, 5, 6, 7, 8, 9])
 
         // All tiers active simultaneously while idle:
         // Note: `startUnresponsive` is suppressed when `controlUnresponsive` is true, and

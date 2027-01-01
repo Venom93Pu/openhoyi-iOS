@@ -36,9 +36,9 @@ public enum HomeRecoveryNoticePolicy: Sendable {
 }
 
 /// Pure geometry policy for top banners on `HomeView` so they never collide with the floating
-/// top-right "Today's Bean Menu" button (`48pt` target + `16pt` trailing margin + `12pt` gap = `76pt`).
+/// top-right frameless "Today's Bean Menu" button (`96pt` width + `16pt` trailing margin + `12pt` gap = `124pt`).
 public enum HomeTopBannerLayout: Sendable {
-    public static let todayMenuWidthPt: Double = 48
+    public static let todayMenuWidthPt: Double = 96
     public static let todayMenuEndMarginPt: Double = 16
     public static let todayMenuBreathingGapPt: Double = 12
     public static let topOverlayReservedEndPt: Double =
