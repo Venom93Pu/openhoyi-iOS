@@ -23,6 +23,7 @@ struct BlindCuppingLabSheetView: View {
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     // Active workflow state
     @State private var session: BlindCuppingSession? = nil
@@ -105,8 +106,11 @@ struct BlindCuppingLabSheetView: View {
     var body: some View {
         NavigationStack {
             GeometryReader { proxy in
-                let isCompactHeight = proxy.size.height < 500
-                let isWideLayout = proxy.size.width >= 760 && proxy.size.height >= 480
+                // Use `verticalSizeClass` instead of `proxy.size.height` so iPadOS software
+                // keyboard appearance never flips `isWideLayout` / `isCompactHeight` and tears
+                // down focused `TextField`s, while iPhone landscape (`956×440pt`) stays single-column.
+                let isCompactHeight = verticalSizeClass == .compact
+                let isWideLayout = proxy.size.width >= 760 && verticalSizeClass != .compact
 
                 VStack(spacing: 0) {
                     if !showingSavedDrawer {

@@ -35,6 +35,7 @@ struct LeverToAutoCloneSheetView: View {
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var granularity: CurveFitGranularity = .balanced
     @State private var selectedStageIndex: Int? = nil
@@ -96,8 +97,11 @@ struct LeverToAutoCloneSheetView: View {
     var body: some View {
         NavigationStack {
             GeometryReader { proxy in
-                let isWideSplit = proxy.size.width >= 760 && proxy.size.height >= 460
-                let isCompactHeight = proxy.size.height < 520
+                // Use `verticalSizeClass` instead of `proxy.size.height` so iPadOS software
+                // keyboard appearance never flips `isWideSplit` / `isCompactHeight`, while
+                // compact-height iPhone landscape (`956×440pt`) still collapses to single-column.
+                let isWideSplit = proxy.size.width >= 760 && verticalSizeClass != .compact
+                let isCompactHeight = verticalSizeClass == .compact
                 let outcome = resolvedOutcome
                 let active = activeSamples
 
