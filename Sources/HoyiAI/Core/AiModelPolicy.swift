@@ -65,7 +65,19 @@ public enum AiModelPolicy {
     }
 
     public static func supportsVision(for profile: AiProviderProfile) -> Bool {
-        profile.capabilities.supportsVision
+        supportsVision(for: profile, modelId: profile.modelId)
+    }
+
+    /// Evaluates vision support against the actual executing `modelId` for `profile`.
+    /// For DeepSeek Official, this allows automatic shot reviews executing on `deepseek-flash`
+    /// to use vision even when the user's active chat model is `deepseek-v4-pro`.
+    public static func supportsVision(for profile: AiProviderProfile, modelId: String) -> Bool {
+        switch profile.protocolKind {
+        case .deepseekOfficial:
+            return supportsVision(deepSeekModelId: modelId)
+        case .openAICompatible, .anthropicNative, .geminiNative:
+            return profile.capabilities.supportsVision
+        }
     }
 
     public static func effectiveWorkingContextTokens(for profile: AiProviderProfile) -> Int {
