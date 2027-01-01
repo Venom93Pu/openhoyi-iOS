@@ -171,8 +171,11 @@ final class AppShellStore {
     private(set) var blindCuppingSessions: [BlindCuppingSession] = []
     var activeBlindCuppingSession: BlindCuppingSession?
 
-    // M7 Zero-Entitlement iCloud Drive Incremental Sync Coordinator
+    // M7 Zero-Entitlement & Paid Native iCloud Incremental Sync Coordinator
     let cloudDriveSyncCoordinator = CloudDriveSyncCoordinator()
+    var coffeeHubLabRoastCacheStore: CoffeeHubLabRoastCacheStore?
+    var coffeeHubLabRoastSnapshot = CoffeeHubLabRoastCacheSnapshot()
+    var sharedAiKeychainSyncRevision: UInt64 = 0
     @ObservationIgnored var isApplyingCloudDriveSyncReload: Bool = false
     @ObservationIgnored var cloudDriveObservationArmed: Bool = false
 

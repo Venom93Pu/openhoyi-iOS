@@ -193,6 +193,15 @@ struct BeanPhaseBadgePill: View {
     }
 
     private func resolveLabelAndTint() -> (label: String, tint: Color) {
+        if phase.isFreezePaused {
+            if let days = phase.daysSinceRoast {
+                return (
+                    strings.bi("已冷冻 · 暂停于第 \(days) 天", "Frozen · Paused at Day \(days)"),
+                    theme.water
+                )
+            }
+            return (strings("bean_v3_phase_frozen"), theme.water)
+        }
         switch phase.phase {
         case .resting:
             if let rem = phase.daysRemainingInPhase {
@@ -445,6 +454,12 @@ struct BeanFreshnessCard: View {
     }
 
     private var freshnessSummaryText: String {
+        if phase.isFreezePaused {
+            if let days = phase.daysSinceRoast {
+                return strings.bi("已冷冻 · 暂停于第 \(days) 天", "Frozen · Paused at Day \(days)")
+            }
+            return strings("bean_v3_phase_frozen")
+        }
         guard let days = phase.daysSinceRoast else {
             return strings.bi("未设置烘焙日期", "No roast date")
         }

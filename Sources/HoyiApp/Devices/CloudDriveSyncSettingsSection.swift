@@ -59,8 +59,18 @@ struct CloudDriveSyncSettingsSection: View {
                 permissionLostBanner
             }
 
-            folderControlsBlock
+            transportModeBlock
                 .hoyiTypeBoundary()
+
+            HoyiHairlineDivider(insetLeading: 36)
+
+            if coordinator.effectiveTransportMode == .nativePrivateUbiquity {
+                nativeContainerControlsBlock
+                    .hoyiTypeBoundary()
+            } else {
+                folderControlsBlock
+                    .hoyiTypeBoundary()
+            }
 
             HoyiHairlineDivider(insetLeading: 36)
 
@@ -82,7 +92,10 @@ struct CloudDriveSyncSettingsSection: View {
         }
         .hoyiHaptic(.selection, trigger: hapticTick)
         .hoyiFolderDropTarget(
-            isEnabled: !isMockMode && !coordinator.isSyncing && !isSelectingFolder,
+            isEnabled: !isMockMode
+                && coordinator.effectiveTransportMode == .folderBookmark
+                && !coordinator.isSyncing
+                && !isSelectingFolder,
             cornerRadius: theme.cardRadius,
             dropPromptZh: "松开以设为 iCloud 同步目录",
             dropPromptEn: "Drop to set as iCloud Sync folder"
@@ -235,6 +248,67 @@ struct CloudDriveSyncSettingsSection: View {
         .hoyiTypeBoundary()
     }
 
+    private var transportModeBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if coordinator.isNativePrivateUbiquityAvailable {
+                HoyiGroupedRow(
+                    title: strings.bi("同步通道", "Sync Channel"),
+                    subtitle: coordinator.effectiveTransportMode == .nativePrivateUbiquity
+                        ? strings.bi("原生私有 iCloud 容器 · 自动互通 BeanHub", "Native private iCloud container · Auto BeanHub sync")
+                        : strings.bi("手动选择 iCloud Drive 目录（兼容开源自签）", "Manual iCloud Drive folder (self-sign compatible)"),
+                    systemImage: "externaldrive.badge.icloud"
+                ) {
+                    EmptyView()
+                }
+
+                Picker("", selection: Binding(
+                    get: { coordinator.effectiveTransportMode },
+                    set: { mode in
+                        hapticTick &+= 1
+                        store.setCloudDriveTransportMode(mode)
+                    }
+                )) {
+                    Text(strings.bi("原生私有 iCloud", "Native Private iCloud"))
+                        .tag(CloudSyncTransportMode.nativePrivateUbiquity)
+                    Text(strings.bi("自选 iCloud 目录", "Manual Folder"))
+                        .tag(CloudSyncTransportMode.folderBookmark)
+                }
+                .pickerStyle(.segmented)
+                .disabled(isMockMode || coordinator.isSyncing)
+                .accessibilityIdentifier("settings_cloud_sync_transport_picker")
+            } else {
+                HoyiInlineFooterNote(
+                    text: strings.bi(
+                        "当前为开源自签目录同步模式。如需开启免选文件夹的原生私有 iCloud 容器并与 BeanHub 自动互通，请使用个人付费开发者账号配置共享容器后重新构建。",
+                        "Running in self-sign manual folder mode. Native private iCloud container sync with BeanHub requires building with a paid Apple Developer shared iCloud container."
+                    )
+                )
+            }
+        }
+    }
+
+    private var nativeContainerControlsBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HoyiGroupedRow(
+                title: strings.bi("私有同步容器", "Private iCloud Container"),
+                subtitle: strings.bi("iCloud 隐藏数据域 · CoffeeHub v1", "Private iCloud data scope · CoffeeHub v1"),
+                systemImage: "icloud.fill"
+            ) {
+                Text(verbatim: coordinator.shortDeviceId)
+                    .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
+            }
+
+            HoyiInlineFooterNote(
+                text: strings.bi(
+                    "豆档（含冷冻暂停）、防重扣账本、稳重后冲煮记录、RoastSee 物性/Kaffelogic 自烘与非敏感 AI 服务商配置通过 coffee-hub/v1/ 独占同步；曲线与采样由 openhoyi/v1/ 独立承载。",
+                    "Beans (with freeze-paused aging), ledger, settled brews, RoastSee/Kaffelogic summaries, and non-sensitive AI profiles sync exclusively via coffee-hub/v1/; curves and dense telemetry stay in openhoyi/v1/."
+                )
+            )
+        }
+    }
+
     private var folderControlsBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
             HoyiGroupedRow(
@@ -319,7 +393,7 @@ struct CloudDriveSyncSettingsSection: View {
                 ))
                 .labelsHidden()
                 .tint(theme.switchOn)
-                .disabled(isMockMode || !coordinator.hasAuthorizedFolder)
+                .disabled(isMockMode || !coordinator.hasReadySyncTarget)
                 .accessibilityLabel(strings.bi("自动同步", "Auto Sync"))
                 .accessibilityIdentifier("settings_cloud_sync_toggle")
             }
@@ -388,6 +462,19 @@ struct CloudDriveSyncSettingsSection: View {
                         .foregroundStyle(theme.preheatAmber)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+
+                if let ch = coordinator.lastCoffeeHubOutcome,
+                   coordinator.effectiveTransportMode == .nativePrivateUbiquity {
+                    let chLine = strings.bi(
+                        "CoffeeHub：豆批 \(ch.lotsMerged) · 物性 \(ch.measurementsMerged) · 自烘 \(ch.roastsMerged) · 覆盖 \(ch.overlaysMerged)",
+                        "CoffeeHub: Lots \(ch.lotsMerged) · Lab \(ch.measurementsMerged) · Roasts \(ch.roastsMerged) · Overlays \(ch.overlaysMerged)"
+                    )
+                    Text(verbatim: chLine)
+                        .hoyiTypography(.caption)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if isSyncBlockedByDevice && !isMockMode {
@@ -416,7 +503,7 @@ struct CloudDriveSyncSettingsSection: View {
 
     private var syncActionButton: some View {
         let disabled = isMockMode
-            || !coordinator.hasAuthorizedFolder
+            || !coordinator.hasReadySyncTarget
             || coordinator.isSyncing
             || isSyncBlockedByDevice
         return Button {

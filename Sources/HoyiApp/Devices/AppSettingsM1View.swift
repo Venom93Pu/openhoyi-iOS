@@ -382,8 +382,11 @@ struct AppSettingsM1View: View {
     }
 
     private var aiAdvisorCategoryContent: some View {
-        AiSettingsSectionCard(store: store, photoWallpaper: isPhotoWallpaper)
-            .hoyiTypeBoundary()
+        VStack(spacing: 18) {
+            AiSettingsSectionCard(store: store, photoWallpaper: isPhotoWallpaper)
+            SharedAiKeychainSettingsCard(store: store, photoWallpaper: isPhotoWallpaper)
+        }
+        .hoyiTypeBoundary()
     }
 
     private var syncAndBackupCategoryContent: some View {

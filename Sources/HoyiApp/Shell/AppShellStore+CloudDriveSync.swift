@@ -25,17 +25,23 @@ extension AppShellStore {
         startCloudDriveLocalChangeObservation()
         guard runtimeMode == .live else {
             cloudDriveSyncCoordinator.cancelDebouncedSync()
+            cloudDriveSyncCoordinator.stopNativeMetadataObservation()
             return
         }
-        guard cloudDriveSyncCoordinator.settings.enabled else { return }
+        guard cloudDriveSyncCoordinator.settings.enabled else {
+            cloudDriveSyncCoordinator.stopNativeMetadataObservation()
+            return
+        }
         let accessible = await cloudDriveSyncCoordinator.refreshAccessStatus()
         guard accessible, runtimeMode == .live else { return }
+        armNativeUbiquityMetadataObserverIfNeeded()
         _ = await performCloudDriveSync(isManual: false, reason: "app_launch")
     }
 
     func handleCloudDriveSyncForegroundChange(isActive: Bool) {
         if !isActive {
             cloudDriveSyncCoordinator.cancelDebouncedSync()
+            cloudDriveSyncCoordinator.stopNativeMetadataObservation()
             return
         }
         guard isBootstrapped,
@@ -47,15 +53,18 @@ extension AppShellStore {
             guard let self else { return }
             let accessible = await self.cloudDriveSyncCoordinator.refreshAccessStatus()
             guard accessible, self.runtimeMode == .live else { return }
+            self.armNativeUbiquityMetadataObserverIfNeeded()
             _ = await self.performCloudDriveSync(isManual: false, reason: "foreground_active")
         }
     }
 
     func handleCloudDriveSyncRuntimeModeChanged() {
         cloudDriveSyncCoordinator.cancelDebouncedSync()
+        cloudDriveSyncCoordinator.stopNativeMetadataObservation()
         if runtimeMode == .live {
             startCloudDriveLocalChangeObservation()
-            if isBootstrapped && cloudDriveSyncCoordinator.settings.enabled && cloudDriveSyncCoordinator.hasAuthorizedFolder {
+            if isBootstrapped && cloudDriveSyncCoordinator.settings.enabled && cloudDriveSyncCoordinator.hasReadySyncTarget {
+                armNativeUbiquityMetadataObserverIfNeeded()
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     _ = await self.performCloudDriveSync(isManual: false, reason: "switched_to_live")
@@ -69,7 +78,7 @@ extension AppShellStore {
         guard isBootstrapped,
               runtimeMode == .live,
               cloudDriveSyncCoordinator.settings.enabled,
-              cloudDriveSyncCoordinator.hasAuthorizedFolder else {
+              cloudDriveSyncCoordinator.hasReadySyncTarget else {
             return
         }
         Task { @MainActor [weak self] in
@@ -86,7 +95,7 @@ extension AppShellStore {
               !isBackupOperationInFlight,
               !isApplyingCloudDriveSyncReload,
               cloudDriveSyncCoordinator.settings.enabled,
-              cloudDriveSyncCoordinator.hasAuthorizedFolder else {
+              cloudDriveSyncCoordinator.hasReadySyncTarget else {
             return
         }
         if isDeviceBusyForCloudDriveSync {
@@ -96,6 +105,25 @@ extension AppShellStore {
         cloudDriveSyncCoordinator.scheduleDebouncedSync(reason: reason) { [weak self] in
             guard let self else { return }
             _ = await self.performCloudDriveSync(isManual: false, reason: "debounced:\(reason)")
+        }
+    }
+
+    private func armNativeUbiquityMetadataObserverIfNeeded() {
+        cloudDriveSyncCoordinator.startNativeMetadataObservationIfNeeded(runtimeMode: runtimeMode) { [weak self] in
+            guard let self else { return }
+            guard self.runtimeMode == .live,
+                  self.cloudDriveSyncCoordinator.settings.enabled,
+                  self.cloudDriveSyncCoordinator.effectiveTransportMode == .nativePrivateUbiquity else {
+                return
+            }
+            if self.isDeviceBusyForCloudDriveSync {
+                self.cloudDriveSyncCoordinator.markDeferredSyncNeeded()
+                return
+            }
+            self.cloudDriveSyncCoordinator.scheduleDebouncedSync(reason: "ubiquity_metadata_update") { [weak self] in
+                guard let self else { return }
+                _ = await self.performCloudDriveSync(isManual: false, reason: "ubiquity_metadata_update")
+            }
         }
     }
 
@@ -150,9 +178,23 @@ extension AppShellStore {
         cloudDriveSyncCoordinator.clearFolder()
     }
 
+    func setCloudDriveTransportMode(_ mode: CloudSyncTransportMode) {
+        cloudDriveSyncCoordinator.setTransportMode(mode)
+        armNativeUbiquityMetadataObserverIfNeeded()
+        if runtimeMode == .live
+            && cloudDriveSyncCoordinator.settings.enabled
+            && cloudDriveSyncCoordinator.hasReadySyncTarget {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.performCloudDriveSync(isManual: false, reason: "transport_mode_changed")
+            }
+        }
+    }
+
     func setCloudDriveSyncEnabled(_ enabled: Bool) {
         cloudDriveSyncCoordinator.setEnabled(enabled)
-        if enabled && runtimeMode == .live && cloudDriveSyncCoordinator.hasAuthorizedFolder {
+        armNativeUbiquityMetadataObserverIfNeeded()
+        if enabled && runtimeMode == .live && cloudDriveSyncCoordinator.hasReadySyncTarget {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 _ = await self.performCloudDriveSync(isManual: false, reason: "sync_enabled")
@@ -184,6 +226,14 @@ extension AppShellStore {
 
         let targetSandbox = sandbox
         let aiBridge = makePortableAiSyncBridgeIfAvailable(for: targetSandbox)
+        let coffeeHubAiBridge = makeCoffeeHubAiProfileBridgeIfAvailable(for: targetSandbox)
+        var unsettledIds = Set<String>()
+        if let activeId = activeShotId, isShotActiveOrUnsettled {
+            unsettledIds.insert(activeId)
+        }
+        if let dripId = pendingPostStopDripShot?.shotId {
+            unsettledIds.insert(dripId)
+        }
 
         // Thread-safe atomic flag updated on MainActor so off-actor engine reads real extraction status cleanly.
         let busyFlag = CloudDriveBusyFlagBox(initial: isDeviceBusyForCloudDriveSync)
@@ -202,6 +252,8 @@ extension AppShellStore {
             isManual: isManual,
             isExtractionActiveOrBusy: { busyFlag.get() },
             aiBridge: aiBridge,
+            coffeeHubAiBridge: coffeeHubAiBridge,
+            unsettledShotIds: unsettledIds,
             reason: reason
         )
 
@@ -214,6 +266,21 @@ extension AppShellStore {
         }
 
         return result
+    }
+
+    func makeCoffeeHubAiProfileBridgeIfAvailable(
+        for targetSandbox: StorageSandbox
+    ) -> (any CoffeeHubAiProfileSyncBridge)? {
+        guard targetSandbox.mode == .live,
+              let ai = aiCoordinator,
+              let profileStore = ai.profileStore else {
+            return nil
+        }
+        return CoffeeHubAiProfileSyncBridgeAdapter(
+            sandbox: targetSandbox,
+            profileStore: profileStore,
+            keyStore: ai.keyStore
+        )
     }
 
     func makePortableAiSyncBridgeIfAvailable(for targetSandbox: StorageSandbox) -> (any CloudDriveAiSyncBridge)? {
