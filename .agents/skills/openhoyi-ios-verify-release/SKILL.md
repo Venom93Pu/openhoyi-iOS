@@ -15,6 +15,7 @@ IPA packaging, or GitHub Releases in `openhoyi-iOS`.
 ## 1. Scheme & Target Reference (Do Not Guess)
 
 - **Unit tests (SwiftPM, 8 targets)**: `swift test`
+- **iOS Simulator Compile Check**: `-scheme HoyiApp` (`-destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`)
 - **Mock Simulator & XCUITests**: `-scheme OpenHOYI-Mock`
 - **Release `arm64` App & IPA**: `-scheme HoyiApp` (`-configuration Release`, `-destination 'generic/platform=iOS'`), product path `build/DerivedDataShared/Build/Products/Release-iphoneos/OpenHOYI.app`
 - **Project regeneration**: Run `xcodegen generate` whenever adding/moving `.swift` files under `Sources/HoyiApp/` or `UITests/HoyiAppUITests/`. Never commit `OpenHOYI.xcodeproj`.
@@ -30,8 +31,9 @@ IPA packaging, or GitHub Releases in `openhoyi-iOS`.
    ```bash
    bash scripts/run_dual_sim_uitests.sh --suite <Class1,Class2>
    ```
-   Available 10 classes: `CoreBrewFlowUITests`, `VisualResilienceUITests`, `M2CurvesAndSequencesUITests`, `M2BeansAndHistoryUITests`, `M2SettingsAndBackupUITests`, `M5aUpstreamSyncUITests`, `M5bAiWorkbenchUITests`, `M5cDeviceHubLanUITests`, `M6bExperienceUITests`, `M8ShotVideoCaptureUITests`.
+   Available 11 classes: `CoreBrewFlowUITests`, `VisualResilienceUITests`, `M2CurvesAndSequencesUITests`, `M2BeansAndHistoryUITests`, `M2SettingsAndBackupUITests`, `M5aUpstreamSyncUITests`, `M5bAiWorkbenchUITests`, `M5cDeviceHubLanUITests`, `M6bExperienceUITests`, `M8ShotVideoCaptureUITests`, `M9ExtractionLabUITests`.
    - Default concurrency is `--workers 2` (4 warm simulators). Do **not** raise to `--workers 3` unless benchmarking on higher-core hardware.
+   - If `M2SettingsAndBackupUITests/testM2AutoBackupAppDocumentsOneTapAndRealPickerOpen` hits a cold `UIDocumentPickerViewController` 10s timeout under 4-simulator boot load, verify cleanly with `bash scripts/run_dual_sim_uitests.sh --only M2SettingsAndBackupUITests/testM2AutoBackupAppDocumentsOneTapAndRealPickerOpen --workers 2 --skip-build`.
    - Use `--full` only for major milestones or shared test-base refactors.
 
 ## 3. Archive OpenSpec & Commit with Personal Git Identity
