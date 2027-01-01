@@ -293,7 +293,8 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 preparationAvailable: snap.preparationAvailable,
                 curveNames: snap.curveNames,
                 defaultBean: snap.defaultBean,
-                capturedAtEpochMs: capturedAtMs
+                capturedAtEpochMs: capturedAtMs,
+                coffeeHubCache: snap.coffeeHubCache
             )
             await recordSeenFromBeanDetail(json)
             return makeResult(call: call, json: json)
@@ -426,7 +427,8 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             preparationAvailable: snap.preparationAvailable,
             curveNames: snap.curveNames,
             defaultBean: snap.defaultBean,
-            capturedAtEpochMs: capturedAtMs
+            capturedAtEpochMs: capturedAtMs,
+            coffeeHubCache: snap.coffeeHubCache
         )
         await recordSeenFromBeanInventory(json)
         return makeResult(call: call, json: json)

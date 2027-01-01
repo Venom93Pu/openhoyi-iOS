@@ -37,6 +37,44 @@ public enum AiProviderProfileStoreError: Error, Equatable, Sendable {
     case persistenceFailed
 }
 
+/// Non-sensitive remote profile payload synced from `coffee-hub/v1/ai_profiles.json`
+/// pairing an `AiProviderProfile` with its optional `(keyRevision, keyUpdatedAtMs)` metadata.
+public struct RemoteAiProfileSyncBatchItem: Equatable, Sendable {
+    public let profile: AiProviderProfile
+    public let keyRevision: String?
+    public let keyUpdatedAtMs: Int64?
+
+    public init(
+        profile: AiProviderProfile,
+        keyRevision: String? = nil,
+        keyUpdatedAtMs: Int64? = nil
+    ) {
+        self.profile = profile
+        self.keyRevision = keyRevision
+        self.keyUpdatedAtMs = keyUpdatedAtMs
+    }
+}
+
+/// Summary returned by `AiProviderProfileStore.applyRemoteSyncProfiles(upserts:deletedProfileIds:)`.
+public struct RemoteAiProfileApplyResult: Equatable, Sendable {
+    public let upsertedProfileIds: Set<String>
+    public let deletedProfileIds: Set<String>
+    public let protectedBuiltInDefaultDeletionIgnored: Bool
+    public let rotatedCredentialEpochProfileIds: Set<String>
+
+    public init(
+        upsertedProfileIds: Set<String>,
+        deletedProfileIds: Set<String>,
+        protectedBuiltInDefaultDeletionIgnored: Bool,
+        rotatedCredentialEpochProfileIds: Set<String>
+    ) {
+        self.upsertedProfileIds = upsertedProfileIds
+        self.deletedProfileIds = deletedProfileIds
+        self.protectedBuiltInDefaultDeletionIgnored = protectedBuiltInDefaultDeletionIgnored
+        self.rotatedCredentialEpochProfileIds = rotatedCredentialEpochProfileIds
+    }
+}
+
 /// Actor persisting non-sensitive multi-provider profiles exclusively in
 /// `<root>/ai/provider_profiles_v1.json` (`0o600` inside `0o700` `aiDirectory`, atomic `F_FULLFSYNC`).
 ///
@@ -69,6 +107,14 @@ public actor AiProviderProfileStore {
             let initial = Self.defaultSnapshot()
             self.state = initial
             try Self.persistSnapshot(initial, to: fileURL, directory: aiDirectory)
+        }
+        for profile in self.state.profiles {
+            keyStore.recordObservedProfileEndpoint(
+                baseURL: profile.effectiveBaseURL,
+                protocolKind: profile.protocolKind,
+                forProfileId: profile.id,
+                overwrite: false
+            )
         }
     }
 
@@ -206,15 +252,26 @@ public actor AiProviderProfileStore {
         try Self.persistSnapshot(next, to: fileURL, directory: aiDirectory)
         state = next
 
+        let savedProfile = state.profiles.first(where: { $0.id == profile.id }) ?? profile
+        keyStore.recordObservedProfileEndpoint(
+            baseURL: savedProfile.effectiveBaseURL,
+            protocolKind: savedProfile.protocolKind,
+            forProfileId: savedProfile.id,
+            overwrite: true
+        )
+
         if shouldRotateEpoch {
             _ = try keyStore.rotateCredentialEpoch(forProfileId: profile.id)
         } else if shouldNotifySelection {
             _ = keyStore.notifyActiveSelectionChanged()
         }
-        return state.profiles.first(where: { $0.id == profile.id }) ?? profile
+        return savedProfile
     }
 
-    public func deleteProfile(id: String) throws {
+    public func deleteProfile(
+        id: String,
+        deleteFromSharedKeychain: Bool = false
+    ) throws {
         guard let index = state.profiles.firstIndex(where: { $0.id == id }) else {
             throw AiProviderProfileStoreError.profileNotFound(id)
         }
@@ -233,7 +290,137 @@ public actor AiProviderProfileStore {
 
         try Self.persistSnapshot(next, to: fileURL, directory: aiDirectory)
         state = next
-        _ = try keyStore.delete(forProfileId: id)
+        _ = try keyStore.delete(
+            forProfileId: id,
+            deleteFromSharedKeychain: deleteFromSharedKeychain
+        )
+    }
+
+    /// Applies merged non-sensitive remote AI profiles and deletion tombstones from
+    /// `coffee-hub/v1/devices/<peer>/ai_profiles.json`.
+    ///
+    /// - Strictly preserves built-in `deepseek-official` delete & endpoint protection
+    ///   (any tombstone targeting `deepseek-official` or an `isBuiltInDefault` profile is ignored).
+    /// - Propagates remote `keyRevision`, `baseURL`, and `protocolKind` signals to `AiKeyStore`
+    ///   so any key rotation or endpoint drift automatically rotates `credentialEpoch` and
+    ///   invalidates `ShotReviewPreferences` Grant v2.
+    /// - Deleting a remote non-built-in profile removes ONLY its local private key slot and
+    ///   NEVER wipes shared iCloud Keychain items without explicit user confirmation.
+    @discardableResult
+    public func applyRemoteSyncProfiles(
+        upserts: [RemoteAiProfileSyncBatchItem],
+        deletedProfileIds: Set<String> = []
+    ) throws -> RemoteAiProfileApplyResult {
+        var next = state
+        var protectedDefaultIgnored = false
+        var actuallyDeletedIds = Set<String>()
+        var upsertedIds = Set<String>()
+        var metadataChangedWithoutRotation = false
+        var signals: [RemoteAiProfileSyncSignal] = []
+
+        for rawDeletedId in deletedProfileIds.sorted() {
+            if rawDeletedId == AiProviderPresetCatalog.builtInDeepSeekProfileId {
+                protectedDefaultIgnored = true
+                continue
+            }
+            guard let existingIndex = next.profiles.firstIndex(where: { $0.id == rawDeletedId }) else {
+                continue
+            }
+            if next.profiles[existingIndex].isBuiltInDefault {
+                protectedDefaultIgnored = true
+                continue
+            }
+            next.profiles.remove(at: existingIndex)
+            if next.activeProfileId == rawDeletedId {
+                next.activeProfileId = AiProviderPresetCatalog.builtInDeepSeekProfileId
+            }
+            if next.shotReviewProfileId == rawDeletedId {
+                next.shotReviewProfileId = nil
+            }
+            actuallyDeletedIds.insert(rawDeletedId)
+        }
+
+        for item in upserts {
+            guard !actuallyDeletedIds.contains(item.profile.id) else { continue }
+            guard let validated = try? Self.validated(item.profile) else { continue }
+
+            let normalized: AiProviderProfile
+            if let existingIndex = next.profiles.firstIndex(where: { $0.id == validated.id }) {
+                let previous = next.profiles[existingIndex]
+                let isBuiltIn = previous.isBuiltInDefault || previous.id == AiProviderPresetCatalog.builtInDeepSeekProfileId
+                normalized = AiProviderProfile(
+                    id: previous.id,
+                    name: validated.name,
+                    protocolKind: isBuiltIn ? .deepseekOfficial : validated.protocolKind,
+                    baseURL: isBuiltIn ? nil : validated.baseURL,
+                    modelId: validated.modelId,
+                    supportsVision: validated.supportsVision,
+                    supportsReasoningEffort: validated.supportsReasoningEffort,
+                    allowLocalNetworkHTTP: isBuiltIn ? false : validated.allowLocalNetworkHTTP,
+                    contextWindowTokens: validated.contextWindowTokens,
+                    documentExtractionMode: validated.documentExtractionMode,
+                    isBuiltInDefault: isBuiltIn
+                )
+                if previous != normalized {
+                    metadataChangedWithoutRotation = true
+                    upsertedIds.insert(normalized.id)
+                }
+                next.profiles[existingIndex] = normalized
+            } else {
+                guard next.profiles.count < Self.maxProfiles else { continue }
+                let isBuiltIn = validated.id == AiProviderPresetCatalog.builtInDeepSeekProfileId
+                normalized = AiProviderProfile(
+                    id: validated.id,
+                    name: validated.name,
+                    protocolKind: isBuiltIn ? .deepseekOfficial : validated.protocolKind,
+                    baseURL: isBuiltIn ? nil : validated.baseURL,
+                    modelId: validated.modelId,
+                    supportsVision: validated.supportsVision,
+                    supportsReasoningEffort: validated.supportsReasoningEffort,
+                    allowLocalNetworkHTTP: isBuiltIn ? false : validated.allowLocalNetworkHTTP,
+                    contextWindowTokens: validated.contextWindowTokens,
+                    documentExtractionMode: validated.documentExtractionMode,
+                    isBuiltInDefault: isBuiltIn
+                )
+                next.profiles.append(normalized)
+                upsertedIds.insert(normalized.id)
+                metadataChangedWithoutRotation = true
+            }
+
+            signals.append(
+                RemoteAiProfileSyncSignal(
+                    profileId: normalized.id,
+                    keyRevision: item.keyRevision,
+                    keyUpdatedAtMs: item.keyUpdatedAtMs,
+                    baseURL: normalized.protocolKind == .deepseekOfficial
+                        ? AiEndpointPolicy.deepSeekChatURLString
+                        : (normalized.effectiveBaseURL ?? normalized.protocolKind.defaultBaseURL),
+                    protocolKind: normalized.protocolKind
+                )
+            )
+        }
+
+        next = Self.normalizedSnapshot(next)
+        if next != state {
+            try Self.persistSnapshot(next, to: fileURL, directory: aiDirectory)
+            state = next
+        }
+
+        for deletedId in actuallyDeletedIds.sorted() {
+            _ = try keyStore.delete(forProfileId: deletedId, deleteFromSharedKeychain: false)
+        }
+
+        let syncResult = try keyStore.applyRemoteProfileSyncSignals(signals)
+        if metadataChangedWithoutRotation && syncResult.rotatedProfileIds.isEmpty {
+            _ = keyStore.notifyActiveSelectionChanged()
+        }
+
+        return RemoteAiProfileApplyResult(
+            upsertedProfileIds: upsertedIds,
+            deletedProfileIds: actuallyDeletedIds,
+            protectedBuiltInDefaultDeletionIgnored: protectedDefaultIgnored,
+            rotatedCredentialEpochProfileIds: syncResult.rotatedProfileIds
+        )
     }
 
     // MARK: - Validation & Atomic Durability
