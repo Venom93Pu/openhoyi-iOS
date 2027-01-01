@@ -9,8 +9,8 @@ import HoyiProtocol
 /// - Dual-scale (`scaleConnected = false` & `true`) `CustomCurveStartPolicy` / `CustomPressureStartPolicy` checks
 /// - `CustomCurveStore` revision anti-ABA binding on save
 public enum DomainCurveProposalValidator {
-    public static let maxArgumentBytes = 12 * 1_024
-    public static let maxCurvePayloadBytes = 8 * 1_024
+    public static let maxArgumentBytes = 36 * 1_024
+    public static let maxCurvePayloadBytes = 32 * 1_024
 
     private static let decimalNumberRegex = try! NSRegularExpression(pattern: #"\A-?[0-9]+(?:\.[0-9]+)?\z"#)
 
@@ -304,7 +304,14 @@ public enum DomainCurveProposalValidator {
         argumentsJSON: String,
         store: CustomCurveStore,
         resolveFactory: @Sendable (String) async -> FactoryCurve? = { _ in nil },
-        availableImageIds: Set<String> = []
+        availableImageIds: Set<String> = [],
+        resolveAdvancedPreset: @Sendable (String) async -> CustomCurveDocument? = { id in
+            guard DomainProposalTextPolicy.isValidAdvancedPresetCurveId(id),
+                  let spec = AdvancedCurveCatalog.template(for: id) else {
+                return nil
+            }
+            return try? AdvancedCurveCatalog.toDocument(spec)
+        }
     ) async throws -> DomainCustomCurveProposal {
         guard argumentsJSON.utf8.count <= maxArgumentBytes else {
             throw DomainProposalValidationError.payloadTooLarge(maxBytes: maxArgumentBytes)
@@ -376,16 +383,32 @@ public enum DomainCurveProposalValidator {
         let resolvedId = targetId ?? CustomCurveDocument.newId()
 
         if operation == .copyFromFactory {
-            guard let sourceId = root["sourceId"] as? String,
-                  DomainProposalTextPolicy.isValidFactoryCurveId(sourceId),
-                  let factory = await resolveFactory(sourceId),
-                  factory.id == sourceId else {
-                throw DomainProposalValidationError.invalidArguments("Valid existing factory sourceId required")
+            guard let sourceId = root["sourceId"] as? String else {
+                throw DomainProposalValidationError.invalidArguments("Valid existing factory or advanced preset sourceId required")
             }
-            let baseDoc = try CustomCurveDocument.fromFactory(factory, id: resolvedId)
-            factorySourceId = sourceId
-            factorySourceFingerprint = try CustomCurveFingerprint.of(baseDoc)
-            factoryBaseline = baseDoc
+            if DomainProposalTextPolicy.isValidFactoryCurveId(sourceId) {
+                guard let factory = await resolveFactory(sourceId),
+                      factory.id == sourceId else {
+                    throw DomainProposalValidationError.invalidArguments("Valid existing factory sourceId required")
+                }
+                let baseDoc = try CustomCurveDocument.fromFactory(factory, id: resolvedId)
+                factorySourceId = sourceId
+                factorySourceFingerprint = try CustomCurveFingerprint.of(baseDoc)
+                factoryBaseline = baseDoc
+            } else if DomainProposalTextPolicy.isValidAdvancedPresetCurveId(sourceId) {
+                guard let preset = await resolveAdvancedPreset(sourceId),
+                      preset.id == sourceId,
+                      preset.isBuiltInPreset,
+                      preset.isAdvancedMode else {
+                    throw DomainProposalValidationError.invalidArguments("Valid existing built-in advanced preset sourceId required")
+                }
+                let baseDoc = try CustomCurveDocument.fromAdvancedPreset(preset, id: resolvedId)
+                factorySourceId = sourceId
+                factorySourceFingerprint = try CustomCurveFingerprint.of(baseDoc)
+                factoryBaseline = baseDoc
+            } else {
+                throw DomainProposalValidationError.invalidArguments("Valid existing factory-v3-* or adv-preset-* sourceId required")
+            }
         } else {
             factorySourceId = nil
             factorySourceFingerprint = nil
@@ -401,11 +424,29 @@ public enum DomainCurveProposalValidator {
         } catch {
             throw DomainProposalValidationError.invalidArguments("Invalid curve document: \(error)")
         }
-        guard after.isEditable else {
+        if operation == .replace,
+           let existingBefore,
+           existingBefore.isAdvancedMode,
+           !after.isAdvancedMode {
+            throw DomainProposalValidationError.invalidArguments(
+                "Cannot replace an existing schema 4 advanced curve with a legacy schema 1-3 curve; keep schema 4 with advancedProfile or use propose_curve_meta to rename/recategorize."
+            )
+        }
+        guard after.isEditable, !after.isBuiltInPreset else {
             throw DomainProposalValidationError.invalidArguments("Proposal curve must be editable")
         }
         guard DomainProposalTextPolicy.isSafeSingleLine(after.name, maxChars: 100) else {
             throw DomainProposalValidationError.invalidArguments("Unsafe curve name")
+        }
+        if let adv = after.advancedProfile {
+            for (idx, stage) in adv.stages.enumerated() where !stage.name.isEmpty {
+                guard DomainProposalTextPolicy.isSafeSingleLine(
+                    stage.name,
+                    maxChars: AdvancedCurveProfile.maxStageNameLength
+                ) else {
+                    throw DomainProposalValidationError.invalidArguments("Unsafe stage name at stage \(idx + 1)")
+                }
+            }
         }
         try verifyExecutableBothScaleModes(after)
 
@@ -429,8 +470,16 @@ public enum DomainCurveProposalValidator {
     ) async throws -> CustomCurveDocument {
         guard edited.id == proposal.after.id,
               edited.isEditable,
+              !edited.isBuiltInPreset,
               DomainProposalTextPolicy.isValidDraftCurveId(edited.id) else {
             throw DomainProposalValidationError.invalidArguments("Edited curve ID/mode mismatch")
+        }
+        if proposal.operation == .replace,
+           proposal.before?.isAdvancedMode == true,
+           !edited.isAdvancedMode {
+            throw DomainProposalValidationError.invalidArguments(
+                "Cannot replace an existing schema 4 advanced curve with a legacy schema 1-3 curve"
+            )
         }
         try verifyExecutableBothScaleModes(edited)
         let expectedBefore = proposal.operation == .replace ? proposal.before : nil
@@ -444,6 +493,48 @@ public enum DomainCurveProposalValidator {
     }
 
     private static func verifyExecutableBothScaleModes(_ document: CustomCurveDocument) throws {
+        if let advanced = document.advancedProfile {
+            do {
+                try advanced.validate()
+            } catch {
+                throw DomainProposalValidationError.invalidArguments("Invalid advanced curve profile: \(error)")
+            }
+            for scaleConnected in [false, true] {
+                guard let profile = CustomCurveAdapter.profile(document, scaleConnected: scaleConnected) else {
+                    throw DomainProposalValidationError.invalidArguments("Advanced curve cannot be adapted safely (scale=\(scaleConnected))")
+                }
+                guard advanced.permitsHotSwitchParameters(
+                    temperatureC: document.temperatureC,
+                    parameters: profile.parameters
+                ) else {
+                    throw DomainProposalValidationError.invalidArguments("Advanced curve violates hot-switch safety policy (scale=\(scaleConnected))")
+                }
+            }
+            for stageIndex in advanced.stages.indices {
+                do {
+                    let stageParams = try advanced.buildStageParameters(
+                        stageIndex: stageIndex,
+                        temperatureC: document.temperatureC,
+                        remainingSafetyWaterMl: advanced.totalSafetyWaterBudgetMl
+                    )
+                    guard advanced.permitsHotSwitchParameters(
+                        temperatureC: document.temperatureC,
+                        parameters: stageParams
+                    ) else {
+                        throw DomainProposalValidationError.invalidArguments(
+                            "Advanced stage \(stageIndex + 1) violates hot-switch safety policy"
+                        )
+                    }
+                } catch let err as DomainProposalValidationError {
+                    throw err
+                } catch {
+                    throw DomainProposalValidationError.invalidArguments(
+                        "Advanced stage \(stageIndex + 1) failed hot-switch validation: \(error)"
+                    )
+                }
+            }
+            return
+        }
         for scaleConnected in [false, true] {
             guard let profile = CustomCurveAdapter.profile(document, scaleConnected: scaleConnected) else {
                 throw DomainProposalValidationError.invalidArguments("Curve cannot be adapted safely (scale=\(scaleConnected))")

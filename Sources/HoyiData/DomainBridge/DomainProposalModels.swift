@@ -62,6 +62,11 @@ public enum DomainProposalTextPolicy {
         return StrictJSON.matches(factoryIdRegex, id)
     }
 
+    public static func isValidAdvancedPresetCurveId(_ id: String) -> Bool {
+        guard !id.contains("\n"), !id.contains("\r") else { return false }
+        return AdvancedCurveProfile.isPresetId(id)
+    }
+
     public static func isValidDraftCurveId(_ id: String) -> Bool {
         guard id.hasPrefix("draft-") else { return false }
         let suffix = String(id.dropFirst("draft-".count))
@@ -138,6 +143,27 @@ public struct DomainCustomCurveProposal: Equatable, Sendable {
         self.factorySourceId = factorySourceId
         self.factorySourceFingerprint = factorySourceFingerprint
         self.sourceAttachmentId = sourceAttachmentId
+    }
+
+    /// Canonical source tag for `copy_from_factory` (`"factory-v3"` or `"advanced-preset"`), or `nil`.
+    public var factorySourceTag: String? {
+        guard let factorySourceId else { return nil }
+        if DomainProposalTextPolicy.isValidAdvancedPresetCurveId(factorySourceId) {
+            return "advanced-preset"
+        }
+        if DomainProposalTextPolicy.isValidFactoryCurveId(factorySourceId) {
+            return "factory-v3"
+        }
+        return nil
+    }
+
+    /// Single-line proposal inbox summary shared across HOYI.AI and Open MCP.
+    public func inboxSummary() -> String {
+        if let adv = after.advancedProfile {
+            return "\(after.temperatureC)°C · advanced · \(adv.stages.count) stages"
+        }
+        let waterMl = after.totalWaterLimitMl ?? (after.assignedWaterTenthsMl / 10)
+        return "\(after.temperatureC)°C · \(after.controlMode.rawValue) · \(after.stages.count) stages · \(waterMl) mL"
     }
 }
 
@@ -668,6 +694,43 @@ public struct DomainCurveMetaProposal: Equatable, Sendable {
         self.beforeCategory = beforeCategory
         self.afterCategory = afterCategory
         self.expectedDocumentJSON = expectedDocumentJSON
+    }
+
+    /// Reconstructs the updated `CustomCurveDocument` with `afterName` and `afterCategory` applied
+    /// while preserving all recipe fields including Schema 4 `advancedProfile`.
+    public func updatedDocument() throws -> CustomCurveDocument {
+        let expectedDoc = try CustomCurveDocument.decode(expectedDocumentJSON)
+        guard expectedDoc.id == curveId else {
+            throw DomainProposalValidationError.invalidArguments("Curve meta expectedDocument ID mismatch")
+        }
+        let updated = Self.applying(name: afterName, category: afterCategory, to: expectedDoc)
+        do {
+            try updated.validate()
+        } catch {
+            throw DomainProposalValidationError.invalidArguments("Updated curve metadata failed validation: \(error)")
+        }
+        return updated
+    }
+
+    /// Returns a copy of `document` with updated `name` and `category`, preserving Schema 1–4 fields
+    /// (including `configuration` and `advancedProfile`).
+    public static func applying(
+        name: String,
+        category: String?,
+        to document: CustomCurveDocument
+    ) -> CustomCurveDocument {
+        CustomCurveDocument(
+            id: document.id,
+            name: name,
+            temperatureC: document.temperatureC,
+            targetHundredthsGram: document.targetHundredthsGram,
+            controlMode: document.controlMode,
+            stages: document.stages,
+            totalWaterLimitMl: document.totalWaterLimitMl,
+            configuration: document.configuration,
+            category: category,
+            advancedProfile: document.advancedProfile
+        )
     }
 }
 
@@ -1960,7 +2023,7 @@ public struct DomainActionCard: Equatable, Sendable, CustomStringConvertible {
         }
         let beforeName = try reqBoundedString(b, "beforeName", maxChars: 100)
         let beforeCategory = try optBoundedString(b, "beforeCategory", maxChars: 40)
-        let expectedDoc = try reqBoundedString(b, "expectedDocument", maxChars: 16_384)
+        let expectedDoc = try reqBoundedString(b, "expectedDocument", maxChars: DomainReadOnlyQuery.maxCurveDocumentBytes)
         let decodedDoc: CustomCurveDocument
         do {
             decodedDoc = try CustomCurveDocument.decode(expectedDoc)

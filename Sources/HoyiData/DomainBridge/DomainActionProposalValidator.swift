@@ -459,6 +459,27 @@ public enum DomainActionProposalValidator {
             sourcePresetId = nil
         }
 
+        if let customGroup = seqObj["customGroup"] as? [String: Any],
+           let steps = customGroup["steps"] as? [[String: Any]] {
+            for step in steps {
+                if let srcId = step["sourceCurveId"] as? String,
+                   DomainProposalTextPolicy.isValidAdvancedPresetCurveId(srcId) {
+                    throw DomainProposalValidationError.invalidArguments(
+                        "Advanced curves (adv-preset-*) cannot be used inside curve sequences"
+                    )
+                }
+                if let stepCurve = step["curve"] as? [String: Any] {
+                    if stepCurve["advancedProfile"] != nil
+                        || (stepCurve["schema"] as? NSNumber)?.intValue == 4
+                        || ((stepCurve["id"] as? String).map(DomainProposalTextPolicy.isValidAdvancedPresetCurveId) ?? false) {
+                        throw DomainProposalValidationError.invalidArguments(
+                            "Advanced curves (schema 4) cannot be used inside curve sequences"
+                        )
+                    }
+                }
+            }
+        }
+
         var seqWithId = seqObj
         seqWithId["id"] = resolvedId
         let encoded = DomainReadOnlyQuery.serializeObject(seqWithId)
@@ -467,6 +488,16 @@ public enum DomainActionProposalValidator {
             after = try CurveSequenceDocument.decode(encoded)
         } catch {
             throw DomainProposalValidationError.invalidArguments("Invalid sequence document: \(error)")
+        }
+        if let customGroup = after.customGroup,
+           customGroup.steps.contains(where: { step in
+               step.curve.isAdvancedMode
+                   || step.curve.isBuiltInPreset
+                   || (step.sourceCurveId.map(DomainProposalTextPolicy.isValidAdvancedPresetCurveId) ?? false)
+           }) {
+            throw DomainProposalValidationError.invalidArguments(
+                "Advanced curves (schema 4 / adv-preset-*) cannot be used inside curve sequences"
+            )
         }
         guard after.isUserEditable,
               DomainProposalTextPolicy.isSafeSingleLine(after.name, maxChars: 100) else {
@@ -1068,6 +1099,11 @@ public enum DomainActionProposalValidator {
             throw DomainProposalValidationError.invalidArguments("Unexpected keys: \(unexpected.sorted().joined(separator: ", "))")
         }
         let curveId = try requireString(root, "curveId")
+        if DomainProposalTextPolicy.isValidAdvancedPresetCurveId(curveId) {
+            throw DomainProposalValidationError.invalidArguments(
+                "Built-in advanced preset curves cannot be renamed directly; use copy_from_factory instead"
+            )
+        }
         guard DomainProposalTextPolicy.isValidDraftCurveId(curveId) else {
             throw DomainProposalValidationError.invalidArguments("Only editable custom draft-* curves can be renamed")
         }
@@ -1075,7 +1111,7 @@ public enum DomainActionProposalValidator {
         guard let existing = findCustomCurve(curveId) else {
             throw DomainProposalValidationError.invalidArguments("Custom curve not found: \(curveId)")
         }
-        guard existing.isEditable else {
+        guard existing.isEditable, !existing.isBuiltInPreset else {
             throw DomainProposalValidationError.invalidArguments("Curve is not editable")
         }
         guard !isCurveInUse(curveId) else {
@@ -1107,11 +1143,24 @@ public enum DomainActionProposalValidator {
         guard nextName != existing.name || nextCategory != existing.category else {
             throw DomainProposalValidationError.invalidArguments("Curve metadata edit must change name or category")
         }
+        let updatedPreview = DomainCurveMetaProposal.applying(
+            name: nextName,
+            category: nextCategory,
+            to: existing
+        )
+        do {
+            try updatedPreview.validate()
+        } catch {
+            throw DomainProposalValidationError.invalidArguments("Updated curve metadata failed validation: \(error)")
+        }
         let expectedJSON: String
         do {
             expectedJSON = try existing.encode()
         } catch {
             throw DomainProposalValidationError.invalidArguments("Failed to encode existing curve: \(error)")
+        }
+        guard expectedJSON.utf8.count <= DomainReadOnlyQuery.maxCurveDocumentBytes else {
+            throw DomainProposalValidationError.payloadTooLarge(maxBytes: DomainReadOnlyQuery.maxCurveDocumentBytes)
         }
         return DomainCurveMetaProposal(
             curveId: curveId,
@@ -1142,6 +1191,9 @@ public enum DomainActionProposalValidator {
         let id = try requireString(root, "id")
         if DomainProposalTextPolicy.isValidFactoryCurveId(id) {
             throw DomainProposalValidationError.invalidArguments("Built-in factory curves cannot be deleted")
+        }
+        if DomainProposalTextPolicy.isValidAdvancedPresetCurveId(id) {
+            throw DomainProposalValidationError.invalidArguments("Built-in advanced preset curves cannot be deleted")
         }
         if CurveSequenceDocument.isPresetId(id) {
             throw DomainProposalValidationError.invalidArguments("Built-in preset sequences cannot be deleted")
@@ -1238,7 +1290,9 @@ public enum DomainActionProposalValidator {
         }
         let afterName: String?
         if let afterId {
-            if DomainProposalTextPolicy.isValidFactoryCurveId(afterId) || DomainProposalTextPolicy.isValidDraftCurveId(afterId) {
+            if DomainProposalTextPolicy.isValidFactoryCurveId(afterId)
+                || DomainProposalTextPolicy.isValidDraftCurveId(afterId)
+                || DomainProposalTextPolicy.isValidAdvancedPresetCurveId(afterId) {
                 try requireSeenCurve(afterId)
             } else if CurveSequenceDocument.isUserId(afterId) || CurveSequenceDocument.isPresetId(afterId) {
                 try requireSeenSequence(afterId)
@@ -1319,6 +1373,7 @@ public enum DomainActionProposalValidator {
         }
         let validFormat = DomainProposalTextPolicy.isValidFactoryCurveId(curveId)
             || DomainProposalTextPolicy.isValidDraftCurveId(curveId)
+            || DomainProposalTextPolicy.isValidAdvancedPresetCurveId(curveId)
             || CurveSequenceDocument.isUserId(curveId)
             || CurveSequenceDocument.isPresetId(curveId)
         guard validFormat else {

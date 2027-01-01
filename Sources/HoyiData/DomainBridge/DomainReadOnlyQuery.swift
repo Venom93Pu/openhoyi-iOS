@@ -85,18 +85,43 @@ public extension CustomCurveDocument {
         try doc.validate()
         return doc
     }
+
+    /// Materializes a mutable Schema 4 `draft-*` copy of a built-in `adv-preset-*` template.
+    static func fromAdvancedPreset(
+        _ preset: CustomCurveDocument,
+        id: String = CustomCurveDocument.newId()
+    ) throws -> CustomCurveDocument {
+        guard preset.isBuiltInPreset, preset.isAdvancedMode, let adv = preset.advancedProfile else {
+            throw CurveShareError.invalidPayload("Expected built-in advanced preset curve")
+        }
+        let doc = CustomCurveDocument(
+            id: id,
+            name: preset.name,
+            temperatureC: preset.temperatureC,
+            targetHundredthsGram: adv.finalTargetWeightHundredthsGram,
+            controlMode: preset.controlMode,
+            stages: adv.legacySummaryStages(),
+            totalWaterLimitMl: adv.totalSafetyWaterBudgetMl,
+            configuration: nil,
+            category: preset.category,
+            advancedProfile: adv
+        )
+        try doc.validate()
+        return doc
+    }
 }
 
 // MARK: - Shared Read-Only JSON Projections (Single Source of Truth for HoyiAI & HoyiNetwork)
 
 public enum DomainReadOnlyQuery {
     public static let maxOutputChars = 6_000
+    public static let maxCurvesOutputChars = 16_000
     public static let extractionHistoryDefaultLimit = 50
     public static let extractionHistoryMaxLimit = 200
     public static let maxExtractionHistoryOutputChars = 256_000
     public static let maxBeanDetailChars = 12_000
     public static let maxSequenceDocumentChars = 24_000
-    public static let maxCurveDocumentBytes = 8_192
+    public static let maxCurveDocumentBytes = 32_768
     public static let listBrewNotesMaxChars = 120
     public static let listRemarkMaxChars = 100
 
@@ -154,6 +179,77 @@ public enum DomainReadOnlyQuery {
         }
     }
 
+    public struct AdvancedRecipeStage: Equatable, Hashable, Sendable {
+        public let index: Int
+        public let name: String
+        public let action: String
+        public let targetBar: Double?
+        public let targetMlPerSecond: Double?
+        public let exitType: String
+        public let exitWeightGrams: Double?
+        public let exitTimeSeconds: Int?
+        public let exitWaterMl: Double?
+        public let safetyTimeoutSeconds: Int?
+        public let safetyWaterMl: Int?
+        public let effectiveSafetyTimeoutSeconds: Int
+        public let effectiveSafetyWaterMl: Int
+
+        public init(
+            index: Int,
+            name: String,
+            action: String,
+            targetBar: Double? = nil,
+            targetMlPerSecond: Double? = nil,
+            exitType: String,
+            exitWeightGrams: Double? = nil,
+            exitTimeSeconds: Int? = nil,
+            exitWaterMl: Double? = nil,
+            safetyTimeoutSeconds: Int? = nil,
+            safetyWaterMl: Int? = nil,
+            effectiveSafetyTimeoutSeconds: Int,
+            effectiveSafetyWaterMl: Int
+        ) {
+            self.index = index
+            self.name = name
+            self.action = action
+            self.targetBar = targetBar
+            self.targetMlPerSecond = targetMlPerSecond
+            self.exitType = exitType
+            self.exitWeightGrams = exitWeightGrams
+            self.exitTimeSeconds = exitTimeSeconds
+            self.exitWaterMl = exitWaterMl
+            self.safetyTimeoutSeconds = safetyTimeoutSeconds
+            self.safetyWaterMl = safetyWaterMl
+            self.effectiveSafetyTimeoutSeconds = effectiveSafetyTimeoutSeconds
+            self.effectiveSafetyWaterMl = effectiveSafetyWaterMl
+        }
+    }
+
+    public struct AdvancedRecipeSummary: Equatable, Hashable, Sendable {
+        public let schema: Int
+        public let controlMode: String
+        public let requiresScale: Bool
+        public let weightCompensationGrams: Double
+        public let totalSafetyWaterBudgetMl: Int
+        public let stages: [AdvancedRecipeStage]
+
+        public init(
+            schema: Int = 4,
+            controlMode: String,
+            requiresScale: Bool,
+            weightCompensationGrams: Double,
+            totalSafetyWaterBudgetMl: Int,
+            stages: [AdvancedRecipeStage]
+        ) {
+            self.schema = schema
+            self.controlMode = controlMode
+            self.requiresScale = requiresScale
+            self.weightCompensationGrams = weightCompensationGrams
+            self.totalSafetyWaterBudgetMl = totalSafetyWaterBudgetMl
+            self.stages = stages
+        }
+    }
+
     public struct CurveSummary: Equatable, Sendable {
         public let id: String
         public let name: String
@@ -162,6 +258,12 @@ public enum DomainReadOnlyQuery {
         public let targetWeightGrams: Double?
         public let stageCount: Int
         public let recipe: RecipeSummary?
+        public let isAdvanced: Bool
+        public let advancedRecipe: AdvancedRecipeSummary?
+
+        public var mode: String? {
+            isAdvanced ? "advanced" : nil
+        }
 
         public init(
             id: String,
@@ -170,7 +272,9 @@ public enum DomainReadOnlyQuery {
             temperatureC: Int,
             targetWeightGrams: Double?,
             stageCount: Int,
-            recipe: RecipeSummary? = nil
+            recipe: RecipeSummary? = nil,
+            isAdvanced: Bool = false,
+            advancedRecipe: AdvancedRecipeSummary? = nil
         ) {
             self.id = id
             self.name = name
@@ -179,6 +283,8 @@ public enum DomainReadOnlyQuery {
             self.targetWeightGrams = targetWeightGrams
             self.stageCount = stageCount
             self.recipe = recipe
+            self.isAdvanced = isAdvanced
+            self.advancedRecipe = advancedRecipe
         }
     }
 
@@ -338,7 +444,124 @@ public enum DomainReadOnlyQuery {
 
     // MARK: - Curve Summaries & Documents
 
+    /// Canonical read-only curve list ordering: `custom + advancedPresets + factory`.
+    public static func curveSummaries(
+        custom: [CustomCurveDocument],
+        advancedPresets: [CustomCurveDocument] = AdvancedCurveCatalog.builtInDocuments(),
+        factory: [FactoryCurve]
+    ) -> [CurveSummary] {
+        let customRows = custom
+            .filter { !$0.isBuiltInPreset }
+            .map(fromDocument)
+        let presetRows = advancedPresets
+            .filter { $0.isBuiltInPreset && $0.isAdvancedMode }
+            .map(fromDocument)
+        let factoryRows = factory.map(fromFactory)
+        return customRows + presetRows + factoryRows
+    }
+
+    /// Canonical `PresetSlotSummary.kind` for any curve or sequence ID (`"empty"`, `"sequence"`,
+    /// `"advanced_preset"`, `"local"`, or `"factory"`).
+    public static func presetSlotKind(for curveId: String?) -> String {
+        guard let curveId, !curveId.isEmpty, curveId != PresetSlots.empty else {
+            return "empty"
+        }
+        if CurveSequenceDocument.isSequenceId(curveId) {
+            return "sequence"
+        }
+        if DomainProposalTextPolicy.isValidAdvancedPresetCurveId(curveId) {
+            return "advanced_preset"
+        }
+        if curveId.hasPrefix("draft-") {
+            return "local"
+        }
+        return "factory"
+    }
+
     public static func fromDocument(_ document: CustomCurveDocument) -> CurveSummary {
+        if let adv = document.advancedProfile {
+            let controlMode: String
+            if adv.hasPressure && adv.hasFlow {
+                controlMode = "mixed"
+            } else if adv.hasFlow {
+                controlMode = "flow"
+            } else if adv.hasPressure {
+                controlMode = "pressure"
+            } else {
+                controlMode = "bloom"
+            }
+
+            let advancedStages: [AdvancedRecipeStage] = adv.stages.enumerated().map { idx, stage in
+                AdvancedRecipeStage(
+                    index: idx + 1,
+                    name: stage.name,
+                    action: stage.action.wireKey,
+                    targetBar: stage.action.isPressure ? Double(stage.targetTenths) / 10.0 : nil,
+                    targetMlPerSecond: stage.action.isFlow ? Double(stage.targetTenths) / 10.0 : nil,
+                    exitType: stage.exitType.wireKey,
+                    exitWeightGrams: stage.exitType == .weight ? Double(stage.exitValue) / 100.0 : nil,
+                    exitTimeSeconds: stage.exitType == .time ? stage.exitValue : nil,
+                    exitWaterMl: stage.exitType == .water ? Double(stage.exitValue) / 10.0 : nil,
+                    safetyTimeoutSeconds: stage.safetyTimeoutSeconds,
+                    safetyWaterMl: stage.safetyWaterMl,
+                    effectiveSafetyTimeoutSeconds: adv.effectiveSafetyTimeoutSeconds(at: idx),
+                    effectiveSafetyWaterMl: adv.effectiveSafetyWaterMl(at: idx)
+                )
+            }
+
+            let advancedRecipe = AdvancedRecipeSummary(
+                schema: 4,
+                controlMode: controlMode,
+                requiresScale: adv.requiresScale,
+                weightCompensationGrams: Double(adv.compensationHundredthsGram) / 100.0,
+                totalSafetyWaterBudgetMl: adv.totalSafetyWaterBudgetMl,
+                stages: advancedStages
+            )
+
+            // Carry full 1..20 display stages for card/sparkline consumers (bloom strictly target == nil).
+            let displayStages: [RecipeStage] = adv.stages.enumerated().map { idx, stage in
+                let stageMode: String
+                if stage.action.isFlow {
+                    stageMode = "flow"
+                } else if stage.action.isBloom {
+                    stageMode = "bloom"
+                } else {
+                    stageMode = "pressure"
+                }
+                let target: Double? = stage.action.isBloom ? nil : Double(stage.targetTenths) / 10.0
+                let waterMl: Double = stage.exitType == .water
+                    ? Double(stage.exitValue) / 10.0
+                    : Double(adv.effectiveSafetyWaterMl(at: idx))
+                return RecipeStage(controlMode: stageMode, target: target, waterMl: waterMl)
+            }
+
+            let targetWeightGrams: Double? = adv.finalTargetWeightHundredthsGram > 0
+                ? Double(adv.finalTargetWeightHundredthsGram) / 100.0
+                : nil
+
+            return CurveSummary(
+                id: document.id,
+                name: document.name,
+                origin: document.isBuiltInPreset ? "advanced_preset" : "local",
+                temperatureC: document.temperatureC,
+                targetWeightGrams: targetWeightGrams,
+                stageCount: adv.stages.count,
+                recipe: RecipeSummary(
+                    stages: displayStages,
+                    totalWaterLimitMl: Double(adv.totalSafetyWaterBudgetMl),
+                    waterLimitSource: "configured",
+                    pressureLogic: nil,
+                    variableFlowLogic: nil,
+                    firstSegmentFlowMode: nil,
+                    preinfusionSeconds: nil,
+                    firstDurationSeconds: nil,
+                    weightCompensationGrams: Double(adv.compensationHundredthsGram) / 100.0
+                ),
+                isAdvanced: true,
+                advancedRecipe: advancedRecipe
+            )
+        }
+
         let config = document.configuration
         let unknown = document.controlMode == .flowRaw
         let stages = document.stages.prefix(4).enumerated().map { index, stage -> RecipeStage in
@@ -426,7 +649,7 @@ public enum DomainReadOnlyQuery {
             requestedOffset: offset,
             requestedLimit: limit,
             maxLimit: 10,
-            maxChars: maxOutputChars,
+            maxChars: maxCurvesOutputChars,
             capturedAtEpochMs: capturedAtEpochMs
         ) { curve in
             var obj: [String: Any] = [
@@ -437,7 +660,11 @@ public enum DomainReadOnlyQuery {
                 "targetWeightGrams": curve.targetWeightGrams ?? NSNull(),
                 "stageCount": curve.stageCount,
             ]
-            if let recipe = curve.recipe {
+            if curve.isAdvanced, let adv = curve.advancedRecipe {
+                obj["isAdvanced"] = true
+                obj["mode"] = "advanced"
+                obj["recipe"] = advancedRecipeObject(adv)
+            } else if let recipe = curve.recipe {
                 obj["recipe"] = recipeObject(recipe)
             }
             return obj
@@ -451,16 +678,51 @@ public enum DomainReadOnlyQuery {
         guard DomainProposalTextPolicy.isValidDraftCurveId(id) else {
             return invalidArgumentsJSON()
         }
-        guard let document, document.id == id, document.isEditable,
+        guard let document, document.id == id, !document.isBuiltInPreset, document.isEditable,
               let encoded = try? document.encode(),
               encoded.utf8.count <= maxCurveDocumentBytes,
               let docObj = try? JSONSerialization.jsonObject(with: Data(encoded.utf8), options: []) as? [String: Any] else {
             return unavailableJSON()
         }
-        return serializeObject([
+        var payload: [String: Any] = [
             "status": "available",
             "origin": "local",
             "document": docObj,
+            "dataOnly": true,
+        ]
+        if document.isAdvancedMode {
+            payload["isAdvanced"] = true
+        }
+        return serializeObject(payload)
+    }
+
+    public static func advancedPresetCurveDocument(
+        id: String,
+        document: CustomCurveDocument?
+    ) -> String {
+        guard DomainProposalTextPolicy.isValidAdvancedPresetCurveId(id) else {
+            return invalidArgumentsJSON()
+        }
+        guard let document,
+              document.id == id,
+              document.isBuiltInPreset,
+              document.isAdvancedMode,
+              (try? document.validate()) != nil,
+              let fingerprint = try? CustomCurveFingerprint.of(document),
+              let encoded = try? document.encode(),
+              encoded.utf8.count <= maxCurveDocumentBytes,
+              var template = try? JSONSerialization.jsonObject(with: Data(encoded.utf8), options: []) as? [String: Any] else {
+            return unavailableJSON()
+        }
+        template.removeValue(forKey: "id")
+        return serializeObject([
+            "status": "available",
+            "origin": "advanced_preset",
+            "readOnly": true,
+            "isAdvanced": true,
+            "sourceId": id,
+            "sourceFingerprint": fingerprint,
+            "copyTemplate": template,
             "dataOnly": true,
         ])
     }
@@ -881,6 +1143,10 @@ public enum DomainReadOnlyQuery {
                !display.isEmpty {
                 return display
             }
+            if DomainProposalTextPolicy.isValidAdvancedPresetCurveId(rawCurveId),
+               let spec = AdvancedCurveCatalog.template(for: rawCurveId) {
+                return spec.name(localeIsZh: true)
+            }
             switch rawCurveId {
             case ShotHistoryStore.manualCurveId:
                 return "手动拉杆"
@@ -1147,12 +1413,25 @@ public enum DomainReadOnlyQuery {
         }
 
         let slots = context.presetSlots.map { slot -> [String: Any] in
-            [
+            let effectiveKind: String
+            let effectiveName: String?
+            if let curveId = slot.curveId, DomainProposalTextPolicy.isValidAdvancedPresetCurveId(curveId) {
+                effectiveKind = "advanced_preset"
+                if let existing = slot.name?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+                    effectiveName = slot.name
+                } else {
+                    effectiveName = AdvancedCurveCatalog.template(for: curveId)?.name(localeIsZh: true)
+                }
+            } else {
+                effectiveKind = slot.kind
+                effectiveName = slot.name
+            }
+            return [
                 "slot": slot.slot,
                 "label": slot.label,
-                "kind": slot.kind,
+                "kind": effectiveKind,
                 "curveId": slot.curveId.map { prefixUTF16($0, 80) } ?? NSNull(),
-                "name": slot.name.map { prefixUTF16($0, 100) } ?? NSNull(),
+                "name": effectiveName.map { prefixUTF16($0, 100) } ?? NSNull(),
             ]
         }
 
@@ -1193,6 +1472,55 @@ public enum DomainReadOnlyQuery {
                 "message": alarm.message,
             ]
         }
+    }
+
+    private static func advancedRecipeObject(_ recipe: AdvancedRecipeSummary) -> [String: Any] {
+        let stagesJSON: [[String: Any]] = recipe.stages.map { stage in
+            var row: [String: Any] = [
+                "index": stage.index,
+                "name": stage.name,
+                "action": stage.action,
+                "exitType": stage.exitType,
+                "effectiveSafetyTimeoutSeconds": stage.effectiveSafetyTimeoutSeconds,
+                "effectiveSafetyWaterMl": stage.effectiveSafetyWaterMl,
+            ]
+            // Bloom stages MUST NOT emit targetBar or targetMlPerSecond.
+            if stage.action != AdvancedCurveProfile.StageAction.bloom.wireKey {
+                if let targetBar = stage.targetBar {
+                    row["targetBar"] = targetBar
+                }
+                if let targetMlPerSecond = stage.targetMlPerSecond {
+                    row["targetMlPerSecond"] = targetMlPerSecond
+                }
+            }
+            if let exitWeightGrams = stage.exitWeightGrams {
+                row["exitWeightGrams"] = exitWeightGrams
+            }
+            if let exitTimeSeconds = stage.exitTimeSeconds {
+                row["exitTimeSeconds"] = exitTimeSeconds
+            }
+            if let exitWaterMl = stage.exitWaterMl {
+                row["exitWaterMl"] = exitWaterMl
+            }
+            if let safetyTimeoutSeconds = stage.safetyTimeoutSeconds {
+                row["safetyTimeoutSeconds"] = safetyTimeoutSeconds
+            }
+            if let safetyWaterMl = stage.safetyWaterMl {
+                row["safetyWaterMl"] = safetyWaterMl
+            }
+            return row
+        }
+
+        return [
+            "valueKind": "recipe_settings_not_live_readings",
+            "mode": "advanced",
+            "schema": recipe.schema,
+            "controlMode": recipe.controlMode,
+            "requiresScale": recipe.requiresScale,
+            "weightCompensationGrams": recipe.weightCompensationGrams,
+            "totalSafetyWaterBudgetMl": recipe.totalSafetyWaterBudgetMl,
+            "stages": stagesJSON,
+        ]
     }
 
     private static func recipeObject(_ recipe: RecipeSummary) -> [String: Any] {
@@ -1317,8 +1645,14 @@ public enum DomainReadOnlyQuery {
             "defaultDoseGrams": meta?.defaultDoseMg.map { Double($0) / 1_000.0 } ?? NSNull(),
             "lastGrind": (meta?.lastGrind.isEmpty == false) ? prefixUTF16(meta!.lastGrind, 80) : NSNull(),
         ]
-        if let defaultCurveId, let curveName = curveNames[defaultCurveId], !curveName.isEmpty {
-            obj["defaultCurveName"] = prefixUTF16(curveName, 100)
+        if let defaultCurveId {
+            let resolvedCurveName = curveNames[defaultCurveId]
+                ?? (DomainProposalTextPolicy.isValidAdvancedPresetCurveId(defaultCurveId)
+                    ? AdvancedCurveCatalog.template(for: defaultCurveId)?.name(localeIsZh: true)
+                    : nil)
+            if let resolvedCurveName, !resolvedCurveName.isEmpty {
+                obj["defaultCurveName"] = prefixUTF16(resolvedCurveName, 100)
+            }
         }
 
         if let meta {

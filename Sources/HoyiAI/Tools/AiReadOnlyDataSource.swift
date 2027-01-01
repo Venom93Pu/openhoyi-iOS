@@ -93,6 +93,8 @@ public protocol AiReadOnlyDataSource: Sendable {
     func curveSummaries() async -> [DomainReadOnlyQuery.CurveSummary]
     func customCurveDocument(id: String) async -> CustomCurveDocument?
     func factoryCurve(id: String) async -> FactoryCurve?
+    func advancedPresetCurves() async -> [CustomCurveDocument]
+    func advancedPresetCurve(id: String) async -> CustomCurveDocument?
     func beansSnapshot() async -> AiBeansReadOnlySnapshot
     func curveSequencesSnapshot() async -> AiCurveSequencesReadOnlySnapshot
     func curveSequenceDocument(id: String) async -> CurveSequenceDocument?
@@ -143,6 +145,47 @@ public protocol AiReadOnlyDataSource: Sendable {
 }
 
 public extension AiReadOnlyDataSource {
+    func advancedPresetCurves() async -> [CustomCurveDocument] {
+        AdvancedCurveCatalog.builtInDocuments()
+    }
+
+    func advancedPresetCurve(id: String) async -> CustomCurveDocument? {
+        guard DomainProposalTextPolicy.isValidAdvancedPresetCurveId(id),
+              let spec = AdvancedCurveCatalog.template(for: id) else {
+            return nil
+        }
+        return try? AdvancedCurveCatalog.toDocument(spec)
+    }
+
+    /// Returns curve summaries in canonical `custom + advancedPresets + factory` order,
+    /// automatically merging built-in `advancedPresetCurves()` if the conformer omitted them.
+    func resolvedCurveSummaries() async -> [DomainReadOnlyQuery.CurveSummary] {
+        let base = await curveSummaries()
+        var customRows: [DomainReadOnlyQuery.CurveSummary] = []
+        var presetRows: [DomainReadOnlyQuery.CurveSummary] = []
+        var factoryRows: [DomainReadOnlyQuery.CurveSummary] = []
+        var seenIds = Set<String>()
+
+        for row in base where seenIds.insert(row.id).inserted {
+            if row.origin == "advanced_preset" || DomainProposalTextPolicy.isValidAdvancedPresetCurveId(row.id) {
+                presetRows.append(row)
+            } else if row.origin == "factory" || DomainProposalTextPolicy.isValidFactoryCurveId(row.id) {
+                factoryRows.append(row)
+            } else {
+                customRows.append(row)
+            }
+        }
+
+        if presetRows.isEmpty {
+            let builtIn = await advancedPresetCurves()
+            for doc in builtIn where doc.isBuiltInPreset && doc.isAdvancedMode && seenIds.insert(doc.id).inserted {
+                presetRows.append(DomainReadOnlyQuery.fromDocument(doc))
+            }
+        }
+
+        return customRows + presetRows + factoryRows
+    }
+
     func isBatchInActiveExtraction(batchId _: String) async -> Bool { false }
     func isShotActive(shotId _: String) async -> Bool { false }
     func isCurveInUse(id _: String) async -> Bool { false }
@@ -365,8 +408,11 @@ public extension AiReadOnlyDataSource {
 
     func curveDisplayNames() async -> [String: String] {
         var names: [String: String] = [:]
-        for row in await curveSummaries() {
+        for row in await resolvedCurveSummaries() {
             names[row.id] = row.name
+        }
+        for preset in await advancedPresetCurves() where names[preset.id] == nil {
+            names[preset.id] = preset.name
         }
         for seq in await curveSequencesSnapshot().sequences where names[seq.id] == nil {
             names[seq.id] = seq.name
@@ -377,12 +423,16 @@ public extension AiReadOnlyDataSource {
     /// Pure read-only bean proposal validation using the snapshot overload of `DomainActionProposalValidator`.
     func validateBeanProposal(argumentsJSON: String) async throws -> DomainBeanProposal {
         let snapshot = await beansSnapshot()
-        let curves = await curveSummaries()
+        let curves = await resolvedCurveSummaries()
+        let presets = await advancedPresetCurves()
         let sequences = await curveSequencesSnapshot().sequences
 
         var bindableCurves = snapshot.curveNames
         for curve in curves where !curve.name.isEmpty {
             bindableCurves[curve.id] = curve.name
+        }
+        for preset in presets where !preset.name.isEmpty && bindableCurves[preset.id] == nil {
+            bindableCurves[preset.id] = preset.name
         }
         for seq in sequences where !seq.name.isEmpty {
             bindableCurves[seq.id] = seq.name

@@ -267,7 +267,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
 
         case .presentCurveCards:
             let json = await curveCardCollector.present(argumentsJSON: call.argumentsJSON) { curveId in
-                let liveRows = await dataSource.curveSummaries()
+                let liveRows = await dataSource.resolvedCurveSummaries()
                 return liveRows.first(where: { $0.id == curveId })
             }
             return makeResult(call: call, json: json)
@@ -373,7 +373,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             return makeResult(call: call, json: DomainReadOnlyQuery.invalidArgumentsJSON(), isError: true)
         }
 
-        let rows = await dataSource.curveSummaries()
+        let rows = await dataSource.resolvedCurveSummaries()
         let matching = rows.filter { row in
             query.isEmpty
                 || row.name.localizedCaseInsensitiveContains(query)
@@ -575,6 +575,9 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         guard let curveId, !curveId.isEmpty else { return nil }
         if let factory = await dataSource.factoryCurve(id: curveId) {
             return ShotPhysicsCurveReference(factoryCurve: factory)
+        }
+        if let preset = await dataSource.advancedPresetCurve(id: curveId) {
+            return ShotPhysicsCurveReference(customDocument: preset)
         }
         if let custom = await dataSource.customCurveDocument(id: curveId) {
             return ShotPhysicsCurveReference(customDocument: custom)
@@ -1375,14 +1378,14 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .machineContext:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Read-only snapshot of coffee machine settings, firmware version, weekly sleep schedule, and preset curve slots.",
+                description: "Read-only snapshot of coffee machine settings, firmware version, weekly sleep schedule, and preset curve slots (kind: factory / local / advanced_preset / sequence / empty).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"{"type":"object","properties":{}}"#)
             )
 
         case .curves:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Search and list local custom curves and bundled factory curves (read-only, paged up to 10 items).",
+                description: "Search and list local custom curves (schema 1-4), built-in advanced preset curves (`adv-preset-*`, origin=`advanced_preset`), and bundled factory curves (`factory-v3-*`), ordered `custom + advancedPresets + factory` (read-only, paged up to 10 items). Schema 4 curves emit `isAdvanced: true`, `mode: \"advanced\"`, `stageCount`, and nested `recipe` (`schema: 4`, `controlMode: \"mixed\"|\"flow\"|\"pressure\"|\"bloom\"`, `requiresScale`, `weightCompensationGrams`, `totalSafetyWaterBudgetMl`, full 1..20 `stages`; bloom stages omit `targetBar` and `targetMlPerSecond`).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1398,12 +1401,12 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .customCurveDocument:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Primary read-only tool to inspect full recipe parameters—including target brew temperature, target beverage weight/yield, and per-stage pressure/flow/water profile—for BOTH bundled factory curves (`factory-v3-001`..`factory-v3-100`, returning read-only `copyTemplate` + `sourceFingerprint`) AND local custom curves (`draft-*`, returning full schema-3 document).",
+                description: "Primary read-only tool to inspect full recipe parameters—including target brew temperature, target beverage weight/yield, and per-stage pressure/flow/bloom/water profile—for local custom curves (`draft-*`, schema 1-4 with `isAdvanced: true` on schema 4), built-in advanced presets (`adv-preset-*`, returning `origin: \"advanced_preset\"`, `readOnly: true`, `isAdvanced: true`, `sourceId`, `sourceFingerprint`, and Schema 4 `copyTemplate` without `id`), AND bundled factory curves (`factory-v3-001`..`factory-v3-100`, returning read-only `copyTemplate` + `sourceFingerprint`).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
-                    "id": {"type": "string", "description": "Curve ID (`factory-v3-001`..`factory-v3-100` for factory curves, or `draft-<uuid>` for custom curves)."}
+                    "id": {"type": "string", "description": "Curve ID (`draft-<uuid>` for custom curves, `adv-preset-*` for built-in advanced presets, or `factory-v3-001`..`factory-v3-100` for factory curves)."}
                   },
                   "required": ["id"]
                 }
@@ -1560,15 +1563,15 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeCustomCurve:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Stage a validated custom curve draft (`create`, `replace`, `copy_from_factory`, or `transcribe_screenshot`; optional `curve.category` in 深烘/中烘/浅烘/超萃) for user confirmation in the native editor. Never saves directly.",
+                description: "Stage a validated custom curve draft (`create`, `replace`, `copy_from_factory`, or `transcribe_screenshot`; optional `curve.category` in 深烘/中烘/浅烘/超萃) for user confirmation in the native editor. Supports legacy schema 1-3 AND advanced schema 4 (`schema: 4`, omit `configuration`, provide `advancedProfile` with `compensationHundredthsGram` and 1..20 `stages` using `action` in `pressure_constant`/`pressure_follow`/`flow`/`bloom` and `exitType` in `weight`/`time`/`water`). `copy_from_factory` accepts both `factory-v3-*` and `adv-preset-*` `sourceId`. ANTI-DEGRADATION: never replace an existing schema 4 advanced curve with a legacy schema 1-3 payload—keep schema 4 with `advancedProfile`, or use `propose_curve_meta` to rename/recategorize. Never saves directly.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
                     "operation": {"type": "string", "enum": ["create", "replace", "copy_from_factory", "transcribe_screenshot"]},
-                    "targetId": {"type": "string"},
-                    "sourceId": {"type": "string"},
-                    "curve": {"type": "object"},
+                    "targetId": {"type": "string", "description": "Existing custom `draft-<uuid>` ID for `replace`."},
+                    "sourceId": {"type": "string", "description": "Source ID (`factory-v3-001`..`factory-v3-100` or `adv-preset-*`) for `copy_from_factory`."},
+                    "curve": {"type": "object", "description": "Curve JSON object without `id` (schema 1-3 or schema 4 with `advancedProfile`)."},
                     "transcription": {"type": "object"}
                   },
                   "required": ["operation"]
@@ -1579,7 +1582,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeBeanEntry:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Stage a validated bean batch or v3 metadata draft (`create_bean_batch`, `add_batch_to_bean`, `edit_bean_batch`, `update_bean_flavor`) for user confirmation in the native editor. In `edit_bean_batch`, pass `null` to clear an optional field. Never saves directly.",
+                description: "Stage a validated bean batch or v3 metadata draft (`create_bean_batch`, `add_batch_to_bean`, `edit_bean_batch`, `update_bean_flavor`) for user confirmation in the native editor. `defaultCurveId` accepts `draft-*`, `adv-preset-*`, `factory-v3-*`, `seq-*`, `seq-preset-*`, or `null` to unbind. In `edit_bean_batch`, pass `null` to clear an optional field. Never saves directly.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1615,7 +1618,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                     "currency": {"type": "string"},
                     "storageStatus": {"type": "string"},
                     "remark": {"type": "string"},
-                    "defaultCurveId": {"type": "string"}
+                    "defaultCurveId": {"type": "string", "description": "Bindable curve/sequence ID (`draft-*`, `adv-preset-*`, `factory-v3-*`, `seq-*`, `seq-preset-*`), or `null` to unbind."}
                   },
                   "required": ["operation"]
                 }
@@ -1697,7 +1700,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeCurveSequence:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Stage a validated multi-stage curve sequence draft (`create`, `replace`, `copy_from_preset`) for user confirmation in the native editor. Never saves directly.",
+                description: "Stage a validated multi-stage curve sequence draft (`create`, `replace`, `copy_from_preset`) for user confirmation in the native editor. Advanced curves (schema 4 / `adv-preset-*`) cannot be used inside curve sequences. Never saves directly.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1753,7 +1756,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeCurveMeta:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Propose renaming or changing category (`深烘`/`中烘`/`浅烘`/`超萃`, or `null` to clear) of an editable custom `draft-*` curve. User confirms directly on the card with inline Undo.",
+                description: "Propose renaming or changing category (`深烘`/`中烘`/`浅烘`/`超萃`, or `null` to clear) of an editable custom `draft-*` curve (schema 1-4; preserves `advancedProfile` on schema 4 curves). Built-in `adv-preset-*` and `factory-v3-*` curves cannot be renamed directly. User confirms directly on the card with inline Undo.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1770,7 +1773,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeDeleteCurveOrSequence:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Propose soft-deleting a user custom curve (`draft-*`) or user sequence (`seq-*`). Built-in factory curves and preset sequences cannot be deleted. Requires destructive user confirmation with inline Undo.",
+                description: "Propose soft-deleting a user custom curve (`draft-*`) or user sequence (`seq-*`). Built-in factory curves (`factory-v3-*`), built-in advanced presets (`adv-preset-*`), and preset sequences (`seq-preset-*`) cannot be deleted. Requires destructive user confirmation with inline Undo.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1785,13 +1788,13 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposePresetSlot:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Propose binding or clearing a Home quick-start preset slot (`A`..`D` or `1`..`4`; pass `curveId: null` to clear). User confirms directly on the card with inline Undo.",
+                description: "Propose binding or clearing a Home quick-start preset slot (`A`..`D` or `1`..`4`; pass `curveId: null` to clear). Accepts `draft-*`, `adv-preset-*`, `factory-v3-*`, `seq-*`, or `seq-preset-*` seen in this turn. User confirms directly on the card with inline Undo.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
                     "slot": {"type": "string", "description": "Home preset slot A, B, C, or D (or 1..4)."},
-                    "curveId": {"type": "string", "description": "Exact curve or sequence ID seen in this turn, or null to clear."}
+                    "curveId": {"type": "string", "description": "Exact curve (`draft-*`, `adv-preset-*`, `factory-v3-*`) or sequence (`seq-*`, `seq-preset-*`) ID seen in this turn, or null to clear."}
                   },
                   "required": ["slot", "curveId"]
                 }

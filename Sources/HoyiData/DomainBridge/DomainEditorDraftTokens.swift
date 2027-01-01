@@ -16,6 +16,7 @@ public actor DomainEditorDraftTokens {
         let proposal: DomainCustomCurveProposal
         let store: CustomCurveStore
         let resolveFactory: @Sendable (String) async -> FactoryCurve?
+        let resolveAdvancedPreset: @Sendable (String) async -> CustomCurveDocument?
         let originCurrent: @Sendable () async -> Bool
         let onCommitted: @Sendable () async -> Void
         var inFlight: Bool = false
@@ -97,12 +98,20 @@ public actor DomainEditorDraftTokens {
         store: CustomCurveStore,
         resolveFactory: @escaping @Sendable (String) async -> FactoryCurve? = { _ in nil },
         originCurrent: @escaping @Sendable () async -> Bool = { true },
-        onCommitted: @escaping @Sendable () async -> Void = {}
+        onCommitted: @escaping @Sendable () async -> Void = {},
+        resolveAdvancedPreset: @escaping @Sendable (String) async -> CustomCurveDocument? = { id in
+            guard DomainProposalTextPolicy.isValidAdvancedPresetCurveId(id),
+                  let spec = AdvancedCurveCatalog.template(for: id) else {
+                return nil
+            }
+            return try? AdvancedCurveCatalog.toDocument(spec)
+        }
     ) async throws -> String {
         let entry = CurveEntry(
             proposal: proposal,
             store: store,
             resolveFactory: resolveFactory,
+            resolveAdvancedPreset: resolveAdvancedPreset,
             originCurrent: originCurrent,
             onCommitted: onCommitted
         )
@@ -182,11 +191,23 @@ public actor DomainEditorDraftTokens {
         }
         if let sourceId = entry.proposal.factorySourceId,
            let expectedFP = entry.proposal.factorySourceFingerprint {
-            guard let factory = await entry.resolveFactory(sourceId),
-                  let base = try? CustomCurveDocument.fromFactory(factory, id: entry.proposal.after.id),
-                  let actualFP = try? CustomCurveFingerprint.of(base),
-                  actualFP == expectedFP else {
-                return false
+            if DomainProposalTextPolicy.isValidAdvancedPresetCurveId(sourceId) {
+                guard let preset = await entry.resolveAdvancedPreset(sourceId),
+                      preset.id == sourceId,
+                      preset.isBuiltInPreset,
+                      preset.isAdvancedMode,
+                      let base = try? CustomCurveDocument.fromAdvancedPreset(preset, id: entry.proposal.after.id),
+                      let actualFP = try? CustomCurveFingerprint.of(base),
+                      actualFP == expectedFP else {
+                    return false
+                }
+            } else {
+                guard let factory = await entry.resolveFactory(sourceId),
+                      let base = try? CustomCurveDocument.fromFactory(factory, id: entry.proposal.after.id),
+                      let actualFP = try? CustomCurveFingerprint.of(base),
+                      actualFP == expectedFP else {
+                    return false
+                }
             }
         }
         return true
