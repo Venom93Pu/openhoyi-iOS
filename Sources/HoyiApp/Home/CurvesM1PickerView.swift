@@ -4,22 +4,15 @@ import HoyiProtocol
 import HoyiSession
 import SwiftUI
 
-/// Unified M2/M3 curve & sequence library:
-/// - 100 factory curves, user custom curves (`draft-*`), 10 read-only preset sequences (`seq-preset-*`), and user sequences (`seq-*`)
+/// Unified M2/M3/v0.10 curve & sequence library:
+/// - 100 factory curves, 4 read-only built-in advanced presets (`adv-preset-*`), user traditional
+///   & Schema 4 advanced curves (`draft-*`), 10 preset sequences (`seq-preset-*`), and user sequences (`seq-*`)
+/// - Canonical `CurveCategoryFilter` pills (`ALL -> ADVANCED -> SEQUENCE -> Dark/Medium/Light/Super`)
+///   + `customOnly` toggle backed by `CurveLibraryFilterPolicy.isUserCustom` (excluding built-in presets)
 /// - Proportional Master-Detail (`360pt` / `304pt` compact) on wide screens; list-first in-tab drill-in on narrow/portrait screens
-/// - Scope/category filter pills + `RECENT` / `MOST_USED` sorting backed by `store.curveUsageStatsById`
 /// - Persistent 6-second undo bar (`store.pendingDeletionBanner`) — never transient toast
-/// - Quick-slot binding (`1...4` / `PresetSlots.userFacingSlots`)
+/// - Quick-slot binding (`1...4` / `PresetSlots.userFacingSlots`) & App-only `0x08` lever write guard for advanced curves
 struct CurvesM1PickerView: View {
-    private enum LibraryScope: String, CaseIterable, Identifiable {
-        case all
-        case custom
-        case sequences
-        case factory
-
-        var id: String { rawValue }
-    }
-
     private enum SortOrder: String, CaseIterable, Identifiable {
         case defaultOrder
         case recent
@@ -32,6 +25,17 @@ struct CurvesM1PickerView: View {
         let id = UUID()
         let original: CustomCurveDocument?
         let prefill: CustomCurveDocument?
+        let startInAdvancedMode: Bool
+
+        init(
+            original: CustomCurveDocument?,
+            prefill: CustomCurveDocument?,
+            startInAdvancedMode: Bool = false
+        ) {
+            self.original = original
+            self.prefill = prefill
+            self.startInAdvancedMode = startInAdvancedMode
+        }
     }
 
     private struct SequenceEditorRequest: Identifiable {
@@ -48,8 +52,8 @@ struct CurvesM1PickerView: View {
     let decision: TaskLayoutDecision
 
     @State private var searchQuery: String = ""
-    @State private var selectedScope: LibraryScope = .all
-    @State private var selectedCategory: String = "all"
+    @State private var selectedCategory: CurveCategoryFilter = .all
+    @State private var customOnly: Bool = false
     @State private var sortOrder: SortOrder = .defaultOrder
     @State private var inspectedItemId: String?
     @State private var showingNarrowDetail: Bool = false
@@ -60,20 +64,13 @@ struct CurvesM1PickerView: View {
     @State private var shareSheetRequest: ShareSheetRequest?
     @State private var pendingShareItem: CurveLibraryItem?
     @State private var pendingDeleteItem: CurveLibraryItem?
+    @State private var isDuplicatingPreset: Bool = false
 
     @State private var filterHapticTrigger: Int = 0
     @State private var slotHapticTrigger: Int = 0
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
-
-    private let categories: [(id: String, key: String, zhCategory: String)] = [
-        ("all", "curve_category_all", ""),
-        ("dark", "curve_category_dark", "深烘"),
-        ("medium", "curve_category_medium", "中烘"),
-        ("light", "curve_category_light", "浅烘"),
-        ("super", "curve_category_super", "超萃"),
-    ]
 
     private var isPhotoWallpaper: Bool {
         store.pageBackgroundConfig.isPhoto
@@ -91,6 +88,16 @@ struct CurvesM1PickerView: View {
                 details: curve.tips,
                 controlProfile: nil,
                 factoryCurve: curve
+            )
+        }
+        let advPresetItems = store.builtInAdvancedPresetDocuments.map { doc in
+            CurveLibraryItem(
+                id: doc.id,
+                name: doc.name,
+                category: doc.category ?? "中烘",
+                details: "",
+                controlProfile: nil,
+                customDocument: doc
             )
         }
         let customItems = store.customCurves.map { doc in
@@ -123,47 +130,16 @@ struct CurvesM1PickerView: View {
                 sequenceDocument: seq
             )
         }
-        return factoryItems + customItems + presetItems + userSeqItems
+        return customItems + advPresetItems + factoryItems + presetItems + userSeqItems
     }
 
     private var filteredItems: [CurveLibraryItem] {
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let selectedCatZh = categories.first(where: { $0.id == selectedCategory })?.zhCategory ?? ""
-
-        let matched = allLibraryItems.filter { item in
-            switch selectedScope {
-            case .all:
-                break
-            case .custom:
-                guard item.customDocument != nil else { return false }
-            case .sequences:
-                guard item.sequenceDocument != nil else { return false }
-            case .factory:
-                guard item.factoryCurve != nil else { return false }
-            }
-
-            if selectedScope != .sequences && selectedCategory != "all" {
-                if let factory = item.factoryCurve {
-                    guard factory.category == selectedCategory else { return false }
-                } else if let custom = item.customDocument {
-                    guard custom.category == selectedCatZh else { return false }
-                } else {
-                    return false
-                }
-            }
-
-            if trimmed.isEmpty { return true }
-            if item.name.lowercased().contains(trimmed) || item.id.lowercased().contains(trimmed) {
-                return true
-            }
-            if let tips = item.factoryCurve?.tips, tips.lowercased().contains(trimmed) {
-                return true
-            }
-            if let note = item.sequenceDocument?.brewNote, note.lowercased().contains(trimmed) {
-                return true
-            }
-            return false
-        }
+        let matched = CurveLibraryFilterPolicy.filter(
+            allLibraryItems,
+            category: selectedCategory,
+            customOnly: customOnly,
+            query: searchQuery
+        )
 
         switch sortOrder {
         case .defaultOrder:
@@ -253,10 +229,10 @@ struct CurvesM1PickerView: View {
                                 .hoyiReadableContentWidth(enabled: true)
                         }
                     }
-                    .onChange(of: selectedScope) { _, _ in
+                    .onChange(of: selectedCategory) { _, _ in
                         proxy.scrollTo("curves_list_top", anchor: .top)
                     }
-                    .onChange(of: selectedCategory) { _, _ in
+                    .onChange(of: customOnly) { _, _ in
                         proxy.scrollTo("curves_list_top", anchor: .top)
                     }
                     .onChange(of: sortOrder) { _, _ in
@@ -285,10 +261,11 @@ struct CurvesM1PickerView: View {
         .sheet(item: $customEditorRequest, onDismiss: {
             store.consumePendingCurveAiHandoffIfNeeded()
         }) { req in
-            CustomCurveEditorView(
+            CurveEditorSheetHost(
                 store: store,
                 original: req.original,
                 prefill: req.prefill,
+                startInAdvancedMode: req.startInAdvancedMode,
                 onSaved: { saved in
                     inspectedItemId = saved.id
                 },
@@ -421,11 +398,11 @@ struct CurvesM1PickerView: View {
                 }
             }
 
-            // Creation & import toolbar (all 3 buttons remain directly reachable for fast access & UITests)
+            // Creation & import toolbar (all buttons directly reachable for fast access & UITests)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     Button {
-                        customEditorRequest = CustomEditorRequest(original: nil, prefill: nil)
+                        customEditorRequest = CustomEditorRequest(original: nil, prefill: nil, startInAdvancedMode: false)
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "plus")
@@ -438,6 +415,21 @@ struct CurvesM1PickerView: View {
                     }
                     .buttonStyle(.hoyiPrimary(shape: .capsule))
                     .accessibilityIdentifier("curves_new_custom_button")
+
+                    Button {
+                        customEditorRequest = CustomEditorRequest(original: nil, prefill: nil, startInAdvancedMode: true)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "waveform.path.ecg")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(strings.bi("新建高级曲线", "New Advanced"))
+                                .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
+                        }
+                        .padding(.horizontal, 14)
+                        .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .capsule))
+                    .accessibilityIdentifier("curves_new_advanced_button")
 
                     Button {
                         sequenceEditorRequest = SequenceEditorRequest(original: nil)
@@ -515,71 +507,72 @@ struct CurvesM1PickerView: View {
             .frame(minHeight: 48)
             .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
 
-            // Scope filter pills + sort selector
+            // Canonical category filter pills (`ALL -> ADVANCED -> SEQUENCE -> Dark/Medium/Light/Super`)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(LibraryScope.allCases) { scope in
-                        let selected = selectedScope == scope
+                HStack(spacing: 6) {
+                    ForEach(CurveCategoryFilter.allCases) { category in
+                        let selected = selectedCategory == category
                         Button {
-                            selectedScope = scope
+                            selectedCategory = category
                             filterHapticTrigger &+= 1
                         } label: {
-                            Text(scopeLabel(scope))
-                                .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500)
+                            Text(category.label(language: store.language))
+                                .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500, singleLine: true)
                                 .padding(.horizontal, 14)
                                 .hoyiTouchTarget()
                         }
                         .buttonStyle(selected ? .hoyiPrimary(shape: .capsule) : .hoyiSubtle(shape: .capsule))
+                        .accessibilityIdentifier("curves_category_\(category.rawValue)")
                     }
-
-                    Menu {
-                        ForEach(SortOrder.allCases) { order in
-                            Button {
-                                sortOrder = order
-                                filterHapticTrigger &+= 1
-                            } label: {
-                                if sortOrder == order {
-                                    Label(sortLabel(order), systemImage: "checkmark")
-                                } else {
-                                    Text(sortLabel(order))
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 12, weight: .medium))
-                            Text(sortLabel(sortOrder))
-                                .hoyiTypography(.navRailCompactLabel, weightOverride: 500)
-                        }
-                        .foregroundStyle(theme.ink)
-                        .padding(.horizontal, 12)
-                        .hoyiTouchTarget()
-                        .background(Capsule(style: .continuous).fill(theme.selected))
-                    }
-                    .accessibilityIdentifier("curves_sort_menu")
                 }
             }
 
-            // Category filter pills (applicable to factory/all curves; omitted on sequences & compact custom scope)
-            if selectedScope != .sequences && !(decision.compactHome && selectedScope == .custom) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(categories, id: \.id) { category in
-                            let selected = selectedCategory == category.id
-                            Button {
-                                selectedCategory = category.id
-                                filterHapticTrigger &+= 1
-                            } label: {
-                                Text(strings(category.key))
-                                    .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
-                                    .padding(.horizontal, 12)
-                                    .hoyiTouchTarget()
+            // Secondary filter strip: user-authored customOnly toggle (excludes built-in `adv-preset-*`) + sort menu
+            HStack(spacing: 8) {
+                Button {
+                    customOnly.toggle()
+                    filterHapticTrigger &+= 1
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: customOnly ? "checkmark.circle.fill" : "person.crop.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(strings.bi("仅我的自建", "My Custom Only"))
+                            .hoyiTypography(.caption, weightOverride: customOnly ? 700 : 500, singleLine: true)
+                    }
+                    .padding(.horizontal, 12)
+                    .hoyiTouchTarget()
+                }
+                .buttonStyle(customOnly ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
+                .accessibilityIdentifier("curves_custom_only_toggle")
+
+                Spacer(minLength: 4)
+
+                Menu {
+                    ForEach(SortOrder.allCases) { order in
+                        Button {
+                            sortOrder = order
+                            filterHapticTrigger &+= 1
+                        } label: {
+                            if sortOrder == order {
+                                Label(sortLabel(order), systemImage: "checkmark")
+                            } else {
+                                Text(sortLabel(order))
                             }
-                            .buttonStyle(selected ? .hoyiTinted(shape: .capsule) : .hoyiSubtle(shape: .capsule))
                         }
                     }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 12, weight: .medium))
+                        Text(sortLabel(sortOrder))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    }
+                    .foregroundStyle(theme.ink)
+                    .padding(.horizontal, 12)
+                    .hoyiTouchTarget()
+                    .background(Capsule(style: .continuous).fill(theme.selected))
                 }
+                .accessibilityIdentifier("curves_sort_menu")
             }
 
             if decision.twoPaneAllowed {
@@ -592,7 +585,7 @@ struct CurvesM1PickerView: View {
                             curveListRows
                         }
                     }
-                    .id("\(selectedScope.rawValue)|\(selectedCategory)|\(sortOrder.rawValue)|\(listThemeIdentity)")
+                    .id("\(selectedCategory.rawValue)|\(customOnly)|\(sortOrder.rawValue)|\(listThemeIdentity)")
                     .onChange(of: searchQuery) { _, _ in
                         proxy.scrollTo("curves_list_top", anchor: .top)
                     }
@@ -642,17 +635,22 @@ struct CurvesM1PickerView: View {
                             .hoyiSurface(.innerCell, cornerRadius: 8, photoWallpaper: isPhotoWallpaper)
 
                         VStack(alignment: .leading, spacing: 3) {
+                            let badge = CurveLibraryFilterPolicy.modeBadge(for: item)
                             HStack(spacing: 6) {
-                                Text(item.name)
+                                Text(CurveLibraryFilterPolicy.displayName(for: item, language: store.language))
                                     .hoyiTypography(.action, weightOverride: isActive ? 700 : 500)
                                     .foregroundStyle(theme.ink)
                                     .lineLimit(1)
                                 if isActive {
                                     badgePill(strings.bi("当前", "Active"), fill: theme.primary, text: theme.onPrimary)
-                                } else if item.customDocument != nil {
-                                    badgePill(strings.bi("自建", "Custom"), fill: theme.selected, text: theme.ink)
-                                } else if let seq = item.sequenceDocument {
-                                    badgePill(seq.isPreset ? strings.bi("预设", "Preset") : strings.bi("序列", "Seq"), fill: theme.selected, text: theme.ink)
+                                } else if badge == .advancedPreset || badge == .advancedCustom {
+                                    badgePill(
+                                        badge.label(language: store.language),
+                                        fill: theme.pressure.opacity(theme.isDark ? 0.24 : 0.14),
+                                        text: theme.pressure
+                                    )
+                                } else if badge != .factory {
+                                    badgePill(badge.label(language: store.language), fill: theme.selected, text: theme.ink)
                                 }
                             }
                             Text(rowSummary(for: item, usageCount: usageCount))
@@ -712,6 +710,8 @@ struct CurvesM1PickerView: View {
         return VStack(alignment: .leading, spacing: 16) {
             if let factory = item.factoryCurve {
                 factoryDetailSection(factory, item: item, isActive: isActive, stats: stats).hoyiTypeBoundary()
+            } else if let custom = item.customDocument, let advancedProfile = custom.advancedProfile {
+                advancedDetailSection(custom, profile: advancedProfile, item: item, isActive: isActive, stats: stats).hoyiTypeBoundary()
             } else if let custom = item.customDocument {
                 customDetailSection(custom, item: item, isActive: isActive, stats: stats).hoyiTypeBoundary()
             } else if let sequence = item.sequenceDocument {
@@ -762,10 +762,53 @@ struct CurvesM1PickerView: View {
                     }
                 }
             }
+
+            if item.isAdvancedCurve && store.isAdvancedCurveBlockedForLever(curveId: item.id, document: item.customDocument) {
+                HoyiHairlineDivider()
+                machineLeverAppOnlySection.hoyiTypeBoundary()
+            }
         }
         .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
         .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
         .hoyiTypeBoundary()
+    }
+
+    private var machineLeverAppOnlySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(strings.bi("咖啡机拨杆档位", "Machine Lever Slot"))
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                Spacer(minLength: 4)
+                badgePill(
+                    strings.bi("仅 App", "App only"),
+                    fill: theme.preheatAmber.opacity(theme.isDark ? 0.24 : 0.14),
+                    text: theme.preheatAmber
+                )
+                .accessibilityIdentifier("curve_lever_app_only_badge")
+            }
+
+            Button {} label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "iphone.radiowaves.left.and.right")
+                        .font(.system(size: 14, weight: .medium))
+                    Text(strings.bi("写入咖啡机拨杆（仅 App 执行）", "Write to Machine Lever (App only)"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget()
+            }
+            .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+            .disabled(true)
+            .accessibilityIdentifier("curve_lever_write_disabled_button")
+
+            Text(HoyiV010Strings.string("curve_advanced_app_only_hint", language: store.language))
+                .hoyiTypography(.caption)
+                .foregroundStyle(theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func factoryDetailSection(
@@ -794,11 +837,15 @@ struct CurvesM1PickerView: View {
                 .padding(12)
                 .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
-                paramTile(label: strings("task_chart_temperature"), value: "\(curve.temperatureC) °C", color: theme.temperature)
-                paramTile(label: strings.bi("总水量", "Water"), value: "\(curve.flowMl) ml", color: theme.water)
-                paramTile(label: strings.bi("预浸泡", "Preinfusion"), value: "\(curve.preinfusionSeconds) s", color: theme.flow)
-                paramTile(label: strings.bi("目标重量", "Target Wt"), value: curve.weightTenthsGram > 0 ? String(format: "%.1f g", Double(curve.weightTenthsGram) / 10.0) : "—", color: theme.weight)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    paramTile(label: strings("task_chart_temperature"), value: "\(curve.temperatureC) °C", color: theme.temperature)
+                    paramTile(label: strings.bi("总水量", "Water"), value: "\(curve.flowMl) ml", color: theme.water)
+                }
+                HStack(spacing: 8) {
+                    paramTile(label: strings.bi("预浸泡", "Preinfusion"), value: "\(curve.preinfusionSeconds) s", color: theme.flow)
+                    paramTile(label: strings.bi("目标重量", "Target Wt"), value: curve.weightTenthsGram > 0 ? String(format: "%.1f g", Double(curve.weightTenthsGram) / 10.0) : "—", color: theme.weight)
+                }
             }
 
             if !curve.tips.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -855,6 +902,196 @@ struct CurvesM1PickerView: View {
         }
     }
 
+    private func advancedDetailSection(
+        _ doc: CustomCurveDocument,
+        profile: AdvancedCurveProfile,
+        item: CurveLibraryItem,
+        isActive: Bool,
+        stats: CurveUsageStats?
+    ) -> some View {
+        let isPreset = item.isBuiltInAdvancedPreset
+        let stageLines = CurveLibraryFilterPolicy.stageDetailLines(
+            for: profile,
+            language: store.language,
+            includeSafetyGuard: false
+        )
+        let targetText: String = profile.finalTargetWeightHundredthsGram > 0
+            ? "\(CurveLibraryFilterPolicy.formatGramsCompact(hundredthsGram: profile.finalTargetWeightHundredthsGram)) g"
+            : HoyiV010Strings.string("curve_advanced_end_by_stage", language: store.language)
+        let stagesText = profile.stages.count == 1
+            ? HoyiV010Strings.string("curve_stage_single", language: store.language)
+            : HoyiV010Strings.format("curve_stage_count_format", language: store.language, profile.stages.count)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(CurveLibraryFilterPolicy.displayName(for: item, language: store.language))
+                    .hoyiTypography(.title, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        badgePill(
+                            CurveLibraryFilterPolicy.modeBadgeText(for: item, language: store.language),
+                            fill: theme.pressure.opacity(theme.isDark ? 0.24 : 0.14),
+                            text: theme.pressure
+                        )
+                        badgePill(
+                            CurveLibraryFilterPolicy.controlModeLabel(for: profile, language: store.language),
+                            fill: theme.selected,
+                            text: theme.ink
+                        )
+                        if profile.requiresScale {
+                            badgePill(
+                                HoyiV010Strings.string("curve_advanced_requires_scale", language: store.language),
+                                fill: theme.weight.opacity(theme.isDark ? 0.22 : 0.12),
+                                text: theme.weight
+                            )
+                        }
+                        if let cat = doc.category {
+                            badgePill(localizedRoastCategory(cat), fill: theme.innerCellFill, text: theme.muted)
+                        }
+                        if let stats, stats.count > 0 {
+                            badgePill(strings.bi("已用 \(stats.count) 次", "Used ×\(stats.count)"), fill: theme.innerCellFill, text: theme.muted)
+                        }
+                    }
+                }
+            }
+
+            CustomCurveSparklineView(document: doc, showAxes: true, showAreaFill: true)
+                .frame(maxWidth: .infinity)
+                .frame(height: 170)
+                .padding(12)
+                .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
+
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    paramTile(label: strings("task_chart_temperature"), value: "\(doc.temperatureC) °C", color: theme.temperature)
+                    paramTile(label: strings.bi("阶段数", "Stages"), value: stagesText, color: theme.pressure)
+                }
+                HStack(spacing: 8) {
+                    paramTile(label: strings.bi("结束条件", "End Target"), value: targetText, color: theme.weight)
+                    paramTile(label: strings.bi("安全水量", "Safety Water"), value: "\(profile.totalSafetyWaterBudgetMl) mL", color: theme.water)
+                }
+            }
+
+            // Full 1–20 stage breakdown
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(stageLines.enumerated()), id: \.offset) { idx, line in
+                    let stage = profile.stages[idx]
+                    let barColor: Color = stage.action.isFlow
+                        ? theme.tokens.waterFlow.color
+                        : (stage.action.isBloom ? theme.muted : theme.pressure)
+                    HStack(alignment: .top, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(barColor)
+                            .frame(width: 4, height: 16)
+                            .padding(.top, 2)
+                        Text(verbatim: line)
+                            .hoyiTypography(.caption, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+
+            if isPreset {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(strings.bi(
+                        "内置高级模板为只读，可直接设为当前冲煮方案，或复制为个人曲线自由调整 1–20 段参数。",
+                        "Built-in advanced templates are read-only. Select directly to brew, or duplicate to My Curves to customize."
+                    ))
+                    .hoyiTypography(.caption)
+                    .foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await duplicateAdvancedPreset(doc.id) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isDuplicatingPreset {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.system(size: 14, weight: .semibold))
+                                }
+                                Text(HoyiV010Strings.string("curve_advanced_copy_preset", language: store.language))
+                                    .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.84)
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity)
+                            .hoyiTouchTarget()
+                        }
+                        .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                        .disabled(isDuplicatingPreset)
+                        .accessibilityIdentifier("curves_duplicate_advanced_preset_button")
+
+                        Button {
+                            shareSheetRequest = ShareSheetRequest(item: item)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 14, weight: .medium))
+                                Text(strings.bi("分享", "Share"))
+                                    .hoyiTypography(.action, weightOverride: 500)
+                            }
+                            .padding(.horizontal, 12)
+                            .hoyiTouchTarget()
+                        }
+                        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                        .accessibilityIdentifier("curves_share_button")
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button {
+                        customEditorRequest = CustomEditorRequest(original: doc, prefill: nil, startInAdvancedMode: true)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 14, weight: .medium))
+                            Text(strings.bi("编辑", "Edit"))
+                                .hoyiTypography(.action, weightOverride: 500)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+
+                    Button {
+                        shareSheetRequest = ShareSheetRequest(item: item)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 14, weight: .medium))
+                            Text(strings.bi("分享", "Share"))
+                                .hoyiTypography(.action, weightOverride: 500)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityIdentifier("curves_share_button")
+
+                    Button {
+                        pendingDeleteItem = item
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 15, weight: .medium))
+                            .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityLabel(strings.bi("删除自定义曲线", "Delete Custom Curve"))
+                }
+            }
+        }
+    }
+
     private func customDetailSection(
         _ doc: CustomCurveDocument,
         item: CurveLibraryItem,
@@ -874,7 +1111,7 @@ struct CurvesM1PickerView: View {
                         text: theme.ink
                     )
                     if let cat = doc.category {
-                        badgePill(cat, fill: theme.innerCellFill, text: theme.muted)
+                        badgePill(localizedRoastCategory(cat), fill: theme.innerCellFill, text: theme.muted)
                     }
                     if let stats, stats.count > 0 {
                         badgePill(strings.bi("已用 \(stats.count) 次", "Used ×\(stats.count)"), fill: theme.innerCellFill, text: theme.muted)
@@ -888,17 +1125,21 @@ struct CurvesM1PickerView: View {
                 .padding(12)
                 .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
-                paramTile(label: strings("task_chart_temperature"), value: "\(doc.temperatureC) °C", color: theme.temperature)
-                paramTile(label: strings.bi("总水量", "Water"), value: "\(doc.assignedWaterTenthsMl / 10) ml", color: theme.water)
-                paramTile(label: strings.bi("预浸泡", "Preinfusion"), value: "\(doc.configuration?.preinfusionSeconds ?? 0) s", color: theme.flow)
-                paramTile(label: strings.bi("目标重量", "Target Wt"), value: doc.targetHundredthsGram > 0 ? String(format: "%.1f g", Double(doc.targetHundredthsGram) / 10.0) : "—", color: theme.weight)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    paramTile(label: strings("task_chart_temperature"), value: "\(doc.temperatureC) °C", color: theme.temperature)
+                    paramTile(label: strings.bi("总水量", "Water"), value: "\(doc.assignedWaterTenthsMl / 10) ml", color: theme.water)
+                }
+                HStack(spacing: 8) {
+                    paramTile(label: strings.bi("预浸泡", "Preinfusion"), value: "\(doc.configuration?.preinfusionSeconds ?? 0) s", color: theme.flow)
+                    paramTile(label: strings.bi("目标重量", "Target Wt"), value: doc.targetHundredthsGram > 0 ? String(format: "%.1f g", Double(doc.targetHundredthsGram) / 100.0) : "—", color: theme.weight)
+                }
             }
 
             HStack(spacing: 8) {
                 if doc.isEditable {
                     Button {
-                        customEditorRequest = CustomEditorRequest(original: doc, prefill: nil)
+                        customEditorRequest = CustomEditorRequest(original: doc, prefill: nil, startInAdvancedMode: false)
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "pencil")
@@ -1000,11 +1241,15 @@ struct CurvesM1PickerView: View {
                 .padding(12)
                 .hoyiSurface(.innerCell, cornerRadius: theme.cardRadius, photoWallpaper: isPhotoWallpaper)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
-                paramTile(label: strings.bi("轮数", "Runs"), value: "\(runs.count)", color: theme.primary)
-                paramTile(label: strings.bi("总水量", "Water"), value: "\(totalMl) ml", color: theme.water)
-                paramTile(label: strings("task_chart_temperature"), value: "\(runs.first?.desiredTemperatureC ?? 93) °C", color: theme.temperature)
-                paramTile(label: strings.bi("总时长", "Time"), value: "~\(totalSec) s", color: theme.flow)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    paramTile(label: strings.bi("轮数", "Runs"), value: "\(runs.count)", color: theme.primary)
+                    paramTile(label: strings.bi("总水量", "Water"), value: "\(totalMl) ml", color: theme.water)
+                }
+                HStack(spacing: 8) {
+                    paramTile(label: strings("task_chart_temperature"), value: "\(runs.first?.desiredTemperatureC ?? 93) °C", color: theme.temperature)
+                    paramTile(label: strings.bi("总时长", "Time"), value: "~\(totalSec) s", color: theme.flow)
+                }
             }
 
             if let note = CurveSequenceCatalog.preparationNote(for: seq) ?? seq.brewNote {
@@ -1077,26 +1322,20 @@ struct CurvesM1PickerView: View {
     private func rowSummary(for item: CurveLibraryItem, usageCount: Int64) -> String {
         let usageSuffix = usageCount > 0 ? " · ×\(usageCount)" : ""
         if let c = item.factoryCurve {
-            return "\(c.temperatureC)°C · \(c.flowMl) ml · \(c.segmentCount)\(strings.bi("段", " stg"))\(usageSuffix)"
+            let stagesText = c.segmentCount == 1
+                ? HoyiV010Strings.string("curve_stage_single", language: store.language)
+                : HoyiV010Strings.format("curve_stage_count_format", language: store.language, c.segmentCount)
+            return "\(c.temperatureC)°C · \(c.flowMl) mL · \(stagesText)\(usageSuffix)"
         }
         if let doc = item.customDocument {
-            return "\(doc.temperatureC)°C · \(doc.assignedWaterTenthsMl / 10) ml · \(doc.stages.count)\(strings.bi("段", " stg"))\(usageSuffix)"
+            return "\(CurveLibraryFilterPolicy.rowSummary(for: doc, language: store.language))\(usageSuffix)"
         }
         if let seq = item.sequenceDocument {
             let runs = seq.buildRuns()
             let totalMl = runs.reduce(0) { $0 + $1.plannedWaterMl }
-            return "\(runs.count)\(strings.bi("轮", " runs")) · \(totalMl) ml\(usageSuffix)"
+            return "\(runs.count)\(strings.bi("轮", " runs")) · \(totalMl) mL\(usageSuffix)"
         }
         return item.id
-    }
-
-    private func scopeLabel(_ scope: LibraryScope) -> String {
-        switch scope {
-        case .all: return strings.bi("全部", "All")
-        case .custom: return strings.bi("自建", "Custom")
-        case .sequences: return strings.bi("序列", "Sequences")
-        case .factory: return strings.bi("工厂", "Factory")
-        }
     }
 
     private func sortLabel(_ order: SortOrder) -> String {
@@ -1104,6 +1343,34 @@ struct CurvesM1PickerView: View {
         case .defaultOrder: return strings.bi("默认", "Default")
         case .recent: return strings.bi("最近", "Recent")
         case .mostUsed: return strings.bi("最常", "Most Used")
+        }
+    }
+
+    private func localizedRoastCategory(_ raw: String) -> String {
+        switch raw {
+        case "深烘": return HoyiV010Strings.string("curve_category_dark", language: store.language)
+        case "中烘": return HoyiV010Strings.string("curve_category_medium", language: store.language)
+        case "浅烘": return HoyiV010Strings.string("curve_category_light", language: store.language)
+        case "超萃": return HoyiV010Strings.string("curve_category_super", language: store.language)
+        default: return raw
+        }
+    }
+
+    private func duplicateAdvancedPreset(_ presetId: String) async {
+        guard !isDuplicatingPreset else { return }
+        isDuplicatingPreset = true
+        defer { isDuplicatingPreset = false }
+        do {
+            let copied = try await store.duplicateAdvancedPresetToMyCurves(presetId)
+            slotHapticTrigger &+= 1
+            inspectedItemId = copied.id
+            customEditorRequest = CustomEditorRequest(
+                original: copied,
+                prefill: nil,
+                startInAdvancedMode: true
+            )
+        } catch {
+            store.statusBannerMessage = error.localizedDescription
         }
     }
 

@@ -392,6 +392,13 @@ struct CurveSequenceEditorView: View {
                     "Total expanded runs must be 2–20 (currently \(totalRuns))"
                 ))
             }
+            if steps.contains(where: {
+                $0.curve.isAdvancedMode
+                    || $0.curve.isBuiltInPreset
+                    || ($0.sourceCurveId.map(AdvancedCurveProfile.isPresetId) ?? false)
+            }) {
+                issues.append(HoyiV010Strings.string("curve_advanced_sequence_blocked", language: store.language))
+            }
         }
         return Array(Set(issues)).sorted()
     }
@@ -1042,15 +1049,41 @@ struct CurveSequenceEditorView: View {
         }
     }
 
+    private var eligibleCurvesForSequence: [CustomCurveDocument] {
+        store.customCurves.filter { curve in
+            guard curve.isEditable, !curve.isAdvancedMode, !curve.isBuiltInPreset else {
+                return false
+            }
+            let item = CurveLibraryItem(
+                id: curve.id,
+                name: curve.name,
+                category: curve.category ?? "local-draft",
+                details: "",
+                controlProfile: nil,
+                customDocument: curve
+            )
+            return !store.isAdvancedCurveBlockedForSequence(item)
+        }
+    }
+
+    private var hasExcludedAdvancedCurves: Bool {
+        store.customCurves.contains { $0.isAdvancedMode || $0.isBuiltInPreset }
+            || !store.builtInAdvancedPresetDocuments.isEmpty
+    }
+
     private var cloneCurvePickerSheet: some View {
-        NavigationStack {
+        let candidates = eligibleCurvesForSequence
+        return NavigationStack {
             List {
-                if store.customCurves.isEmpty {
-                    Text(strings.bi("暂无已保存的自定义曲线，请先在曲线库新建。", "No custom curves yet. Create one from the library first."))
-                        .hoyiTypography(.auxiliary)
-                        .foregroundStyle(theme.muted)
+                if candidates.isEmpty {
+                    Text(strings.bi(
+                        "暂无可引入的传统自定义曲线（1–4 段），请先在曲线库新建。",
+                        "No eligible classic custom curves (1–4 stages) yet. Create one from the library first."
+                    ))
+                    .hoyiTypography(.auxiliary)
+                    .foregroundStyle(theme.muted)
                 } else {
-                    ForEach(store.customCurves.filter(\.isEditable), id: \.id) { curve in
+                    ForEach(candidates, id: \.id) { curve in
                         Button {
                             let cloned = CustomCurveDocument(
                                 id: CustomCurveDocument.newId(),
@@ -1079,7 +1112,7 @@ struct CurveSequenceEditorView: View {
                                     Text(curve.name)
                                         .hoyiTypography(.action, weightOverride: 500)
                                         .foregroundStyle(theme.ink)
-                                    Text("\(curve.temperatureC)°C · \(curve.assignedWaterTenthsMl / 10) ml")
+                                    Text(verbatim: "\(curve.temperatureC)°C · \(curve.assignedWaterTenthsMl / 10) ml")
                                         .hoyiTypography(.auxiliary)
                                         .foregroundStyle(theme.muted)
                                 }
@@ -1088,14 +1121,31 @@ struct CurveSequenceEditorView: View {
                         }
                     }
                 }
+
+                if hasExcludedAdvancedCurves {
+                    Section {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(theme.muted)
+                                .padding(.top, 2)
+                            Text(HoyiV010Strings.string("curve_advanced_sequence_blocked", language: store.language))
+                                .hoyiTypography(.caption)
+                                .foregroundStyle(theme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
             }
             .navigationTitle(strings.bi("从自定义曲线引入", "Pick Custom Curve"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(strings.bi("关闭", "Close")) { showCloneFromCurveSheet = false }
+                        .hoyiTouchTarget()
                 }
             }
         }
+        .hoyiTypeBoundary()
     }
 
     private func validationBanner(_ issues: [String]) -> some View {

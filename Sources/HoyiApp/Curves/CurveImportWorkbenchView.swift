@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import HoyiAI
 import HoyiData
 import HoyiPresentation
 import HoyiProtocol
@@ -54,6 +55,7 @@ struct CurveImportWorkbenchView: View {
     @State private var consumedIncomingURL: String?
     @State private var programmaticInputPending: String?
     @State private var statusMessage: String?
+    @State private var showConflictDiffSheet: Bool = false
 
     private var isPhotoWallpaper: Bool {
         if case .photo = store.pageBackgroundConfig.choice { return true }
@@ -66,6 +68,22 @@ struct CurveImportWorkbenchView: View {
         #else
         return AVCaptureDevice.default(for: .video) != nil
         #endif
+    }
+
+    private var conflictingExistingCurve: CustomCurveDocument? {
+        guard case .singleCurve(let doc) = decodedShare else { return nil }
+        guard let existing = store.customCurves.first(where: { $0.id == doc.id }), existing != doc else {
+            return nil
+        }
+        return existing
+    }
+
+    private var conflictingExistingSequence: CurveSequenceDocument? {
+        guard case .sequence(let seq) = decodedShare, !seq.isPreset else { return nil }
+        guard let existing = store.userSequences.first(where: { $0.id == seq.id }), existing != seq else {
+            return nil
+        }
+        return existing
     }
 
     private var conflictState: ExistingConflict {
@@ -152,6 +170,22 @@ struct CurveImportWorkbenchView: View {
                 allowsMultipleSelection: false
             ) { result in
                 handleImportedFileResult(result)
+            }
+            .sheet(isPresented: $showConflictDiffSheet) {
+                if let decodedShare {
+                    CurveImportConflictDiffSheet(
+                        share: decodedShare,
+                        existingCurve: conflictingExistingCurve,
+                        existingSequence: conflictingExistingSequence,
+                        language: store.language,
+                        photoWallpaper: isPhotoWallpaper,
+                        isSaving: isSaving,
+                        onSaveAsCopy: {
+                            showConflictDiffSheet = false
+                            Task { await saveShare(decodedShare, asCopy: true) }
+                        }
+                    )
+                }
             }
         }
     }
@@ -409,27 +443,119 @@ struct CurveImportWorkbenchView: View {
         ) {
             switch share {
             case .singleCurve(let doc):
-                HStack {
-                    Text(doc.name)
-                        .hoyiTypography(.section, weightOverride: 700)
+                if let adv = doc.advancedProfile {
+                    let stageLines = CurveLibraryFilterPolicy.stageDetailLines(
+                        for: adv,
+                        language: store.language,
+                        includeSafetyGuard: false
+                    )
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(doc.name)
+                            .hoyiTypography(.section, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                        Spacer(minLength: 4)
+                        Text(strings.bi("高级 · Share v3", "Advanced · Share v3"))
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.pressure)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule(style: .continuous).fill(theme.pressure.opacity(theme.isDark ? 0.22 : 0.12)))
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(CurveLibraryFilterPolicy.controlModeLabel(for: adv, language: store.language))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule(style: .continuous).fill(theme.selected))
+                        if adv.requiresScale {
+                            Text(HoyiV010Strings.string("curve_advanced_requires_scale", language: store.language))
+                                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                                .foregroundStyle(theme.weight)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule(style: .continuous).fill(theme.weight.opacity(theme.isDark ? 0.22 : 0.12)))
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    CurveStageSparklineView(profile: adv, showAxes: true, showAreaFill: true)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 152)
+                        .padding(10)
+                        .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+
+                    Text(CurveLibraryFilterPolicy.rowSummary(for: adv, temperatureC: doc.temperatureC, language: store.language))
+                        .hoyiTypography(.auxiliary, weightOverride: 550)
                         .foregroundStyle(theme.ink)
-                    Spacer()
-                    Text(doc.controlMode == .flow ? strings.bi("流控", "Flow") : strings.bi("压控", "Pressure"))
-                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                        .foregroundStyle(theme.ink)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule(style: .continuous).fill(theme.selected))
-                }
-                CustomCurveSparklineView(document: doc, showAxes: true)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 130)
+                        .monospacedDigit()
+
+                    HStack(spacing: 10) {
+                        Text(HoyiV010Strings.format("curve_advanced_safety_water_budget", language: store.language, adv.totalSafetyWaterBudgetMl))
+                            .hoyiTypography(.caption, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .monospacedDigit()
+                        if adv.compensationHundredthsGram != 0 {
+                            let comp = CurveLibraryFilterPolicy.formatGramsCompact(hundredthsGram: adv.compensationHundredthsGram)
+                            Text(HoyiV010Strings.format("curve_advanced_compensation_label", language: store.language, comp))
+                                .hoyiTypography(.caption, singleLine: true)
+                                .foregroundStyle(theme.muted)
+                                .monospacedDigit()
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(Array(stageLines.enumerated()), id: \.offset) { idx, line in
+                            let st = adv.stages[idx]
+                            let barColor: Color = st.action.isFlow
+                                ? theme.tokens.waterFlow.color
+                                : (st.action.isBloom ? theme.muted : theme.pressure)
+                            HStack(alignment: .top, spacing: 8) {
+                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                    .fill(barColor)
+                                    .frame(width: 4, height: 15)
+                                    .padding(.top, 2)
+                                Text(verbatim: line)
+                                    .hoyiTypography(.caption, weightOverride: 500)
+                                    .foregroundStyle(theme.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
                     .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
-                Text("\(doc.temperatureC)°C · \(doc.assignedWaterTenthsMl / 10) ml · \(doc.stages.count) \(strings.bi("段", "stages"))")
-                    .hoyiTypography(.auxiliary)
-                    .foregroundStyle(theme.muted)
-                    .monospacedDigit()
+
+                    Text(HoyiV010Strings.string("curve_advanced_app_only_hint", language: store.language))
+                        .hoyiTypography(.caption)
+                        .foregroundStyle(theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack {
+                        Text(doc.name)
+                            .hoyiTypography(.section, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                        Spacer()
+                        Text(doc.controlMode == .flow ? strings.bi("流控", "Flow") : strings.bi("压控", "Pressure"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .foregroundStyle(theme.ink)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule(style: .continuous).fill(theme.selected))
+                    }
+                    CustomCurveSparklineView(document: doc, showAxes: true)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 130)
+                        .padding(10)
+                        .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+                    Text(verbatim: "\(doc.temperatureC)°C · \(doc.assignedWaterTenthsMl / 10) ml · \(doc.stages.count) \(strings.bi("段", "stages"))")
+                        .hoyiTypography(.auxiliary)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
+                }
 
             case .sequence(let seq):
                 HStack {
@@ -473,14 +599,31 @@ struct CurveImportWorkbenchView: View {
             }
 
             if conflict == .conflictingContent {
-                alertBanner(
-                    title: strings.bi("检测到 ID 冲突", "ID Conflict Detected"),
-                    message: strings.bi(
-                        "本地已存在同 ID 但内容不同的配方。为保护原记录，请点击“另存为副本”。",
-                        "A different recipe with the same ID already exists locally. Save as a copy to avoid overwriting it."
-                    ),
-                    color: theme.preheatAmber
-                )
+                VStack(alignment: .leading, spacing: 8) {
+                    alertBanner(
+                        title: strings.bi("检测到 ID 冲突", "ID Conflict Detected"),
+                        message: strings.bi(
+                            "本地已存在同 ID 但内容不同的配方。为保护原记录，请查看差异对比或点击“另存为副本”。",
+                            "A different recipe with the same ID already exists locally. Inspect the diff or save as a copy to keep the existing one."
+                        ),
+                        color: theme.preheatAmber
+                    )
+
+                    Button {
+                        showConflictDiffSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(strings.bi("查看冲突差异对比", "View Conflict Diff"))
+                                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiTouchTarget()
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                    .accessibilityIdentifier("curve_import_conflict_diff_button")
+                }
             } else if conflict == .alreadyExists {
                 alertBanner(
                     title: strings.bi("配方已存在", "Already Imported"),
@@ -768,7 +911,20 @@ struct CurveImportWorkbenchView: View {
             errorMessage = error.description
         } catch let error as CurveShareError {
             guard rawInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
-            errorMessage = error.description
+            switch error {
+            case .unsupportedVersion(let found, let maxSupported):
+                errorMessage = strings.bi(
+                    "此分享链接使用协议版本 v\(found)，高于当前支持上限（v\(maxSupported)），请更新 OpenHOYI 后重试。",
+                    "This share link uses version v\(found), which is newer than this app supports (up to v\(maxSupported)). Update OpenHOYI and try again."
+                )
+            case .checksumMismatch:
+                errorMessage = strings.bi(
+                    "分享内容校验失败，请确认链接或二维码完整无缺失。",
+                    "Share payload checksum mismatch. Check that the link or QR code is complete."
+                )
+            case .invalidPayload:
+                errorMessage = error.description
+            }
         } catch let error as XBloomImportError {
             guard rawInput.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
             errorMessage = error.description
@@ -841,6 +997,191 @@ struct CurveImportWorkbenchView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+// MARK: - Conflict Diff Modal (Traditional, Schema 4 Advanced 1–20 Stages, & Sequence)
+
+private struct CurveImportConflictDiffSheet: View {
+    let share: DecodedCurveShare
+    let existingCurve: CustomCurveDocument?
+    let existingSequence: CurveSequenceDocument?
+    let language: AppLanguage
+    let photoWallpaper: Bool
+    let isSaving: Bool
+    let onSaveAsCopy: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch share {
+                    case .singleCurve(let incoming):
+                        if let existing = existingCurve {
+                            curveComparisonContent(existing: existing, incoming: incoming)
+                        }
+                    case .sequence(let incoming):
+                        if let existing = existingSequence {
+                            sequenceComparisonContent(existing: existing, incoming: incoming)
+                        }
+                    }
+
+                    Button(action: onSaveAsCopy) {
+                        HStack(spacing: 8) {
+                            if isSaving { ProgressView().tint(theme.onPrimary) }
+                            Text(strings.bi("另存为副本（保留本地原配方）", "Save as Copy (Keep Existing)"))
+                                .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiPrimaryTouchTarget()
+                    }
+                    .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
+                    .disabled(isSaving)
+                    .accessibilityIdentifier("curve_import_conflict_save_copy_button")
+                }
+                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                .hoyiReadableContentWidth(enabled: true)
+            }
+            .hoyiTypeBoundary()
+            .background(theme.page)
+            .navigationTitle(strings.bi("导入冲突对比", "Import Conflict Diff"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(strings.bi("关闭", "Close")) { dismiss() }
+                        .hoyiTouchTarget()
+                }
+            }
+        }
+        .hoyiTypeBoundary()
+    }
+
+    @ViewBuilder
+    private func curveComparisonContent(
+        existing: CustomCurveDocument,
+        incoming: CustomCurveDocument
+    ) -> some View {
+        let diffs = AiCurveRecipeChanges.from(
+            before: existing,
+            after: incoming,
+            localeIsZh: language == .chinese
+        )
+
+        HoyiGroupedSection(
+            title: strings.bi("本地已有曲线", "Existing Local Curve"),
+            photoWallpaper: photoWallpaper
+        ) {
+            Text(existing.name)
+                .hoyiTypography(.action, weightOverride: 700)
+                .foregroundStyle(theme.ink)
+            CustomCurveSparklineView(document: existing, showAxes: true, showAreaFill: true)
+                .frame(maxWidth: .infinity)
+                .frame(height: 124)
+                .padding(8)
+                .hoyiSurface(.innerCell, photoWallpaper: photoWallpaper)
+            Text(CurveLibraryFilterPolicy.rowSummary(for: existing, language: language))
+                .hoyiTypography(.caption)
+                .foregroundStyle(theme.muted)
+                .monospacedDigit()
+        }
+        .hoyiTypeBoundary()
+
+        HoyiGroupedSection(
+            title: strings.bi("待导入曲线", "Incoming Curve"),
+            photoWallpaper: photoWallpaper
+        ) {
+            Text(incoming.name)
+                .hoyiTypography(.action, weightOverride: 700)
+                .foregroundStyle(theme.ink)
+            CustomCurveSparklineView(document: incoming, showAxes: true, showAreaFill: true)
+                .frame(maxWidth: .infinity)
+                .frame(height: 124)
+                .padding(8)
+                .hoyiSurface(.innerCell, photoWallpaper: photoWallpaper)
+            Text(CurveLibraryFilterPolicy.rowSummary(for: incoming, language: language))
+                .hoyiTypography(.caption)
+                .foregroundStyle(theme.muted)
+                .monospacedDigit()
+        }
+        .hoyiTypeBoundary()
+
+        HoyiGroupedSection(
+            title: strings.bi("逐项差异明细（\(diffs.count) 项）", "Detailed Differences (\(diffs.count))"),
+            photoWallpaper: photoWallpaper
+        ) {
+            if diffs.isEmpty {
+                Text(strings.bi("仅内部标识或元数据存在细微差异。", "Only metadata or identifiers differ."))
+                    .hoyiTypography(.auxiliary)
+                    .foregroundStyle(theme.muted)
+            } else {
+                ForEach(Array(diffs.enumerated()), id: \.offset) { idx, diff in
+                    if idx > 0 { HoyiHairlineDivider() }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(diff.label)
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(diff.before)
+                                .hoyiTypography(.caption)
+                                .foregroundStyle(theme.muted)
+                                .strikethrough(true, color: theme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("→")
+                                .hoyiTypography(.caption, weightOverride: 700)
+                                .foregroundStyle(theme.pressure)
+                            Text(diff.after)
+                                .hoyiTypography(.caption, weightOverride: 550)
+                                .foregroundStyle(theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .hoyiTypeBoundary()
+    }
+
+    @ViewBuilder
+    private func sequenceComparisonContent(
+        existing: CurveSequenceDocument,
+        incoming: CurveSequenceDocument
+    ) -> some View {
+        let existingRuns = existing.buildRuns()
+        let incomingRuns = incoming.buildRuns()
+        HoyiGroupedSection(
+            title: strings.bi("编排序列对比", "Sequence Comparison"),
+            photoWallpaper: photoWallpaper
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(strings.bi("本地：\(existing.name)（\(existingRuns.count) 轮 · \(existingRuns.reduce(0) { $0 + $1.plannedWaterMl }) mL）", "Local: \(existing.name) (\(existingRuns.count) runs · \(existingRuns.reduce(0) { $0 + $1.plannedWaterMl }) mL)"))
+                    .hoyiTypography(.caption)
+                    .foregroundStyle(theme.muted)
+                SequenceTimelinePreviewView(document: existing, showAxes: true)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 96)
+                    .padding(8)
+                    .hoyiSurface(.innerCell, photoWallpaper: photoWallpaper)
+
+                HoyiHairlineDivider()
+
+                Text(strings.bi("待导入：\(incoming.name)（\(incomingRuns.count) 轮 · \(incomingRuns.reduce(0) { $0 + $1.plannedWaterMl }) mL）", "Incoming: \(incoming.name) (\(incomingRuns.count) runs · \(incomingRuns.reduce(0) { $0 + $1.plannedWaterMl }) mL)"))
+                    .hoyiTypography(.caption, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
+                SequenceTimelinePreviewView(document: incoming, showAxes: true)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 96)
+                    .padding(8)
+                    .hoyiSurface(.innerCell, photoWallpaper: photoWallpaper)
+            }
+        }
+        .hoyiTypeBoundary()
     }
 }
 

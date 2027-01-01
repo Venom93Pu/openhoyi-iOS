@@ -3,9 +3,10 @@ import HoyiPresentation
 import HoyiProtocol
 import SwiftUI
 
-/// Live SwiftUI `Canvas` sparkline for any `CustomCurveDocument` (schema 1/2/3).
-/// Delegates to shared `CurveStageSparklineView` for smooth Fritsch–Carlson splines,
-/// seamless area fills, C¹ hybrid pressure↔flow gradient bridges, locked semantic colors,
+/// Live SwiftUI `Canvas` sparkline for any `CustomCurveDocument` (Schema 1/2/3 traditional
+/// or Schema 4 advanced 1–20 stages). Delegates to shared `CurveStageSparklineView` for smooth
+/// Fritsch–Carlson splines, seamless area fills, C¹ hybrid pressure↔flow gradient bridges,
+/// locked semantic colors, dashed follow-pressure/bloom strokes, stage cut annotations,
 /// and optional non-scrolling tap-to-select stage navigation.
 struct CustomCurveSparklineView: View {
     let document: CustomCurveDocument
@@ -17,10 +18,13 @@ struct CustomCurveSparklineView: View {
 
     var body: some View {
         let stages = CurveStageSplinePlanner.stages(from: document)
-        let isFlowPrimary = document.controlMode == .flow || document.controlMode == .flowRaw
+        let isFlowPrimary: Bool = document.advancedProfile.map { $0.hasFlow && !$0.hasPressure }
+            ?? (document.controlMode == .flow || document.controlMode == .flowRaw)
+        let waterMl: Int = document.advancedProfile?.totalSafetyWaterBudgetMl
+            ?? (document.assignedWaterTenthsMl / 10)
         CurveStageSparklineView(
             stages: stages,
-            totalWaterMl: document.assignedWaterTenthsMl / 10,
+            totalWaterMl: waterMl,
             showAxes: showAxes,
             showAreaFill: showAreaFill,
             hasFlowFallback: isFlowPrimary,
@@ -68,6 +72,7 @@ struct CustomCurveEditorView: View {
     var isEmbeddedStepEditor: Bool = false
     var aiDraftBanner: String? = nil
     var customSaveAction: ((CustomCurveDocument) async throws -> CustomCurveDocument)? = nil
+    var onSwitchToAdvanced: ((CustomCurveDocument) -> Void)? = nil
     var onSaved: ((CustomCurveDocument) -> Void)?
     var onDeleted: (() -> Void)?
 
@@ -113,6 +118,7 @@ struct CustomCurveEditorView: View {
         isEmbeddedStepEditor: Bool = false,
         aiDraftBanner: String? = nil,
         customSaveAction: ((CustomCurveDocument) async throws -> CustomCurveDocument)? = nil,
+        onSwitchToAdvanced: ((CustomCurveDocument) -> Void)? = nil,
         onSaved: ((CustomCurveDocument) -> Void)? = nil,
         onDeleted: (() -> Void)? = nil
     ) {
@@ -121,6 +127,7 @@ struct CustomCurveEditorView: View {
         self.isEmbeddedStepEditor = isEmbeddedStepEditor
         self.aiDraftBanner = aiDraftBanner
         self.customSaveAction = customSaveAction
+        self.onSwitchToAdvanced = onSwitchToAdvanced
         self.onSaved = onSaved
         self.onDeleted = onDeleted
 
@@ -403,6 +410,9 @@ struct CustomCurveEditorView: View {
                             readOnlyNoticeCard
                         } else {
                             experiencePickerBar.hoyiTypeBoundary()
+                            if !isEmbeddedStepEditor {
+                                upgradeToAdvancedCard.hoyiTypeBoundary()
+                            }
                         }
 
                         previewCard(scrollProxy: scrollProxy).hoyiTypeBoundary()
@@ -495,6 +505,77 @@ struct CustomCurveEditorView: View {
                 syncSemanticFromCanonicalDocument()
             }
             clampSelectedStageIndex()
+        }
+    }
+
+    private var upgradeToAdvancedCard: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(strings.bi("高级模式（1–20 段）", "Advanced Mode (1–20 Stages)"))
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.ink)
+                Text(strings.bi(
+                    "无损升级，支持按液重 / 时间 / 水量切段与压流混搭。",
+                    "Lossless upgrade for weight/time/water cuts and mixed pressure/flow."
+                ))
+                .hoyiTypography(.navBottomLabel)
+                .foregroundStyle(theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            Button {
+                upgradeCurrentDraftToAdvanced()
+            } label: {
+                Text(HoyiV010Strings.string("curve_advanced_convert_to_advanced", language: store.language))
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .padding(.horizontal, 12)
+                    .hoyiTouchTarget()
+            }
+            .buttonStyle(.hoyiTinted(shape: .capsule))
+            .disabled(isSaving)
+            .accessibilityIdentifier("custom_curve_upgrade_to_advanced_button")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.card, cornerRadius: theme.groupedCardRadius, photoWallpaper: isPhotoWallpaper)
+    }
+
+    private func upgradeCurrentDraftToAdvanced() {
+        errorMessage = nil
+        stepperHapticTrigger &+= 1
+        let doc = candidateDocument
+        do {
+            let profile = try AdvancedCurveMapper.fromTraditional(doc)
+            let upgraded = CustomCurveDocument(
+                id: doc.id,
+                name: doc.name,
+                temperatureC: doc.temperatureC,
+                targetHundredthsGram: profile.finalTargetWeightHundredthsGram,
+                controlMode: (profile.hasFlow && !profile.hasPressure) ? .flow : .pressure,
+                stages: profile.legacySummaryStages(),
+                totalWaterLimitMl: profile.totalSafetyWaterBudgetMl,
+                configuration: nil,
+                category: doc.category,
+                advancedProfile: profile
+            )
+            try upgraded.validate()
+            if let onSwitchToAdvanced {
+                onSwitchToAdvanced(upgraded)
+            } else {
+                Task {
+                    isSaving = true
+                    defer { isSaving = false }
+                    do {
+                        let saved = try await store.convertTraditionalToAdvanced(doc)
+                        onSaved?(saved)
+                        dismiss()
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 

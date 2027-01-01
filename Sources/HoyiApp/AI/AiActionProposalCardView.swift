@@ -846,10 +846,35 @@ private struct AiCurveMetaProposalBodyView: View {
     let proposal: DomainCurveMetaProposal
     let photoWallpaper: Bool
 
+    @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+
+    private var preservedAdvancedStageCount: Int? {
+        guard let doc = try? CustomCurveDocument.decode(proposal.expectedDocumentJSON),
+              let adv = doc.advancedProfile else {
+            return nil
+        }
+        return adv.stages.count
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let stageCount = preservedAdvancedStageCount {
+                HStack(spacing: 6) {
+                    Text(HoyiV010Strings.string("curve_badge_advanced_custom", language: strings.language))
+                        .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                        .foregroundStyle(theme.pressure)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule(style: .continuous).fill(theme.pressure.opacity(theme.isDark ? 0.20 : 0.12)))
+                    Text(strings.bi(
+                        "完整保留全部 \(stageCount) 段高级参数",
+                        "Preserves all \(stageCount) advanced stages"
+                    ))
+                    .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                }
+            }
             if proposal.beforeName != proposal.afterName {
                 AiDiffLineView(item: AiFieldDiffItem(
                     id: "curve_name",
@@ -904,11 +929,24 @@ private struct AiPresetSlotProposalBodyView: View {
     let proposal: DomainPresetSlotProposal
     let photoWallpaper: Bool
 
+    @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+
+    private var bindsAdvancedPreset: Bool {
+        proposal.afterCurveId.map(AdvancedCurveProfile.isPresetId) ?? false
+    }
 
     var body: some View {
         let slotLabel = (try? PresetSlots.label(slot: proposal.slot)) ?? "\(proposal.slot)"
         VStack(alignment: .leading, spacing: 6) {
+            if bindsAdvancedPreset {
+                Text(HoyiV010Strings.string("curve_badge_advanced_preset", language: strings.language))
+                    .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.pressure)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule(style: .continuous).fill(theme.pressure.opacity(theme.isDark ? 0.20 : 0.12)))
+            }
             AiDiffLineView(item: AiFieldDiffItem(
                 id: "slot_\(proposal.slot)",
                 label: strings.bi("首页快捷槽位 \(slotLabel)", "Home Preset Slot \(slotLabel)"),
@@ -1005,7 +1043,13 @@ private struct AiBeanProposalBodyView: View {
             addDiff("roastedOn", label: strings.bi("烘焙日期", "Roasted On"), before: base.roastedOn, after: proposal.roastedOn, showClear: true)
             addDiff("openedOn", label: strings.bi("开封日期", "Opened On"), before: base.openedOn, after: proposal.openedOn, showClear: true)
             addDiff("remark", label: strings.bi("批次备注", "Remark"), before: base.remark, after: proposal.remark, showClear: true)
-            addDiff("defaultCurveId", label: strings.bi("默认推荐曲线", "Default Curve"), before: base.defaultCurveId, after: proposal.defaultCurveId, showClear: true)
+            addDiff(
+                "defaultCurveId",
+                label: strings.bi("默认推荐曲线", "Default Curve"),
+                before: formatCurveReference(base.defaultCurveId),
+                after: formatCurveReference(proposal.defaultCurveId),
+                showClear: true
+            )
         } else {
             addDiff("flavorNotes", label: strings.bi("风味描述", "Flavor Notes"), before: proposal.previousFlavor, after: proposal.flavorNotes)
             addDiff("roaster", label: strings.bi("烘焙商", "Roaster"), before: nil, after: proposal.roaster)
@@ -1022,8 +1066,20 @@ private struct AiBeanProposalBodyView: View {
             addDiff("purchasedOn", label: strings.bi("购买日期", "Purchased On"), before: nil, after: proposal.purchasedOn)
             addDiff("openedOn", label: strings.bi("开封日期", "Opened On"), before: nil, after: proposal.openedOn)
             addDiff("remark", label: strings.bi("备注", "Remark"), before: nil, after: proposal.remark)
+            addDiff("defaultCurveId", label: strings.bi("默认推荐曲线", "Default Curve"), before: nil, after: formatCurveReference(proposal.defaultCurveId))
         }
         return rows
+    }
+
+    private func formatCurveReference(_ rawId: String?) -> String? {
+        guard let rawId else { return nil }
+        let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let spec = AdvancedCurveCatalog.template(for: trimmed) {
+            let badge = HoyiV010Strings.string("curve_badge_advanced_preset", language: strings.language)
+            return "\(spec.name(localeIsZh: strings.language == .chinese))（\(badge)）"
+        }
+        return trimmed
     }
 
     var body: some View {

@@ -7,8 +7,8 @@ import SwiftUI
 /// Transcript card for an AI custom-curve draft proposal (`DomainCustomCurveProposal`).
 ///
 /// Reuses the single unified smooth `CustomCurveSparklineView` / `CurveStageSparklineView`
-/// (pressure blue `#2B62D6`/`#6CA0FF` + flow cyan `#00758F`/`#4AC3D4` + C¹ gradient bridge)
-/// and enforces explicit zero-direct-write / zero-machine-control messaging.
+/// (pressure blue, follow dashed, flow cyan/teal, bloom dashed baseline, C¹ gradient bridges)
+/// and renders full 1–20 stage summaries & `AiCurveRecipeChanges` diffs for Schema 4 drafts.
 struct AiCurveProposalCardView: View {
     let item: AiDisplayedCurveProposal
     var photoWallpaper: Bool = false
@@ -18,6 +18,10 @@ struct AiCurveProposalCardView: View {
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
+    private var isZh: Bool {
+        strings.language == .chinese
+    }
+
     private var doc: CustomCurveDocument {
         item.proposal.after
     }
@@ -25,10 +29,18 @@ struct AiCurveProposalCardView: View {
     private var operationTitle: String {
         switch item.proposal.operation {
         case .create:
-            return strings.bi("新建自定义曲线草稿", "New Custom Curve Draft")
+            return doc.isAdvancedMode
+                ? strings.bi("新建高级曲线草稿", "New Advanced Profile Draft")
+                : strings.bi("新建自定义曲线草稿", "New Custom Curve Draft")
         case .replace:
-            return strings.bi("修改自定义曲线草稿", "Update Custom Curve Draft")
+            return doc.isAdvancedMode
+                ? strings.bi("修改高级曲线草稿", "Update Advanced Profile Draft")
+                : strings.bi("修改自定义曲线草稿", "Update Custom Curve Draft")
         case .copyFromFactory:
+            if item.proposal.factorySourceTag == "advanced-preset"
+                || (item.proposal.factorySourceId.map(AdvancedCurveProfile.isPresetId) ?? false) {
+                return strings.bi("基于高级预设派生草稿", "Copy from Advanced Preset Draft")
+            }
             return strings.bi("基于工厂曲线派生草稿", "Copy from Factory Curve Draft")
         case .transcribeScreenshot:
             return strings.bi("识图提取曲线草稿", "Transcribed Curve Draft")
@@ -36,10 +48,24 @@ struct AiCurveProposalCardView: View {
     }
 
     private var waterMl: Int {
-        doc.totalWaterLimitMl ?? (doc.assignedWaterTenthsMl / 10)
+        if let adv = doc.advancedProfile {
+            return adv.totalSafetyWaterBudgetMl
+        }
+        return doc.totalWaterLimitMl ?? (doc.assignedWaterTenthsMl / 10)
+    }
+
+    private var stageCount: Int {
+        doc.advancedProfile?.stages.count ?? doc.stages.count
+    }
+
+    private var effectiveTargetWeightHg: Int {
+        doc.advancedProfile?.finalTargetWeightHundredthsGram ?? doc.targetHundredthsGram
     }
 
     private var controlModeLabel: String {
+        if let adv = doc.advancedProfile {
+            return CurveLibraryFilterPolicy.controlModeLabel(for: adv, language: strings.language)
+        }
         if doc.controlMode == .flow {
             return strings.bi("变流控制", "Flow Control")
         }
@@ -48,9 +74,16 @@ struct AiCurveProposalCardView: View {
             : strings.bi("经典压力", "Classic Pressure")
     }
 
+    private var modeBadgeText: String? {
+        guard doc.isAdvancedMode else { return nil }
+        return doc.isBuiltInPreset
+            ? HoyiV010Strings.string("curve_badge_advanced_preset", language: strings.language)
+            : HoyiV010Strings.string("curve_badge_advanced_custom", language: strings.language)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Header row: Operation + Safety badge + Revision
+            // Header row: Operation + Advanced badge + Status
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -60,12 +93,20 @@ struct AiCurveProposalCardView: View {
                         Text(operationTitle)
                             .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                             .foregroundStyle(theme.pressure)
+                        if let modeBadgeText {
+                            pillLabel(modeBadgeText, color: theme.pressure)
+                        }
                     }
 
                     Text(doc.name)
                         .hoyiTypography(.action, weightOverride: 700)
                         .foregroundStyle(theme.ink)
                         .lineLimit(2)
+
+                    Text(AiCurveWritePresentation.headerSubtitle(for: doc, localeIsZh: isZh))
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
                 }
 
                 Spacer(minLength: 4)
@@ -84,10 +125,10 @@ struct AiCurveProposalCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            // Unified pressure-blue / flow-cyan smooth spline preview with C1 gradient bridge
+            // Unified smooth spline preview (supports Schema 1–3 & Schema 4 1–20 stages)
             CustomCurveSparklineView(document: doc, showAxes: true, showAreaFill: true)
                 .frame(maxWidth: .infinity)
-                .frame(height: 132)
+                .frame(height: doc.isAdvancedMode ? 148 : 132)
                 .padding(10)
                 .hoyiSurface(.innerCell, photoWallpaper: photoWallpaper)
 
@@ -95,10 +136,15 @@ struct AiCurveProposalCardView: View {
             HStack(spacing: 10) {
                 metricTag("\(doc.temperatureC)°C", color: theme.temperature)
                 metricTag("\(waterMl) mL", color: theme.water)
-                metricTag("\(doc.stages.count)\(strings.bi("段", " stg"))", color: theme.ink)
-                if doc.targetHundredthsGram > 0 {
+                metricTag(
+                    stageCount == 1
+                        ? HoyiV010Strings.string("curve_stage_single", language: strings.language)
+                        : HoyiV010Strings.format("curve_stage_count_format", language: strings.language, stageCount),
+                    color: theme.ink
+                )
+                if effectiveTargetWeightHg > 0 {
                     metricTag(
-                        String(format: "%.1f g", Double(doc.targetHundredthsGram) / 100.0),
+                        "\(CurveLibraryFilterPolicy.formatGramsCompact(hundredthsGram: effectiveTargetWeightHg)) g",
                         color: theme.weight
                     )
                 }
@@ -108,9 +154,32 @@ struct AiCurveProposalCardView: View {
                     .foregroundStyle(theme.muted)
             }
 
-            // Concise diff summary when updating an existing curve
+            if let adv = doc.advancedProfile, adv.requiresScale {
+                HStack(spacing: 6) {
+                    Image(systemName: "scalemass.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(theme.weight)
+                    Text(HoyiV010Strings.string("curve_advanced_requires_scale", language: strings.language))
+                        .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.weight)
+                    if adv.compensationHundredthsGram != 0 {
+                        let comp = CurveLibraryFilterPolicy.formatGramsCompact(hundredthsGram: adv.compensationHundredthsGram)
+                        Text(HoyiV010Strings.format("curve_advanced_compensation_label", language: strings.language, comp))
+                            .hoyiTypography(.navBottomLabel, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .monospacedDigit()
+                    }
+                }
+            }
+
+            // Full 1–20 stage diff when updating an existing curve
             if let before = item.proposal.before {
-                beforeAfterDiffRow(before: before, after: doc)
+                beforeAfterDiffSection(before: before, after: doc)
+            }
+
+            // Full 1–20 stage recipe breakdown (never truncated) for Schema 4 proposals
+            if doc.isAdvancedMode {
+                fullStageSummarySection(for: doc)
             }
 
             // Status-gated actions (>= 48x48pt)
@@ -135,10 +204,6 @@ struct AiCurveProposalCardView: View {
             pillLabel(strings.bi("已撤销", "Undone"), color: theme.muted)
         case .stale:
             pillLabel(strings.bi("已过期", "Expired"), color: theme.preheatAmber)
-        case .undone:
-            Text(strings.bi("此操作已撤销。", "This action was undone."))
-                .hoyiTypography(.caption)
-                .foregroundStyle(theme.muted)
         case .cancelled:
             pillLabel(strings.bi("已放弃", "Dismissed"), color: theme.muted)
         }
@@ -154,25 +219,80 @@ struct AiCurveProposalCardView: View {
     }
 
     private func metricTag(_ text: String, color: Color) -> some View {
-        Text(text)
+        Text(verbatim: text)
             .hoyiNumericReadout(.caption, weightOverride: 550, rounded: false)
             .foregroundStyle(color)
     }
 
-    @ViewBuilder
-    private func beforeAfterDiffRow(before: CustomCurveDocument, after: CustomCurveDocument) -> some View {
-        let beforeWater = before.totalWaterLimitMl ?? (before.assignedWaterTenthsMl / 10)
-        let afterWater = after.totalWaterLimitMl ?? (after.assignedWaterTenthsMl / 10)
-        VStack(alignment: .leading, spacing: 3) {
-            Text(strings.bi("与原曲线对比", "Changes vs Current"))
+    private func beforeAfterDiffSection(before: CustomCurveDocument, after: CustomCurveDocument) -> some View {
+        let changes = AiCurveRecipeChanges.from(before: before, after: after, localeIsZh: isZh)
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(strings.bi("与原曲线对比（\(changes.count) 项变更）", "Changes vs Current (\(changes.count))"))
                 .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
                 .foregroundStyle(theme.muted)
-            Text("\(before.temperatureC)°C → \(after.temperatureC)°C · \(beforeWater) mL → \(afterWater) mL · \(before.stages.count) → \(after.stages.count)\(strings.bi("段", " stg"))")
-                .hoyiTypography(.caption, weightOverride: 500)
-                .foregroundStyle(theme.ink)
-                .monospacedDigit()
+
+            if changes.isEmpty {
+                Text(strings.bi("与当前保存参数一致。", "Matches the currently saved curve."))
+                    .hoyiTypography(.caption)
+                    .foregroundStyle(theme.muted)
+            } else {
+                ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(change.label)
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(change.before)
+                                .hoyiTypography(.caption)
+                                .foregroundStyle(theme.muted)
+                                .strikethrough(true, color: theme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("→")
+                                .hoyiTypography(.caption, weightOverride: 700)
+                                .foregroundStyle(theme.pressure)
+                            Text(change.after)
+                                .hoyiTypography(.caption, weightOverride: 550)
+                                .foregroundStyle(theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
-        .padding(8)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.innerCell, cornerRadius: 10, photoWallpaper: photoWallpaper)
+    }
+
+    private func fullStageSummarySection(for doc: CustomCurveDocument) -> some View {
+        let lines = AiCurveWritePresentation.recipeLines(for: doc, localeIsZh: isZh)
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(strings.bi("全部分段明细（\(lines.count) 段）", "All Stages (\(lines.count))"))
+                .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.muted)
+            ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
+                let accentColor: Color = {
+                    if let stage = doc.advancedProfile?.stages[safe: idx] {
+                        if stage.action.isFlow { return theme.tokens.waterFlow.color }
+                        if stage.action.isBloom { return theme.muted }
+                    }
+                    return theme.pressure
+                }()
+                HStack(alignment: .top, spacing: 7) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(accentColor)
+                        .frame(width: 3.5, height: 14)
+                        .padding(.top, 2)
+                    Text(verbatim: line)
+                        .hoyiTypography(.caption, weightOverride: 500)
+                        .foregroundStyle(theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .monospacedDigit()
+                }
+            }
+        }
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .hoyiSurface(.innerCell, cornerRadius: 10, photoWallpaper: photoWallpaper)
     }
@@ -186,10 +306,12 @@ struct AiCurveProposalCardView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 14, weight: .semibold))
-                        Text(strings.bi("在曲线编辑器中打开确认", "Open in Curve Editor to Confirm"))
+                        Text(doc.isAdvancedMode
+                            ? strings.bi("在高级曲线编辑器中打开确认", "Open in Advanced Editor to Confirm")
+                            : strings.bi("在曲线编辑器中打开确认", "Open in Curve Editor to Confirm"))
                             .hoyiTypography(.action, weightOverride: 700, singleLine: true)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.82)
+                            .minimumScaleFactor(0.80)
                     }
                     .padding(.horizontal, 14)
                     .frame(maxWidth: .infinity)
@@ -250,9 +372,10 @@ struct AiCurveProposalCardView: View {
 
 // MARK: - Display-Only Curve Recommendation Card (`present_curve_cards`, strictly `writes: false`)
 
-/// Verified read-only curve recommendation card reusing the exact same pressure-blue / flow-cyan
-/// `CurveStageSparklineView` spline renderer. Tapping navigates to the Extraction tab without
-/// auto-starting extraction or mutating any store.
+/// Verified read-only curve recommendation card reusing the exact same unified
+/// `CurveStageSparklineView` spline renderer (supporting `"local"`, `"factory-v3"`, and
+/// `"advanced-preset"` with full 1–20 stage summaries). Tapping navigates to the Extraction tab
+/// without auto-starting extraction or mutating any store.
 struct AiCurveRecommendationCardView: View {
     let card: AiCurveRecommendationCard
     var photoWallpaper: Bool = false
@@ -260,6 +383,10 @@ struct AiCurveRecommendationCardView: View {
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+
+    private var isZh: Bool {
+        strings.language == .chinese
+    }
 
     private var sparklineSegments: [CurveStageSegment] {
         Self.buildStageSegments(from: card.stages)
@@ -271,14 +398,30 @@ struct AiCurveRecommendationCardView: View {
     }
 
     private var hasFlowFallback: Bool {
-        card.stages.contains { $0.controlMode.lowercased().contains("flow") }
+        let hasFlow = card.stages.contains {
+            $0.action == "flow" || $0.controlMode.lowercased().contains("flow")
+        }
+        let hasPressure = card.stages.contains {
+            $0.action == "pressure_constant"
+                || $0.action == "pressure_follow"
+                || ($0.action == nil && !$0.controlMode.lowercased().contains("flow") && $0.controlMode.lowercased() != "bloom")
+        }
+        return hasFlow && !hasPressure
     }
 
     private var originLabel: String {
-        if card.origin.lowercased() == "factory" {
-            return strings.bi("工厂曲线", "Factory")
+        card.badgeLabel(localeIsZh: isZh)
+    }
+
+    private var badgeTint: Color {
+        switch card.source {
+        case .advancedPreset:
+            return theme.pressure
+        case .local where card.isAdvanced:
+            return theme.pressure
+        default:
+            return theme.tokens.waterFlow.color
         }
-        return strings.bi("自建曲线", "Custom")
     }
 
     var body: some View {
@@ -288,10 +431,10 @@ struct AiCurveRecommendationCardView: View {
                     HStack(spacing: 6) {
                         Text(originLabel)
                             .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
-                            .foregroundStyle(theme.tokens.waterFlow.color)
+                            .foregroundStyle(badgeTint)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(Capsule(style: .continuous).fill(theme.tokens.waterFlow.color.opacity(theme.isDark ? 0.20 : 0.12)))
+                            .background(Capsule(style: .continuous).fill(badgeTint.opacity(theme.isDark ? 0.20 : 0.12)))
                         Text(strings.bi("只读推荐 · 不直写 · 不控机", "Read-only · No write · No auto-start"))
                             .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
                             .foregroundStyle(theme.muted)
@@ -301,6 +444,11 @@ struct AiCurveRecommendationCardView: View {
                         .hoyiTypography(.action, weightOverride: 700)
                         .foregroundStyle(theme.ink)
                         .lineLimit(2)
+
+                    Text(card.headerSubtitle(localeIsZh: isZh))
+                        .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                        .monospacedDigit()
                 }
                 Spacer(minLength: 4)
             }
@@ -314,25 +462,41 @@ struct AiCurveRecommendationCardView: View {
                     hasFlowFallback: hasFlowFallback
                 )
                 .frame(maxWidth: .infinity)
-                .frame(height: 118)
+                .frame(height: card.isAdvanced ? 132 : 118)
                 .padding(10)
                 .hoyiSurface(.innerCell, photoWallpaper: photoWallpaper)
             }
 
-            HStack(spacing: 10) {
-                Text("\(card.temperatureC)°C")
-                    .foregroundStyle(theme.temperature)
-                Text("\(totalWaterMl) mL")
-                    .foregroundStyle(theme.water)
-                Text("\(card.stageCount)\(strings.bi("段", " stg"))")
-                    .foregroundStyle(theme.ink)
-                if let weight = card.targetWeightGrams, weight > 0 {
-                    Text(String(format: "%.1f g", weight))
-                        .foregroundStyle(theme.weight)
+            if card.isAdvanced && !card.stages.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(card.stages.enumerated()), id: \.offset) { idx, stage in
+                        let line = Self.formatCardStageLine(stage, index: idx, totalCount: card.stages.count, isZh: isZh)
+                        let accentColor: Color = {
+                            if stage.action == "flow" || stage.controlMode.lowercased().contains("flow") {
+                                return theme.tokens.waterFlow.color
+                            }
+                            if stage.action == "bloom" || stage.controlMode.lowercased() == "bloom" {
+                                return theme.muted
+                            }
+                            return theme.pressure
+                        }()
+                        HStack(alignment: .top, spacing: 7) {
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(accentColor)
+                                .frame(width: 3.5, height: 14)
+                                .padding(.top, 2)
+                            Text(verbatim: line)
+                                .hoyiTypography(.caption, weightOverride: 500)
+                                .foregroundStyle(theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .monospacedDigit()
+                        }
+                    }
                 }
-                Spacer(minLength: 0)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(.innerCell, cornerRadius: 10, photoWallpaper: photoWallpaper)
             }
-            .hoyiNumericReadout(.caption, weightOverride: 550, rounded: false)
 
             if let reason = card.reason, !reason.isEmpty {
                 Text(reason)
@@ -367,22 +531,135 @@ struct AiCurveRecommendationCardView: View {
 
     static func buildStageSegments(from stages: [AiCurveCardStage]) -> [CurveStageSegment] {
         guard !stages.isEmpty else { return [] }
-        let weights = stages.map { $0.waterMl > 0 ? $0.waterMl : 10.0 }
+        let weights: [Double] = stages.map { stage in
+            if let exitType = stage.exitType, let exitVal = stage.exitValue, exitVal > 0 {
+                switch exitType {
+                case "time":
+                    return min(max(exitVal * 0.9, 6.0), 36.0)
+                case "water":
+                    return min(max(exitVal * 0.5, 6.0), 36.0)
+                default:
+                    return min(max(exitVal, 6.0), 36.0)
+                }
+            }
+            return stage.waterMl > 0 ? stage.waterMl : 10.0
+        }
         let total = max(weights.reduce(0.0, +), 1.0)
         var cursor = 0.0
         return stages.enumerated().map { idx, stage in
-            let isFlow = stage.controlMode.lowercased().contains("flow")
+            let visualKind: CurveStageVisualKind
+            if let action = stage.action {
+                switch action {
+                case "pressure_follow": visualKind = .pressureFollow
+                case "flow": visualKind = .flow
+                case "bloom": visualKind = .bloom
+                default: visualKind = .pressureConstant
+                }
+            } else if stage.controlMode.lowercased() == "bloom" {
+                visualKind = .bloom
+            } else if stage.controlMode.lowercased().contains("flow") {
+                visualKind = .flow
+            } else {
+                visualKind = .pressureConstant
+            }
+
+            let isFlow = visualKind.isFlow
             let maxScale = isFlow ? 10.0 : 12.0
-            let normalizedY = min(max((stage.target ?? 0.0) / maxScale, 0.0), 1.0)
+            let normalizedY = visualKind.isBloom
+                ? 0.0
+                : min(max((stage.target ?? 0.0) / maxScale, 0.0), 1.0)
             let startX = cursor / total
             cursor += weights[idx]
-            let endX = cursor / total
+            let endX = idx + 1 == stages.count ? 1.0 : cursor / total
+
+            let exitAnnotation: CurveStageExitAnnotation? = {
+                guard let exitType = stage.exitType, let exitVal = stage.exitValue else { return nil }
+                let kind: CurveStageExitAnnotation.Kind
+                let rawValue: Int
+                switch exitType {
+                case "weight":
+                    kind = .weight
+                    rawValue = Int((exitVal * 100.0).rounded())
+                case "time":
+                    kind = .time
+                    rawValue = Int(exitVal.rounded())
+                case "water":
+                    kind = .water
+                    rawValue = Int((exitVal * 10.0).rounded())
+                default:
+                    return nil
+                }
+                return CurveStageExitAnnotation(
+                    stageIndex: idx,
+                    stageNumber: idx + 1,
+                    stageName: stage.name ?? "",
+                    kind: kind,
+                    rawValue: rawValue,
+                    isFinalStage: idx + 1 == stages.count
+                )
+            }()
+
             return CurveStageSegment(
                 startX: startX,
                 endX: endX,
                 normalizedY: normalizedY,
-                isFlow: isFlow
+                isFlow: isFlow,
+                visualKind: visualKind,
+                exitAnnotation: exitAnnotation
             )
         }
+    }
+
+    private static func formatCardStageLine(
+        _ stage: AiCurveCardStage,
+        index: Int,
+        totalCount: Int,
+        isZh: Bool
+    ) -> String {
+        let trimmedName = (stage.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmedName.isEmpty
+            ? (isZh ? "阶段 \(index + 1)" : "Stage \(index + 1)")
+            : "#\(index + 1) \(trimmedName)"
+        let posix = Locale(identifier: "en_US_POSIX")
+        let actionText: String
+        let effectiveAction = stage.action ?? stage.controlMode
+        switch effectiveAction {
+        case "bloom":
+            actionText = isZh ? "停泵闷蒸" : "Bloom (pump off)"
+        case "flow":
+            let v = String(format: "%.1f", locale: posix, stage.target ?? 0)
+            actionText = isZh ? "控流 \(v) mL/s" : "Flow \(v) mL/s"
+        case "pressure_follow":
+            let v = String(format: "%.1f", locale: posix, stage.target ?? 0)
+            actionText = isZh ? "跟随压 \(v) bar" : "Follow \(v) bar"
+        default:
+            let v = String(format: "%.1f", locale: posix, stage.target ?? 0)
+            actionText = isZh ? "恒压 \(v) bar" : "Constant \(v) bar"
+        }
+
+        var parts = [title, actionText]
+        if let exitType = stage.exitType, let exitVal = stage.exitValue {
+            let isFinal = index + 1 == totalCount
+            switch exitType {
+            case "weight":
+                let g = String(format: "%.1f", locale: posix, exitVal)
+                parts.append(isZh ? (isFinal ? "达 \(g) g 停止" : "达 \(g) g 切段") : (isFinal ? "Stop at \(g) g" : "Cut at \(g) g"))
+            case "time":
+                let s = Int(exitVal.rounded())
+                parts.append(isZh ? "持续 \(s) s" : "Hold \(s) s")
+            case "water":
+                let ml = String(format: "%.0f", locale: posix, exitVal)
+                parts.append(isZh ? (isFinal ? "出水 \(ml) mL 停止" : "出水 \(ml) mL 切段") : (isFinal ? "Stop at \(ml) mL" : "Cut at \(ml) mL"))
+            default:
+                break
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
     }
 }

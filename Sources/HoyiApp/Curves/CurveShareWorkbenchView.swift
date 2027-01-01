@@ -92,9 +92,12 @@ struct CurveShareWorkbenchView: View {
                         .hoyiSurface(.semanticWarning)
                     }
 
-                    previewCard
-                    controlsCard
-                    exportActionsCard
+                    previewCard.hoyiTypeBoundary()
+                    if let doc = item.customDocument, let adv = doc.advancedProfile {
+                        advancedShareV3Card(doc: doc, profile: adv).hoyiTypeBoundary()
+                    }
+                    controlsCard.hoyiTypeBoundary()
+                    exportActionsCard.hoyiTypeBoundary()
                 }
                 .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .hoyiReadableContentWidth(enabled: true)
@@ -171,6 +174,105 @@ struct CurveShareWorkbenchView: View {
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 220)
+            }
+        }
+    }
+
+    private func advancedShareV3Card(
+        doc: CustomCurveDocument,
+        profile: AdvancedCurveProfile
+    ) -> some View {
+        let stageLines = CurveLibraryFilterPolicy.stageDetailLines(
+            for: profile,
+            language: store.language,
+            includeSafetyGuard: false
+        )
+        return HoyiGroupedSection(
+            title: strings.bi("Share v3 高级配方详情（\(profile.stages.count) 段）", "Share v3 Advanced Details (\(profile.stages.count) Stages)"),
+            photoWallpaper: isPhotoWallpaper
+        ) {
+            HStack(spacing: 6) {
+                Text(CurveLibraryFilterPolicy.modeBadgeText(for: item, language: store.language))
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.pressure)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule(style: .continuous).fill(theme.pressure.opacity(theme.isDark ? 0.22 : 0.12)))
+                Text(CurveLibraryFilterPolicy.controlModeLabel(for: profile, language: store.language))
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.ink)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule(style: .continuous).fill(theme.selected))
+                Spacer(minLength: 4)
+                Text(verbatim: "Share v3")
+                    .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.muted)
+            }
+
+            CurveStageSparklineView(profile: profile, showAxes: true, showAreaFill: true)
+                .frame(maxWidth: .infinity)
+                .frame(height: 152)
+                .padding(10)
+                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+
+            Text(CurveLibraryFilterPolicy.rowSummary(for: profile, temperatureC: doc.temperatureC, language: store.language))
+                .hoyiTypography(.auxiliary, weightOverride: 550)
+                .foregroundStyle(theme.ink)
+                .monospacedDigit()
+
+            if profile.compensationHundredthsGram != 0 {
+                let compStr = CurveLibraryFilterPolicy.formatGramsCompact(hundredthsGram: profile.compensationHundredthsGram)
+                Text(HoyiV010Strings.format("curve_advanced_compensation_label", language: store.language, compStr))
+                    .hoyiTypography(.caption, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .monospacedDigit()
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(stageLines.enumerated()), id: \.offset) { idx, line in
+                    let st = profile.stages[idx]
+                    let barColor: Color = st.action.isFlow
+                        ? theme.tokens.waterFlow.color
+                        : (st.action.isBloom ? theme.muted : theme.pressure)
+                    HStack(alignment: .top, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(barColor)
+                            .frame(width: 4, height: 15)
+                            .padding(.top, 2)
+                        Text(verbatim: line)
+                            .hoyiTypography(.caption, weightOverride: 500)
+                            .foregroundStyle(theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+
+            if let shareURLString {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(strings.bi("Share v3 分享链接", "Share v3 Link"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                        Spacer()
+                        Text(verbatim: "\(shareURLString.count) chars")
+                            .hoyiTypography(.navBottomLabel, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .monospacedDigit()
+                    }
+                    Text(verbatim: shareURLString)
+                        .hoyiTypography(.caption)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
             }
         }
     }
@@ -350,6 +452,13 @@ struct CurveShareWorkbenchView: View {
 
     private func buildSummaryLine() -> String {
         if let doc = item.customDocument {
+            if let adv = doc.advancedProfile {
+                return CurveLibraryFilterPolicy.rowSummary(
+                    for: adv,
+                    temperatureC: doc.temperatureC,
+                    language: store.language
+                )
+            }
             return "\(doc.temperatureC)°C · \(doc.assignedWaterTenthsMl / 10) ml · \(doc.stages.count) \(strings.bi("段", "stages"))"
         }
         if let seq = item.sequenceDocument {
@@ -365,6 +474,112 @@ struct CurveShareWorkbenchView: View {
         let note = brewNote.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let doc = item.customDocument {
+            if let adv = doc.advancedProfile {
+                let targetValueText = adv.finalTargetWeightHundredthsGram > 0
+                    ? CurveLibraryFilterPolicy.formatGramsCompact(hundredthsGram: adv.finalTargetWeightHundredthsGram)
+                    : "—"
+                let kpis: [PosterKpiItem] = [
+                    PosterKpiItem(label: strings.bi("温度", "Temp"), value: "\(doc.temperatureC)", unit: "°C"),
+                    PosterKpiItem(label: strings.bi("分段", "Stages"), value: "\(adv.stages.count)", unit: ""),
+                    PosterKpiItem(
+                        label: strings.bi("目标液重", "Target"),
+                        value: targetValueText,
+                        unit: adv.finalTargetWeightHundredthsGram > 0 ? "g" : ""
+                    ),
+                    PosterKpiItem(label: strings.bi("安全水量", "Safety Water"), value: "\(adv.totalSafetyWaterBudgetMl)", unit: "mL"),
+                ]
+                let rows: [CurveSummaryLine] = adv.stages.enumerated().map { idx, stage in
+                    let isFinal = idx + 1 == adv.stages.count
+                    let trimmedName = stage.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = trimmedName.isEmpty
+                        ? strings.bi("阶段 \(idx + 1)", "Stage \(idx + 1)")
+                        : "#\(idx + 1) \(trimmedName)"
+                    let actionText: String
+                    let accent: PosterSeriesAccent
+                    switch stage.action {
+                    case .pressureConstant, .pressureFollow:
+                        let mode = CurveLibraryFilterPolicy.stageActionLabel(stage.action, language: store.language)
+                        actionText = "\(mode) \(CurveLibraryFilterPolicy.formatTenths(stage.targetTenths)) bar"
+                        accent = .pressure
+                    case .flow:
+                        let mode = CurveLibraryFilterPolicy.stageActionLabel(.flow, language: store.language)
+                        actionText = "\(mode) \(CurveLibraryFilterPolicy.formatTenths(stage.targetTenths)) mL/s"
+                        accent = .waterFlow
+                    case .bloom:
+                        actionText = CurveLibraryFilterPolicy.stageActionLabel(.bloom, language: store.language)
+                        accent = .stage(idx)
+                    }
+                    let exitText = CurveLibraryFilterPolicy.stageExitText(
+                        stage: stage,
+                        isFinalStage: isFinal,
+                        language: store.language
+                    )
+                    return CurveSummaryLine(
+                        title: title,
+                        detail: "\(actionText) · \(exitText)",
+                        accent: accent
+                    )
+                }
+                let points: [CurvePlotPoint] = adv.stages.enumerated().map { idx, stage in
+                    let valueText: String
+                    let numericValue: Double
+                    let accent: PosterSeriesAccent
+                    switch stage.action {
+                    case .pressureConstant, .pressureFollow:
+                        numericValue = Double(stage.targetTenths) / 10.0
+                        valueText = "\(CurveLibraryFilterPolicy.formatTenths(stage.targetTenths)) bar"
+                        accent = .pressure
+                    case .flow:
+                        numericValue = Double(stage.targetTenths) / 10.0
+                        valueText = "\(CurveLibraryFilterPolicy.formatTenths(stage.targetTenths)) mL/s"
+                        accent = .waterFlow
+                    case .bloom:
+                        numericValue = 0.0
+                        valueText = HoyiV010Strings.string("curve_mode_bloom", language: store.language)
+                        accent = .stage(idx)
+                    }
+                    let subLabel: String
+                    let weightRatio: Double
+                    switch stage.exitType {
+                    case .weight:
+                        subLabel = "\(CurveLibraryFilterPolicy.formatGramsCompact(hundredthsGram: stage.exitValue))g"
+                        let prev = adv.previousWeightExitBefore(idx)
+                        weightRatio = max(Double(stage.exitValue - prev) / 100.0, 4.0)
+                    case .time:
+                        subLabel = "\(stage.exitValue)s"
+                        weightRatio = max(Double(stage.exitValue) * 0.9, 4.0)
+                    case .water:
+                        subLabel = "\(CurveLibraryFilterPolicy.formatTenthsCompact(stage.exitValue))mL"
+                        weightRatio = max(Double(stage.exitValue) / 20.0, 4.0)
+                    }
+                    return CurvePlotPoint(
+                        label: "#\(idx + 1)",
+                        value: numericValue,
+                        volumeRatio: weightRatio,
+                        valueText: valueText,
+                        subLabel: subLabel,
+                        accent: accent
+                    )
+                }
+                let subtitleParts = [
+                    doc.category,
+                    CurveLibraryFilterPolicy.controlModeLabel(for: adv, language: store.language),
+                ].compactMap { $0 }
+                return CurveShareRenderInput(
+                    title: CurveLibraryFilterPolicy.displayName(for: item, language: store.language),
+                    subtitle: subtitleParts.isEmpty ? nil : subtitleParts.joined(separator: " · "),
+                    kindLabel: CurveLibraryFilterPolicy.modeBadgeText(for: item, language: store.language),
+                    eyebrow: strings.bi("OpenHOYI 高级冲煮配方", "OpenHOYI Advanced Profile"),
+                    kpis: kpis,
+                    summaryLines: rows,
+                    plottedPoints: points,
+                    brewNote: note.isEmpty ? nil : note,
+                    qrPayload: shareURLString,
+                    shopSignature: signature,
+                    language: store.language
+                )
+            }
+
             let kpis: [PosterKpiItem] = [
                 PosterKpiItem(label: strings.bi("温度", "Temp"), value: "\(doc.temperatureC)", unit: "°C"),
                 PosterKpiItem(label: strings.bi("水量", "Water"), value: "\(doc.assignedWaterTenthsMl / 10)", unit: "ml"),

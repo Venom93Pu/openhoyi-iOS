@@ -137,15 +137,23 @@ struct AiEditorHandoffSheetHost: View {
             } else {
                 switch request.target {
                 case .customCurve(let proposalId, let proposal, let draftToken):
-                    CustomCurveEditorView(
+                    let isAdvancedDraft = proposal.after.isAdvancedMode
+                    let stageCount = proposal.after.advancedProfile?.stages.count ?? proposal.after.stages.count
+                    CurveEditorSheetHost(
                         store: store,
                         original: proposal.before,
                         prefill: proposal.after,
                         preservePrefillId: true,
-                        aiDraftBanner: strings.bi(
-                            "\(resolvedOriginLabel) 已预填曲线草稿，可点预览图切段或切到语义向导微调，核对后点击「保存曲线」生效。",
-                            "Prefilled from \(resolvedOriginLabel) draft. Tap the chart to jump stages, switch to Semantic Wizard to fine-tune, or save below."
-                        ),
+                        startInAdvancedMode: isAdvancedDraft,
+                        aiDraftBanner: isAdvancedDraft
+                            ? strings.bi(
+                                "\(resolvedOriginLabel) 已预填高级曲线草稿（\(stageCount) 段），核对各段目标与切段条件后点击「保存曲线」生效。",
+                                "Prefilled from \(resolvedOriginLabel) advanced profile draft (\(stageCount) stages). Review each stage and tap Save Curve to apply."
+                            )
+                            : strings.bi(
+                                "\(resolvedOriginLabel) 已预填曲线草稿，可点预览图切段或切到语义向导微调，核对后点击「保存曲线」生效。",
+                                "Prefilled from \(resolvedOriginLabel) draft. Tap the chart to jump stages, switch to Semantic Wizard to fine-tune, or save below."
+                            ),
                         customSaveAction: { edited in
                             do {
                                 if source.isOpenMcp {
