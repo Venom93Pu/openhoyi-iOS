@@ -114,10 +114,15 @@ struct ExtractionView: View {
                         store: store,
                         elapsedText: elapsedText,
                         compact: decision.compactLandscapeExtraction || isPhonePortrait,
+                        isPhonePortrait: isPhonePortrait,
                         photoWallpaper: isPhotoWallpaper,
                         onBack: {
                             softHapticTrigger &+= 1
                             onBackToHome()
+                        },
+                        onCycleAcousticRadar: {
+                            softHapticTrigger &+= 1
+                            Task { await store.cycleBrewAcousticRadarMode() }
                         },
                         onToggleMockPanel: {
                             softHapticTrigger &+= 1
@@ -485,8 +490,10 @@ private struct ExtractionHeaderBarView: View {
     @Bindable var store: AppShellStore
     let elapsedText: String
     let compact: Bool
+    let isPhonePortrait: Bool
     let photoWallpaper: Bool
     let onBack: () -> Void
+    let onCycleAcousticRadar: () -> Void
     let onToggleMockPanel: () -> Void
     let onToggleMockManualLever: () -> Void
     let onTapAiReviewTool: () -> Void
@@ -505,6 +512,10 @@ private struct ExtractionHeaderBarView: View {
         case .failedOrUnknown:
             return theme.alarm
         }
+    }
+
+    private var showsSecondaryToolRow: Bool {
+        isPhonePortrait || (store.runtimeMode == .mock && compact)
     }
 
     var body: some View {
@@ -541,6 +552,18 @@ private struct ExtractionHeaderBarView: View {
                     photoWallpaper: photoWallpaper
                 )
 
+                if !isPhonePortrait {
+                    ExtractionAcousticRadarCapsule(
+                        mode: store.baristaPresenceSettings.brewAcousticRadarMode,
+                        pulseNonce: store.acousticPulseNonce,
+                        language: store.language,
+                        compact: compact,
+                        photoWallpaper: photoWallpaper,
+                        onTap: onCycleAcousticRadar
+                    )
+                    .hoyiTypeBoundary()
+                }
+
                 aiReviewToolButton
 
                 if store.runtimeMode == .mock && !compact {
@@ -549,10 +572,23 @@ private struct ExtractionHeaderBarView: View {
                 }
             }
 
-            if store.runtimeMode == .mock && compact {
+            if showsSecondaryToolRow {
                 HStack(spacing: 8) {
-                    mockManualLeverButton
-                    mockInjectToggleButton
+                    if isPhonePortrait {
+                        ExtractionAcousticRadarCapsule(
+                            mode: store.baristaPresenceSettings.brewAcousticRadarMode,
+                            pulseNonce: store.acousticPulseNonce,
+                            language: store.language,
+                            compact: compact,
+                            photoWallpaper: photoWallpaper,
+                            onTap: onCycleAcousticRadar
+                        )
+                        .hoyiTypeBoundary()
+                    }
+                    if store.runtimeMode == .mock && compact {
+                        mockManualLeverButton
+                        mockInjectToggleButton
+                    }
                     Spacer(minLength: 0)
                 }
             }
@@ -630,6 +666,177 @@ private struct ExtractionHeaderBarView: View {
         }
         .buttonStyle(.hoyiChrome)
         .accessibilityIdentifier("extraction_mock_inject_toggle")
+    }
+}
+
+// MARK: - 3-State Acoustic Radar Capsule (48×48pt Touch Target, ~0.8s Micro-Bar Pulse)
+
+private struct ExtractionAcousticRadarCapsule: View {
+    let mode: BrewAcousticRadarMode
+    let pulseNonce: Int
+    let language: AppLanguage
+    let compact: Bool
+    let photoWallpaper: Bool
+    let onTap: () -> Void
+
+    @State private var pulseStep: Int = 0
+    @State private var pulseTask: Task<Void, Never>?
+
+    @Environment(\.hoyiTheme) private var theme
+
+    private var modeLabel: String {
+        switch mode {
+        case .keyEvents:
+            return HoyiV011Strings.string("radar_pill_key_events", language: language)
+        case .full:
+            return HoyiV011Strings.string("radar_pill_full", language: language)
+        case .off:
+            return HoyiV011Strings.string("radar_pill_off", language: language)
+        }
+    }
+
+    private var pillFill: Color {
+        switch mode {
+        case .off:
+            return photoWallpaper ? theme.surface.opacity(0.90) : theme.innerCellFill
+        case .keyEvents:
+            return photoWallpaper ? theme.surface.opacity(0.96) : theme.surface
+        case .full:
+            return theme.isStudio
+                ? theme.ink
+                : theme.primary.opacity(theme.isDark ? 0.24 : 0.14)
+        }
+    }
+
+    private var pillStroke: Color {
+        switch mode {
+        case .off:
+            return theme.cardBorderStroke
+        case .keyEvents:
+            return theme.isStudio
+                ? theme.ink.opacity(theme.isDark ? 0.22 : 0.16)
+                : theme.cardBorderStroke
+        case .full:
+            return theme.isStudio ? theme.ink : theme.primary.opacity(0.42)
+        }
+    }
+
+    private var foregroundInk: Color {
+        switch mode {
+        case .off:
+            return theme.muted
+        case .keyEvents:
+            return theme.ink
+        case .full:
+            return theme.isStudio ? theme.surface : theme.primary
+        }
+    }
+
+    private var microBarColor: Color {
+        switch mode {
+        case .off:
+            return theme.muted
+        case .keyEvents:
+            return theme.isStudio ? theme.ink : theme.primary
+        case .full:
+            return theme.isStudio ? theme.surface : theme.primary
+        }
+    }
+
+    private var barHeights: (CGFloat, CGFloat, CGFloat) {
+        switch pulseStep {
+        case 1:
+            return (11, 6, 12)
+        case 2:
+            return (6, 13, 8)
+        case 3:
+            return (10, 8, 5)
+        default:
+            return mode == .full ? (7, 12, 8) : (5, 9, 6)
+        }
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 6) {
+                Group {
+                    if mode == .off {
+                        Image(systemName: "speaker.slash")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(foregroundInk)
+                    } else {
+                        let heights = barHeights
+                        HStack(alignment: .center, spacing: 2) {
+                            Capsule(style: .continuous)
+                                .fill(microBarColor)
+                                .frame(width: 2.2, height: heights.0)
+                            Capsule(style: .continuous)
+                                .fill(microBarColor)
+                                .frame(width: 2.2, height: heights.1)
+                            Capsule(style: .continuous)
+                                .fill(microBarColor)
+                                .frame(width: 2.2, height: heights.2)
+                        }
+                    }
+                }
+                .frame(width: 12, height: 14, alignment: .center)
+
+                Text(modeLabel)
+                    .hoyiTypography(.caption, weightOverride: mode == .off ? 550 : 700, singleLine: true)
+                    .foregroundStyle(foregroundInk)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.86)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, compact ? 10 : 12)
+            .frame(height: 34)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(pillFill)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(pillStroke, lineWidth: mode == .off ? 0.75 : 0.85)
+            )
+            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(.hoyiChrome)
+        .accessibilityLabel("\(HoyiV011Strings.string("radar_setting_title", language: language)) · \(modeLabel)")
+        .accessibilityIdentifier("extraction_acoustic_radar_toggle")
+        .onChange(of: pulseNonce) { _, _ in
+            triggerPulse()
+        }
+        .onChange(of: mode) { _, next in
+            if next == .off {
+                pulseTask?.cancel()
+                pulseTask = nil
+                pulseStep = 0
+            }
+        }
+        .onDisappear {
+            pulseTask?.cancel()
+            pulseTask = nil
+        }
+    }
+
+    private func triggerPulse() {
+        pulseTask?.cancel()
+        guard mode != .off else {
+            pulseStep = 0
+            return
+        }
+        pulseTask = Task { @MainActor in
+            withAnimation(.easeInOut(duration: 0.18)) { pulseStep = 1 }
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.18)) { pulseStep = 2 }
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.18)) { pulseStep = 3 }
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.20)) { pulseStep = 0 }
+        }
     }
 }
 
@@ -1575,7 +1782,7 @@ private struct ExtractionAdvancedStageProgressView: View {
     }
 
     private var actionBadgeText: String {
-        let mode = CurveLibraryFilterPolicy.stageActionLabel(status.currentStageAction, language: language)
+        let mode = AdvancedCurveEditorCopyPolicy.stageActionCapsuleTitle(status.currentStageAction, language: language)
         switch status.currentStageAction {
         case .bloom:
             return mode

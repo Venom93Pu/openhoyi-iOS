@@ -774,14 +774,15 @@ struct CurvesM1PickerView: View {
     }
 
     private var machineLeverAppOnlySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let appOnlyBadge = AdvancedCurveEditorCopyPolicy.appOnlyBadge(language: store.language)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(strings.bi("咖啡机拨杆档位", "Machine Lever Slot"))
                     .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                     .foregroundStyle(theme.muted)
                 Spacer(minLength: 4)
                 badgePill(
-                    strings.bi("仅 App", "App only"),
+                    appOnlyBadge,
                     fill: theme.preheatAmber.opacity(theme.isDark ? 0.24 : 0.14),
                     text: theme.preheatAmber
                 )
@@ -792,7 +793,7 @@ struct CurvesM1PickerView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "iphone.radiowaves.left.and.right")
                         .font(.system(size: 14, weight: .medium))
-                    Text(strings.bi("写入咖啡机拨杆（仅 App 执行）", "Write to Machine Lever (App only)"))
+                    Text(strings.bi("写入咖啡机拨杆（\(appOnlyBadge)）", "Write to Machine Lever (\(appOnlyBadge))"))
                         .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
@@ -804,7 +805,7 @@ struct CurvesM1PickerView: View {
             .disabled(true)
             .accessibilityIdentifier("curve_lever_write_disabled_button")
 
-            Text(HoyiV010Strings.string("curve_advanced_app_only_hint", language: store.language))
+            Text(AdvancedCurveEditorCopyPolicy.leverBlockedHint(language: store.language))
                 .hoyiTypography(.caption)
                 .foregroundStyle(theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -915,12 +916,8 @@ struct CurvesM1PickerView: View {
             language: store.language,
             includeSafetyGuard: false
         )
-        let targetText: String = profile.finalTargetWeightHundredthsGram > 0
-            ? "\(CurveLibraryFilterPolicy.formatGramsCompact(hundredthsGram: profile.finalTargetWeightHundredthsGram)) g"
-            : HoyiV010Strings.string("curve_advanced_end_by_stage", language: store.language)
-        let stagesText = profile.stages.count == 1
-            ? HoyiV010Strings.string("curve_stage_single", language: store.language)
-            : HoyiV010Strings.format("curve_stage_count_format", language: store.language, profile.stages.count)
+        let targetText = AdvancedCurveEditorCopyPolicy.bentoShotTargetValue(profile: profile, language: store.language)
+        let stagesText = AdvancedCurveEditorCopyPolicy.bentoStageCountValue(count: profile.stages.count)
 
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
@@ -964,12 +961,28 @@ struct CurvesM1PickerView: View {
 
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
-                    paramTile(label: strings("task_chart_temperature"), value: "\(doc.temperatureC) °C", color: theme.temperature)
-                    paramTile(label: strings.bi("阶段数", "Stages"), value: stagesText, color: theme.pressure)
+                    paramTile(
+                        label: AdvancedCurveEditorCopyPolicy.bentoTemperatureLabel(language: store.language),
+                        value: "\(doc.temperatureC) °C",
+                        color: theme.temperature
+                    )
+                    paramTile(
+                        label: AdvancedCurveEditorCopyPolicy.bentoStageCountLabel(language: store.language),
+                        value: stagesText,
+                        color: theme.pressure
+                    )
                 }
                 HStack(spacing: 8) {
-                    paramTile(label: strings.bi("结束条件", "End Target"), value: targetText, color: theme.weight)
-                    paramTile(label: strings.bi("安全水量", "Safety Water"), value: "\(profile.totalSafetyWaterBudgetMl) mL", color: theme.water)
+                    paramTile(
+                        label: AdvancedCurveEditorCopyPolicy.bentoShotTargetLabel(language: store.language),
+                        value: targetText,
+                        color: theme.weight
+                    )
+                    paramTile(
+                        label: AdvancedCurveEditorCopyPolicy.bentoCutModeLabel(language: store.language),
+                        value: AdvancedCurveEditorCopyPolicy.bentoCutModeValue(profile: profile, language: store.language),
+                        color: profile.requiresScale ? theme.weight : theme.water
+                    )
                 }
             }
 

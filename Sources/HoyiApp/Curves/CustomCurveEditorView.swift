@@ -410,9 +410,6 @@ struct CustomCurveEditorView: View {
                             readOnlyNoticeCard
                         } else {
                             experiencePickerBar.hoyiTypeBoundary()
-                            if !isEmbeddedStepEditor {
-                                upgradeToAdvancedCard.hoyiTypeBoundary()
-                            }
                         }
 
                         previewCard(scrollProxy: scrollProxy).hoyiTypeBoundary()
@@ -475,6 +472,22 @@ struct CustomCurveEditorView: View {
                     }
                     .hoyiTouchTarget()
                 }
+                if !isReadOnlyFlowRaw && !isEmbeddedStepEditor {
+                    ToolbarItem(placement: .primaryAction) {
+                        CurveEditorModeSegmentedCapsule(
+                            isAdvanced: false,
+                            language: store.language,
+                            disabled: isSaving,
+                            traditionalAccessibilityId: nil,
+                            advancedAccessibilityId: "custom_curve_upgrade_to_advanced_button",
+                            onSelectTraditional: {},
+                            onSelectAdvanced: {
+                                upgradeCurrentDraftToAdvanced()
+                            }
+                        )
+                        .hoyiTypeBoundary()
+                    }
+                }
             }
             .confirmationDialog(
                 strings.bi("确认归档此自定义曲线？", "Archive this custom curve?"),
@@ -506,38 +519,6 @@ struct CustomCurveEditorView: View {
             }
             clampSelectedStageIndex()
         }
-    }
-
-    private var upgradeToAdvancedCard: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(strings.bi("高级模式（1–20 段）", "Advanced Mode (1–20 Stages)"))
-                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
-                    .foregroundStyle(theme.ink)
-                Text(strings.bi(
-                    "无损升级，支持按液重 / 时间 / 水量切段与压流混搭。",
-                    "Lossless upgrade for weight/time/water cuts and mixed pressure/flow."
-                ))
-                .hoyiTypography(.navBottomLabel)
-                .foregroundStyle(theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 6)
-            Button {
-                upgradeCurrentDraftToAdvanced()
-            } label: {
-                Text(HoyiV010Strings.string("curve_advanced_convert_to_advanced", language: store.language))
-                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
-                    .padding(.horizontal, 12)
-                    .hoyiTouchTarget()
-            }
-            .buttonStyle(.hoyiTinted(shape: .capsule))
-            .disabled(isSaving)
-            .accessibilityIdentifier("custom_curve_upgrade_to_advanced_button")
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .hoyiSurface(.card, cornerRadius: theme.groupedCardRadius, photoWallpaper: isPhotoWallpaper)
     }
 
     private func upgradeCurrentDraftToAdvanced() {
@@ -817,7 +798,9 @@ struct CustomCurveEditorView: View {
                     HStack(spacing: 8) {
                         ForEach(categoryOptions, id: \.self) { cat in
                             let selected = category == cat
-                            let label = cat.isEmpty ? strings.bi("无分类", "None") : cat
+                            let label = cat.isEmpty
+                                ? AdvancedCurveEditorCopyPolicy.uncategorizedLabel(language: store.language)
+                                : localizedCategory(cat)
                             Button {
                                 category = cat
                                 stepperHapticTrigger &+= 1
@@ -837,7 +820,7 @@ struct CustomCurveEditorView: View {
                 HoyiHairlineDivider()
 
                 HoyiNumericStepperRow(
-                    title: strings.bi("冲煮温度", "Temperature"),
+                    title: AdvancedCurveEditorCopyPolicy.bentoTemperatureLabel(language: store.language),
                     value: $temperatureC,
                     range: CustomCurveDocument.temperatureRange,
                     step: 1,
@@ -1080,24 +1063,66 @@ struct CustomCurveEditorView: View {
 
     private var actionBar: some View {
         VStack(spacing: 10) {
-            Button {
-                Task { await saveCurve() }
-            } label: {
-                HStack(spacing: 8) {
-                    if isSaving {
-                        ProgressView().tint(theme.onPrimary)
+            if isEmbeddedStepEditor || customSaveAction != nil {
+                Button {
+                    Task { await saveCurve(activateAfterSave: false) }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isSaving {
+                            ProgressView().tint(theme.onPrimary)
+                        }
+                        Text(isEmbeddedStepEditor
+                            ? strings.bi("应用到步骤", "Apply to Step")
+                            : AdvancedCurveEditorCopyPolicy.saveButtonLabel(isCreating: original == nil, language: store.language))
+                            .hoyiTypography(.action, weightOverride: 700)
                     }
-                    Text(isEmbeddedStepEditor
-                        ? strings.bi("应用到步骤", "Apply to Step")
-                        : strings.bi("保存曲线", "Save Curve"))
-                        .hoyiTypography(.action, weightOverride: 700)
+                    .frame(maxWidth: .infinity)
+                    .hoyiPrimaryTouchTarget()
                 }
-                .frame(maxWidth: .infinity)
-                .hoyiPrimaryTouchTarget()
+                .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
+                .disabled(!validationIssues.isEmpty || isSaving)
+                .accessibilityIdentifier("custom_curve_save_button")
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await saveCurve(activateAfterSave: false) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isSaving {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(AdvancedCurveEditorCopyPolicy.saveButtonLabel(isCreating: original == nil, language: store.language))
+                                .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.86)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiPrimaryTouchTarget()
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .rounded(theme.primaryActionRadius)))
+                    .disabled(!validationIssues.isEmpty || isSaving)
+                    .accessibilityIdentifier("custom_curve_save_button")
+
+                    Button {
+                        Task { await saveCurve(activateAfterSave: true) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isSaving {
+                                ProgressView().tint(theme.onPrimary)
+                            }
+                            Text(AdvancedCurveEditorCopyPolicy.saveAndUseButtonLabel(language: store.language))
+                                .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.86)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiPrimaryTouchTarget()
+                    }
+                    .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
+                    .disabled(!validationIssues.isEmpty || isSaving)
+                    .accessibilityIdentifier("custom_curve_save_and_use_button")
+                }
             }
-            .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
-            .disabled(!validationIssues.isEmpty || isSaving)
-            .accessibilityIdentifier("custom_curve_save_button")
 
             if !isEmbeddedStepEditor, customSaveAction == nil, original != nil {
                 HStack(spacing: 10) {
@@ -1313,7 +1338,7 @@ struct CustomCurveEditorView: View {
         }
     }
 
-    private func saveCurve() async {
+    private func saveCurve(activateAfterSave: Bool) async {
         errorMessage = nil
         let doc = candidateDocument
         if isEmbeddedStepEditor {
@@ -1329,12 +1354,26 @@ struct CustomCurveEditorView: View {
                 onSaved?(saved)
                 dismiss()
             } else {
-                try await store.saveCustomCurve(doc, expected: original)
-                onSaved?(doc)
+                let saved = try await store.selectAndSaveCustomCurve(
+                    doc,
+                    expected: original,
+                    activateAfterSave: activateAfterSave
+                )
+                onSaved?(saved)
                 dismiss()
             }
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func localizedCategory(_ raw: String) -> String {
+        switch raw {
+        case "深烘": return HoyiV010Strings.string("curve_category_dark", language: store.language)
+        case "中烘": return HoyiV010Strings.string("curve_category_medium", language: store.language)
+        case "浅烘": return HoyiV010Strings.string("curve_category_light", language: store.language)
+        case "超萃": return HoyiV010Strings.string("curve_category_super", language: store.language)
+        default: return raw
         }
     }
 

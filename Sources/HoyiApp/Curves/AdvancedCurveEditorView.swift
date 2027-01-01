@@ -94,6 +94,92 @@ struct CurveEditorSheetHost: View {
     }
 }
 
+/// Compact `传统 | 高级` (`Classic | Advanced`) navigation-bar segmented switch shared by
+/// `AdvancedCurveEditorView` and `CustomCurveEditorView`.
+/// Visually renders a crisp `32pt` segmented pill while preserving `>= 48×48pt` hit targets
+/// and existing XCUITest accessibility identifiers on the inactive switch target.
+struct CurveEditorModeSegmentedCapsule: View {
+    let isAdvanced: Bool
+    let language: AppLanguage
+    let disabled: Bool
+    let traditionalAccessibilityId: String?
+    let advancedAccessibilityId: String?
+    let onSelectTraditional: () -> Void
+    let onSelectAdvanced: () -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+
+    var body: some View {
+        let traditionalTitle = AdvancedCurveEditorCopyPolicy.modeTraditional(language: language)
+        let advancedTitle = AdvancedCurveEditorCopyPolicy.modeAdvanced(language: language)
+
+        HStack(spacing: 2) {
+            segmentButton(
+                title: traditionalTitle,
+                selected: !isAdvanced,
+                accessibilityId: traditionalAccessibilityId,
+                action: {
+                    guard isAdvanced else { return }
+                    onSelectTraditional()
+                }
+            )
+            segmentButton(
+                title: advancedTitle,
+                selected: isAdvanced,
+                accessibilityId: advancedAccessibilityId,
+                action: {
+                    guard !isAdvanced else { return }
+                    onSelectAdvanced()
+                }
+            )
+        }
+        .padding(.horizontal, 2)
+        .background(
+            Capsule(style: .continuous)
+                .fill(theme.innerCellFill)
+                .frame(height: 32)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(theme.cardBorderStroke, lineWidth: 0.75)
+                .frame(height: 32)
+                .allowsHitTesting(false)
+        )
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1.0)
+    }
+
+    @ViewBuilder
+    private func segmentButton(
+        title: String,
+        selected: Bool,
+        accessibilityId: String?,
+        action: @escaping () -> Void
+    ) -> some View {
+        let button = Button(action: action) {
+            Text(title)
+                .hoyiTypography(.caption, weightOverride: selected ? 700 : 550, singleLine: true)
+                .foregroundStyle(selected ? theme.onPrimary : theme.muted)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 48, minHeight: 28)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(selected ? theme.primary : Color.clear)
+                )
+                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(.plain)
+
+        if let accessibilityId {
+            button.accessibilityIdentifier(accessibilityId)
+        } else {
+            button
+        }
+    }
+}
+
 /// Editable Schema 4 Advanced Curve (1–20 stages, per-stage constant/follow pressure, flow, or bloom,
 /// weight/time/water stage cuts, auto-computed safety guardrails with collapsible overrides).
 ///
@@ -161,7 +247,11 @@ struct AdvancedCurveEditorView: View {
     @State private var compensationTenthsG: Int
     @State private var stages: [EditableStage]
     @State private var selectedStageIndex: Int = 0
-    @State private var safetyGuardExpanded: Bool = false
+    @State private var safetyGuardExpanded: Bool
+    @State private var showTemperaturePopover: Bool = false
+    @State private var showAppOnlyPopover: Bool = false
+    @State private var pendingTemplateSpec: AdvancedCurveCatalog.TemplateSpec? = nil
+    @State private var showTemplateReplaceAlert: Bool = false
 
     @State private var pendingDowngradeCheck: AdvancedCurveMapper.DowngradeCheck?
     @State private var showDowngradeDialog: Bool = false
@@ -171,6 +261,7 @@ struct AdvancedCurveEditorView: View {
     @State private var hapticTrigger: Int = 0
 
     private let categoryOptions: [String] = ["", "深烘", "中烘", "浅烘", "超萃"]
+    private let quickTemperaturePresets: [Int] = [88, 90, 92, 93, 94, 96]
 
     init(
         store: AppShellStore,
@@ -211,13 +302,24 @@ struct AdvancedCurveEditorView: View {
         }
 
         let defaultName = store.language == .chinese ? "自定义高级曲线" : "Custom Advanced Profile"
+        let clampedCompTenths = min(max(resolvedProfile.compensationHundredthsGram / 10, -1000), 1000)
+        let shouldExpandInitialSafety: Bool = {
+            guard let firstStage = resolvedProfile.stages.first else { return false }
+            return AdvancedCurveEditorCopyPolicy.shouldAutoExpandSafetySection(
+                stage: firstStage,
+                isFinalStage: resolvedProfile.stages.count == 1,
+                compensationHundredthsGram: clampedCompTenths * 10
+            )
+        }()
+
         _curveId = State(initialValue: resolvedId)
         _isBuiltInPreset = State(initialValue: seedDoc?.isBuiltInPreset == true && customSaveAction == nil)
         _name = State(initialValue: seedDoc?.name ?? defaultName)
-        _category = State(initialValue: seedDoc?.category ?? "中烘")
+        _category = State(initialValue: seedDoc?.category ?? "")
         _temperatureC = State(initialValue: min(max(seedDoc?.temperatureC ?? 93, 75), 105))
-        _compensationTenthsG = State(initialValue: min(max(resolvedProfile.compensationHundredthsGram / 10, -1000), 1000))
+        _compensationTenthsG = State(initialValue: clampedCompTenths)
         _stages = State(initialValue: resolvedProfile.stages.map { EditableStage(stage: $0) })
+        _safetyGuardExpanded = State(initialValue: shouldExpandInitialSafety)
     }
 
     private static func defaultProfile(localeIsZh: Bool) -> AdvancedCurveProfile {
@@ -353,16 +455,52 @@ struct AdvancedCurveEditorView: View {
                 }
                 if !isBuiltInPreset && allowSwitchToTraditional {
                     ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            requestSwitchToTraditional()
-                        } label: {
-                            Text(strings.bi("传统模式", "Classic"))
-                                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
-                        }
-                        .hoyiTouchTarget()
-                        .accessibilityIdentifier("advanced_curve_switch_to_traditional_button")
+                        CurveEditorModeSegmentedCapsule(
+                            isAdvanced: true,
+                            language: store.language,
+                            disabled: isSaving,
+                            traditionalAccessibilityId: "advanced_curve_switch_to_traditional_button",
+                            advancedAccessibilityId: nil,
+                            onSelectTraditional: {
+                                requestSwitchToTraditional()
+                            },
+                            onSelectAdvanced: {}
+                        )
+                        .hoyiTypeBoundary()
                     }
                 }
+            }
+            .onChange(of: selectedStageIndex) { _, _ in
+                syncSafetyDisclosureForCurrentStage(forceCollapseIfNotRequired: false)
+            }
+            .onChange(of: stages.count) { _, _ in
+                syncSafetyDisclosureForCurrentStage(forceCollapseIfNotRequired: false)
+            }
+            .onChange(of: compensationTenthsG) { _, _ in
+                syncSafetyDisclosureForCurrentStage(forceCollapseIfNotRequired: false)
+            }
+            .alert(
+                AdvancedCurveEditorCopyPolicy.templateReplaceConfirmTitle(language: store.language),
+                isPresented: $showTemplateReplaceAlert
+            ) {
+                Button(
+                    AdvancedCurveEditorCopyPolicy.templateReplaceConfirmAction(language: store.language),
+                    role: .destructive
+                ) {
+                    if let spec = pendingTemplateSpec {
+                        applyTemplatePreset(spec)
+                    }
+                    pendingTemplateSpec = nil
+                }
+                Button(strings.bi("取消", "Cancel"), role: .cancel) {
+                    pendingTemplateSpec = nil
+                }
+            } message: {
+                let templateName = pendingTemplateSpec?.name(localeIsZh: store.language == .chinese) ?? ""
+                Text(AdvancedCurveEditorCopyPolicy.templateReplaceConfirmMessage(
+                    templateName: templateName,
+                    language: store.language
+                ))
             }
             .alert(
                 strings.bi("切换为传统曲线将简化以下特性", "Switching to Classic Will Simplify"),
@@ -405,9 +543,10 @@ struct AdvancedCurveEditorView: View {
                     if isBuiltInPreset {
                         readOnlyPresetCard.hoyiTypeBoundary()
                     }
+                    quickUtilityPillStrip.hoyiTypeBoundary()
+                    summaryBentoCard.hoyiTypeBoundary()
                     previewCard.hoyiTypeBoundary()
                     stageCapsuleStripCard.hoyiTypeBoundary()
-                    basicsCard.hoyiTypeBoundary()
                 }
                 .padding(.vertical, CGFloat(HoyiDesignMetrics.cardPaddingPt))
                 .padding(.leading, CGFloat(HoyiDesignMetrics.cardPaddingPt))
@@ -425,7 +564,6 @@ struct AdvancedCurveEditorView: View {
                         inlineErrorBanner(errorMessage).hoyiTypeBoundary()
                     }
                     focusedStageEditorCard.hoyiTypeBoundary()
-                    appOnlyNoticeCard.hoyiTypeBoundary()
                     actionBar.hoyiTypeBoundary()
                 }
                 .padding(.vertical, CGFloat(HoyiDesignMetrics.cardPaddingPt))
@@ -446,6 +584,8 @@ struct AdvancedCurveEditorView: View {
                 if isBuiltInPreset {
                     readOnlyPresetCard.hoyiTypeBoundary()
                 }
+                quickUtilityPillStrip.hoyiTypeBoundary()
+                summaryBentoCard.hoyiTypeBoundary()
                 previewCard.hoyiTypeBoundary()
                 if !validationIssues.isEmpty {
                     validationBanner(issues: validationIssues).hoyiTypeBoundary()
@@ -455,14 +595,299 @@ struct AdvancedCurveEditorView: View {
                 }
                 stageCapsuleStripCard.hoyiTypeBoundary()
                 focusedStageEditorCard.hoyiTypeBoundary()
-                basicsCard.hoyiTypeBoundary()
-                appOnlyNoticeCard.hoyiTypeBoundary()
                 actionBar.hoyiTypeBoundary()
             }
             .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
             .hoyiReadableContentWidth(enabled: true)
         }
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    // MARK: - Secondary Quick Pill Strip (`[ 未分类 ▾ ]`, `[ 套用模板 ▾ ]`, `[ 仅 App ⓘ ]`)
+
+    private var quickUtilityPillStrip: some View {
+        let categoryTitle = category.isEmpty
+            ? AdvancedCurveEditorCopyPolicy.uncategorizedLabel(language: store.language)
+            : localizedCategory(category)
+        let isZh = (store.language == .chinese)
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if isBuiltInPreset {
+                    utilityCapsuleLabel(
+                        text: categoryTitle,
+                        fill: theme.innerCellFill,
+                        stroke: theme.cardBorderStroke,
+                        foreground: theme.muted
+                    )
+                } else {
+                    Menu {
+                        ForEach(categoryOptions, id: \.self) { cat in
+                            let optionTitle = cat.isEmpty
+                                ? AdvancedCurveEditorCopyPolicy.uncategorizedLabel(language: store.language)
+                                : localizedCategory(cat)
+                            Button {
+                                category = cat
+                                hapticTrigger &+= 1
+                            } label: {
+                                if category == cat {
+                                    Label(optionTitle, systemImage: "checkmark")
+                                } else {
+                                    Text(optionTitle)
+                                }
+                            }
+                        }
+                    } label: {
+                        utilityCapsuleLabel(
+                            text: "\(categoryTitle) ▾",
+                            fill: theme.surface,
+                            stroke: theme.cardBorderStroke,
+                            foreground: theme.ink
+                        )
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .accessibilityIdentifier("advanced_curve_category_menu")
+
+                    Menu {
+                        ForEach(AdvancedCurveCatalog.templates) { spec in
+                            let stageText = AdvancedCurveEditorCopyPolicy.bentoStageCountValue(count: spec.profile.stages.count)
+                            Button {
+                                pendingTemplateSpec = spec
+                                showTemplateReplaceAlert = true
+                                hapticTrigger &+= 1
+                            } label: {
+                                Text("\(spec.name(localeIsZh: isZh)) · \(spec.temperatureC)°C · \(stageText)")
+                            }
+                        }
+                    } label: {
+                        utilityCapsuleLabel(
+                            text: AdvancedCurveEditorCopyPolicy.applyTemplateMenuLabel(language: store.language),
+                            fill: theme.surface,
+                            stroke: theme.cardBorderStroke,
+                            foreground: theme.ink
+                        )
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .accessibilityIdentifier("advanced_curve_apply_template_menu")
+                }
+
+                Button {
+                    showAppOnlyPopover = true
+                    hapticTrigger &+= 1
+                } label: {
+                    utilityCapsuleLabel(
+                        text: AdvancedCurveEditorCopyPolicy.appOnlyBadgeWithInfo(language: store.language),
+                        fill: theme.preheatAmber.opacity(theme.isDark ? 0.22 : 0.14),
+                        stroke: theme.preheatAmber.opacity(theme.isDark ? 0.45 : 0.35),
+                        foreground: theme.preheatAmber
+                    )
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("advanced_curve_app_only_pill")
+                .popover(isPresented: $showAppOnlyPopover, arrowEdge: .top) {
+                    appOnlyExplanationPopover
+                        .hoyiTypeBoundary()
+                        .presentationCompactAdaptation(.popover)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func utilityCapsuleLabel(
+        text: String,
+        fill: Color,
+        stroke: Color,
+        foreground: Color
+    ) -> some View {
+        Text(text)
+            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+            .foregroundStyle(foreground)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(Capsule(style: .continuous).fill(fill))
+            .overlay(Capsule(style: .continuous).strokeBorder(stroke, lineWidth: 0.75))
+    }
+
+    private var appOnlyExplanationPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "iphone.radiowaves.left.and.right")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.preheatAmber)
+                Text(AdvancedCurveEditorCopyPolicy.appOnlyExplanationTitle(language: store.language))
+                    .hoyiTypography(.action, weightOverride: 700)
+                    .foregroundStyle(theme.ink)
+            }
+            Text(AdvancedCurveEditorCopyPolicy.appOnlyExplanationBody(language: store.language))
+                .hoyiTypography(.auxiliary)
+                .foregroundStyle(theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: 320, alignment: .leading)
+        .background(theme.surface)
+    }
+
+    // MARK: - 2×2 Summary Bento (Non-Lazy `VStack`/`HStack`, Inline Editable Curve Name)
+
+    private var summaryBentoCard: some View {
+        let profile = currentProfile
+
+        return VStack(alignment: .leading, spacing: 10) {
+            TextField(strings.bi("曲线名称", "Curve Name"), text: $name)
+                .hoyiTypography(.body, weightOverride: 700)
+                .foregroundStyle(theme.ink)
+                .disabled(isBuiltInPreset)
+                .submitLabel(.done)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 48)
+                .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
+                .accessibilityIdentifier("advanced_curve_name_field")
+
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    bentoTemperatureCell
+                    bentoStatCell(
+                        label: AdvancedCurveEditorCopyPolicy.bentoStageCountLabel(language: store.language),
+                        value: AdvancedCurveEditorCopyPolicy.bentoStageCountValue(count: stages.count),
+                        accent: theme.pressure
+                    )
+                }
+                HStack(spacing: 8) {
+                    bentoStatCell(
+                        label: AdvancedCurveEditorCopyPolicy.bentoCutModeLabel(language: store.language),
+                        value: AdvancedCurveEditorCopyPolicy.bentoCutModeValue(profile: profile, language: store.language),
+                        accent: profile.requiresScale ? theme.weight : theme.water
+                    )
+                    bentoStatCell(
+                        label: AdvancedCurveEditorCopyPolicy.bentoShotTargetLabel(language: store.language),
+                        value: AdvancedCurveEditorCopyPolicy.bentoShotTargetValue(profile: profile, language: store.language),
+                        accent: theme.weight
+                    )
+                }
+            }
+
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "thermometer.medium")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.muted)
+                    .padding(.top, 2)
+                Text(AdvancedCurveEditorCopyPolicy.bentoSingleTempHardwareNote(language: store.language))
+                    .hoyiTypography(.caption)
+                    .foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
+    }
+
+    private var bentoTemperatureCell: some View {
+        Button {
+            guard !isBuiltInPreset else { return }
+            showTemperaturePopover = true
+            hapticTrigger &+= 1
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(AdvancedCurveEditorCopyPolicy.bentoTemperatureLabel(language: store.language))
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+                Text(verbatim: isBuiltInPreset ? "\(temperatureC) °C" : "\(temperatureC) °C ▾")
+                    .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.temperature)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+            .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+        }
+        .buttonStyle(.plain)
+        .disabled(isBuiltInPreset)
+        .accessibilityIdentifier("advanced_curve_bento_temperature_button")
+        .popover(isPresented: $showTemperaturePopover, arrowEdge: .top) {
+            temperatureEditorPopover
+                .hoyiTypeBoundary()
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private var temperatureEditorPopover: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HoyiNumericStepperRow(
+                title: AdvancedCurveEditorCopyPolicy.bentoTemperatureLabel(language: store.language),
+                value: $temperatureC,
+                range: CustomCurveDocument.temperatureRange,
+                step: 1,
+                format: .integer(unit: "°C"),
+                accent: theme.temperature,
+                accessibilityId: "advanced_curve_temperature"
+            )
+            .disabled(isBuiltInPreset)
+
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(quickTemperaturePresets.prefix(3), id: \.self) { temp in
+                        quickTemperaturePresetButton(temp)
+                    }
+                }
+                HStack(spacing: 8) {
+                    ForEach(quickTemperaturePresets.suffix(3), id: \.self) { temp in
+                        quickTemperaturePresetButton(temp)
+                    }
+                }
+            }
+
+            Text(AdvancedCurveEditorCopyPolicy.bentoSingleTempHardwareNote(language: store.language))
+                .hoyiTypography(.caption)
+                .foregroundStyle(theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(minWidth: 300, maxWidth: 340, alignment: .leading)
+        .background(theme.surface)
+    }
+
+    private func quickTemperaturePresetButton(_ temp: Int) -> some View {
+        let selected = temperatureC == temp
+        return Button {
+            temperatureC = temp
+            hapticTrigger &+= 1
+        } label: {
+            Text(verbatim: "\(temp)°C")
+                .hoyiTypography(.caption, weightOverride: selected ? 700 : 550, singleLine: true)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity)
+                .hoyiTouchTarget()
+        }
+        .buttonStyle(selected ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius)) : .hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+    }
+
+    private func bentoStatCell(label: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                .foregroundStyle(theme.muted)
+                .lineLimit(1)
+            Text(verbatim: value)
+                .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                .foregroundStyle(accent)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.84)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+        .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
     }
 
     // MARK: - Sections (Shallow View Trees with `.hoyiTypeBoundary()`)
@@ -655,117 +1080,224 @@ struct AdvancedCurveEditorView: View {
             let isFinalStage = idx + 1 == stages.count
             let profile = currentProfile
 
-            HoyiGroupedSection(
-                title: strings.bi("第 \(idx + 1) 段参数设置", "Stage \(idx + 1) Settings"),
-                photoWallpaper: isPhotoWallpaper
-            ) {
-                // Stage navigation & management toolbar (>=48x48pt targets)
-                stageManagementToolbar(index: idx)
+            VStack(alignment: .leading, spacing: 12) {
+                // Stage header: `第 X / N 段` + `复制本段` / `删除本段`
+                stageHeaderRow(index: idx)
+                    .hoyiTypeBoundary()
+
+                // Stage prev / next & reorder toolbar (>=48x48pt targets)
+                stageNavigationToolbar(index: idx)
+                    .hoyiTypeBoundary()
 
                 HoyiHairlineDivider()
 
                 // Optional stage name (<= 40 chars)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(strings.bi("阶段名称（可选）", "Stage Name (Optional)"))
-                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                        .foregroundStyle(theme.muted)
-                    TextField(
-                        strings.bi("例如：预浸 / 主萃 / 降压 / 闷蒸", "e.g. Preinfuse / Main / Taper / Bloom"),
-                        text: Binding(
-                            get: { stages[idx].name },
-                            set: { newValue in
-                                stages[idx].name = Self.limitUTF16(newValue, maxUnits: AdvancedCurveProfile.maxStageNameLength)
-                            }
-                        )
-                    )
-                    .hoyiTypography(.body)
-                    .foregroundStyle(theme.ink)
-                    .disabled(isBuiltInPreset)
-                    .submitLabel(.done)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 48)
-                    .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
-                }
+                stageNameFieldSection(for: idx)
+                    .hoyiTypeBoundary()
 
                 HoyiHairlineDivider()
 
-                // Control action selector (4 modes)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(strings.bi("控制方式", "Control Action"))
-                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                        .foregroundStyle(theme.muted)
+                // Action section: `本段动作` + live meta explanation + single-row 4-option capsule
+                stageActionSection(for: idx, action: stage.action)
+                    .hoyiTypeBoundary()
 
-                    actionSelectorGrid(for: idx)
+                HoyiHairlineDivider()
+
+                // Target value section: compact `HoyiNumericStepperRow` + lightweight range pill (NO giant dot-matrix readout!)
+                stageTargetSection(for: idx, action: stage.action)
+                    .hoyiTypeBoundary()
+
+                HoyiHairlineDivider()
+
+                // Cut / end condition section with differentiated header, 3-option capsule & context hint
+                stageExitConditionSection(for: idx, stage: stage, isFinalStage: isFinalStage, profile: profile)
+                    .hoyiTypeBoundary()
+
+                HoyiHairlineDivider()
+
+                // Single-line collapsible Safety Fallback (+ Final Weight Offset inside final-stage expansion)
+                safetyFallbackSection(for: idx, isFinalStage: isFinalStage, profile: profile)
+                    .hoyiTypeBoundary()
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
+        }
+    }
+
+    private func stageNameFieldSection(for idx: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(strings.bi("阶段名称（可选）", "Stage Name (Optional)"))
+                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                .foregroundStyle(theme.muted)
+            TextField(
+                strings.bi("例如：预浸 / 主萃 / 降压 / 闷蒸", "e.g. Preinfuse / Main / Taper / Bloom"),
+                text: Binding(
+                    get: { stages[idx].name },
+                    set: { newValue in
+                        stages[idx].name = Self.limitUTF16(newValue, maxUnits: AdvancedCurveProfile.maxStageNameLength)
+                    }
+                )
+            )
+            .hoyiTypography(.body)
+            .foregroundStyle(theme.ink)
+            .disabled(isBuiltInPreset)
+            .submitLabel(.done)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 48)
+            .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
+        }
+    }
+
+    private func stageActionSection(for idx: Int, action: AdvancedCurveProfile.StageAction) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(AdvancedCurveEditorCopyPolicy.stageActionSectionLabel(language: store.language))
+                    .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                Spacer(minLength: 6)
+                Text(AdvancedCurveEditorCopyPolicy.stageActionMetaExplanation(action, language: store.language))
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(stageAccentColor(for: action))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+            }
+
+            actionCapsuleRow(for: idx)
+        }
+    }
+
+    @ViewBuilder
+    private func stageTargetSection(for idx: Int, action: AdvancedCurveProfile.StageAction) -> some View {
+        if action.isBloom {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(AdvancedCurveEditorCopyPolicy.targetValueLabel(for: .bloom, language: store.language))
+                        .hoyiTypography(.auxiliary, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                    Spacer(minLength: 4)
+                    targetRangeBadge(for: .bloom)
                 }
-
-                // Target value stepper (hidden for bloom)
-                if stage.action.isBloom {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "pause.circle.fill")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(theme.muted)
-                            .padding(.top, 1)
-                        Text(strings.bi(
-                            "停泵闷蒸阶段不输出压力与水流，按下方设定时间结束后自动切换下一段。",
-                            "Bloom pauses pump output (0 bar / 0 mL/s) and advances automatically once the hold timer finishes."
-                        ))
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "pause.circle.fill")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(theme.muted)
+                        .padding(.top, 1)
+                    Text(AdvancedCurveEditorCopyPolicy.bloomNoticeText(language: store.language))
                         .hoyiTypography(.caption)
                         .foregroundStyle(theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
-                } else {
-                    HoyiHairlineDivider()
-                    let isFlow = stage.action.isFlow
-                    HoyiNumericStepperRow(
-                        title: isFlow
-                            ? strings.bi("目标流速", "Target Flow")
-                            : (stage.action == .pressureFollow
-                                ? strings.bi("跟随压力上限", "Follow Pressure")
-                                : strings.bi("恒压目标", "Constant Pressure")),
-                        value: Binding(
-                            get: { stages[idx].targetTenths },
-                            set: { newValue in
-                                guard !isBuiltInPreset else { return }
-                                stages[idx].targetTenths = newValue
-                            }
-                        ),
-                        range: isFlow ? 10...100 : 10...120,
-                        step: 1,
-                        format: .tenths(unit: isFlow ? "ml/s" : "bar"),
-                        accent: isFlow ? theme.tokens.waterFlow.color : theme.pressure,
-                        accessibilityId: "advanced_stage_target"
-                    )
-                    .disabled(isBuiltInPreset)
                 }
-
-                HoyiHairlineDivider()
-
-                // Exit condition selector (weight / time / water; bloom locked to time)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(isFinalStage
-                        ? strings.bi("停止条件", "Stop Condition")
-                        : strings.bi("切段条件", "Cut Condition"))
-                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                        .foregroundStyle(theme.muted)
-
-                    exitTypeSelectorRow(for: idx, isBloom: stage.action.isBloom)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+            }
+        } else {
+            let isFlow = action.isFlow
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Spacer(minLength: 0)
+                    targetRangeBadge(for: action)
                 }
-
-                // Exit value stepper (via HoyiNumericStepperRow)
-                stageExitStepper(for: idx, isFinalStage: isFinalStage, profile: profile)
-
-                HoyiHairlineDivider()
-
-                // Collapsible auto-computed safety timeout & safety water guardrails
-                safetyGuardrailSection(for: idx, profile: profile)
+                HoyiNumericStepperRow(
+                    title: AdvancedCurveEditorCopyPolicy.targetValueLabel(for: action, language: store.language),
+                    value: Binding(
+                        get: { stages[idx].targetTenths },
+                        set: { newValue in
+                            guard !isBuiltInPreset else { return }
+                            stages[idx].targetTenths = newValue
+                        }
+                    ),
+                    range: isFlow ? 10...100 : 10...120,
+                    step: 1,
+                    format: .tenths(unit: isFlow ? "ml/s" : "bar"),
+                    accent: isFlow ? theme.tokens.waterFlow.color : theme.pressure,
+                    accessibilityId: "advanced_stage_target"
+                )
+                .disabled(isBuiltInPreset)
             }
         }
     }
 
-    private func stageManagementToolbar(index idx: Int) -> some View {
+    private func stageExitConditionSection(
+        for idx: Int,
+        stage: EditableStage,
+        isFinalStage: Bool,
+        profile: AdvancedCurveProfile
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(AdvancedCurveEditorCopyPolicy.exitConditionHeader(isFinalStage: isFinalStage, language: store.language))
+                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.muted)
+
+            exitTypeSelectorRow(for: idx, isBloom: stage.action.isBloom)
+
+            stageExitStepper(for: idx, isFinalStage: isFinalStage, profile: profile)
+
+            if let hint = AdvancedCurveEditorCopyPolicy.exitContextHint(
+                stage: stage.protocolStage,
+                isFinalStage: isFinalStage,
+                previousWeightExitHundredthsGram: profile.previousWeightExitBefore(idx),
+                language: store.language
+            ) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.muted)
+                        .padding(.top, 2)
+                    Text(hint)
+                        .hoyiTypography(.caption)
+                        .foregroundStyle(theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func stageHeaderRow(index idx: Int) -> some View {
+        HStack(spacing: 8) {
+            Text(verbatim: AdvancedCurveEditorCopyPolicy.stageHeader(index: idx, total: stages.count, language: store.language))
+                .hoyiTypography(.section, weightOverride: 700, singleLine: true)
+                .foregroundStyle(theme.ink)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.86)
+
+            Spacer(minLength: 4)
+
+            if !isBuiltInPreset {
+                Button {
+                    duplicateSelectedStage(at: idx)
+                } label: {
+                    Text(AdvancedCurveEditorCopyPolicy.duplicateStageLabel(language: store.language))
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 34)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                .disabled(stages.count >= AdvancedCurveProfile.maxStages)
+                .accessibilityIdentifier("advanced_curve_duplicate_stage_button")
+
+                Button {
+                    removeSelectedStage(at: idx)
+                } label: {
+                    Text(AdvancedCurveEditorCopyPolicy.deleteStageLabel(language: store.language))
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 34)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
+                .disabled(stages.count <= 1)
+                .accessibilityIdentifier("advanced_curve_delete_stage_button")
+            }
+        }
+    }
+
+    private func stageNavigationToolbar(index idx: Int) -> some View {
         HStack(spacing: 8) {
             Button {
                 if idx > 0 {
@@ -819,82 +1351,109 @@ struct AdvancedCurveEditorView: View {
                 .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                 .disabled(idx + 1 >= stages.count)
                 .accessibilityLabel(strings.bi("后移本段", "Move Stage Later"))
-
-                Button {
-                    duplicateSelectedStage(at: idx)
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: 14, weight: .medium))
-                        .hoyiTouchTarget()
-                }
-                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
-                .disabled(stages.count >= AdvancedCurveProfile.maxStages)
-                .accessibilityLabel(HoyiV010Strings.string("curve_advanced_duplicate_stage", language: store.language))
-                .accessibilityIdentifier("advanced_curve_duplicate_stage_button")
-
-                Button {
-                    removeSelectedStage(at: idx)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 14, weight: .medium))
-                        .hoyiTouchTarget()
-                }
-                .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
-                .disabled(stages.count <= 1)
-                .accessibilityLabel(HoyiV010Strings.string("curve_advanced_delete_stage", language: store.language))
-                .accessibilityIdentifier("advanced_curve_delete_stage_button")
             }
         }
     }
 
-    /// Fixed 2x2 non-lazy action grid (never `LazyVGrid` so landscape notch sizing stays deterministic).
-    private func actionSelectorGrid(for idx: Int) -> some View {
+    /// Single-row 4-option capsule `[ 恒压 | 跟随 | 恒流 | 闷蒸 ]` (non-lazy `HStack`, fits cleanly on 390pt phones).
+    private func actionCapsuleRow(for idx: Int) -> some View {
         let current = stages[idx].action
-        return VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                actionButton(.pressureConstant, selected: current == .pressureConstant, idx: idx)
-                actionButton(.pressureFollow, selected: current == .pressureFollow, idx: idx)
-            }
-            HStack(spacing: 8) {
-                actionButton(.flow, selected: current == .flow, idx: idx)
-                actionButton(.bloom, selected: current == .bloom, idx: idx)
+        let actions: [AdvancedCurveProfile.StageAction] = [.pressureConstant, .pressureFollow, .flow, .bloom]
+        return HStack(spacing: 4) {
+            ForEach(actions, id: \.self) { action in
+                let selected = (current == action)
+                Button {
+                    applyActionChange(action, at: idx)
+                } label: {
+                    Text(AdvancedCurveEditorCopyPolicy.stageActionCapsuleTitle(action, language: store.language))
+                        .hoyiTypography(.caption, weightOverride: selected ? 700 : 550, singleLine: true)
+                        .foregroundStyle(selected ? theme.onPrimary : theme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(selected ? theme.primary : Color.clear)
+                        )
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.plain)
+                .disabled(isBuiltInPreset)
             }
         }
+        .padding(.horizontal, 3)
+        .background(
+            Capsule(style: .continuous)
+                .fill(theme.innerCellFill)
+                .frame(height: 44)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(theme.cardBorderStroke, lineWidth: 0.75)
+                .frame(height: 44)
+                .allowsHitTesting(false)
+        )
     }
 
-    private func actionButton(_ action: AdvancedCurveProfile.StageAction, selected: Bool, idx: Int) -> some View {
-        Button {
-            applyActionChange(action, at: idx)
-        } label: {
-            Text(CurveLibraryFilterPolicy.stageActionLabel(action, language: store.language))
-                .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
-                .lineLimit(1)
-                .minimumScaleFactor(0.84)
-                .frame(maxWidth: .infinity)
-                .hoyiTouchTarget()
-        }
-        .buttonStyle(selected ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius)) : .hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
-        .disabled(isBuiltInPreset)
+    private func targetRangeBadge(for action: AdvancedCurveProfile.StageAction) -> some View {
+        let tint: Color = action.isFlow
+            ? theme.tokens.waterFlow.color
+            : (action.isBloom ? theme.muted : theme.pressure)
+        return Text(verbatim: AdvancedCurveEditorCopyPolicy.targetRangePill(for: action, language: store.language))
+            .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+            .foregroundStyle(tint)
+            .monospacedDigit()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(theme.isDark ? 0.20 : 0.12))
+            )
     }
 
     private func exitTypeSelectorRow(for idx: Int, isBloom: Bool) -> some View {
         let current = stages[idx].exitType
-        return HStack(spacing: 8) {
+        return HStack(spacing: 4) {
             ForEach(AdvancedCurveProfile.ExitConditionType.allCases, id: \.self) { exitType in
                 let selected = current == exitType
                 let lockedOut = isBloom && exitType != .time
                 Button {
                     applyExitTypeChange(exitType, at: idx)
                 } label: {
-                    Text(exitTypeLabel(exitType))
-                        .hoyiTypography(.caption, weightOverride: selected ? 700 : 500, singleLine: true)
-                        .frame(maxWidth: .infinity)
-                        .hoyiTouchTarget()
+                    Text(AdvancedCurveEditorCopyPolicy.exitTypeCapsuleLabel(exitType, language: store.language))
+                        .hoyiTypography(.caption, weightOverride: selected ? 700 : 550, singleLine: true)
+                        .foregroundStyle(
+                            selected
+                                ? theme.onPrimary
+                                : (lockedOut ? theme.muted.opacity(0.45) : theme.ink)
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.80)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(selected ? theme.primary : Color.clear)
+                        )
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }
-                .buttonStyle(selected ? .hoyiPrimary(shape: .rounded(theme.innerCellRadius)) : .hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .buttonStyle(.plain)
                 .disabled(isBuiltInPreset || lockedOut)
             }
         }
+        .padding(.horizontal, 3)
+        .background(
+            Capsule(style: .continuous)
+                .fill(theme.innerCellFill)
+                .frame(height: 44)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(theme.cardBorderStroke, lineWidth: 0.75)
+                .frame(height: 44)
+                .allowsHitTesting(false)
+        )
     }
 
     @ViewBuilder
@@ -904,6 +1463,12 @@ struct AdvancedCurveEditorView: View {
         profile: AdvancedCurveProfile
     ) -> some View {
         let stage = stages[idx]
+        let stepperLabel = AdvancedCurveEditorCopyPolicy.exitValueStepperLabel(
+            action: stage.action,
+            exitType: stage.exitType,
+            isFinalStage: isFinalStage,
+            language: store.language
+        )
         switch stage.exitType {
         case .weight:
             let prevHg = profile.previousWeightExitBefore(idx)
@@ -913,9 +1478,7 @@ struct AdvancedCurveEditorView: View {
             )
             let maxTenths = AdvancedCurveProfile.maxWeightExitHundredthsGram / 10
             HoyiNumericStepperRow(
-                title: isFinalStage
-                    ? strings.bi("停止累计液重", "Stop Cumulative Weight")
-                    : strings.bi("切段累计液重", "Cut Cumulative Weight"),
+                title: stepperLabel,
                 value: Binding(
                     get: { min(max(stages[idx].exitValue / 10, minTenths), maxTenths) },
                     set: { newTenths in
@@ -934,9 +1497,7 @@ struct AdvancedCurveEditorView: View {
 
         case .time:
             HoyiNumericStepperRow(
-                title: stage.action.isBloom
-                    ? strings.bi("闷蒸持续时长", "Bloom Duration")
-                    : strings.bi("阶段持续时长", "Stage Duration"),
+                title: stepperLabel,
                 value: Binding(
                     get: { stages[idx].exitValue },
                     set: { newSec in
@@ -956,9 +1517,7 @@ struct AdvancedCurveEditorView: View {
             let minMl = AdvancedCurveProfile.minWaterExitTenths / 10
             let maxMl = AdvancedCurveProfile.maxWaterExitTenths / 10
             HoyiNumericStepperRow(
-                title: isFinalStage
-                    ? strings.bi("阶段停止水量", "Stop Stage Water")
-                    : strings.bi("阶段切段水量", "Cut Stage Water"),
+                title: stepperLabel,
                 value: Binding(
                     get: { min(max(stages[idx].exitValue / 10, minMl), maxMl) },
                     set: { newMl in
@@ -976,11 +1535,29 @@ struct AdvancedCurveEditorView: View {
         }
     }
 
-    private func safetyGuardrailSection(for idx: Int, profile: AdvancedCurveProfile) -> some View {
+    private func safetyFallbackSection(
+        for idx: Int,
+        isFinalStage: Bool,
+        profile: AdvancedCurveProfile
+    ) -> some View {
         let stage = stages[idx]
         let effTimeout = profile.effectiveSafetyTimeoutSeconds(at: idx)
         let effWater = profile.effectiveSafetyWaterMl(at: idx)
         let hasOverride = stage.safetyTimeoutSeconds != nil || stage.safetyWaterMl != nil
+        let compHg = compensationTenthsG * 10
+        let hasFinalComp = isFinalStage && compHg != 0
+        let summaryLine = AdvancedCurveEditorCopyPolicy.safetyFallbackSummaryLine(
+            effectiveTimeoutSeconds: effTimeout,
+            effectiveWaterMl: effWater,
+            hasManualOverride: hasOverride,
+            isFinalStage: isFinalStage,
+            exitType: stage.exitType,
+            compensationHundredthsGram: compHg,
+            language: store.language
+        )
+        let displayLine = safetyGuardExpanded
+            ? summaryLine.replacingOccurrences(of: "▾", with: "▴")
+            : summaryLine
 
         return VStack(alignment: .leading, spacing: 8) {
             Button {
@@ -990,29 +1567,14 @@ struct AdvancedCurveEditorView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "shield.lefthalf.filled")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(hasOverride ? theme.preheatAmber : theme.muted)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(strings.bi("安全护栏", "Safety Guardrails"))
-                                .hoyiTypography(.auxiliary, weightOverride: 550)
-                                .foregroundStyle(theme.ink)
-                            Text(hasOverride ? strings.bi("已自定义", "Custom") : strings.bi("自动计算", "Auto"))
-                                .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
-                                .foregroundStyle(hasOverride ? theme.preheatAmber : theme.muted)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule(style: .continuous).fill(theme.innerCellFill))
-                        }
-                        Text(HoyiV010Strings.format("curve_stage_safety_guard", language: store.language, effTimeout, effWater))
-                            .hoyiTypography(.caption, singleLine: true)
-                            .foregroundStyle(theme.muted)
-                            .monospacedDigit()
-                    }
-                    Spacer()
-                    Image(systemName: safetyGuardExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(theme.muted)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle((hasOverride || hasFinalComp) ? theme.preheatAmber : theme.muted)
+                    Text(displayLine)
+                        .hoyiTypography(.caption, weightOverride: 550)
+                        .foregroundStyle((hasOverride || hasFinalComp) ? theme.ink : theme.muted)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
             }
@@ -1020,176 +1582,135 @@ struct AdvancedCurveEditorView: View {
             .accessibilityIdentifier("advanced_curve_safety_toggle")
 
             if safetyGuardExpanded {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(strings.bi(
-                        "默认按当前阶段参数自动推算兜底超时与限水，防止细粉堵粉或过量出水；如需微调可开启单段覆写。",
-                        "Fallback timeout and water caps are auto-computed per stage to guard against choking or over-dispensing. Enable overrides only when needed."
-                    ))
-                    .hoyiTypography(.caption)
-                    .foregroundStyle(theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    Toggle(isOn: Binding(
-                        get: { stages[idx].safetyTimeoutSeconds != nil },
-                        set: { enabled in
-                            guard !isBuiltInPreset else { return }
-                            stages[idx].safetyTimeoutSeconds = enabled ? effTimeout : nil
-                        }
-                    )) {
-                        Text(strings.bi("自定义单段超时上限", "Override Stage Timeout"))
-                            .hoyiTypography(.auxiliary, weightOverride: 500)
-                            .foregroundStyle(theme.ink)
-                    }
-                    .frame(minHeight: 48)
-                    .tint(theme.switchOn)
-                    .disabled(isBuiltInPreset)
-
-                    if stages[idx].safetyTimeoutSeconds != nil {
-                        HoyiNumericStepperRow(
-                            title: strings.bi("安全超时", "Safety Timeout"),
-                            value: Binding(
-                                get: { stages[idx].safetyTimeoutSeconds ?? effTimeout },
-                                set: { stages[idx].safetyTimeoutSeconds = $0 }
-                            ),
-                            range: AdvancedCurveProfile.minSafetyTimeoutSeconds...AdvancedCurveProfile.maxSafetyTimeoutSeconds,
-                            step: 5,
-                            format: .integer(unit: "s"),
-                            accent: theme.preheatAmber,
-                            accessibilityId: "advanced_stage_safety_timeout"
-                        )
-                        .disabled(isBuiltInPreset)
-                    }
-
-                    if !stage.action.isBloom {
-                        Toggle(isOn: Binding(
-                            get: { stages[idx].safetyWaterMl != nil },
-                            set: { enabled in
-                                guard !isBuiltInPreset else { return }
-                                stages[idx].safetyWaterMl = enabled ? effWater : nil
-                            }
-                        )) {
-                            Text(strings.bi("自定义单段安全水量", "Override Stage Safety Water"))
-                                .hoyiTypography(.auxiliary, weightOverride: 500)
-                                .foregroundStyle(theme.ink)
-                        }
-                        .frame(minHeight: 48)
-                        .tint(theme.switchOn)
-                        .disabled(isBuiltInPreset)
-
-                        if stages[idx].safetyWaterMl != nil {
-                            HoyiNumericStepperRow(
-                                title: strings.bi("安全水量", "Safety Water"),
-                                value: Binding(
-                                    get: { stages[idx].safetyWaterMl ?? effWater },
-                                    set: { stages[idx].safetyWaterMl = $0 }
-                                ),
-                                range: AdvancedCurveProfile.minSafetyWaterMl...AdvancedCurveProfile.maxSafetyWaterMl,
-                                step: 5,
-                                format: .integer(unit: "ml"),
-                                accent: theme.water,
-                                accessibilityId: "advanced_stage_safety_water"
-                            )
-                            .disabled(isBuiltInPreset)
-                        }
-                    }
-
-                    if hasOverride && !isBuiltInPreset {
-                        Button {
-                            stages[idx].safetyTimeoutSeconds = nil
-                            stages[idx].safetyWaterMl = nil
-                            hapticTrigger &+= 1
-                        } label: {
-                            Text(strings.bi("恢复本段自动护栏", "Reset Stage Guardrails to Auto"))
-                                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
-                                .frame(maxWidth: .infinity)
-                                .hoyiTouchTarget()
-                        }
-                        .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
-                    }
-                }
-                .padding(10)
-                .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
+                safetyFallbackExpandedBody(
+                    idx: idx,
+                    stage: stage,
+                    effTimeout: effTimeout,
+                    effWater: effWater,
+                    hasOverride: hasOverride,
+                    hasFinalComp: hasFinalComp,
+                    isFinalStage: isFinalStage
+                )
+                .hoyiTypeBoundary()
             }
         }
     }
 
-    private var basicsCard: some View {
-        HoyiGroupedSection(
-            title: strings.bi("基础与全局参数", "Profile Basics & Global Settings"),
-            photoWallpaper: isPhotoWallpaper
-        ) {
-            TextField(strings.bi("曲线名称", "Curve Name"), text: $name)
-                .hoyiTypography(.body)
-                .foregroundStyle(theme.ink)
+    private func safetyFallbackExpandedBody(
+        idx: Int,
+        stage: EditableStage,
+        effTimeout: Int,
+        effWater: Int,
+        hasOverride: Bool,
+        hasFinalComp: Bool,
+        isFinalStage: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(strings.bi(
+                "默认按当前阶段自动推算兜底超时与水量上限，防止细粉堵粉或过量出水；如需微调可按段覆写。",
+                "Fallback timeout and water caps are auto-computed per stage to guard against choking or over-dispensing. Enable overrides only when needed."
+            ))
+            .hoyiTypography(.caption)
+            .foregroundStyle(theme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Toggle(isOn: Binding(
+                get: { stages[idx].safetyTimeoutSeconds != nil },
+                set: { enabled in
+                    guard !isBuiltInPreset else { return }
+                    stages[idx].safetyTimeoutSeconds = enabled ? effTimeout : nil
+                }
+            )) {
+                Text(AdvancedCurveEditorCopyPolicy.safetyTimeoutStepperLabel(language: store.language))
+                    .hoyiTypography(.auxiliary, weightOverride: 500)
+                    .foregroundStyle(theme.ink)
+            }
+            .frame(minHeight: 48)
+            .tint(theme.switchOn)
+            .disabled(isBuiltInPreset)
+
+            if stages[idx].safetyTimeoutSeconds != nil {
+                HoyiNumericStepperRow(
+                    title: AdvancedCurveEditorCopyPolicy.safetyTimeoutStepperLabel(language: store.language),
+                    value: Binding(
+                        get: { stages[idx].safetyTimeoutSeconds ?? effTimeout },
+                        set: { stages[idx].safetyTimeoutSeconds = $0 }
+                    ),
+                    range: AdvancedCurveProfile.minSafetyTimeoutSeconds...AdvancedCurveProfile.maxSafetyTimeoutSeconds,
+                    step: 5,
+                    format: .integer(unit: "s"),
+                    accent: theme.preheatAmber,
+                    accessibilityId: "advanced_stage_safety_timeout"
+                )
                 .disabled(isBuiltInPreset)
-                .submitLabel(.done)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 48)
-                .hoyiSurface(.inputField, photoWallpaper: isPhotoWallpaper)
+            }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(categoryOptions, id: \.self) { cat in
-                        let selected = category == cat
-                        let label = cat.isEmpty ? strings.bi("无分类", "None") : localizedCategory(cat)
-                        Button {
-                            guard !isBuiltInPreset else { return }
-                            category = cat
-                            hapticTrigger &+= 1
-                        } label: {
-                            Text(label)
-                                .hoyiTypography(.navRailCompactLabel, weightOverride: selected ? 700 : 500)
-                                .padding(.horizontal, 12)
-                                .hoyiTouchTarget()
-                        }
-                        .buttonStyle(selected ? .hoyiPrimary(shape: .capsule) : .hoyiSubtle(shape: .capsule))
-                        .disabled(isBuiltInPreset)
+            if !stage.action.isBloom {
+                Toggle(isOn: Binding(
+                    get: { stages[idx].safetyWaterMl != nil },
+                    set: { enabled in
+                        guard !isBuiltInPreset else { return }
+                        stages[idx].safetyWaterMl = enabled ? effWater : nil
                     }
+                )) {
+                    Text(AdvancedCurveEditorCopyPolicy.safetyWaterStepperLabel(language: store.language))
+                        .hoyiTypography(.auxiliary, weightOverride: 500)
+                        .foregroundStyle(theme.ink)
+                }
+                .frame(minHeight: 48)
+                .tint(theme.switchOn)
+                .disabled(isBuiltInPreset)
+
+                if stages[idx].safetyWaterMl != nil {
+                    HoyiNumericStepperRow(
+                        title: AdvancedCurveEditorCopyPolicy.safetyWaterStepperLabel(language: store.language),
+                        value: Binding(
+                            get: { stages[idx].safetyWaterMl ?? effWater },
+                            set: { stages[idx].safetyWaterMl = $0 }
+                        ),
+                        range: AdvancedCurveProfile.minSafetyWaterMl...AdvancedCurveProfile.maxSafetyWaterMl,
+                        step: 5,
+                        format: .integer(unit: "ml"),
+                        accent: theme.water,
+                        accessibilityId: "advanced_stage_safety_water"
+                    )
+                    .disabled(isBuiltInPreset)
                 }
             }
 
-            HoyiHairlineDivider()
+            if isFinalStage && (stage.exitType == .weight || compensationTenthsG != 0) {
+                HoyiHairlineDivider()
+                HoyiNumericStepperRow(
+                    title: AdvancedCurveEditorCopyPolicy.finalCompensationStepperLabel(language: store.language),
+                    value: $compensationTenthsG,
+                    range: -1000...1000,
+                    step: 1,
+                    format: .tenths(unit: "g", signed: true),
+                    accent: theme.weight,
+                    accessibilityId: "advanced_curve_compensation"
+                )
+                .disabled(isBuiltInPreset)
+            }
 
-            HoyiNumericStepperRow(
-                title: strings.bi("冲煮温度", "Brew Temperature"),
-                value: $temperatureC,
-                range: CustomCurveDocument.temperatureRange,
-                step: 1,
-                format: .integer(unit: "°C"),
-                accent: theme.temperature,
-                accessibilityId: "advanced_curve_temperature"
-            )
-            .disabled(isBuiltInPreset)
-
-            HoyiHairlineDivider()
-
-            HoyiNumericStepperRow(
-                title: strings.bi("末段液重补偿", "Final Weight Offset"),
-                value: $compensationTenthsG,
-                range: -1000...1000,
-                step: 1,
-                format: .tenths(unit: "g", signed: true),
-                accent: theme.weight,
-                accessibilityId: "advanced_curve_compensation"
-            )
-            .disabled(isBuiltInPreset)
+            if (hasOverride || hasFinalComp) && !isBuiltInPreset {
+                Button {
+                    stages[idx].safetyTimeoutSeconds = nil
+                    stages[idx].safetyWaterMl = nil
+                    if isFinalStage {
+                        compensationTenthsG = 0
+                    }
+                    hapticTrigger &+= 1
+                } label: {
+                    Text(AdvancedCurveEditorCopyPolicy.safetyResetAutoLabel(language: store.language))
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .frame(maxWidth: .infinity)
+                        .hoyiTouchTarget()
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+            }
         }
-    }
-
-    private var appOnlyNoticeCard: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "iphone.radiowaves.left.and.right")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(theme.pressure)
-                .padding(.top, 2)
-            Text(HoyiV010Strings.string("curve_advanced_app_only_hint", language: store.language))
-                .hoyiTypography(.caption)
-                .foregroundStyle(theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .hoyiSurface(.card, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
+        .padding(10)
+        .hoyiSurface(.innerCell, photoWallpaper: isPhotoWallpaper)
     }
 
     private var actionBar: some View {
@@ -1211,13 +1732,13 @@ struct AdvancedCurveEditorView: View {
                 .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
                 .disabled(isSaving)
                 .accessibilityIdentifier("advanced_curve_duplicate_preset_button")
-            } else {
+            } else if customSaveAction != nil {
                 Button {
-                    Task { await saveCurve() }
+                    Task { await saveCurve(activateAfterSave: false) }
                 } label: {
                     HStack(spacing: 8) {
                         if isSaving { ProgressView().tint(theme.onPrimary) }
-                        Text(strings.bi("保存曲线", "Save Curve"))
+                        Text(AdvancedCurveEditorCopyPolicy.saveButtonLabel(isCreating: original == nil, language: store.language))
                             .hoyiTypography(.action, weightOverride: 700)
                     }
                     .frame(maxWidth: .infinity)
@@ -1226,8 +1747,44 @@ struct AdvancedCurveEditorView: View {
                 .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
                 .disabled(!validationIssues.isEmpty || isSaving)
                 .accessibilityIdentifier("custom_curve_save_button")
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await saveCurve(activateAfterSave: false) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isSaving { ProgressView().controlSize(.small) }
+                            Text(AdvancedCurveEditorCopyPolicy.saveButtonLabel(isCreating: original == nil, language: store.language))
+                                .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.86)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiPrimaryTouchTarget()
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .rounded(theme.primaryActionRadius)))
+                    .disabled(!validationIssues.isEmpty || isSaving)
+                    .accessibilityIdentifier("custom_curve_save_button")
 
-                if customSaveAction == nil, original != nil {
+                    Button {
+                        Task { await saveCurve(activateAfterSave: true) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isSaving { ProgressView().tint(theme.onPrimary) }
+                            Text(AdvancedCurveEditorCopyPolicy.saveAndUseButtonLabel(language: store.language))
+                                .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.86)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiPrimaryTouchTarget()
+                    }
+                    .buttonStyle(.hoyiPrimary(shape: .rounded(theme.primaryActionRadius)))
+                    .disabled(!validationIssues.isEmpty || isSaving)
+                    .accessibilityIdentifier("custom_curve_save_and_use_button")
+                }
+
+                if original != nil {
                     HStack(spacing: 10) {
                         Button {
                             Task { await saveCopy() }
@@ -1479,9 +2036,43 @@ struct AdvancedCurveEditorView: View {
         }
     }
 
+    private func applyTemplatePreset(_ spec: AdvancedCurveCatalog.TemplateSpec) {
+        guard !isBuiltInPreset else { return }
+        let isZh = (store.language == .chinese)
+        let localized = AdvancedCurveCatalog.localizedProfile(for: spec, localeIsZh: isZh)
+        stages = localized.stages.map { EditableStage(stage: $0) }
+        temperatureC = min(max(spec.temperatureC, 75), 105)
+        compensationTenthsG = min(max(localized.compensationHundredthsGram / 10, -1000), 1000)
+        if category.isEmpty {
+            category = spec.category
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "自定义高级曲线" || trimmed == "Custom Advanced Profile" {
+            name = spec.name(localeIsZh: isZh)
+        }
+        selectedStageIndex = 0
+        syncSafetyDisclosureForCurrentStage(forceCollapseIfNotRequired: true)
+        hapticTrigger &+= 1
+    }
+
+    private func syncSafetyDisclosureForCurrentStage(forceCollapseIfNotRequired: Bool) {
+        guard stages.indices.contains(safeSelectedIndex) else { return }
+        let idx = safeSelectedIndex
+        let shouldAutoExpand = AdvancedCurveEditorCopyPolicy.shouldAutoExpandSafetySection(
+            stage: stages[idx].protocolStage,
+            isFinalStage: idx + 1 == stages.count,
+            compensationHundredthsGram: compensationTenthsG * 10
+        )
+        if shouldAutoExpand {
+            safetyGuardExpanded = true
+        } else if forceCollapseIfNotRequired {
+            safetyGuardExpanded = false
+        }
+    }
+
     // MARK: - Persistence Actions
 
-    private func saveCurve() async {
+    private func saveCurve(activateAfterSave: Bool) async {
         errorMessage = nil
         let doc = candidateDocument
         isSaving = true
@@ -1492,7 +2083,11 @@ struct AdvancedCurveEditorView: View {
                 onSaved?(saved)
                 dismiss()
             } else {
-                let saved = try await store.saveAdvancedCurveDocument(doc, expected: original)
+                let saved = try await store.selectAndSaveCustomCurve(
+                    doc,
+                    expected: original,
+                    activateAfterSave: activateAfterSave
+                )
                 onSaved?(saved)
                 dismiss()
             }
@@ -1557,7 +2152,7 @@ struct AdvancedCurveEditorView: View {
     private func shortStageTitle(_ st: EditableStage, index: Int) -> String {
         let trimmed = st.name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
-        return CurveLibraryFilterPolicy.stageActionLabel(st.action, language: store.language)
+        return AdvancedCurveEditorCopyPolicy.stageActionCapsuleTitle(st.action, language: store.language)
     }
 
     private func stagePillMetrics(_ st: EditableStage) -> String {
@@ -1570,7 +2165,7 @@ struct AdvancedCurveEditorView: View {
         case .flow:
             targetText = "\(CurveLibraryFilterPolicy.formatTenths(st.targetTenths))mL/s"
         case .bloom:
-            targetText = HoyiV010Strings.string("curve_mode_bloom", language: store.language)
+            targetText = AdvancedCurveEditorCopyPolicy.stageActionCapsuleTitle(.bloom, language: store.language)
         }
         let exitText: String
         switch st.exitType {
@@ -1582,14 +2177,6 @@ struct AdvancedCurveEditorView: View {
             exitText = "\(CurveLibraryFilterPolicy.formatTenthsCompact(st.exitValue))mL"
         }
         return "\(targetText) · \(exitText)"
-    }
-
-    private func exitTypeLabel(_ type: AdvancedCurveProfile.ExitConditionType) -> String {
-        switch type {
-        case .weight: return strings.bi("液重 (g)", "Weight (g)")
-        case .time: return strings.bi("时间 (s)", "Time (s)")
-        case .water: return strings.bi("水量 (mL)", "Water (mL)")
-        }
     }
 
     private func localizedCategory(_ raw: String) -> String {
