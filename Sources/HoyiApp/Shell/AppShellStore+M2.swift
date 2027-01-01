@@ -590,6 +590,8 @@ extension AppShellStore {
         if LanEcosystemCoordinator.isLanPairingDeepLink(rawURL: raw) {
             if let payload = SyncPairingQRCodec.decode(raw) {
                 presentLanFullSyncPairing(prefill: payload)
+            } else if let camPayload = ShotCameraPairingQRCodec.decode(raw) {
+                pendingShotCameraPairPayload = camPayload
             }
             return
         }
@@ -882,6 +884,9 @@ extension AppShellStore {
     }
 
     private func resetAbortedMockSequenceState() {
+        if let abortedId = activeShotId {
+            notifyShotCameraAbortedBeforeStart(shotId: abortedId)
+        }
         mockSequenceController = nil
         mockSequenceTask = nil
         mockSequenceStopRequested = false
@@ -2108,6 +2113,7 @@ extension AppShellStore {
         // Cancel all in-flight AI turns, compaction, OCR, and automatic shot reviews, suspend/drain
         // LAN servers (emitting `: server-reloading-backup`), and invalidate all DomainEditorDraftTokens
         // BEFORE swapping files on disk.
+        await prepareShotCameraForBackupRestore()
         await prepareAiForBackupRestore()
         await prepareLanForBackupRestore()
         do {
@@ -2121,6 +2127,7 @@ extension AppShellStore {
         } catch {
             await reloadAiAfterBackupRestore()
             await reloadLanAfterBackupRestore()
+            await reloadShotCameraAfterBackupRestore()
             throw error
         }
     }
@@ -2142,6 +2149,7 @@ extension AppShellStore {
         await refreshHistory()
         await reloadAiAfterBackupRestore()
         await reloadLanAfterBackupRestore()
+        await reloadShotCameraAfterBackupRestore()
         await refreshDiagnosticsStorage()
     }
 

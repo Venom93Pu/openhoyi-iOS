@@ -56,6 +56,11 @@ extension AppShellStore {
     /// `.inactive` is strictly a NO-OP; `.background` triggers bounded `<= 15s` drain & teardown;
     /// `.active` rebuilds only if previously suspended.
     func handleLanScenePhaseChange(isActive: Bool, isBackground: Bool) {
+        if isBackground && isShotCameraCompanionActive {
+            Task { @MainActor [weak self] in
+                await self?.exitShotCameraCompanionMode()
+            }
+        }
         lanCoordinator?.handleScenePhaseChange(isActive: isActive, isBackground: isBackground)
     }
 
@@ -98,6 +103,7 @@ extension AppShellStore {
                 updatedStores: updatedStores
             )
             await attachLanFullSyncHostBridgeIfEligible(to: coordinator)
+            await attachShotCameraServerDelegateIfAvailable(to: coordinator)
         }
         syncIdleTimer()
         forwardCurrentDeviceTelemetryToLanIfActive()
@@ -130,6 +136,7 @@ extension AppShellStore {
             )
             setLanCoordinatorInternal(coordinator)
             await attachLanFullSyncHostBridgeIfEligible(to: coordinator)
+            await attachShotCameraServerDelegateIfAvailable(to: coordinator)
             await coordinator.bootstrap(isForeground: appInForegroundInternal)
             guard runtimeMode == targetMode, sandbox == targetSandbox else {
                 await coordinator.teardownForSandboxSwitch()
