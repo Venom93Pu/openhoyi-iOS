@@ -65,7 +65,8 @@ let package = Package(
         ),
         .testTarget(
             name: "HoyiDataTests",
-            dependencies: ["HoyiData", "HoyiProtocol", "HoyiSession"]
+            dependencies: ["HoyiData", "HoyiProtocol", "HoyiSession"],
+            resources: [.copy("Fixtures")]
         ),
         .testTarget(
             name: "HoyiPresentationTests",

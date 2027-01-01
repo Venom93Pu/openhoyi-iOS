@@ -12,6 +12,7 @@ OpenHOYI.xcodeproj/
 
 # Local signing credentials (NEVER commit)
 Config/LocalSigning.xcconfig
+Config/OpenHOYI.entitlements
 *.mobileprovision
 *.p12
 *.cer

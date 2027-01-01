@@ -5,4 +5,10 @@
 PRODUCT_BUNDLE_IDENTIFIER = com.example.openhoyi.ipad
 CODE_SIGN_STYLE = Automatic
 
+// Optional paid Apple Developer shared CoffeeHub identifiers (safe placeholders by default;
+// override in gitignored Config/LocalSigning.xcconfig when building with a paid Team ID).
+OPENHOYI_SHARED_ICLOUD_CONTAINER = iCloud.com.example.coffeehub
+OPENHOYI_SHARED_APP_GROUP = group.com.example.coffeehub
+OPENHOYI_SHARED_KEYCHAIN_GROUP = com.example.coffeehub.ai
+
 #include? "LocalSigning.xcconfig"
