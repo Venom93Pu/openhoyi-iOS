@@ -135,7 +135,9 @@ public actor AutomaticShotReviewController {
         let capturedKeyRevision = keyStore.revision
         let targetProfile = await profileStore.effectiveShotReviewProfile()
 
-        guard await preferences.isAuthorized(forProfileId: targetProfile.id) else {
+        // Single atomic authorization snapshot eliminates TOCTOU between telemetry gating and visual drift auto-reset.
+        let authSnap = await preferences.snapshot(forProfile: targetProfile)
+        guard authSnap.isAuthorized else {
             return .skipped
         }
         guard keyStore.isCurrent(revision: capturedKeyRevision) else {
@@ -145,18 +147,15 @@ public actor AutomaticShotReviewController {
             return .skipped
         }
 
+        let capturedConsentRevision = authSnap.consentRevision
         let effectiveModelId = AiModelPolicy.effectiveShotReviewModelId(for: targetProfile)
         let attachedVisualImage: AiInlineImagePayload?
         if let visualContactSheet {
-            let visualAuthorized = await preferences.isVisualAuthorized(forProfile: targetProfile)
             let visionSupported = AiModelPolicy.supportsVision(for: targetProfile, modelId: effectiveModelId)
-            attachedVisualImage = (visualAuthorized && visionSupported) ? visualContactSheet : nil
+            attachedVisualImage = (authSnap.isVisualAuthorized && visionSupported) ? visualContactSheet : nil
         } else {
             attachedVisualImage = nil
         }
-
-        // Capture consentRevision AFTER evaluating visual authorization (which may auto-reset stale visual binding).
-        let capturedConsentRevision = await preferences.currentConsentRevision()
 
         let wirePayload: ShotReviewWirePayload
         do {
@@ -299,11 +298,10 @@ public actor AutomaticShotReviewController {
             }
 
             // BARRIER 2: Re-verify keyRevision & consentRevision & active authorization BEFORE committing.
-            let consentStillCurrent = (await preferences.currentConsentRevision() == capturedConsentRevision)
-            let stillAuthorized = await preferences.isAuthorized(forProfileId: targetProfile.id)
-            let stillVisualAuthorized = includedVisualAttachment
-                ? await preferences.isVisualAuthorized(forProfile: targetProfile)
-                : true
+            let postSnap = await preferences.snapshot(forProfile: targetProfile)
+            let consentStillCurrent = (postSnap.consentRevision == capturedConsentRevision)
+            let stillAuthorized = postSnap.isAuthorized
+            let stillVisualAuthorized = includedVisualAttachment ? postSnap.isVisualAuthorized : true
             guard keyStore.isCurrent(revision: capturedKeyRevision),
                   consentStillCurrent,
                   stillAuthorized,

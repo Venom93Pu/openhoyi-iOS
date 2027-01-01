@@ -572,7 +572,7 @@ public actor ShotReviewPreferences {
         } else {
             prefRevocationUnconfirmed = false
         }
-        let revocationUnconfirmed = inMemoryRevocationUnconfirmed || prefRevocationUnconfirmed
+        var effectiveRevocationUnconfirmed = inMemoryRevocationUnconfirmed || prefRevocationUnconfirmed
 
         let boundProfileId: String?
         if case .string(let pid) = entries[Self.keyBoundProfileId],
@@ -654,16 +654,20 @@ public actor ShotReviewPreferences {
 
             // Auto-reset persisted visual grant when the bound profile's endpoint, epoch, or vision capability drifted,
             // ensuring reverting baseURL later cannot resurrect a stale visual opt-in without re-consent.
+            // If clearing Keychain or preferences fails, latch revocationUnconfirmed alarm semantics.
             if profileMatchesTarget,
-               !revocationUnconfirmed,
+               !effectiveRevocationUnconfirmed,
                (prefVisualEnabled || grant?.visualAuthorized == true),
                (!baseURLMatches || !effectiveModelSupportsVision || !epochMatches) {
-                await clearStaleVisualAuthorizationLocked(
+                let clearedCleanly = await clearStaleVisualAuthorizationLocked(
                     prefEnabled: prefEnabled,
                     boundProfileId: boundProfileId,
                     boundEpoch: boundEpoch,
                     grant: grant
                 )
+                if !clearedCleanly {
+                    effectiveRevocationUnconfirmed = true
+                }
                 effectiveVisualEnabled = false
                 effectiveBoundBaseURL = nil
                 hasValidVisualGrant = false
@@ -690,7 +694,7 @@ public actor ShotReviewPreferences {
             boundProfileId: boundProfileId,
             hasValidKeychainGrant: hasValidGrant,
             epochMatches: epochMatches,
-            revocationUnconfirmed: revocationUnconfirmed,
+            revocationUnconfirmed: effectiveRevocationUnconfirmed,
             consentRevision: _consentRevision,
             visualEnabledInPreferences: effectiveVisualEnabled,
             boundBaseURL: effectiveBoundBaseURL,
@@ -705,8 +709,10 @@ public actor ShotReviewPreferences {
         boundProfileId: String?,
         boundEpoch: String?,
         grant: KeychainGrantPayload?
-    ) async {
+    ) async -> Bool {
         _consentRevision &+= 1
+
+        var keychainCleared = false
         if let grant {
             let downgraded = KeychainGrantPayload(
                 version: 2,
@@ -717,14 +723,21 @@ public actor ShotReviewPreferences {
             )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
-            if let encoded = try? encoder.encode(downgraded) {
-                try? vault.write(encoded, forKey: Self.grantAccount)
+            do {
+                let encoded = try encoder.encode(downgraded)
+                try vault.write(encoded, forKey: Self.grantAccount)
+                keychainCleared = true
+            } catch {
+                keychainCleared = false
             }
+        } else {
+            keychainCleared = true
         }
+
         var prefsEntries: [String: PreferenceValue] = [
-            Self.keyEnabled: .bool(prefEnabled),
+            Self.keyEnabled: .bool(prefEnabled && keychainCleared),
             Self.keyVisualEnabled: .bool(false),
-            Self.keyRevocationUnconfirmed: .bool(false),
+            Self.keyRevocationUnconfirmed: .bool(!keychainCleared),
             Self.keyUpdatedAtMs: .long(max(0, nowMs())),
         ]
         if let boundProfileId {
@@ -733,7 +746,20 @@ public actor ShotReviewPreferences {
         if let boundEpoch {
             prefsEntries[Self.keyBoundEpoch] = .string(boundEpoch)
         }
-        try? await writePreferenceEntries(prefsEntries)
+
+        var prefsCleared = false
+        do {
+            try await writePreferenceEntries(prefsEntries)
+            prefsCleared = true
+        } catch {
+            prefsCleared = false
+        }
+
+        if !keychainCleared || !prefsCleared {
+            inMemoryRevocationUnconfirmed = true
+            return false
+        }
+        return true
     }
 
     private func writePreferenceEntries(_ entries: [String: PreferenceValue]) async throws {

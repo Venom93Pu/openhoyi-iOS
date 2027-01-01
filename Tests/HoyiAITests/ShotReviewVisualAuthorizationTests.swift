@@ -250,6 +250,148 @@ struct ShotReviewVisualAuthorizationTests {
         #expect(recovered.revocationUnconfirmed == false)
     }
 
+    @Test("Keychain write failure during baseURL-drift auto-reset latches revocationUnconfirmed alarm and blocks controller")
+    func testBaseUrlDriftAutoResetKeychainFailureLatchesRevocationUnconfirmedAlarm() async throws {
+        let (base, sandbox) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let vault = FlakyWriteVault()
+        let keyStore = AiKeyStore(sandbox: sandbox, vault: vault)
+        let profileStore = try AiProviderProfileStore(sandbox: sandbox, keyStore: keyStore)
+        let prefs = ShotReviewPreferences(sandbox: sandbox, vault: vault, keyStore: keyStore)
+        let attemptsStore = ShotReviewAttemptsStore(sandbox: sandbox)
+        await attemptsStore.publishRetained(["shot-drift-alarm-1"])
+
+        let localProfile = AiProviderProfile(
+            id: "ollama_drift",
+            name: "Local Ollama Drift",
+            protocolKind: .openAICompatible,
+            baseURL: "http://127.0.0.1:11434/v1",
+            modelId: "llava",
+            supportsVision: true,
+            supportsReasoningEffort: false,
+            allowLocalNetworkHTTP: true,
+            contextWindowTokens: 32_000
+        )
+        _ = try await profileStore.upsertProfile(localProfile)
+        try await profileStore.setShotReviewProfile(id: localProfile.id)
+        _ = try await prefs.enable(forProfileId: localProfile.id)
+        _ = try await prefs.enableVisual(forProfile: localProfile)
+        #expect(await prefs.isVisualAuthorized(forProfile: localProfile) == true)
+
+        // Simulate Keychain write failure right when baseURL drifts to a cloud endpoint
+        vault.failWrite = true
+        var cloudMoved = localProfile
+        cloudMoved.baseURL = "https://api.openai.com/v1"
+        let driftSnap = await prefs.snapshot(forProfile: cloudMoved)
+        #expect(driftSnap.revocationUnconfirmed == true)
+        #expect(driftSnap.isAuthorized == false)
+        #expect(driftSnap.isVisualAuthorized == false)
+        #expect(await prefs.isRevocationUnconfirmed() == true)
+
+        // Reverting back to the original Ollama URL MUST NOT resurrect the unconfirmed Keychain grant
+        vault.failWrite = false
+        let revertedSnap = await prefs.snapshot(forProfile: localProfile)
+        #expect(revertedSnap.revocationUnconfirmed == true)
+        #expect(revertedSnap.isAuthorized == false)
+        #expect(revertedSnap.isVisualAuthorized == false)
+
+        // Re-enabling MUST remain blocked until retryRevocation() clears both stores
+        await #expect(throws: ShotReviewPreferencesError.revocationUnconfirmedMustBeCleared) {
+            _ = try await prefs.enable(forProfileId: localProfile.id)
+        }
+        await #expect(throws: ShotReviewPreferencesError.revocationUnconfirmedMustBeCleared) {
+            _ = try await prefs.enableVisual(forProfile: localProfile)
+        }
+
+        // AutomaticShotReviewController MUST immediately skip with zero network calls when revocationUnconfirmed is latched
+        let routeId = "drift-alarm-route-\(UUID().uuidString)"
+        AiStubURLProtocol.register(routeId: routeId) { _ in
+            .error(.cannotConnectToHost)
+        }
+        defer { AiStubURLProtocol.unregister(routeId: routeId) }
+        let transport = AiSafeTransport(
+            keyStore: keyStore,
+            protocolClasses: [AiStubURLProtocol.self],
+            extraStaticHeaders: [AiStubURLProtocol.routeHeaderName: routeId],
+            retryPolicy: AiRetryPolicy(sleepNanoseconds: { _ in })
+        )
+        let controller = AutomaticShotReviewController(
+            attemptsStore: attemptsStore,
+            preferences: prefs,
+            profileStore: profileStore,
+            keyStore: keyStore,
+            transport: transport,
+            isMockMode: false
+        )
+        let skippedOutcome = await controller.reviewShotIfEligible(
+            shotId: "shot-drift-alarm-1",
+            status: .ended,
+            observedRunning: true,
+            machineTimingInterrupted: false,
+            points: makeSamplePoints(),
+            localeIsZh: true,
+            visualContactSheet: AiInlineImagePayload(mimeType: "image/jpeg", base64Data: "AQIDBA=="),
+            visualTimelineCalibrated: true
+        )
+        #expect(skippedOutcome == .skipped)
+        #expect(AiStubURLProtocol.recordedRequests(for: routeId).isEmpty)
+
+        // Retry revocation cleanly recovers the alarm state
+        let cleared = try await prefs.retryRevocation()
+        #expect(cleared.revocationUnconfirmed == false)
+        #expect(cleared.isAuthorized == false)
+        #expect(cleared.isVisualAuthorized == false)
+
+        // Direct controller TOCTOU test: telemetry grant epoch matches, visual grant bound_base_url drifted,
+        // and Keychain fails write right when controller enters reviewShotIfEligible (without prior snapshot call).
+        // Atomic snapshot(forProfile:) MUST latch revocationUnconfirmed and return .skipped with zero network!
+        await attemptsStore.publishRetained(["shot-drift-alarm-1", "shot-toctou-2"])
+        _ = try await prefs.enable(forProfileId: localProfile.id)
+        var oldEndpointCopy = localProfile
+        oldEndpointCopy.baseURL = "http://127.0.0.1:11435/v1"
+        _ = try await prefs.enableVisual(forProfile: oldEndpointCopy)
+        vault.failWrite = true
+        let toctouOutcome = await controller.reviewShotIfEligible(
+            shotId: "shot-toctou-2",
+            status: .ended,
+            observedRunning: true,
+            machineTimingInterrupted: false,
+            points: makeSamplePoints(),
+            localeIsZh: true,
+            visualContactSheet: AiInlineImagePayload(mimeType: "image/jpeg", base64Data: "AQIDBA=="),
+            visualTimelineCalibrated: true
+        )
+        #expect(toctouOutcome == .skipped)
+        #expect(AiStubURLProtocol.recordedRequests(for: routeId).isEmpty)
+        #expect(await prefs.isRevocationUnconfirmed() == true)
+        vault.failWrite = false
+        _ = try await prefs.retryRevocation()
+
+        // Also verify preference-write failure during baseURL-drift auto-reset latches revocationUnconfirmed
+        let failPrefsBox = AtomicBox(false)
+        let flakyPrefs = ShotReviewPreferences(
+            preferencesStore: PreferencesStore(sandbox: sandbox),
+            vault: vault,
+            keyStore: keyStore,
+            prefsWriter: { entries in
+                if failPrefsBox.get() {
+                    throw PreferencesCodecError.persistenceFailed("simulated prefs drift reset failure")
+                }
+                try await PreferencesStore(sandbox: sandbox).writeEntries(entries, group: ShotReviewPreferences.preferenceGroup)
+            }
+        )
+        _ = try await flakyPrefs.enable(forProfileId: localProfile.id)
+        _ = try await flakyPrefs.enableVisual(forProfile: localProfile)
+        failPrefsBox.set(true)
+        var secondDrift = localProfile
+        secondDrift.baseURL = "https://other.example.com/v1"
+        let prefsFailSnap = await flakyPrefs.snapshot(forProfile: secondDrift)
+        #expect(prefsFailSnap.revocationUnconfirmed == true)
+        #expect(prefsFailSnap.isAuthorized == false)
+        #expect(prefsFailSnap.isVisualAuthorized == false)
+    }
+
     // MARK: - 3. Legacy Keychain Grant v1 Backward Compatibility
 
     @Test("Legacy v1 Keychain grant loads with telemetry authorized and visualAuthorized == false")

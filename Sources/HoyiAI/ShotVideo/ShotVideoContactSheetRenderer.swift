@@ -320,11 +320,13 @@ public enum ShotVideoContactSheetRenderer {
                 kCTFontAttributeName: font,
                 kCTForegroundColorAttributeName: textColor,
             ]
-            let attrStr = CFAttributedStringCreate(
+            guard let attrStr = CFAttributedStringCreate(
                 kCFAllocatorDefault,
                 text as CFString,
                 attrs as CFDictionary
-            )!
+            ) else {
+                return
+            }
             let candidate = CTLineCreateWithAttributedString(attrStr)
             var a: CGFloat = 0
             var d: CGFloat = 0
