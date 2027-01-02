@@ -126,6 +126,19 @@ public struct AiProtocolHistory: Codable, Equatable, Sendable, CustomStringConve
         lastReportedOutputTokens = max(0, usage.outputTokens)
     }
 
+    /// Returns a copy with ephemeral same-turn OpenAI Responses encrypted reasoning blobs stripped
+    /// before durable persistence or cross-device portable sync.
+    public func strippingEphemeralResponsesReasoning() throws -> AiProtocolHistory {
+        let cleaned = messages.map { $0.strippingEphemeralResponsesReasoning() }
+        return try AiProtocolHistory(
+            messages: cleaned,
+            summaryCheckpoint: summaryCheckpoint,
+            lastReportedInputTokens: lastReportedInputTokens,
+            lastReportedOutputTokens: lastReportedOutputTokens,
+            compactedCount: compactedCount
+        )
+    }
+
     /// Produces a new bounded `AiProtocolHistory` anchored by a compacted summary checkpoint
     /// and the optional retained latest turn, resetting stale pre-compaction reported token counters.
     public func replacingWithCompaction(

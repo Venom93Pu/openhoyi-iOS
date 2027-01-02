@@ -86,7 +86,8 @@ public struct AiToolResult: Codable, Equatable, Hashable, Sendable, CustomString
 }
 
 /// Canonical protocol history message preserving provider-specific thinking state
-/// (DeepSeek 3-state `reasoningContent`, Anthropic `reasoningSignature`, Gemini `thoughtSignature`).
+/// (DeepSeek 3-state `reasoningContent`, Anthropic `reasoningSignature`, Gemini `thoughtSignature`,
+/// and ephemeral OpenAI Responses `responsesReasoningItemsJSON` replayed within the active turn only).
 public struct AiCanonicalMessage: Codable, Equatable, Hashable, Sendable, CustomStringConvertible {
     public let role: AiCanonicalRole
     public let text: String
@@ -94,6 +95,7 @@ public struct AiCanonicalMessage: Codable, Equatable, Hashable, Sendable, Custom
     public let reasoningContent: String?
     public let reasoningSignature: String?
     public let thoughtSignature: String?
+    public let responsesReasoningItemsJSON: String?
     public let toolCalls: [AiToolCall]
     public let toolResults: [AiToolResult]
 
@@ -104,6 +106,7 @@ public struct AiCanonicalMessage: Codable, Equatable, Hashable, Sendable, Custom
         reasoningContent: String? = nil,
         reasoningSignature: String? = nil,
         thoughtSignature: String? = nil,
+        responsesReasoningItemsJSON: String? = nil,
         toolCalls: [AiToolCall] = [],
         toolResults: [AiToolResult] = []
     ) {
@@ -113,8 +116,24 @@ public struct AiCanonicalMessage: Codable, Equatable, Hashable, Sendable, Custom
         self.reasoningContent = reasoningContent
         self.reasoningSignature = reasoningSignature
         self.thoughtSignature = thoughtSignature
+        self.responsesReasoningItemsJSON = responsesReasoningItemsJSON
         self.toolCalls = toolCalls
         self.toolResults = toolResults
+    }
+
+    public func strippingEphemeralResponsesReasoning() -> AiCanonicalMessage {
+        guard responsesReasoningItemsJSON != nil else { return self }
+        return AiCanonicalMessage(
+            role: role,
+            text: text,
+            images: images,
+            reasoningContent: reasoningContent,
+            reasoningSignature: reasoningSignature,
+            thoughtSignature: thoughtSignature,
+            responsesReasoningItemsJSON: nil,
+            toolCalls: toolCalls,
+            toolResults: toolResults
+        )
     }
 
     public var description: String {
@@ -251,6 +270,7 @@ public struct AiCanonicalCompletion: Equatable, Sendable, CustomStringConvertibl
     public let reasoningContent: String?
     public let reasoningSignature: String?
     public let thoughtSignature: String?
+    public let responsesReasoningItemsJSON: String?
     public let toolCalls: [AiToolCall]
     public let usage: AiTokenUsage?
     public let partialCompletion: AiPartialCompletion?
@@ -261,6 +281,7 @@ public struct AiCanonicalCompletion: Equatable, Sendable, CustomStringConvertibl
         reasoningContent: String? = nil,
         reasoningSignature: String? = nil,
         thoughtSignature: String? = nil,
+        responsesReasoningItemsJSON: String? = nil,
         toolCalls: [AiToolCall] = [],
         usage: AiTokenUsage? = nil
     ) {
@@ -269,6 +290,7 @@ public struct AiCanonicalCompletion: Equatable, Sendable, CustomStringConvertibl
         self.reasoningContent = reasoningContent
         self.reasoningSignature = reasoningSignature
         self.thoughtSignature = thoughtSignature
+        self.responsesReasoningItemsJSON = responsesReasoningItemsJSON
         // Length truncation MUST NEVER expose partial tool calls for execution.
         if finishReason == .length {
             self.toolCalls = []
@@ -331,6 +353,26 @@ internal enum AiWireJSON {
             return nil
         }
         return dict
+    }
+
+    static func parseJSONArrayString(_ raw: String) -> [[String: Any]]? {
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data, options: []),
+              let list = obj as? [[String: Any]] else {
+            return nil
+        }
+        return list
+    }
+
+    static func encodeCanonicalJSONArray(_ array: [[String: Any]]) -> String? {
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: array,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        ),
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return text
     }
 
     static func encodeJSONObject(_ dict: [String: Any]) throws -> Data {

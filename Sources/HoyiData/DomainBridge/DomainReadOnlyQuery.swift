@@ -1273,7 +1273,9 @@ public enum DomainReadOnlyQuery {
         selectedHistoryId: String? = nil
     ) -> [BrewJournalEntry] {
         let query = beanQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let normalizedShotId = shotId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedShotId = shotId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let normalizedCurveId = curveId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let normalizedBeanId = beanId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let scoped = selectedHistoryId.map { target in entries.filter { $0.observation.id == target } } ?? entries
         return scoped.filter { entry in
             let obs = entry.observation
@@ -1287,8 +1289,8 @@ public enum DomainReadOnlyQuery {
             let obsTs = obs.endedAtMs ?? obs.startedAtMs
             let effectiveUpdatedTs = max(obsTs, notes.notesUpdatedAtMs ?? 0)
             return (normalizedShotId == nil || obs.id == normalizedShotId!)
-                && (curveId == nil || obs.curveId == curveId)
-                && (beanId == nil || notes.beanId == beanId)
+                && (normalizedCurveId == nil || obs.curveId == normalizedCurveId!)
+                && (normalizedBeanId == nil || notes.beanId == normalizedBeanId!)
                 && (sinceMs == nil || obs.startedAtMs >= sinceMs!)
                 && (untilMs == nil || obs.startedAtMs <= untilMs!)
                 && (updatedSinceMs == nil || effectiveUpdatedTs >= updatedSinceMs!)
@@ -1536,13 +1538,16 @@ public enum DomainReadOnlyQuery {
         focusedShotId: String? = nil,
         capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
     ) -> String {
-        let normalizedShotId = shotId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedShotId = shotId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let normalizedCurveId = curveId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let normalizedBeanId = beanId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let normalizedBeanQuery = beanQuery?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         if let normalizedShotId, !ExtractionSamplesProjection.isValidShotId(normalizedShotId) {
             return invalidArgumentsJSON(detail: "Invalid shotId format.")
         }
-        guard validCurveId(curveId),
-              validBeanId(beanId),
-              validQuery(beanQuery ?? ""),
+        guard validCurveId(normalizedCurveId),
+              validBeanId(normalizedBeanId),
+              validQuery(normalizedBeanQuery ?? ""),
               (sinceMs == nil || sinceMs! >= 0),
               (untilMs == nil || untilMs! >= 0),
               (sinceMs == nil || untilMs == nil || untilMs! >= sinceMs!),
@@ -1592,9 +1597,9 @@ public enum DomainReadOnlyQuery {
         let matching = filterExtractionHistoryEntries(
             entries: entries,
             shotId: normalizedShotId,
-            curveId: curveId,
-            beanId: beanId,
-            beanQuery: beanQuery,
+            curveId: normalizedCurveId,
+            beanId: normalizedBeanId,
+            beanQuery: normalizedBeanQuery,
             beanDisplayNames: beanDisplayNames,
             sinceMs: sinceMs,
             untilMs: untilMs,
@@ -1602,13 +1607,27 @@ public enum DomainReadOnlyQuery {
             selectedHistoryId: selectedHistoryId
         )
 
-        var extra: [String: Any] = [:]
+        let isUnfiltered = normalizedShotId == nil
+            && normalizedCurveId == nil
+            && normalizedBeanId == nil
+            && normalizedBeanQuery == nil
+            && sinceMs == nil
+            && untilMs == nil
+            && updatedSinceMs == nil
+            && selectedHistoryId == nil
+
+        var extra: [String: Any] = [
+            "unfilteredTotal": entries.count,
+        ]
         if let focused = focusedShotId?.trimmingCharacters(in: .whitespacesAndNewlines), !focused.isEmpty {
             extra["focusedShotId"] = focused
         }
         if let scopedId = selectedHistoryId?.trimmingCharacters(in: .whitespacesAndNewlines), !scopedId.isEmpty {
             extra["scopedShotId"] = scopedId
             extra["scopeLimited"] = true
+        }
+        if matching.isEmpty && !entries.isEmpty && !isUnfiltered {
+            extra["hint"] = "0 matches for the supplied filters out of \(entries.count) total stored shots. Avoid guessing filters; call extraction_history({}) once without filters if you need all \(entries.count) shots."
         }
 
         return pagedJSON(
@@ -1618,7 +1637,8 @@ public enum DomainReadOnlyQuery {
             maxLimit: max(1, min(maxLimit, extractionHistoryMaxLimit)),
             maxChars: maxExtractionHistoryOutputChars,
             capturedAtEpochMs: capturedAtEpochMs,
-            extra: extra
+            extra: extra,
+            flagAllRecordsReturnedWhenComplete: isUnfiltered
         ) { entry in
             let obs = entry.observation
             let notes = entry.notes
@@ -2491,6 +2511,7 @@ public enum DomainReadOnlyQuery {
         maxChars: Int,
         capturedAtEpochMs: Int64,
         extra: [String: Any] = [:],
+        flagAllRecordsReturnedWhenComplete: Bool = false,
         project: (T) -> [String: Any]
     ) -> String {
         let offset = min(max(requestedOffset, 0), 500)
@@ -2510,6 +2531,9 @@ public enum DomainReadOnlyQuery {
                 "nextOffset": (more && !selected.isEmpty && end <= 500) ? end : NSNull(),
                 "dataOnly": true,
             ]
+            if flagAllRecordsReturnedWhenComplete && offset == 0 && !more {
+                root["allRecordsReturned"] = true
+            }
             for (k, v) in extra {
                 root[k] = v
             }
@@ -2599,5 +2623,11 @@ public enum DomainReadOnlyQuery {
             used += cost
         }
         return kept.joined(separator: "\n")
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
     }
 }

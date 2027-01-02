@@ -28,6 +28,20 @@ public enum AiDiagnosticEvent: String, Equatable, Hashable, Sendable {
     case toolBudgetFinalizing = "ai.tool_budget_finalizing"
 }
 
+/// Closed-set outcome classification for `ai.tool_executed` diagnostics (strictly zero PII / values).
+public enum AiToolExecutionOutcome: String, Equatable, Hashable, Sendable {
+    case ok
+    case empty
+    case paginated
+    case alreadyFetched = "already_fetched"
+    case allHistoryFetched = "all_history_fetched"
+    case repeatedErrorGuard = "repeated_error_guard"
+    case invalidArguments = "invalid_arguments"
+    case notFound = "not_found"
+    case unavailable
+    case budgetReached = "budget_reached"
+}
+
 /// Sanitized closed-set trace recorder forwarding only enum/numeric metadata to `TraceStore`.
 public struct AiDiagnosticRecorder: Sendable {
     private let traceStore: TraceStore?
@@ -47,7 +61,13 @@ public struct AiDiagnosticRecorder: Sendable {
         bytes: Int? = nil,
         tokens: Int? = nil,
         toolName: AiToolName? = nil,
-        isError: Bool? = nil
+        isError: Bool? = nil,
+        outcome: AiToolExecutionOutcome? = nil,
+        argKeys: [String]? = nil,
+        itemCount: Int? = nil,
+        totalCount: Int? = nil,
+        usedResponsesAPI: Bool? = nil,
+        replayedReasoningCount: Int? = nil
     ) {
         guard let traceStore else { return }
         var fields: [String: String] = [:]
@@ -80,6 +100,34 @@ public struct AiDiagnosticRecorder: Sendable {
         }
         if let isError {
             fields["isError"] = isError ? "true" : "false"
+        }
+        if let outcome {
+            fields["outcome"] = outcome.rawValue
+        }
+        if let argKeys {
+            let safeKeys = argKeys
+                .filter { key in
+                    !key.isEmpty && key.utf8.count <= 32 && key.unicodeScalars.allSatisfy { s in
+                        (s.value >= 0x30 && s.value <= 0x39)
+                            || (s.value >= 0x41 && s.value <= 0x5A)
+                            || (s.value >= 0x61 && s.value <= 0x7A)
+                            || s.value == 0x5F
+                    }
+                }
+                .sorted()
+            fields["argKeys"] = safeKeys.isEmpty ? "none" : String(safeKeys.joined(separator: ",").prefix(120))
+        }
+        if let itemCount {
+            fields["items"] = String(max(0, itemCount))
+        }
+        if let totalCount {
+            fields["total"] = String(max(0, totalCount))
+        }
+        if let usedResponsesAPI {
+            fields["responsesApi"] = usedResponsesAPI ? "true" : "false"
+        }
+        if let replayedReasoningCount {
+            fields["replayedReasoning"] = String(max(0, replayedReasoningCount))
         }
         traceStore.record(kind: event.rawValue, fields: fields)
     }

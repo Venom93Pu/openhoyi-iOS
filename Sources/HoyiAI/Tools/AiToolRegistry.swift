@@ -553,10 +553,10 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 isError: true
             )
         }
-        guard let shotId = parseNullableString(args["shotId"]),
-              let curveId = parseNullableString(args["curveId"]),
-              let beanId = parseNullableString(args["beanId"]),
-              let beanQuery = parseNullableString(args["beanQuery"]),
+        guard let rawShotId = parseNullableString(args["shotId"]),
+              let rawCurveId = parseNullableString(args["curveId"]),
+              let rawBeanId = parseNullableString(args["beanId"]),
+              let rawBeanQuery = parseNullableString(args["beanQuery"]),
               let offset = parseOptionalInt(args["offset"], default: 0),
               let limit = parseOptionalInt(args["limit"], default: DomainReadOnlyQuery.extractionHistoryDefaultLimit),
               let sinceMs = parseNullableInt64(args["sinceMs"]),
@@ -570,6 +570,10 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 isError: true
             )
         }
+        let shotId = rawShotId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let curveId = rawCurveId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let beanId = rawBeanId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let beanQuery = rawBeanQuery?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         if let shotId, !ExtractionSamplesProjection.isValidShotId(shotId) {
             return makeResult(
                 call: call,
@@ -633,7 +637,8 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             capturedAtEpochMs: capturedAtMs
         )
         await recordSeenFromExtractionHistory(json)
-        return makeResult(call: call, json: json)
+        let isErrorPayload = (parseObject(json)?["status"] as? String) == "invalid_arguments"
+        return makeResult(call: call, json: json, isError: isErrorPayload)
     }
 
     private func executeExtractionSamples(
@@ -687,7 +692,8 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             parsed["message"] = "Detailed 12-column telemetry samples are scoped to focused shot '\(scopedId)'. Use extraction_history summaries and physicsDiagnostics/consistencyReport to compare other shots."
             json = Self.serializeObject(parsed)
         }
-        return makeResult(call: call, json: json)
+        let isErrorPayload = (parseObject(json)?["status"] as? String) == "invalid_arguments"
+        return makeResult(call: call, json: json, isError: isErrorPayload)
     }
 
     private func resolvePhysicsCurveReference(curveId: String?) async -> ShotPhysicsCurveReference? {
@@ -1877,5 +1883,11 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 """#)
             )
         }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
     }
 }
