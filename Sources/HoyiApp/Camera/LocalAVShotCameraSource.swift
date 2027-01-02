@@ -39,6 +39,144 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
     private var latestPixelBuffer: CVPixelBuffer?
     private var activeWriter: ActiveWriterState?
     private var firstFrameWaiters: [String: [CheckedContinuation<Int64?, Never>]] = [:]
+    private var rotationPolicy = ShotCameraRotationLockPolicy()
+
+    /// `@MainActor` bridge owning iOS 17+ `AVCaptureDevice.RotationCoordinator` KVO observers so
+    /// preview layers and video capture outputs track true physical horizon-level orientation
+    /// (even when iOS Portrait Orientation Lock is enabled).
+    @MainActor
+    private final class RotationCoordinatorBox {
+        private var coordinator: AVCaptureDevice.RotationCoordinator?
+        private var previewObservation: NSKeyValueObservation?
+        private var captureObservation: NSKeyValueObservation?
+        private weak var previewLayer: AVCaptureVideoPreviewLayer?
+        private var device: AVCaptureDevice?
+        var onCaptureAngleChanged: ((Double) -> Void)?
+
+        func attachPreviewLayer(_ layer: AVCaptureVideoPreviewLayer) {
+            previewLayer = layer
+            rebuild()
+        }
+
+        func detachPreviewLayer(_ layer: AVCaptureVideoPreviewLayer) {
+            guard previewLayer === layer else { return }
+            previewLayer = nil
+            rebuild()
+        }
+
+        func updateDevice(_ newDevice: AVCaptureDevice?) {
+            device = newDevice
+            rebuild()
+        }
+
+        func currentHorizonCaptureAngle() -> Double? {
+            if let coordinator {
+                return Double(coordinator.videoRotationAngleForHorizonLevelCapture)
+            }
+            guard let device else { return nil }
+            let isUVC = (device.deviceType == .external)
+            #if canImport(UIKit)
+            let orientationRaw = activeInterfaceOrientationRaw()
+            #else
+            let orientationRaw = 1
+            #endif
+            return ShotCameraRotationLockPolicy.fallbackCaptureAngle(
+                interfaceOrientationRaw: orientationRaw,
+                isExternalUVC: isUVC
+            )
+        }
+
+        func refreshPreviewAngleIfNeeded() {
+            guard let connection = previewLayer?.connection else { return }
+            if let coordinator {
+                let angle = coordinator.videoRotationAngleForHorizonLevelPreview
+                if connection.isVideoRotationAngleSupported(angle) {
+                    connection.videoRotationAngle = angle
+                }
+                return
+            }
+            #if canImport(UIKit)
+            let fallback = CGFloat(
+                ShotCameraRotationLockPolicy.fallbackCaptureAngle(
+                    interfaceOrientationRaw: activeInterfaceOrientationRaw(),
+                    isExternalUVC: device?.deviceType == .external
+                )
+            )
+            if connection.isVideoRotationAngleSupported(fallback) {
+                connection.videoRotationAngle = fallback
+            }
+            #endif
+        }
+
+        func teardown() {
+            previewObservation?.invalidate()
+            previewObservation = nil
+            captureObservation?.invalidate()
+            captureObservation = nil
+            coordinator = nil
+        }
+
+        private func rebuild() {
+            previewObservation?.invalidate()
+            previewObservation = nil
+            captureObservation?.invalidate()
+            captureObservation = nil
+            coordinator = nil
+
+            guard let device else {
+                refreshPreviewAngleIfNeeded()
+                return
+            }
+
+            let coord = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
+            coordinator = coord
+
+            applyPreviewAngle(coord.videoRotationAngleForHorizonLevelPreview)
+            onCaptureAngleChanged?(Double(coord.videoRotationAngleForHorizonLevelCapture))
+
+            previewObservation = coord.observe(
+                \.videoRotationAngleForHorizonLevelPreview,
+                options: [.new]
+            ) { [weak self] observed, _ in
+                let angle = observed.videoRotationAngleForHorizonLevelPreview
+                Task { @MainActor [weak self] in
+                    self?.applyPreviewAngle(angle)
+                }
+            }
+
+            captureObservation = coord.observe(
+                \.videoRotationAngleForHorizonLevelCapture,
+                options: [.new]
+            ) { [weak self] observed, _ in
+                let angle = Double(observed.videoRotationAngleForHorizonLevelCapture)
+                Task { @MainActor [weak self] in
+                    self?.onCaptureAngleChanged?(angle)
+                }
+            }
+        }
+
+        private func applyPreviewAngle(_ angle: CGFloat) {
+            guard let connection = previewLayer?.connection else { return }
+            if connection.isVideoRotationAngleSupported(angle) {
+                connection.videoRotationAngle = angle
+            }
+        }
+
+        #if canImport(UIKit)
+        private func activeInterfaceOrientationRaw() -> Int {
+            if let orientation = previewLayer?.delegate.flatMap({ ($0 as? UIView)?.window?.windowScene?.interfaceOrientation }) {
+                return orientation.rawValue
+            }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            if let foreground = scenes.first(where: { $0.activationState == .foregroundActive }) {
+                return foreground.interfaceOrientation.rawValue
+            }
+            return scenes.first?.interfaceOrientation.rawValue ?? UIInterfaceOrientation.portrait.rawValue
+        }
+        #endif
+    }
+
+    private var rotationObserver: RotationCoordinatorBox?
 
     // Protected strictly by `sessionQueue`.
     private var isConfigured = false
@@ -300,6 +438,7 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
             focusPoint: options.focusPoint,
             holdPreview: false
         )
+        await syncIdleCaptureRotationFromHorizon()
         defer {
             if startedTemporarily {
                 sessionQueue.async { [self] in
@@ -350,6 +489,14 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
             focusPoint: nil,
             holdPreview: false
         )
+
+        // Lock horizon-level capture rotation BEFORE arming `AVAssetWriter` so landscape & portrait
+        // clips record upright without mid-shot dimension changes.
+        let observedAngle = await readHorizonCaptureAngleOnMain()
+        let lockedAngle = stateLock.withLock {
+            rotationPolicy.beginRecording(currentObservedAngle: observedAngle)
+        }
+        await applyCaptureRotationAngleOnSessionQueue(lockedAngle)
 
         let clipId = "local-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased())"
         try ShotCameraScratchDirectory.prepareHardenedSubdirectory(at: scratchDirectory)
@@ -429,6 +576,7 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
         }
 
         defer {
+            unlockCaptureRotationAfterRecording()
             stopSessionIfNotHeld()
         }
 
@@ -514,7 +662,98 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
                 }
             }
         }
+        unlockCaptureRotationAfterRecording()
         stopSessionIfNotHeld()
+    }
+
+    // MARK: - Preview Layer Binding & Horizon-Level Rotation Sync
+
+    @MainActor
+    func attachPreviewLayer(_ layer: AVCaptureVideoPreviewLayer) {
+        let box = ensureRotationObserverOnMain()
+        box.attachPreviewLayer(layer)
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.currentDevice else { return }
+            Task { @MainActor [weak self] in
+                self?.ensureRotationObserverOnMain().updateDevice(device)
+            }
+        }
+    }
+
+    @MainActor
+    func detachPreviewLayer(_ layer: AVCaptureVideoPreviewLayer) {
+        rotationObserver?.detachPreviewLayer(layer)
+    }
+
+    @MainActor
+    private func ensureRotationObserverOnMain() -> RotationCoordinatorBox {
+        if let existing = rotationObserver {
+            return existing
+        }
+        let box = RotationCoordinatorBox()
+        box.onCaptureAngleChanged = { [weak self] observedAngle in
+            guard let self else { return }
+            let angleToApply: Double? = self.stateLock.withLock {
+                self.rotationPolicy.updateObservedHorizonAngle(observedAngle)
+            }
+            if let angleToApply {
+                self.sessionQueue.async { [weak self] in
+                    self?.applyVideoOutputRotationLocked(angle: angleToApply)
+                }
+            }
+        }
+        rotationObserver = box
+        return box
+    }
+
+    private func readHorizonCaptureAngleOnMain() async -> Double? {
+        await MainActor.run { [weak self] in
+            guard let self else { return nil }
+            let box = self.ensureRotationObserverOnMain()
+            return box.currentHorizonCaptureAngle()
+        }
+    }
+
+    private func syncIdleCaptureRotationFromHorizon() async {
+        guard let observedAngle = await readHorizonCaptureAngleOnMain() else { return }
+        let angleToApply: Double? = stateLock.withLock {
+            rotationPolicy.updateObservedHorizonAngle(observedAngle)
+        }
+        if let angleToApply {
+            await applyCaptureRotationAngleOnSessionQueue(angleToApply)
+        }
+    }
+
+    private func applyCaptureRotationAngleOnSessionQueue(_ angle: Double) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            sessionQueue.async { [self] in
+                self.applyVideoOutputRotationLocked(angle: angle)
+                cont.resume()
+            }
+        }
+    }
+
+    private func unlockCaptureRotationAfterRecording() {
+        let deferredAngle = stateLock.withLock {
+            rotationPolicy.endRecording()
+        }
+        if let deferredAngle {
+            sessionQueue.async { [weak self] in
+                self?.applyVideoOutputRotationLocked(angle: deferredAngle)
+            }
+        }
+    }
+
+    private func applyVideoOutputRotationLocked(angle: Double) {
+        guard let connection = videoOutput.connection(with: .video) else { return }
+        let target = CGFloat(ShotCameraRotationLockPolicy.normalizedQuarterTurn(angle))
+        if connection.isVideoRotationAngleSupported(target) {
+            if connection.videoRotationAngle != target {
+                connection.videoRotationAngle = target
+            }
+        } else if connection.isVideoRotationAngleSupported(0) {
+            connection.videoRotationAngle = 0
+        }
     }
 
     // MARK: - Live Preview & Optical Framing Controls (For Viewfinder & Companion Screen)
@@ -715,12 +954,19 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
         }
 
         if let connection = videoOutput.connection(with: .video) {
-            if connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90
+            let initialAngle: Double = stateLock.withLock {
+                if targetDevice.deviceType == .external && !rotationPolicy.isRecording {
+                    _ = rotationPolicy.updateObservedHorizonAngle(0)
+                }
+                return rotationPolicy.appliedCaptureAngle
             }
+            applyVideoOutputRotationLocked(angle: initialAngle)
             if connection.isVideoMirroringSupported {
                 connection.isVideoMirrored = (targetDevice.position == .front)
             }
+        }
+        Task { @MainActor [weak self, targetDevice] in
+            self?.ensureRotationObserverOnMain().updateDevice(targetDevice)
         }
 
         // Apply digital zoom factor (e.g. lossless 2x on back wide camera).

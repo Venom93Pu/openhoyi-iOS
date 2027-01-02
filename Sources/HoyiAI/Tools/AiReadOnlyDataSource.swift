@@ -141,10 +141,11 @@ public protocol AiReadOnlyDataSource: Sendable {
         onCommitted: @escaping @Sendable () async -> Void
     ) async throws -> String?
 
-    // Optional live-extraction & preset-slot read hooks (defaulted in extension).
+    // Optional live-extraction, Ghost reference & preset-slot read hooks (defaulted in extension).
     func isBatchInActiveExtraction(batchId: String) async -> Bool
     func isShotActive(shotId: String) async -> Bool
     func isCurveInUse(id: String) async -> Bool
+    func pinnedGhostShotId() async -> String?
 }
 
 public extension AiReadOnlyDataSource {
@@ -192,6 +193,7 @@ public extension AiReadOnlyDataSource {
     func isBatchInActiveExtraction(batchId _: String) async -> Bool { false }
     func isShotActive(shotId _: String) async -> Bool { false }
     func isCurveInUse(id _: String) async -> Bool { false }
+    func pinnedGhostShotId() async -> String? { nil }
 
     func affectedPresetSlots(forCurveId id: String) async -> [Int] {
         let context = await machineContextSnapshot()

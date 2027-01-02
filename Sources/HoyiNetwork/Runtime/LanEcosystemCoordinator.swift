@@ -486,6 +486,7 @@ public actor LanEcosystemCoordinator {
         self.openMcpSseHub = OpenMcpSseHub(
             diagnostics: config.diagnostics
         )
+        let prefsStore = config.preferencesStore
         self.openMcpToolRegistry = OpenMcpToolRegistry(
             bridge: deviceBridge,
             beanInventory: stores.beanInventory,
@@ -501,7 +502,15 @@ public actor LanEcosystemCoordinator {
             proposalInbox: self.proposalInbox,
             auditLog: self.auditLog,
             defaultBeanPreference: stores.defaultBeanPreference,
-            clock: config.wallClockMs
+            clock: config.wallClockMs,
+            pinnedGhostShotIdProvider: {
+                guard let entries = try? await prefsStore.readEntries(group: .chartDisplay),
+                      case .string(let rawId) = entries["ghost_pinned_shot_id"] else {
+                    return nil
+                }
+                let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
         )
         self.openMcpHost = OpenMcpServerHost(
             identity: initialIdentity,

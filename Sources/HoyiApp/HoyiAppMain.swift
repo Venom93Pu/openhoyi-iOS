@@ -53,6 +53,10 @@ struct HoyiAppMain: App {
                     isActive: newPhase == .active,
                     isBackground: newPhase == .background
                 )
+                store.handleAiScenePhaseChange(
+                    isActive: newPhase == .active,
+                    isBackground: newPhase == .background
+                )
                 if newPhase == .active {
                     Task { await runBackupLifecycleCheck() }
                 } else if newPhase == .background {

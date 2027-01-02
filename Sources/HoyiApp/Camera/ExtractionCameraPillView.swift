@@ -315,6 +315,12 @@ private struct ExtractionCameraFramingSheet: View {
                     lensLabel: activeLensDisplay,
                     torchLevel: effectiveTorchLevel,
                     isFocusLocked: coordinator.framingState.isFocusAndExposureLocked,
+                    onAttachPreviewLayer: { layer in
+                        coordinator.attachLocalPreviewLayer(layer)
+                    },
+                    onDetachPreviewLayer: { layer in
+                        coordinator.detachLocalPreviewLayer(layer)
+                    },
                     onTapFocus: { normalizedPoint in
                         hapticTick &+= 1
                         let lock = coordinator.framingState.isFocusAndExposureLocked

@@ -411,13 +411,25 @@ struct HomeView: View {
     }
 
     private var homeOpenAiButton: some View {
-        Button {
+        let bgState = store.aiBackgroundActivityState
+        let a11yLabel: String = {
+            switch bgState {
+            case .running:
+                return strings.bi("HOYI.AI 正在后台分析，点击查看进度", "HOYI.AI is analyzing in background, tap to view")
+            case .unreadCompleted:
+                return strings.bi("HOYI.AI 后台分析已完成，点击查看", "HOYI.AI background analysis completed, tap to view")
+            case .unreadFailed:
+                return strings.bi("HOYI.AI 后台分析未完成，点击查看", "HOYI.AI background analysis needs attention, tap to view")
+            case .idle:
+                return strings.bi("打开 HOYI.AI 顾问", "Open HOYI.AI Advisor")
+            }
+        }()
+        return Button {
             softHapticTrigger &+= 1
             store.openAiWorkbench()
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 13, weight: .semibold))
+                AiEntryStatusIconView(state: bgState, iconSize: 13, slotSize: 16)
                 Text("HOYI.AI")
                     .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                     .lineLimit(1)
@@ -429,7 +441,7 @@ struct HomeView: View {
         .fixedSize(horizontal: true, vertical: false)
         .layoutPriority(2)
         .buttonStyle(.hoyiTinted(shape: .capsule))
-        .accessibilityLabel(strings.bi("打开 HOYI.AI 顾问", "Open HOYI.AI Advisor"))
+        .accessibilityLabel(a11yLabel)
         .accessibilityIdentifier("home_open_ai_button")
     }
 

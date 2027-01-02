@@ -270,6 +270,33 @@ public actor ShotMediaStore {
         return target
     }
 
+    /// Persists user clockwise display rotation (`0/90/180/270` degrees) and invalidates cached
+    /// derived keyframes so AI visual contact sheets re-render upright on next review.
+    public func updateDisplayRotation(
+        degrees: Int,
+        forShotId shotId: String
+    ) throws -> ShotMediaRecord {
+        try Self.validateShotId(shotId)
+        try ensureMediaDirectoriesLocked()
+        try loadIfNeededLocked()
+
+        guard var target = records[shotId] else {
+            throw ShotMediaStoreError.notFound(shotId)
+        }
+
+        let normalized = ShotMediaRecord.normalizedDisplayRotationDegrees(degrees)
+        if target.displayRotationDegrees == normalized {
+            return target
+        }
+
+        target.displayRotationDegrees = normalized
+        let metaURL = try validatedMetadataURL(forShotId: shotId)
+        try writeMetadataLocked(target, to: metaURL)
+        records[shotId] = target
+        try removeKeyframesLocked(forShotId: shotId)
+        return target
+    }
+
     /// Deletes video, metadata, and cached keyframes for `shotId`. Idempotent when absent.
     public func deleteMedia(forShotId shotId: String) throws {
         try Self.validateShotId(shotId)

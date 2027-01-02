@@ -15,7 +15,7 @@
   <meta property="og:image:alt" content="OpenHOYI for iOS &amp; iPadOS Studio Preview">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="OpenHOYI for iOS &amp; iPadOS — 原生 iPad 与 iPhone 咖啡机工作台">
-  <meta name="twitter:description" content="OpenHOYI：原生 iPad / iPhone 咖啡机工作台，v0.14.0 推出原生私有 iCloud 容器、coffee-hub/v1/ 豆仓双向桥接、冻结暂停养豆、RoastSee/Kaffelogic 只读联动与可选共享 AI 钥匙串（免费自签零回归），同时集成硬核萃取实验台、无底录拍与 1–20 段高级曲线。">
+  <meta name="twitter:description" content="OpenHOYI：原生 iPad / iPhone 咖啡机工作台，v0.14.1 根治 HOYI.AI 深度复盘历史重复查询、支持关窗后台运行状态指示与无底录像全链路横竖屏正向校准，同时涵盖原生私有 iCloud 与 coffee-hub/v1/ 生态桥接、硬核萃取实验台与 1–20 段高级曲线。">
   <meta name="twitter:image" content="./assets/brand/social-preview.png">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/brand/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/brand/apple-touch-icon-180.png">
@@ -71,27 +71,27 @@
             <span class="hero-accent-line" data-i18n="hero_h1_line2">原生地带到 iPad 与 iPhone</span>
           </h1>
           <p class="hero-lede" data-i18n="hero_lede">
-            为 HOYI 咖啡机独立打造的原生苹果客户端。延续暖白与 OLED 纯黑的仪器质感，v0.14.0 推出可选原生私有 iCloud 容器与 coffee-hub/v1/ 双向生态桥接（冻结暂停养豆、RoastSee / Kaffelogic 烘焙数据只读联动、可选共享 AI 钥匙串与安全双向深链，免费 Apple ID 自签零回归），并完整集成硬核萃取实验台、无底录拍与无线镜头伴侣、5 分组设置中心、听音辨萃雷达与局域网 Wi-Fi 同步。一个安装包同时支持 iPad 和 iPhone，数据全归你自己。
+            为 HOYI 咖啡机独立打造的原生苹果客户端。延续暖白与 OLED 纯黑的仪器质感，v0.14.1 全面打磨 HOYI.AI 深度复盘历史对比与复现度对齐、支持关闭小窗后台继续分析并呈现全入口状态提示、全链路修复无底萃取录像与无线伴侣横竖屏方向（含一键 90° 无损旋转）；同时集成原生私有 iCloud 与 coffee-hub/v1/ 生态桥接（免费 Apple ID 自签零回归）、硬核萃取实验台、5 分组设置中心、听音辨萃雷达与局域网 Wi-Fi 同步。一个安装包同时支持 iPad 和 iPhone，数据全归你自己。
           </p>
 
           <!-- Live GitHub Releases Hydration Bar -->
           <div class="release-bar" aria-label="Latest Release Download">
             <div class="release-meta">
               <div class="release-row">
-                <a class="release-tag" id="rel-tag" href="https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.0" rel="noopener" style="text-decoration:none">v0.14.0</a>
+                <a class="release-tag" id="rel-tag" href="https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.1" rel="noopener" style="text-decoration:none">v0.14.1</a>
                 <span class="release-spec" id="rel-spec" data-i18n="rel_spec">iPad &amp; iPhone 通用安装包（未签名 IPA）· iOS 17+</span>
               </div>
               <div class="release-hash-row">
                 <span data-i18n="rel_sha_label">SHA-256</span>
                 <span class="hash-chip">
-                  <code id="rel-sha-short">8c705ed1…25afe5</code>
-                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="8c705ed1aad2d68cdce0b32530d785e1be5f676a8018efcde95d49072525afe5" data-i18n="copy_btn">复制</button>
+                  <code id="rel-sha-short">34b50c9d…d092ac</code>
+                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="34b50c9d9e3bb1f7b5250280da51b12a0a7e81ef908603b3262354dc98d092ac" data-i18n="copy_btn">复制</button>
                 </span>
                 <span id="rel-status" data-i18n="rel_status_fallback">当前最新发行版 · 免费个人 Apple ID 即可自签安装</span>
               </div>
             </div>
             <div class="release-actions">
-              <a class="button button-primary" id="rel-download-btn" href="https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.0/OpenHOYI-v0.14.0-unsigned.ipa" rel="noopener">
+              <a class="button button-primary" id="rel-download-btn" href="https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.1/OpenHOYI-v0.14.1-unsigned.ipa" rel="noopener">
                 <span data-i18n="hero_cta_download">下载未签名 IPA</span>
                 <span aria-hidden="true">↓</span>
               </a>
@@ -358,7 +358,7 @@
           <li>
             <span class="hl-kicker">SHOT VIDEO &amp; AI VISION</span>
             <strong data-i18n="hl3_t">无底录拍、无线伴侣与 AI 视觉复盘</strong>
-            <span data-i18n="hl3_d">支持本机 / USB-C UVC、iPhone 无线镜头伴侣与开放协议录拍，曲线联动回放并生成遥测对齐 3×3 AI 拼图。</span>
+            <span data-i18n="hl3_d">水平自适应录拍与无线伴侣横竖屏校准，历史自适应回放并支持一键 90° 无损旋转，联动 3×3 AI 关键帧拼图与相册导出。</span>
           </li>
           <li>
             <span class="hl-kicker">BAR PRESENCE</span>
@@ -373,9 +373,9 @@
     <section class="section section-alt" id="features">
       <div class="wrap">
         <header class="section-head">
-          <p class="section-eyebrow">WHAT'S NEW · v0.14.0</p>
+          <p class="section-eyebrow">WHAT'S NEW · v0.14.1</p>
           <h2 data-i18n="feat_title">把每天做咖啡的每一步，打磨得更顺手</h2>
-          <p class="section-lede" data-i18n="feat_lede">没有多余装饰，也不堆砌难懂的参数表。从原生私有 iCloud 与 CoffeeHub 生态桥接、冻结暂停养豆与可选共享 AI 钥匙串，到硬核萃取实验台、无底录拍、1–20 段高级曲线与局域网同步，都做成打开就能上手的样子。</p>
+          <p class="section-lede" data-i18n="feat_lede">没有多余装饰，也不堆砌难懂的参数表。从 v0.14.1 AI 深度复盘后台运行与无底录像横竖屏正向校准、原生私有 iCloud 与 CoffeeHub 生态桥接，到硬核萃取实验台、1–20 段高级曲线与局域网同步，都做成打开就能上手的样子。</p>
         </header>
 
         <div class="bento">
@@ -550,7 +550,7 @@
             <span class="card-tag card-tag-ok" data-i18n="f5_tag">HOYI.AI · 只给建议，不乱控机</span>
             <h3 data-i18n="f5_title">四大主流 AI 深度分析 + 全模块操作卡片，一点生效、随时撤销</h3>
             <p data-i18n="f5_desc">
-              自带 DeepSeek、OpenAI（支持本地 Ollama）、Claude 与 Gemini 四大接口，深度分析不受步数打断；还能直接在对话里起草盘点余量、标记喝完、设默认豆、称豆备粉、调整曲线分类、绑定快捷槽位或清理旧杯的确认卡片（最多 6 张），常规操作一点生效并支持原位撤销，删除类保留红色二次确认，并能一键导出高清长图。AI 绝不静默改数据，也没有控机权限。
+              自带 DeepSeek、OpenAI（支持本地 Ollama）、Claude 与 Gemini 四大接口，深度复盘支持同豆/同曲线只读对比、实时复现度评分与同轮防重复查询护栏，不再反复查历史打转；执行时可直接点 × 关闭小窗在后台继续跑（各模块入口显示状态点并支持短时切后台保活），还能起草全模块操作确认卡片（最多 6 张、常规一点生效并支持原位撤销）与导出高清长图。AI 绝不静默改数据，也没有控机权限。
             </p>
             <div class="proto-grid">
               <div class="proto-box">
@@ -695,7 +695,7 @@
                   <span class="step-num">1</span>
                   <div>
                     <h4 data-i18n="ss_1_t">下载未签名安装包并核对校验码</h4>
-                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-v0.14.0-unsigned.ipa 到 iPad / iPhone 的「文件」App，核对同页 SHA-256 校验值。</p>
+                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-v0.14.1-unsigned.ipa 到 iPad / iPhone 的「文件」App，核对同页 SHA-256 校验值。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -727,7 +727,7 @@
                   <span class="step-num">2</span>
                   <div>
                     <h4 data-i18n="as_2_t">把安装包导入 AltStore</h4>
-                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 左上角点「+」导入 OpenHOYI-v0.14.0-unsigned.ipa。</p>
+                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 左上角点「+」导入 OpenHOYI-v0.14.1-unsigned.ipa。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -745,7 +745,7 @@
                   <span class="step-num">1</span>
                   <div>
                     <h4 data-i18n="sl_1_t">连接数据线并拖入安装包</h4>
-                    <p data-i18n="sl_1_d">在电脑上打开 Sideloadly，插上 iPad / iPhone，将 OpenHOYI-v0.14.0-unsigned.ipa 拖进窗口。</p>
+                    <p data-i18n="sl_1_d">在电脑上打开 Sideloadly，插上 iPad / iPhone，将 OpenHOYI-v0.14.1-unsigned.ipa 拖进窗口。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -819,11 +819,11 @@
 
         <div class="boundary-grid">
           <article class="boundary-card is-verified">
-            <h3 data-i18n="bnd_ok_t">✓ 软件逻辑与双端界面已完整验证（v0.14.0）</h3>
+            <h3 data-i18n="bnd_ok_t">✓ 软件逻辑与双端界面已完整验证（v0.14.1）</h3>
             <ul>
-              <li data-i18n="bnd_ok_1">782 项单元测试与 17 项 Web Share v3 交叉解码测试全部通过：覆盖 coffee-hub/v1/ 双向桥接与双设备冲突黄金回归、冻结暂停养豆计时、可选共享 iCloud 钥匙串与 Grant v2 版本轮换、RoastSee / Kaffelogic 只读查询与 HOYI.AI 注入，以及硬核萃取实验台、无底录拍、1–20 段高级曲线、12 款蓝牙秤、局域网同步与 Open MCP。</li>
-              <li data-i18n="bnd_ok_2">在 iPad Pro 11" 与 iPhone 18 Pro Max 双端模拟环境下通过 v0.14.0 定向核心及回归 UI 套件（M2BeansAndHistoryUITests 1/1、M2SettingsAndBackupUITests 4/4、M5bAiWorkbenchUITests 1/1，共 12/12 设备运行全绿），覆盖豆单管理、同步设置与免费自签降级体验及 AI 工作台。</li>
-              <li data-i18n="bnd_ok_3">已完成 Release arm64 真机防闪退栈深度体检（152,951 符号、0 失败、最大深度 10,903，低于 12,000 红线）、OpenSpec 严格校验（Active 36/36、Archived 30/30）与全仓公开隐私安全审计（0 违规）；默认构建零激活付费 Entitlements，免费 Apple ID 即可顺利签名运行。</li>
+              <li data-i18n="bnd_ok_1">787 项单元测试与 17 项 Web Share v3 交叉解码测试全部通过：覆盖 v0.14.1 单杯深度复盘只读对比与复现度评分注入、轮内重复查询护栏、录像旋转持久化与 3×3 关键帧拼图同步旋转，以及 coffee-hub/v1/ 双向桥接、冻结暂停养豆、共享 AI 钥匙串、硬核萃取实验台、1–20 段高级曲线、12 款蓝牙秤、局域网同步与 Open MCP。</li>
+              <li data-i18n="bnd_ok_2">在 iPad Pro 11" 与 iPhone 18 Pro Max 双端模拟环境下通过 v0.14.1 定向回归 UI 套件（M5bAiWorkbenchUITests 1/1、M8ShotVideoCaptureUITests 1/1，共 4/4 设备运行全绿），验证 HOYI.AI 工作台与入口状态徽标、无底录像自适应回放与旋转按钮双端布局。</li>
+              <li data-i18n="bnd_ok_3">已完成 Release arm64 真机防闪退栈深度体检（153,574 符号、0 失败、最大深度 10,903，低于 12,000 红线）、OpenSpec 严格校验（Active 37/37、Archived 31/31）与全仓公开隐私安全审计（0 违规）；默认构建零激活付费 Entitlements，免费 Apple ID 即可顺利签名运行。</li>
               <li data-i18n="bnd_ok_4">如果你想查看详细的自动化测试清单与面向开发者的底层审计记录，可在 <a href="https://github.com/Venom93Pu/openhoyi-iOS#readme" rel="noopener">GitHub 仓库 README 底部技术折叠区</a> 查阅。</li>
             </ul>
           </article>
@@ -832,7 +832,7 @@
             <h3 data-i18n="bnd_wait_t">! 待真机与付费开发者账号验收事项</h3>
             <ul>
               <li data-i18n="bnd_wait_1"><strong>真实咖啡机（1.1.3–1.1.6）与蓝牙秤实萃</strong>：包含左拨杆克隆曲线在实体机上的多段实时热切压力跟踪精度与现场连续盲测出杯体验、冷机三温区升温斜率收敛与热透节奏、1–20 段高级曲线物理实时切段、物理蓝牙秤中途断连急停、真实秤放杯唤醒抗磨豆机/桌震、预测停泵余滴自学习及除垢低温安全确认。</li>
-              <li data-i18n="bnd_wait_2"><strong>付费签名 iCloud / 钥匙串、音频、镜头与多设备联调</strong>：包含付费 Apple Developer 签名后的原生私有 iCloud 容器（coffee-hub/v1/）跨设备同步、共享 iCloud 钥匙串跨应用同步与同设备 beanhub:// ⇄ openhoyi:// 深链往返，以及真机静音键试听、CoreAudio 混音/闪避、真机与 USB-C UVC / 无线伴侣无底录拍、锁屏预热通知、亮度归还、局域网/iCloud 同步及 Visualizer 直传。</li>
+              <li data-i18n="bnd_wait_2"><strong>物理镜头横竖屏录拍、付费签名 iCloud / 钥匙串与实网联调</strong>：包含物理 iPhone / 无线镜头伴侣横竖屏水平采集与录中锁角、相册无损旋转导出、实网多模型深度复盘与系统切后台有界保活，以及付费 Apple Developer 签名后的原生私有 iCloud 容器（coffee-hub/v1/）、共享 AI 钥匙串与同设备 beanhub:// ⇄ openhoyi:// 深链往返、真机静音键试听、局域网/iCloud 同步及 Visualizer 直传。</li>
               <li data-i18n="bnd_wait_3"><strong>安全提醒：请勿在无人看守时萃取</strong>；初次连接真机请留在机器旁，确认温度与压力读数正常刷新，并保持机身物理停水开关随时可按。</li>
             </ul>
           </article>

@@ -207,8 +207,9 @@ struct ShotVideoPlaybackPanelView: View {
         if record.durationMs > 0 {
             parts.append(Self.formatDurationSeconds(record.durationMs))
         }
-        if record.width > 0 && record.height > 0 {
-            parts.append("\(record.width)×\(record.height)")
+        let dims = record.effectiveDisplayDimensions
+        if dims.width > 0 && dims.height > 0 {
+            parts.append("\(dims.width)×\(dims.height)")
         }
         if record.sizeBytes > 0 {
             parts.append(ByteCountFormatter.string(fromByteCount: record.sizeBytes, countStyle: .file))
@@ -243,13 +244,34 @@ struct ShotVideoPlaybackPanelView: View {
         }
     }
 
+    private var effectiveDisplayAspectRatio: CGFloat {
+        let baseSize: CGSize
+        if let natural = controller.naturalDisplaySize, natural.width > 0, natural.height > 0 {
+            baseSize = natural
+        } else if record.width > 0 && record.height > 0 {
+            baseSize = CGSize(width: record.width, height: record.height)
+        } else {
+            return 16.0 / 9.0
+        }
+        let rot = ShotMediaRecord.normalizedDisplayRotationDegrees(record.displayRotationDegrees)
+        let displayW = (rot == 90 || rot == 270) ? baseSize.height : baseSize.width
+        let displayH = (rot == 90 || rot == 270) ? baseSize.width : baseSize.height
+        return max(0.35, min(3.0, displayW / max(1, displayH)))
+    }
+
     private var videoViewport: some View {
-        let viewportHeight: CGFloat = compactLandscape ? 176 : 224
+        let isPortraitDisplay = effectiveDisplayAspectRatio < 0.9
+        let viewportHeight: CGFloat = isPortraitDisplay
+            ? (compactLandscape ? 216 : 320)
+            : (compactLandscape ? 176 : 244)
         return ZStack {
-            ShotVideoPlayerLayerView(player: controller.player)
-                .frame(maxWidth: .infinity)
-                .frame(height: viewportHeight)
-                .background(Color.black)
+            ShotVideoPlayerLayerView(
+                player: controller.player,
+                rotationDegrees: record.displayRotationDegrees
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: viewportHeight)
+            .background(Color.black)
 
             if !controller.isPlaying {
                 Circle()
@@ -331,6 +353,27 @@ struct ShotVideoPlaybackPanelView: View {
                     .foregroundStyle(theme.ink)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                Task { await rotateDisplayQuarterTurn() }
+            } label: {
+                Image(systemName: "rotate.right")
+                    .font(.system(size: 14, weight: .semibold))
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            }
+            .buttonStyle(
+                record.displayRotationDegrees != 0
+                    ? .hoyiTinted(shape: .rounded(theme.innerCellRadius))
+                    : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
+            )
+            .disabled(isWorking)
+            .accessibilityLabel(
+                strings.bi(
+                    "顺时针旋转画面 90°（当前 \(record.displayRotationDegrees)°）",
+                    "Rotate video 90° clockwise (current \(record.displayRotationDegrees)°)"
+                )
+            )
+            .accessibilityIdentifier("history_video_rotate_button")
 
             Button {
                 hapticSelectionTick &+= 1
@@ -709,6 +752,29 @@ struct ShotVideoPlaybackPanelView: View {
         }
     }
 
+    private func rotateDisplayQuarterTurn() async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        hapticSelectionTick &+= 1
+
+        let nextDegrees = (record.displayRotationDegrees + 90) % 360
+        do {
+            _ = try await store.updateShotMediaDisplayRotation(
+                degrees: nextDegrees,
+                forShotId: shotId
+            )
+            feedbackMessage = nil
+            feedbackIsError = false
+        } catch {
+            feedbackMessage = strings.bi(
+                "保存画面旋转失败，请重试。",
+                "Could not save video rotation. Please try again."
+            )
+            feedbackIsError = true
+        }
+    }
+
     private func exportVideoToPhotos(videoURL: URL) async {
         guard !isExportingToPhotos else { return }
         isExportingToPhotos = true
@@ -716,7 +782,10 @@ struct ShotVideoPlaybackPanelView: View {
         hapticSelectionTick &+= 1
 
         do {
-            try await ShotVideoPhotoLibraryExporter.saveVideo(at: videoURL)
+            try await ShotVideoPhotoLibraryExporter.saveVideo(
+                at: videoURL,
+                rotationDegrees: record.displayRotationDegrees
+            )
             hapticSuccessTick &+= 1
             feedbackMessage = strings.bi(
                 "录像已保存到系统相册，可永久留存。",
@@ -859,6 +928,7 @@ private final class ShotVideoPlaybackController {
     private(set) var playbackRate: Float = 1.0
     private(set) var currentVideoTimeMs: Int64 = 0
     private(set) var durationMs: Int64 = 0
+    private(set) var naturalDisplaySize: CGSize? = nil
 
     var isHalfSpeed: Bool { playbackRate < 0.75 }
 
@@ -889,6 +959,7 @@ private final class ShotVideoPlaybackController {
         loadedURL = url
         currentVideoTimeMs = 0
         durationMs = max(0, fallbackDurationMs)
+        naturalDisplaySize = nil
 
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
@@ -899,6 +970,18 @@ private final class ShotVideoPlaybackController {
             let seconds = CMTimeGetSeconds(loadedDuration)
             if seconds.isFinite && seconds > 0 && loadedURL == url {
                 durationMs = max(durationMs, Int64((seconds * 1_000.0).rounded()))
+            }
+        }
+        if let tracks = try? await asset.loadTracks(withMediaType: .video),
+           let track = tracks.first,
+           let natural = try? await track.load(.naturalSize),
+           let transform = try? await track.load(.preferredTransform),
+           loadedURL == url {
+            let oriented = natural.applying(transform)
+            let w = abs(oriented.width)
+            let h = abs(oriented.height)
+            if w > 0 && h > 0 {
+                naturalDisplaySize = CGSize(width: w, height: h)
             }
         }
     }
@@ -1045,34 +1128,71 @@ private final class ShotVideoPlaybackController {
 #if canImport(UIKit)
 private struct ShotVideoPlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
+    let rotationDegrees: Int
 
     func makeUIView(context: Context) -> PlayerContainerView {
         let view = PlayerContainerView()
         view.backgroundColor = .black
-        view.playerLayer?.videoGravity = .resizeAspect
-        view.playerLayer?.player = player
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        view.rotationDegrees = rotationDegrees
         return view
     }
 
     func updateUIView(_ uiView: PlayerContainerView, context: Context) {
-        if uiView.playerLayer?.player !== player {
-            uiView.playerLayer?.player = player
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+        if uiView.rotationDegrees != rotationDegrees {
+            uiView.rotationDegrees = rotationDegrees
         }
     }
 
     final class PlayerContainerView: UIView {
-        override class var layerClass: AnyClass {
-            AVPlayerLayer.self
+        let playerLayer = AVPlayerLayer()
+        var rotationDegrees: Int = 0 {
+            didSet {
+                if oldValue != rotationDegrees {
+                    setNeedsLayout()
+                }
+            }
         }
 
-        var playerLayer: AVPlayerLayer? {
-            layer as? AVPlayerLayer
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            clipsToBounds = true
+            playerLayer.videoGravity = .resizeAspect
+            layer.addSublayer(playerLayer)
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let normalized = ShotMediaRecord.normalizedDisplayRotationDegrees(rotationDegrees)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let swapAxes = (normalized == 90 || normalized == 270)
+            let targetBounds = swapAxes
+                ? CGRect(x: 0, y: 0, width: bounds.height, height: bounds.width)
+                : bounds
+            playerLayer.transform = CATransform3DIdentity
+            playerLayer.bounds = targetBounds
+            playerLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            if normalized != 0 {
+                let radians = CGFloat(normalized) * .pi / 180.0
+                playerLayer.transform = CATransform3DMakeRotation(radians, 0, 0, 1)
+            }
+            CATransaction.commit()
         }
     }
 }
 #else
 private struct ShotVideoPlayerLayerView: View {
     let player: AVPlayer
+    let rotationDegrees: Int
 
     var body: some View {
         Color.black
@@ -1090,13 +1210,31 @@ private enum ShotVideoPhotoLibraryExporter {
         case failed(String)
     }
 
-    static func saveVideo(at fileURL: URL) async throws {
+    static func saveVideo(at fileURL: URL, rotationDegrees: Int = 0) async throws {
+        let normalizedRotation = ShotMediaRecord.normalizedDisplayRotationDegrees(rotationDegrees)
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         switch status {
         case .authorized, .limited:
+            var tempExportURL: URL?
+            defer {
+                if let tempExportURL {
+                    try? FileManager.default.removeItem(at: tempExportURL)
+                }
+            }
+            let targetURL: URL
+            if normalizedRotation != 0 {
+                let rotatedURL = try await exportLosslesslyRotatedCopy(
+                    from: fileURL,
+                    additionalClockwiseDegrees: normalizedRotation
+                )
+                tempExportURL = rotatedURL
+                targetURL = rotatedURL
+            } else {
+                targetURL = fileURL
+            }
             do {
                 try await PHPhotoLibrary.shared().performChanges {
-                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileURL)
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: targetURL)
                 }
             } catch {
                 throw ExportError.failed(error.localizedDescription)
@@ -1110,5 +1248,67 @@ private enum ShotVideoPhotoLibraryExporter {
         @unknown default:
             throw ExportError.denied
         }
+    }
+
+    private static func exportLosslesslyRotatedCopy(
+        from sourceURL: URL,
+        additionalClockwiseDegrees degrees: Int
+    ) async throws -> URL {
+        let asset = AVURLAsset(url: sourceURL)
+        let duration = try await asset.load(.duration)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        guard let sourceTrack = tracks.first else {
+            throw ExportError.failed("No video track found.")
+        }
+        let naturalSize = try await sourceTrack.load(.naturalSize)
+        let existingTransform = try await sourceTrack.load(.preferredTransform)
+
+        let composition = AVMutableComposition()
+        guard let compTrack = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else {
+            throw ExportError.failed("Unable to create video composition track.")
+        }
+        try compTrack.insertTimeRange(
+            CMTimeRange(start: .zero, duration: duration),
+            of: sourceTrack,
+            at: .zero
+        )
+
+        let rect0 = CGRect(origin: .zero, size: naturalSize).applying(existingTransform)
+        let normalizedExisting = existingTransform.concatenating(
+            CGAffineTransform(translationX: -rect0.minX, y: -rect0.minY)
+        )
+        let rotated = normalizedExisting.concatenating(
+            CGAffineTransform(rotationAngle: CGFloat(degrees) * .pi / 180.0)
+        )
+        let rect1 = CGRect(origin: .zero, size: naturalSize).applying(rotated)
+        compTrack.preferredTransform = rotated.concatenating(
+            CGAffineTransform(translationX: -rect1.minX, y: -rect1.minY)
+        )
+
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openhoyi-rot-\(UUID().uuidString.lowercased()).mp4")
+        try? FileManager.default.removeItem(at: outURL)
+
+        guard let session = AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetPassthrough
+        ) else {
+            throw ExportError.failed("Unable to initialize video export session.")
+        }
+        session.shouldOptimizeForNetworkUse = true
+        if #available(iOS 18.0, *) {
+            try await session.export(to: outURL, as: .mp4)
+        } else {
+            session.outputURL = outURL
+            session.outputFileType = .mp4
+            await session.export()
+            guard session.status == .completed else {
+                throw ExportError.failed(session.error?.localizedDescription ?? "Video export did not complete.")
+            }
+        }
+        return outURL
     }
 }

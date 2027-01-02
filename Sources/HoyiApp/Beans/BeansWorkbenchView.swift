@@ -327,8 +327,7 @@ struct BeansWorkbenchView: View {
                 store.openAiWorkbench()
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 13, weight: .semibold))
+                    AiEntryStatusIconView(state: store.aiBackgroundActivityState, iconSize: 13, slotSize: 16)
                     if layout.twoPaneAllowed {
                         Text(strings.bi("问 HOYI.AI", "Ask HOYI.AI"))
                             .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
