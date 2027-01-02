@@ -70,9 +70,51 @@ public struct ShotMediaRecord: Codable, Equatable, Hashable, Sendable {
     public var remotePeerId: String?
     public var remoteClipId: String?
     public var lastError: String?
+    /// Non-destructive clockwise display rotation in degrees (`0`, `90`, `180`, or `270`).
+    /// Legacy `.media.json` files omitting this key decode cleanly to `0`.
+    public var displayRotationDegrees: Int
 
     public var effectiveVideoStartOffsetMs: Int64 {
         videoStartOffsetMs + manualOffsetAdjustMs
+    }
+
+    public var effectiveDisplayDimensions: (width: Int, height: Int) {
+        let normalized = Self.normalizedDisplayRotationDegrees(displayRotationDegrees)
+        if normalized == 90 || normalized == 270 {
+            return (height, width)
+        }
+        return (width, height)
+    }
+
+    public static func normalizedDisplayRotationDegrees(_ rawDegrees: Int) -> Int {
+        let mod = ((rawDegrees % 360) + 360) % 360
+        let snapped = Int((Double(mod) / 90.0).rounded()) * 90 % 360
+        return snapped
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case shotId
+        case clipId
+        case sourceKind
+        case sourceDisplayName
+        case createdAtMs
+        case durationMs
+        case videoStartOffsetMs
+        case manualOffsetAdjustMs
+        case calibrationState
+        case calibrationRttMs
+        case width
+        case height
+        case fps
+        case sizeBytes
+        case sha256
+        case pinned
+        case transferState
+        case remotePeerId
+        case remoteClipId
+        case lastError
+        case displayRotationDegrees
     }
 
     public init(
@@ -96,7 +138,8 @@ public struct ShotMediaRecord: Codable, Equatable, Hashable, Sendable {
         transferState: ShotMediaTransferState = .ready,
         remotePeerId: String? = nil,
         remoteClipId: String? = nil,
-        lastError: String? = nil
+        lastError: String? = nil,
+        displayRotationDegrees: Int = 0
     ) {
         self.schemaVersion = schemaVersion
         self.shotId = shotId
@@ -119,6 +162,113 @@ public struct ShotMediaRecord: Codable, Equatable, Hashable, Sendable {
         self.remotePeerId = remotePeerId
         self.remoteClipId = remoteClipId
         self.lastError = lastError
+        self.displayRotationDegrees = Self.normalizedDisplayRotationDegrees(displayRotationDegrees)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
+        self.shotId = try c.decode(String.self, forKey: .shotId)
+        self.clipId = try c.decode(String.self, forKey: .clipId)
+        self.sourceKind = try c.decode(ShotCameraSourceKind.self, forKey: .sourceKind)
+        self.sourceDisplayName = try c.decode(String.self, forKey: .sourceDisplayName)
+        self.createdAtMs = try c.decode(Int64.self, forKey: .createdAtMs)
+        self.durationMs = max(0, try c.decode(Int64.self, forKey: .durationMs))
+        self.videoStartOffsetMs = try c.decode(Int64.self, forKey: .videoStartOffsetMs)
+        self.manualOffsetAdjustMs = try c.decodeIfPresent(Int64.self, forKey: .manualOffsetAdjustMs) ?? 0
+        self.calibrationState = try c.decodeIfPresent(ShotMediaCalibrationState.self, forKey: .calibrationState) ?? .calibrated
+        self.calibrationRttMs = try c.decodeIfPresent(Int.self, forKey: .calibrationRttMs)
+        self.width = max(0, try c.decode(Int.self, forKey: .width))
+        self.height = max(0, try c.decode(Int.self, forKey: .height))
+        self.fps = max(0, try c.decode(Double.self, forKey: .fps))
+        self.sizeBytes = max(0, try c.decode(Int64.self, forKey: .sizeBytes))
+        self.sha256 = try c.decode(String.self, forKey: .sha256)
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.transferState = try c.decodeIfPresent(ShotMediaTransferState.self, forKey: .transferState) ?? .ready
+        self.remotePeerId = try c.decodeIfPresent(String.self, forKey: .remotePeerId)
+        self.remoteClipId = try c.decodeIfPresent(String.self, forKey: .remoteClipId)
+        self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        let rawRotation = try c.decodeIfPresent(Int.self, forKey: .displayRotationDegrees) ?? 0
+        self.displayRotationDegrees = Self.normalizedDisplayRotationDegrees(rawRotation)
+    }
+}
+
+/// Pure-value state machine managing horizon-level capture rotation locking across preview,
+/// active `AVAssetWriter` recording (where pixel buffer dimensions must stay frozen), and stop/cancel.
+public struct ShotCameraRotationLockPolicy: Equatable, Sendable {
+    public private(set) var isRecording: Bool
+    public private(set) var appliedCaptureAngle: Double
+    public private(set) var pendingCaptureAngle: Double?
+
+    public init(initialCaptureAngle: Double = 90) {
+        self.isRecording = false
+        self.appliedCaptureAngle = Self.normalizedQuarterTurn(initialCaptureAngle)
+        self.pendingCaptureAngle = nil
+    }
+
+    public static func normalizedQuarterTurn(_ angle: Double) -> Double {
+        guard angle.isFinite else { return 90 }
+        let mod = angle.truncatingRemainder(dividingBy: 360)
+        let positive = mod < 0 ? mod + 360 : mod
+        let snapped = (positive / 90.0).rounded() * 90.0
+        return snapped >= 360 ? 0 : snapped
+    }
+
+    /// Fallback capture rotation angle when `AVCaptureDevice.RotationCoordinator` is unavailable
+    /// (`UIInterfaceOrientation` raw values: portrait=1, portraitUpsideDown=2, landscapeLeft=3, landscapeRight=4).
+    public static func fallbackCaptureAngle(interfaceOrientationRaw: Int, isExternalUVC: Bool) -> Double {
+        if isExternalUVC {
+            return 0
+        }
+        switch interfaceOrientationRaw {
+        case 4: // UIInterfaceOrientation.landscapeRight (native rear-sensor landscape)
+            return 0
+        case 3: // UIInterfaceOrientation.landscapeLeft
+            return 180
+        case 2: // UIInterfaceOrientation.portraitUpsideDown
+            return 270
+        default: // portrait or unknown
+            return 90
+        }
+    }
+
+    /// Records a newly observed horizon-level capture angle.
+    /// Returns the angle to apply immediately when idle, or `nil` while recording is locked.
+    @discardableResult
+    public mutating func updateObservedHorizonAngle(_ angle: Double) -> Double? {
+        let normalized = Self.normalizedQuarterTurn(angle)
+        if isRecording {
+            pendingCaptureAngle = normalized
+            return nil
+        }
+        appliedCaptureAngle = normalized
+        pendingCaptureAngle = nil
+        return normalized
+    }
+
+    /// Locks capture rotation for a new recording session and returns the frozen angle to apply
+    /// before `AVAssetWriter` opens its first video sample buffer.
+    public mutating func beginRecording(currentObservedAngle: Double?) -> Double {
+        if let currentObservedAngle {
+            appliedCaptureAngle = Self.normalizedQuarterTurn(currentObservedAngle)
+        }
+        isRecording = true
+        pendingCaptureAngle = nil
+        return appliedCaptureAngle
+    }
+
+    /// Unlocks capture rotation after `stopRecording` or `cancelRecording`.
+    /// Returns the deferred angle to apply if device orientation changed mid-recording.
+    @discardableResult
+    public mutating func endRecording() -> Double? {
+        isRecording = false
+        guard let pending = pendingCaptureAngle else { return nil }
+        pendingCaptureAngle = nil
+        if pending != appliedCaptureAngle {
+            appliedCaptureAngle = pending
+            return pending
+        }
+        return nil
     }
 }
 

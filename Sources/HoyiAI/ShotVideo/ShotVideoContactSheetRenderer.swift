@@ -53,7 +53,8 @@ public enum ShotVideoContactSheetRenderer {
         videoURL: URL,
         plan: ShotKeyframePlan,
         cellSize: Int = defaultCellSize,
-        detailSize: Int = defaultDetailSize
+        detailSize: Int = defaultDetailSize,
+        additionalRotationDegrees: Int = 0
     ) async throws -> ShotRenderedVisualPackage {
         guard !plan.sheetFrames.isEmpty, plan.gridColumns > 0, plan.gridRows > 0 else {
             throw ShotVideoContactSheetError.emptyPlan
@@ -84,6 +85,8 @@ public enum ShotVideoContactSheetRenderer {
         generator.requestedTimeToleranceBefore = tolerance
         generator.requestedTimeToleranceAfter = tolerance
 
+        let normalizedExtraRotation = normalizedQuarterTurnDegrees(additionalRotationDegrees)
+
         // Cache extracted frames by exact requested videoTimeMs so detail frames reuse decoded frames.
         var extractedByTimeMs: [Int64: CGImage] = [:]
         let maxCells = plan.gridColumns * plan.gridRows
@@ -91,22 +94,28 @@ public enum ShotVideoContactSheetRenderer {
 
         for frame in activeSheetFrames {
             if extractedByTimeMs[frame.videoTimeMs] == nil {
-                let image = try await extractFrame(
+                let rawImage = try await extractFrame(
                     generator: generator,
                     videoTimeMs: frame.videoTimeMs,
                     maxSeekMs: maxSeekMs
                 )
-                extractedByTimeMs[frame.videoTimeMs] = image
+                extractedByTimeMs[frame.videoTimeMs] = rotateImageClockwiseIfNeeded(
+                    rawImage,
+                    degrees: normalizedExtraRotation
+                )
             }
         }
         for detail in plan.detailFrames {
             if extractedByTimeMs[detail.videoTimeMs] == nil {
-                let image = try await extractFrame(
+                let rawImage = try await extractFrame(
                     generator: generator,
                     videoTimeMs: detail.videoTimeMs,
                     maxSeekMs: maxSeekMs
                 )
-                extractedByTimeMs[detail.videoTimeMs] = image
+                extractedByTimeMs[detail.videoTimeMs] = rotateImageClockwiseIfNeeded(
+                    rawImage,
+                    degrees: normalizedExtraRotation
+                )
             }
         }
 
@@ -347,6 +356,43 @@ public enum ShotVideoContactSheetRenderer {
         ctx.textPosition = CGPoint(x: barRect.minX + horizontalPadding, y: baselineY)
         CTLineDraw(line, ctx)
         ctx.restoreGState()
+    }
+
+    public static func normalizedQuarterTurnDegrees(_ rawDegrees: Int) -> Int {
+        let mod = ((rawDegrees % 360) + 360) % 360
+        return Int((Double(mod) / 90.0).rounded()) * 90 % 360
+    }
+
+    /// Rotates a `CGImage` clockwise by `0 / 90 / 180 / 270` degrees in opaque sRGB space.
+    public static func rotateImageClockwiseIfNeeded(_ image: CGImage, degrees: Int) -> CGImage {
+        let normalized = normalizedQuarterTurnDegrees(degrees)
+        guard normalized != 0 else { return image }
+        let srcWidth = image.width
+        let srcHeight = image.height
+        guard srcWidth > 0, srcHeight > 0 else { return image }
+
+        let swapAxes = (normalized == 90 || normalized == 270)
+        let dstWidth = swapAxes ? srcHeight : srcWidth
+        let dstHeight = swapAxes ? srcWidth : srcHeight
+        guard let ctx = makeOpaqueSRGBContext(width: dstWidth, height: dstHeight) else {
+            return image
+        }
+
+        // CoreGraphics is Y-up, so clockwise visual rotation is negative radians.
+        let radians = -CGFloat(normalized) * .pi / 180.0
+        ctx.interpolationQuality = .high
+        ctx.translateBy(x: CGFloat(dstWidth) * 0.5, y: CGFloat(dstHeight) * 0.5)
+        ctx.rotate(by: radians)
+        ctx.draw(
+            image,
+            in: CGRect(
+                x: -CGFloat(srcWidth) * 0.5,
+                y: -CGFloat(srcHeight) * 0.5,
+                width: CGFloat(srcWidth),
+                height: CGFloat(srcHeight)
+            )
+        )
+        return ctx.makeImage() ?? image
     }
 
     private static func centerSquareCrop(_ image: CGImage) -> CGImage? {

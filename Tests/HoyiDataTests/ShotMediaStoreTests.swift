@@ -443,6 +443,117 @@ struct ShotMediaStoreTests {
             _ = try await kfStore.reconcile(survivingShotIds: [])
         }
     }
+
+    @Test("ShotMediaRecord legacy decoding defaults rotation to 0, updateDisplayRotation persists & clears keyframes")
+    func testDisplayRotationPersistenceAndLegacyDecode() async throws {
+        // Legacy JSON omitting `displayRotationDegrees` must decode cleanly to 0.
+        let legacyJSON = #"""
+        {
+          "schemaVersion": 1,
+          "shotId": "shot_legacy_rot",
+          "clipId": "clip_legacy_rot",
+          "sourceKind": "iphone_companion",
+          "sourceDisplayName": "OpenHOYI iPhone",
+          "createdAtMs": 1000,
+          "durationMs": 29800,
+          "videoStartOffsetMs": 0,
+          "manualOffsetAdjustMs": 0,
+          "calibrationState": "calibrated",
+          "width": 1080,
+          "height": 1920,
+          "fps": 30,
+          "sizeBytes": 1024,
+          "sha256": "abc",
+          "pinned": false,
+          "transferState": "ready"
+        }
+        """#
+        let decoded = try JSONDecoder().decode(ShotMediaRecord.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.displayRotationDegrees == 0)
+        #expect(decoded.effectiveDisplayDimensions.width == 1080)
+        #expect(decoded.effectiveDisplayDimensions.height == 1920)
+
+        let base = try makeTempDir(prefix: "shot-media-rot")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .live, baseDirectory: base)
+        try sandbox.prepareDirectories()
+        let store = ShotMediaStore(sandbox: sandbox)
+
+        let tmpVideo = base.appendingPathComponent("sideways.mp4")
+        try writeClipData(Data(repeating: 0x5A, count: 256), to: tmpVideo)
+        _ = try await store.saveClip(
+            record: ShotMediaRecord(
+                shotId: "shot_rot_1",
+                clipId: "clip_rot_1",
+                sourceKind: .iphoneCompanion,
+                sourceDisplayName: "OpenHOYI iPhone",
+                createdAtMs: 2_000,
+                durationMs: 29_800,
+                videoStartOffsetMs: 0,
+                width: 1080,
+                height: 1920,
+                fps: 30,
+                sizeBytes: 256,
+                sha256: ""
+            ),
+            sourceVideoURL: tmpVideo
+        )
+
+        // Plant cached keyframe sheet to verify rotation invalidates derived cache.
+        try FileManager.default.createDirectory(at: store.keyframesDirectory, withIntermediateDirectories: true)
+        let sheetURL = try #require(store.keyframeSheetURL(forShotId: "shot_rot_1"))
+        try Data([0xFF, 0xD8, 0xFF]).write(to: sheetURL)
+        #expect(FileManager.default.fileExists(atPath: sheetURL.path))
+
+        let rotated90 = try await store.updateDisplayRotation(degrees: 90, forShotId: "shot_rot_1")
+        #expect(rotated90.displayRotationDegrees == 90)
+        #expect(rotated90.effectiveDisplayDimensions.width == 1920)
+        #expect(rotated90.effectiveDisplayDimensions.height == 1080)
+        #expect(!FileManager.default.fileExists(atPath: sheetURL.path))
+
+        // Negative / full-circle values normalize cleanly and survive disk reload.
+        let rotated270 = try await store.updateDisplayRotation(degrees: -90, forShotId: "shot_rot_1")
+        #expect(rotated270.displayRotationDegrees == 270)
+        try await store.reload()
+        let reloaded = try #require(await store.record(forShotId: "shot_rot_1"))
+        #expect(reloaded.displayRotationDegrees == 270)
+        #expect(reloaded.effectiveDisplayDimensions.width == 1920)
+        #expect(reloaded.effectiveDisplayDimensions.height == 1080)
+    }
+
+    @Test("ShotCameraRotationLockPolicy locks orientation during active recording and applies deferred angle on stop")
+    func testCameraRotationLockPolicy() {
+        var policy = ShotCameraRotationLockPolicy(initialCaptureAngle: 90)
+        #expect(policy.appliedCaptureAngle == 90)
+        #expect(policy.isRecording == false)
+
+        // Idle rotation updates immediately (e.g. rotating iPhone into landscape before recording).
+        #expect(policy.updateObservedHorizonAngle(0) == 0)
+        #expect(policy.appliedCaptureAngle == 0)
+
+        // Starting recording freezes capture rotation at latest horizon angle.
+        let locked = policy.beginRecording(currentObservedAngle: 180)
+        #expect(locked == 180)
+        #expect(policy.isRecording == true)
+        #expect(policy.appliedCaptureAngle == 180)
+
+        // Rotating phone mid-shot MUST NOT mutate active capture angle (protects AVAssetWriter dimensions).
+        #expect(policy.updateObservedHorizonAngle(90) == nil)
+        #expect(policy.appliedCaptureAngle == 180)
+        #expect(policy.pendingCaptureAngle == 90)
+
+        // Ending recording unlocks and returns deferred angle to apply next.
+        #expect(policy.endRecording() == 90)
+        #expect(policy.isRecording == false)
+        #expect(policy.appliedCaptureAngle == 90)
+        #expect(policy.pendingCaptureAngle == nil)
+
+        // External UVC cameras always default to 0° landscape fallback.
+        #expect(ShotCameraRotationLockPolicy.fallbackCaptureAngle(interfaceOrientationRaw: 1, isExternalUVC: true) == 0)
+        #expect(ShotCameraRotationLockPolicy.fallbackCaptureAngle(interfaceOrientationRaw: 4, isExternalUVC: false) == 0)
+        #expect(ShotCameraRotationLockPolicy.fallbackCaptureAngle(interfaceOrientationRaw: 3, isExternalUVC: false) == 180)
+        #expect(ShotCameraRotationLockPolicy.fallbackCaptureAngle(interfaceOrientationRaw: 1, isExternalUVC: false) == 90)
+    }
 }
 
 private extension ShotMediaRecord {

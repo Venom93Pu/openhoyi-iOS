@@ -55,6 +55,8 @@ struct ShotCameraPreviewSurfaceView: View {
     let lensLabel: String
     let torchLevel: ShotCameraTorchLevel
     let isFocusLocked: Bool
+    var onAttachPreviewLayer: ((AVCaptureVideoPreviewLayer) -> Void)? = nil
+    var onDetachPreviewLayer: ((AVCaptureVideoPreviewLayer) -> Void)? = nil
     let onTapFocus: ((CGPoint) -> Void)?
 
     @State private var focusIndicatorLocation: CGPoint? = nil
@@ -71,6 +73,8 @@ struct ShotCameraPreviewSurfaceView: View {
                 if !isMockMode, let captureSession {
                     ShotCameraAVPreviewRepresentable(
                         session: captureSession,
+                        onAttachPreviewLayer: onAttachPreviewLayer,
+                        onDetachPreviewLayer: onDetachPreviewLayer,
                         onTapPoint: { viewPoint, normalizedPoint in
                             triggerFocusFeedback(at: viewPoint)
                             onTapFocus?(normalizedPoint)
@@ -207,6 +211,9 @@ private final class ShotCameraPreviewUIView: UIView {
     }
 
     var onTapPoint: ((CGPoint, CGPoint) -> Void)?
+    var onAttachPreviewLayer: ((AVCaptureVideoPreviewLayer) -> Void)?
+    var onDetachPreviewLayer: ((AVCaptureVideoPreviewLayer) -> Void)?
+    private var didAttachToCoordinator: Bool = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -220,24 +227,48 @@ private final class ShotCameraPreviewUIView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        updateVideoRotationIfSupported()
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            attachIfNeeded()
+            updateFallbackVideoRotationIfNeeded()
+        } else {
+            detachIfNeeded()
+        }
     }
 
-    func updateVideoRotationIfSupported() {
-        guard let connection = previewLayer.connection else { return }
-        let angle: CGFloat
-        switch window?.windowScene?.interfaceOrientation {
-        case .landscapeLeft:
-            angle = 180
-        case .landscapeRight:
-            angle = 0
-        case .portraitUpsideDown:
-            angle = 270
-        default:
-            angle = 90
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        attachIfNeeded()
+        updateFallbackVideoRotationIfNeeded()
+    }
+
+    func attachIfNeeded() {
+        guard !didAttachToCoordinator, let onAttachPreviewLayer else { return }
+        didAttachToCoordinator = true
+        onAttachPreviewLayer(previewLayer)
+    }
+
+    func detachIfNeeded() {
+        guard didAttachToCoordinator else { return }
+        didAttachToCoordinator = false
+        onDetachPreviewLayer?(previewLayer)
+    }
+
+    func updateFallbackVideoRotationIfNeeded() {
+        // When `AVCaptureDevice.RotationCoordinator` is bound via `onAttachPreviewLayer`, it owns
+        // horizon-level preview rotation directly; only fall back to interfaceOrientation otherwise.
+        guard !didAttachToCoordinator,
+              let connection = previewLayer.connection,
+              let orientation = window?.windowScene?.interfaceOrientation else {
+            return
         }
+        let angle = CGFloat(
+            ShotCameraRotationLockPolicy.fallbackCaptureAngle(
+                interfaceOrientationRaw: orientation.rawValue,
+                isExternalUVC: false
+            )
+        )
         if connection.isVideoRotationAngleSupported(angle) {
             connection.videoRotationAngle = angle
         }
@@ -256,11 +287,15 @@ private final class ShotCameraPreviewUIView: UIView {
 
 private struct ShotCameraAVPreviewRepresentable: UIViewRepresentable {
     let session: AVCaptureSession
+    let onAttachPreviewLayer: ((AVCaptureVideoPreviewLayer) -> Void)?
+    let onDetachPreviewLayer: ((AVCaptureVideoPreviewLayer) -> Void)?
     let onTapPoint: (CGPoint, CGPoint) -> Void
 
     func makeUIView(context: Context) -> ShotCameraPreviewUIView {
         let view = ShotCameraPreviewUIView()
         view.previewLayer.session = session
+        view.onAttachPreviewLayer = onAttachPreviewLayer
+        view.onDetachPreviewLayer = onDetachPreviewLayer
         view.onTapPoint = onTapPoint
         return view
     }
@@ -269,8 +304,15 @@ private struct ShotCameraAVPreviewRepresentable: UIViewRepresentable {
         if uiView.previewLayer.session !== session {
             uiView.previewLayer.session = session
         }
+        uiView.onAttachPreviewLayer = onAttachPreviewLayer
+        uiView.onDetachPreviewLayer = onDetachPreviewLayer
         uiView.onTapPoint = onTapPoint
-        uiView.updateVideoRotationIfSupported()
+        uiView.attachIfNeeded()
+        uiView.updateFallbackVideoRotationIfNeeded()
+    }
+
+    static func dismantleUIView(_ uiView: ShotCameraPreviewUIView, coordinator: ()) {
+        uiView.detachIfNeeded()
     }
 }
 #endif
@@ -411,6 +453,12 @@ struct ShotCameraCompanionView: View {
                     lensLabel: activeLensLabel,
                     torchLevel: coordinator.framingState.torchLevel,
                     isFocusLocked: coordinator.framingState.isFocusAndExposureLocked,
+                    onAttachPreviewLayer: { layer in
+                        coordinator.attachLocalPreviewLayer(layer)
+                    },
+                    onDetachPreviewLayer: { layer in
+                        coordinator.detachLocalPreviewLayer(layer)
+                    },
                     onTapFocus: { normalizedPoint in
                         registerUserInteraction()
                         hapticTick &+= 1

@@ -176,6 +176,20 @@ extension AppShellStore {
         )
     }
 
+    @discardableResult
+    func updateShotMediaDisplayRotation(
+        degrees: Int,
+        forShotId shotId: String
+    ) async throws -> ShotMediaRecord {
+        guard let coordinator = shotCaptureCoordinator else {
+            throw ShotMediaStoreError.ioFailed("ShotCaptureCoordinator unavailable")
+        }
+        return try await coordinator.updateDisplayRotation(
+            degrees: degrees,
+            forShotId: shotId
+        )
+    }
+
     func deleteShotMedia(forShotId shotId: String) async {
         await shotCaptureCoordinator?.deleteMedia(forShotId: shotId)
     }

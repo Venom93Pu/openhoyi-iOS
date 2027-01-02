@@ -109,6 +109,14 @@ final class ShotCaptureCoordinator {
         localSource?.captureSession
     }
 
+    func attachLocalPreviewLayer(_ layer: AVCaptureVideoPreviewLayer) {
+        localSource?.attachPreviewLayer(layer)
+    }
+
+    func detachLocalPreviewLayer(_ layer: AVCaptureVideoPreviewLayer) {
+        localSource?.detachPreviewLayer(layer)
+    }
+
     var activePairedHost: ShotCameraPairedHost? {
         guard let activeRemoteEndpointId else { return nil }
         return pairedHosts.first(where: { $0.serverId == activeRemoteEndpointId })
@@ -722,6 +730,19 @@ final class ShotCaptureCoordinator {
         let updated = try await mediaStore.updateManualOffset(
             adjustMs: adjustMs,
             markCalibrated: markCalibrated,
+            forShotId: shotId
+        )
+        await refreshMediaSnapshots()
+        return updated
+    }
+
+    @discardableResult
+    func updateDisplayRotation(
+        degrees: Int,
+        forShotId shotId: String
+    ) async throws -> ShotMediaRecord {
+        let updated = try await mediaStore.updateDisplayRotation(
+            degrees: degrees,
             forShotId: shotId
         )
         await refreshMediaSnapshots()

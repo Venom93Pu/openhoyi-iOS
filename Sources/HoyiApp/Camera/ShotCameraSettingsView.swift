@@ -2275,6 +2275,23 @@ private final class ShotCameraQRScannerViewController: UIViewController, AVCaptu
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
+        updatePreviewRotationIfSupported()
+    }
+
+    private func updatePreviewRotationIfSupported() {
+        guard let connection = previewLayer?.connection,
+              let orientation = view.window?.windowScene?.interfaceOrientation else {
+            return
+        }
+        let angle = CGFloat(
+            ShotCameraRotationLockPolicy.fallbackCaptureAngle(
+                interfaceOrientationRaw: orientation.rawValue,
+                isExternalUVC: false
+            )
+        )
+        if connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {

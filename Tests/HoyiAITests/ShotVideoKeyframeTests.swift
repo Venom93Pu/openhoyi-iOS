@@ -431,5 +431,87 @@ struct ShotVideoKeyframeTests {
         #expect(uncalMeta["timelineCalibrated"] as? Bool == false)
         let uncalFrames = try #require(uncalMeta["frames"] as? [[String: Any]])
         #expect(uncalFrames.allSatisfy { $0["shotElapsedMs"] == nil && $0["pressureBar"] == nil })
+
+        // Additional 90° clockwise rotation renders cleanly without metadata leakage.
+        let renderedRotated = try await ShotVideoContactSheetRenderer.render(
+            videoURL: videoURL,
+            plan: calibratedPlan,
+            additionalRotationDegrees: 90
+        )
+        #expect(renderedRotated.contactSheet.width == 1_440)
+        #expect(renderedRotated.contactSheet.height == 1_440)
+        #expect(AiAttachmentImages.hasStrippedMetadata(renderedRotated.contactSheet.jpegData) == true)
+    }
+
+    @Test("ContactSheetRenderer clockwise pixel rotation swaps axes and maps corners accurately")
+    func testClockwiseCGImageRotationGeometry() throws {
+        // Build a 4x2 test image:
+        // Top row (CG y=1):    [RED, RED, GREEN, GREEN]
+        // Bottom row (CG y=0): [BLUE, BLUE, WHITE, WHITE]
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+        let ctx = try #require(
+            CGContext(
+                data: nil,
+                width: 4,
+                height: 2,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            )
+        )
+        ctx.setFillColor(red: 1, green: 0, blue: 0, alpha: 1) // Top-left = Red
+        ctx.fill(CGRect(x: 0, y: 1, width: 2, height: 1))
+        ctx.setFillColor(red: 0, green: 1, blue: 0, alpha: 1) // Top-right = Green
+        ctx.fill(CGRect(x: 2, y: 1, width: 2, height: 1))
+        ctx.setFillColor(red: 0, green: 0, blue: 1, alpha: 1) // Bottom-left = Blue
+        ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 1))
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1) // Bottom-right = White
+        ctx.fill(CGRect(x: 2, y: 0, width: 2, height: 1))
+        let src = try #require(ctx.makeImage())
+
+        func readRGB(_ img: CGImage, x: Int, yFromTop: Int) throws -> (UInt8, UInt8, UInt8) {
+            let w = img.width
+            let h = img.height
+            var buf = [UInt8](repeating: 0, count: w * h * 4)
+            let readCtx = try #require(
+                CGContext(
+                    data: &buf,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: w * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                )
+            )
+            readCtx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let idx = (yFromTop * w + x) * 4
+            return (buf[idx], buf[idx + 1], buf[idx + 2])
+        }
+
+        // 90° clockwise: 4x2 -> 2x4; Top-left (Red) moves to Top-right (x=1, yFromTop=0).
+        let rot90 = ShotVideoContactSheetRenderer.rotateImageClockwiseIfNeeded(src, degrees: 90)
+        #expect(rot90.width == 2)
+        #expect(rot90.height == 4)
+        let r90TopRight = try readRGB(rot90, x: 1, yFromTop: 0)
+        #expect(r90TopRight.0 > 200 && r90TopRight.1 < 50 && r90TopRight.2 < 50)
+        let r90BottomRight = try readRGB(rot90, x: 1, yFromTop: 3)
+        #expect(r90BottomRight.1 > 200 && r90BottomRight.0 < 50)
+
+        // 180° clockwise: 4x2 -> 4x2; Top-left (Red) moves to Bottom-right (x=3, yFromTop=1).
+        let rot180 = ShotVideoContactSheetRenderer.rotateImageClockwiseIfNeeded(src, degrees: 180)
+        #expect(rot180.width == 4)
+        #expect(rot180.height == 2)
+        let r180BottomRight = try readRGB(rot180, x: 3, yFromTop: 1)
+        #expect(r180BottomRight.0 > 200 && r180BottomRight.1 < 50 && r180BottomRight.2 < 50)
+
+        // 270° clockwise: 4x2 -> 2x4; Top-left (Red) moves to Bottom-left (x=0, yFromTop=3).
+        let rot270 = ShotVideoContactSheetRenderer.rotateImageClockwiseIfNeeded(src, degrees: 270)
+        #expect(rot270.width == 2)
+        #expect(rot270.height == 4)
+        let r270BottomLeft = try readRGB(rot270, x: 0, yFromTop: 3)
+        #expect(r270BottomLeft.0 > 200 && r270BottomLeft.1 < 50 && r270BottomLeft.2 < 50)
     }
 }
