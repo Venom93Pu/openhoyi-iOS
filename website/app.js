@@ -343,7 +343,7 @@
     tool_sidestore: 'SideStore (Recommended)',
     tool_xcode: 'Xcode Source Build',
     ss_1_t: 'Download the Unsigned IPA & Check SHA-256',
-    ss_1_d: 'Download OpenHOYI-v0.15.0-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
+    ss_1_d: 'Download OpenHOYI-v0.15.1-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
     ss_2_t: 'Tap "+" in SideStore to Install',
     ss_2_d: 'Open SideStore (with its local loopback VPN enabled) and pick the IPA. It uses only 1 free slot and installs in seconds.',
     ss_3_t: 'Trust Your Certificate & Enable Developer Mode',
@@ -351,11 +351,11 @@
     as_1_t: 'Run AltServer on Your Computer (Same Wi-Fi)',
     as_1_d: 'Start AltServer on macOS or Windows and keep your iPad/iPhone on the same Wi-Fi network (or connected via USB).',
     as_2_t: 'Import the IPA into AltStore',
-    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.15.0-unsigned.ipa.',
+    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.15.1-unsigned.ipa.',
     as_3_t: 'Refresh Every 7 Days Without Losing Data',
     as_3_d: 'Tap Refresh over Wi-Fi before the 7-day certificate expires. No uninstall needed.',
     sl_1_t: 'Connect via USB & Drop the IPA',
-    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.15.0-unsigned.ipa.',
+    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.15.1-unsigned.ipa.',
     sl_2_t: 'Sign with Your Personal Apple ID',
     sl_2_d: 'Keep standard install mode with no extra injections and click Start.',
     sl_3_t: 'Always Renew In-Place (Never Uninstall First)',
@@ -372,10 +372,10 @@
     renew_3: 'Try offline before pairing: explore curves, beans, and AI review in built-in mock mode without touching real machine data.',
     compat_title: 'Hardware Support & Honest Test Status',
     compat_lede: 'Unit tests and simulators are useful, but they are not a substitute for brewing on a real machine. Here is what has been verified in software and what still needs physical hardware runs.',
-    bnd_ok_t: '✓ Verified in Unit Tests & Dual Simulators (v0.15.0)',
-    bnd_ok_1: '812 unit tests and 17 browser curve-decoder tests pass, covering video auto-alignment and tap-to-pin stream memory, weight-only scale outflow derivation, review moment extraction, single-call AI shot dossiers and parallel read-only tools, synced per-shot AI sessions and image previews, 4-up poster keyframes, 1–20 stage curves, 12 scales, LAN sync, and Open MCP.',
-    bnd_ok_2: '3 targeted UI test suites pass (10/10 runs) across iPad Pro 11" and iPhone 18 Pro Max simulators, verifying Align Studio, per-shot AI scope banners on compact iPhone landscape screens, and in-place History report reading.',
-    bnd_ok_3: 'Passed strict OpenSpec validation (Active 37/37, Archived 36/36), full repository privacy checks (0 findings), and the Release arm64 stack-depth check (159,306 symbols, 0 bailouts, max depth 10,903 < 12,000). Default builds include zero paid entitlements so free Apple IDs sign cleanly.',
+    bnd_ok_t: '✓ Verified in Unit Tests & Dual Simulators (v0.15.1)',
+    bnd_ok_1: '821 unit tests and 17 browser curve-decoder tests pass, covering resilient long-chat context compaction and internal-field redaction, video auto-alignment and tap-to-pin stream memory, weight-only scale outflow derivation, review moment extraction, synced per-shot AI sessions and image previews, 4-up poster keyframes, 1–20 stage curves, 12 scales, LAN sync, and Open MCP.',
+    bnd_ok_2: 'Targeted HOYI.AI Workbench UI tests pass on both iPad Pro 11" and iPhone 18 Pro Max simulators (preserving the v0.15.0 3-suite 10/10 baseline across Align Studio, per-shot AI scope banners on compact iPhone landscape screens, and in-place History report reading).',
+    bnd_ok_3: 'Passed strict OpenSpec validation (Active 37/37, Archived 37/37), full repository privacy checks (0 findings), and the Release arm64 stack-depth check (159,490 symbols, 0 bailouts, max depth 10,903 < 12,000). Default builds include zero paid entitlements so free Apple IDs sign cleanly.',
     bnd_ok_4: 'For the full test breakdown and audit log, expand the developer section at the bottom of the GitHub README.',
     bnd_wait_t: '! Still Needs Real Hardware & Live Network Verification',
     bnd_wait_1: 'Physical HOYI machines (1.1.3–1.1.6) & Bluetooth scales: real-time pressure/flow tracking during multi-stage and lever-cloned hot-switching, cold-start warmup accuracy, mid-shot scale-disconnect stops, cup-drop wake vs grinder vibration, drip-lag learning, and descale checks.',
@@ -808,7 +808,7 @@
   });
 
   // =========================================================================
-  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.15.0)
+  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.15.1)
   // =========================================================================
   function hydrateLatestRelease() {
     if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
@@ -835,7 +835,7 @@
           }
         }
         if (dlBtn) {
-          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.15.0');
+          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.15.1');
         }
         if (ipa && Number.isFinite(ipa.size) && ipa.size > 0) {
           latestIpaSizeMb = (ipa.size / (1024 * 1024)).toFixed(1);
@@ -849,7 +849,7 @@
         }
       })
       .catch(() => {
-        // Repo may be private or network offline — static v0.15.0 fallback remains active and valid.
+        // Repo may be private or network offline — static v0.15.1 fallback remains active and valid.
       })
       .finally(() => clearTimeout(timer));
   }

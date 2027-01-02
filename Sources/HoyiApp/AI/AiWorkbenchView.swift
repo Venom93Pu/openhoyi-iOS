@@ -546,8 +546,8 @@ private struct AiWorkbenchContextSidebarView: View {
             .frame(height: 6)
 
             Text(strings.bi(
-                "接近压缩阈值时由当前模型自动生成无损摘要并保存检查点，失败时不丢弃原对话。",
-                "Near threshold, the active model summarizes earlier turns with an atomic checkpoint; failures never drop history."
+                "对话较长时自动衔接前文上下文，界面中的完整聊天记录始终保留在本机。",
+                "Longer chats automatically carry context forward while keeping the full visible conversation on this device."
             ))
             .hoyiTypography(.navBottomLabel)
             .foregroundStyle(theme.muted)

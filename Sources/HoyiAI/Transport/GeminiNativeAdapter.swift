@@ -152,6 +152,7 @@ public struct GeminiNativeAdapter: AiProviderWireAdapter {
             allowEmptyApiKey: false,
             expectedRevision: expectedRevision,
             timeoutSeconds: request.timeoutSeconds,
+            readTimeoutSeconds: request.readTimeoutSeconds,
             allowPreWriteRetry: request.allowPreWriteRetry,
             sendPermit: sendPermit
         ) { chunk in

@@ -456,11 +456,11 @@ struct M5bAgentAndCompactionTests {
         }
     }
 
-    // MARK: - 4. Lossless Compaction Failure (.compactFailed, 0 History Loss, 0 Auto-Retry)
+    // MARK: - 4. Direct Compaction Failure Semantics (.compactFailed, 0 History Loss, 0 Auto-Retry)
 
-    @Test("compactionFailureOnTimeoutOversizedSummaryOrPersistErrorThrowsCompactFailedPreserving100PercentHistoryWithZeroRetry")
-    func compactionFailureOnTimeoutOversizedSummaryOrPersistErrorThrowsCompactFailedPreserving100PercentHistoryWithZeroRetry() async throws {
-        // Case A: Network timeout -> .compactFailed, exact 1 attempt (0 auto-retry), 100% history intact!
+    @Test("compactionFailureOnTimeoutBlankLengthSummaryOrPersistErrorThrowsCompactFailedPreserving100PercentHistoryWithZeroRetry")
+    func compactionFailureOnTimeoutBlankLengthSummaryOrPersistErrorThrowsCompactFailedPreserving100PercentHistoryWithZeroRetry() async throws {
+        // Case A: Direct compact() on network timeout -> .compactFailed, exact 1 attempt (0 auto-retry), 100% history intact!
         do {
             let routeId = "compact-fail-timeout-\(UUID().uuidString)"
             defer { AiStubURLProtocol.unregister(routeId: routeId) }
@@ -496,57 +496,67 @@ struct M5bAgentAndCompactionTests {
                 .error(.timedOut)
             }
 
-            let engine = AiChatEngine(
-                profileStore: fx.profileStore,
-                keyStore: fx.keyStore,
-                sessionStore: fx.sessionStore,
-                usageStore: fx.usageStore,
-                transport: fx.transport,
-                toolExecutor: FakeToolExecutor()
-            )
+            let adapter = AiWireAdapterFactory.makeAdapter(for: profile.protocolKind, transport: fx.transport)
+            let commitCalled = AtomicBox<Bool>(false)
 
             await #expect(throws: AiFailure(kind: .compactFailed)) {
-                _ = try await engine.sendTurn(AiTurnInput(text: "触发压缩失败"))
+                _ = try await AiContextCompactor.compact(
+                    history: originalHistory,
+                    profile: profile,
+                    adapter: adapter,
+                    expectedRevision: fx.keyStore.revision,
+                    sendPermit: { true },
+                    diagnostics: fx.transport.diagnostics
+                ) { _, _ in
+                    commitCalled.set(true)
+                }
             }
 
             // Strictly ZERO auto-retry on compaction (exact 1 HTTP attempt!).
             #expect(AiStubURLProtocol.recordedRequests(for: routeId).count == 1)
+            #expect(commitCalled.get() == false)
 
             // Persisted encrypted session MUST be 100% identical to original!
-            let reloaded = try await engine.loadActiveSession()
-            guard case .ready(let afterSnap) = reloaded else {
+            let reloaded = try await fx.sessionStore.load(
+                forProfileId: profile.id,
+                modelId: profile.modelId
+            )
+            guard case .loaded(let afterData) = reloaded,
+                  let afterSnap = try? AiChatSessionSnapshot.decode(from: afterData) else {
                 Issue.record("Expected readable intact session after .compactFailed")
                 return
             }
             #expect(afterSnap == originalSession)
         }
 
-        // Case B: Summary > 12,000 chars -> .compactFailed, original history intact!
+        // Case B: Blank length-truncated or refused summary -> .compactFailed, original history intact!
         do {
             let profile = AiProviderPresetCatalog.defaultDeepSeekProfile(model: .flash)
             let original = try AiProtocolHistory(messages: [
                 AiCanonicalMessage(role: .user, text: "u1"),
                 AiCanonicalMessage(role: .assistant, text: "a1"),
             ])
-            let oversizedAdapter = FakeWireAdapter(protocolKind: .deepseekOfficial) { _, _, _, _ in
-                AiCanonicalCompletion(
-                    finishReason: .stop,
-                    text: String(repeating: "超", count: AiChatPolicy.maxCompactionSummaryChars + 1)
-                )
-            }
-            let commitCalled = AtomicBox<Bool>(false)
-            await #expect(throws: AiFailure(kind: .compactFailed)) {
-                _ = try await AiContextCompactor.compact(
-                    history: original,
-                    profile: profile,
-                    adapter: oversizedAdapter,
-                    expectedRevision: 1,
-                    sendPermit: { true }
-                ) { _, _ in
-                    commitCalled.set(true)
+            for badCompletion in [
+                AiCanonicalCompletion(finishReason: .length, text: "   \n  "),
+                AiCanonicalCompletion(finishReason: .refused, text: "refused"),
+            ] {
+                let badAdapter = FakeWireAdapter(protocolKind: .deepseekOfficial) { _, _, _, _ in
+                    badCompletion
                 }
+                let commitCalled = AtomicBox<Bool>(false)
+                await #expect(throws: AiFailure(kind: .compactFailed)) {
+                    _ = try await AiContextCompactor.compact(
+                        history: original,
+                        profile: profile,
+                        adapter: badAdapter,
+                        expectedRevision: 1,
+                        sendPermit: { true }
+                    ) { _, _ in
+                        commitCalled.set(true)
+                    }
+                }
+                #expect(commitCalled.get() == false)
             }
-            #expect(commitCalled.get() == false)
         }
 
         // Case C: Atomic checkpoint persistence failure -> .compactFailed, original history untouched!

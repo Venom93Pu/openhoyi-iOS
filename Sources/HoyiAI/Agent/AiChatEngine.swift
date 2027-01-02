@@ -53,6 +53,7 @@ public struct AiTurnOutcome: Equatable, Sendable, CustomStringConvertible {
     public let assistantMessage: AiTranscriptMessage
     public let isPartial: Bool
     public let didCompact: Bool
+    public let compactionDegradation: AiCompactionDegradationMode?
     public let usage: AiTokenUsage
     public let session: AiChatSessionSnapshot
 
@@ -62,6 +63,7 @@ public struct AiTurnOutcome: Equatable, Sendable, CustomStringConvertible {
         assistantMessage: AiTranscriptMessage,
         isPartial: Bool,
         didCompact: Bool,
+        compactionDegradation: AiCompactionDegradationMode? = nil,
         usage: AiTokenUsage,
         session: AiChatSessionSnapshot
     ) {
@@ -70,12 +72,13 @@ public struct AiTurnOutcome: Equatable, Sendable, CustomStringConvertible {
         self.assistantMessage = assistantMessage
         self.isPartial = isPartial
         self.didCompact = didCompact
+        self.compactionDegradation = compactionDegradation
         self.usage = usage
         self.session = session
     }
 
     public var description: String {
-        "AiTurnOutcome(profile=\(profileId), model=\(modelId), partial=\(isPartial), compacted=\(didCompact), tokens=\(usage.totalTokens))"
+        "AiTurnOutcome(profile=\(profileId), model=\(modelId), partial=\(isPartial), compacted=\(didCompact), degraded=\(compactionDegradation?.rawValue ?? "none"), tokens=\(usage.totalTokens))"
     }
 }
 
@@ -155,6 +158,8 @@ public actor AiChatEngine {
     private let nowSeconds: @Sendable () -> TimeInterval
     private let nowMs: @Sendable () -> Int64
     private let compactionTimeoutSeconds: TimeInterval
+    private let compactionReadTimeoutSeconds: TimeInterval
+    private let compactionCooldown: AiCompactionCooldown
 
     public private(set) var activeSessionScopeShotId: String? = nil
 
@@ -174,6 +179,8 @@ public actor AiChatEngine {
         diagnostics: AiDiagnosticRecorder = AiDiagnosticRecorder(),
         budgetConfiguration: AiRequestBudgetConfiguration = .unlimited,
         compactionTimeoutSeconds: TimeInterval = AiChatPolicy.compactionTimeoutSeconds,
+        compactionReadTimeoutSeconds: TimeInterval = AiChatPolicy.compactionReadTimeoutSeconds,
+        compactionCooldown: AiCompactionCooldown = AiCompactionCooldown(),
         adapterProvider: (@Sendable (AiProviderProtocol) -> any AiProviderWireAdapter)? = nil,
         nowSeconds: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
@@ -188,6 +195,8 @@ public actor AiChatEngine {
         self.diagnostics = diagnostics
         self.budgetConfiguration = budgetConfiguration
         self.compactionTimeoutSeconds = compactionTimeoutSeconds
+        self.compactionReadTimeoutSeconds = compactionReadTimeoutSeconds
+        self.compactionCooldown = compactionCooldown
         self.adapterProvider = adapterProvider ?? { protocolKind in
             AiWireAdapterFactory.makeAdapter(for: protocolKind, transport: transport)
         }
@@ -229,6 +238,7 @@ public actor AiChatEngine {
             atMs: nowMs()
         )
         activeSessionScopeShotId = shotScopeId
+        compactionCooldown.clear(scopeKey: Self.compactionScopeKey(profile: profile, shotScopeId: shotScopeId))
         activeSession = AiChatSessionSnapshot(
             profileId: profile.id,
             modelId: profile.modelId,
@@ -249,6 +259,7 @@ public actor AiChatEngine {
             shotScopeId: shotScopeId
         )
         activeSessionScopeShotId = shotScopeId
+        compactionCooldown.clear(scopeKey: Self.compactionScopeKey(profile: profile, shotScopeId: shotScopeId))
         activeSession = AiChatSessionSnapshot(
             profileId: profile.id,
             modelId: profile.modelId,
@@ -411,32 +422,44 @@ public actor AiChatEngine {
         preview = currentPreview
         onPreview?(currentPreview)
 
-        // 3. Execute lossless 200k compaction BEFORE main turn if any trigger fired and history is non-empty.
+        // 3. Execute resilient compaction BEFORE main turn if soft/hard threshold fired.
         var didCompact = false
+        var compactionDegradation: AiCompactionDegradationMode? = nil
         var totalUsage = AiTokenUsage()
         var totalRequestsLogged: Int64 = 0
 
-        if assessment.shouldCompact && !workingSession.protocolHistory.messages.isEmpty {
+        if assessment.shouldCompact {
             try checkNotCancelled()
-            currentPreview.phase = .compacting
-            currentPreview.isCompacting = true
-            preview = currentPreview
-            onPreview?(currentPreview)
-
             let snapshotBeforeCompaction = workingSession
             let sessionStoreRef = sessionStore
             let timestampProvider = nowMs
+            let scopeKey = Self.compactionScopeKey(profile: profile, shotScopeId: targetShotScopeId)
+            let visibleCount = workingSession.transcript.filter { $0.role == .user || $0.role == .assistant }.count
+            let previewBoxForCompaction = PreviewStreamBridge(initial: currentPreview, onPreview: onPreview)
 
-            let compactionResult = try await Self.runCancellable(gate: cancelGate) {
-                try await AiContextCompactor.compact(
+            let compactionOutcome = try await Self.runCancellable(gate: cancelGate) {
+                try await AiContextCompactor.prepareOrDegrade(
                     history: snapshotBeforeCompaction.protocolHistory,
+                    visibleMessageCount: visibleCount,
+                    scopeKey: scopeKey,
                     profile: profile,
+                    systemPrompt: systemPrompt,
+                    pendingUserMessage: userMessage,
+                    pendingTextAttachmentBytes: input.textAttachmentContents.map { $0.utf8.count },
                     adapter: adapter,
                     expectedRevision: expectedRevision,
                     sendPermit: sendPermit,
                     diagnostics: self.diagnostics,
-                    timeoutSeconds: self.compactionTimeoutSeconds
+                    cooldown: self.compactionCooldown,
+                    timeoutSeconds: self.compactionTimeoutSeconds,
+                    readTimeoutSeconds: self.compactionReadTimeoutSeconds,
+                    onCompactionStarted: {
+                        previewBoxForCompaction.markCompacting(true)
+                    }
                 ) { compactedHistory, _ in
+                    guard !Task.isCancelled, sendPermit() else {
+                        throw AiFailure(kind: .cancelled)
+                    }
                     var checkpoint = snapshotBeforeCompaction
                     checkpoint.protocolHistory = compactedHistory
                     checkpoint.updatedAtMs = timestampProvider()
@@ -450,25 +473,34 @@ public actor AiChatEngine {
                 }
             }
 
-            // Compaction checkpoint is now durably persisted; mirror into workingSession.
-            workingSession.protocolHistory = compactionResult.history
-            workingSession.updatedAtMs = nowMs()
-            if activeSessionScopeShotId == targetShotScopeId {
-                activeSession = workingSession
+            currentPreview = previewBoxForCompaction.snapshot()
+            workingSession.protocolHistory = compactionOutcome.history
+            compactionDegradation = compactionOutcome.degraded
+            if compactionOutcome.didCompact {
+                workingSession.updatedAtMs = nowMs()
+                if activeSessionScopeShotId == targetShotScopeId {
+                    activeSession = workingSession
+                }
+                didCompact = true
             }
-            didCompact = true
-            totalRequestsLogged += 1
-            if let compUsage = compactionResult.usage {
-                totalUsage.inputTokens += compUsage.inputTokens
-                totalUsage.outputTokens += compUsage.outputTokens
-                totalUsage.reasoningTokens += compUsage.reasoningTokens
+            if compactionOutcome.degraded == nil && compactionOutcome.didCompact {
+                totalRequestsLogged += 1
+                if let compUsage = compactionOutcome.usage {
+                    totalUsage.inputTokens += compUsage.inputTokens
+                    totalUsage.outputTokens += compUsage.outputTokens
+                    totalUsage.reasoningTokens += compUsage.reasoningTokens
+                }
             }
 
             currentPreview.isCompacting = false
             currentPreview.phase = .thinking
             currentPreview.estimatedContextTokens = AiContextCompactor.estimateContextTokens(
                 systemPrompt: systemPrompt,
-                messages: workingSession.protocolHistory.messages + [userMessage]
+                messages: workingSession.protocolHistory.messages,
+                pendingUserMessage: userMessage,
+                pendingTextAttachmentBytes: input.textAttachmentContents.map { $0.utf8.count },
+                reportedInputTokens: workingSession.protocolHistory.lastReportedInputTokens,
+                reportedOutputTokens: workingSession.protocolHistory.lastReportedOutputTokens
             )
             preview = currentPreview
             onPreview?(currentPreview)
@@ -1129,12 +1161,17 @@ public actor AiChatEngine {
             assistantMessage: assistantRow,
             isPartial: finalIsPartial,
             didCompact: didCompact,
+            compactionDegradation: compactionDegradation,
             usage: totalUsage,
             session: workingSession
         )
     }
 
     // MARK: - Internal Helpers
+
+    private static func compactionScopeKey(profile: AiProviderProfile, shotScopeId: String?) -> String {
+        "\(profile.id)::\(profile.modelId)::\(shotScopeId ?? "global")"
+    }
 
     private func loadSlot(
         for profile: AiProviderProfile,
@@ -1482,6 +1519,15 @@ private final class PreviewStreamBridge: @unchecked Sendable {
             case .toolCallDelta, .usage:
                 break
             }
+            return state
+        }
+        onPreview?(next)
+    }
+
+    func markCompacting(_ isCompacting: Bool) {
+        let next: AiStreamPreview = lock.withLock {
+            state.isCompacting = isCompacting
+            state.phase = isCompacting ? .compacting : .thinking
             return state
         }
         onPreview?(next)

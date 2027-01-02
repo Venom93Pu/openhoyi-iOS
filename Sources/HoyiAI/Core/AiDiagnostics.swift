@@ -18,6 +18,7 @@ public enum AiDiagnosticEvent: String, Equatable, Hashable, Sendable {
     case compactionTriggered = "ai.compaction_triggered"
     case compactionSucceeded = "ai.compaction_succeeded"
     case compactionFailed = "ai.compaction_failed"
+    case compactionDegraded = "ai.compaction_degraded"
     case ocrConfirmed = "ai.ocr_confirmed"
     case ocrCompleted = "ai.ocr_completed"
     case ocrUnknown = "ai.ocr_unknown"
@@ -40,6 +41,12 @@ public enum AiToolExecutionOutcome: String, Equatable, Hashable, Sendable {
     case notFound = "not_found"
     case unavailable
     case budgetReached = "budget_reached"
+}
+
+/// Closed-set silent degradation mode emitted on `ai.compaction_degraded`.
+public enum AiCompactionDegradationMode: String, Equatable, Hashable, Sendable {
+    case skippedSoft = "skipped_soft"
+    case localTrim = "local_trim"
 }
 
 /// Sanitized closed-set trace recorder forwarding only enum/numeric metadata to `TraceStore`.
@@ -67,7 +74,8 @@ public struct AiDiagnosticRecorder: Sendable {
         itemCount: Int? = nil,
         totalCount: Int? = nil,
         usedResponsesAPI: Bool? = nil,
-        replayedReasoningCount: Int? = nil
+        replayedReasoningCount: Int? = nil,
+        degradationMode: AiCompactionDegradationMode? = nil
     ) {
         guard let traceStore else { return }
         var fields: [String: String] = [:]
@@ -128,6 +136,9 @@ public struct AiDiagnosticRecorder: Sendable {
         }
         if let replayedReasoningCount {
             fields["replayedReasoning"] = String(max(0, replayedReasoningCount))
+        }
+        if let degradationMode {
+            fields["mode"] = degradationMode.rawValue
         }
         traceStore.record(kind: event.rawValue, fields: fields)
     }
