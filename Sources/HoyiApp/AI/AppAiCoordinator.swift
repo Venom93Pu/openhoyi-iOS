@@ -8,6 +8,9 @@ import Observation
 #if canImport(Darwin)
 import Darwin
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Workbench Routing, Proposal Display & Handoff Models
 
@@ -132,6 +135,14 @@ enum AiExtractionReviewDotState: Equatable, Hashable, Sendable {
     case failedOrUnknown
 }
 
+/// Foreground/background status surfaced on all `HOYI.AI` entry buttons when the AI workbench sheet is closed.
+enum AiBackgroundActivityState: Equatable, Hashable, Sendable {
+    case idle
+    case running
+    case unreadCompleted
+    case unreadFailed
+}
+
 /// Result of a bounded, non-redirect provider connection check.
 struct AiConnectionTestResult: Equatable, Sendable {
     let profileId: String
@@ -217,6 +228,9 @@ final class AppAiCoordinator {
     private(set) var sessionGeneration: UInt64 = 1
     private(set) var sessionLockReason: AiSessionUnreadableReason? = nil
     private(set) var isStreaming: Bool = false
+    private(set) var isWorkbenchPresented: Bool = false
+    private(set) var hasUnreadBackgroundCompletion: Bool = false
+    private(set) var hasUnreadBackgroundFailure: Bool = false
     private(set) var streamPreview: AiStreamPreview = AiStreamPreview()
     private(set) var estimatedContextTokens: Int = 0
     private(set) var contextBudgetTokens: Int = AiContextPolicy.maxInputBudgetTokens
@@ -309,6 +323,9 @@ final class AppAiCoordinator {
     private var lifecycleGeneration: UInt64 = 1
     private let keyMutationObserverBox = ObserverTokenBox()
     private var activeTurnTask: Task<Void, Never>?
+    #if canImport(UIKit)
+    @ObservationIgnored private var activeTurnBackgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    #endif
     private var activeOcrTasks: [String: Task<Void, Never>] = [:]
     private var activeConnectionTestTask: Task<AiConnectionTestResult, Never>?
     private var activeShotReviewTasks: [String: Task<AutomaticShotReviewOutcome, Never>] = [:]
@@ -327,6 +344,18 @@ final class AppAiCoordinator {
     // MARK: - Computed Properties for Wave 3B UI
 
     var isMockMode: Bool { runtimeMode == .mock }
+    var backgroundActivityState: AiBackgroundActivityState {
+        if isStreaming && !isWorkbenchPresented {
+            return .running
+        }
+        if hasUnreadBackgroundFailure {
+            return .unreadFailed
+        }
+        if hasUnreadBackgroundCompletion {
+            return .unreadCompleted
+        }
+        return .idle
+    }
     var activeProfileId: String { activeProfile.id }
     var activeModelId: String { activeProfile.modelId }
     var activeCapabilities: AiProviderCapabilities { activeProfile.capabilities }
@@ -718,6 +747,9 @@ final class AppAiCoordinator {
         directActionUndoTokens.removeAll()
         presentedCurveCards = []
         isStreaming = false
+        hasUnreadBackgroundCompletion = false
+        hasUnreadBackgroundFailure = false
+        endActiveTurnBackgroundTaskIfNeeded()
         isExtractingDocument = false
         isTestingConnection = false
         streamPreview = AiStreamPreview()
@@ -859,6 +891,9 @@ final class AppAiCoordinator {
         draftAttachments = []
         transcript = []
         isStreaming = false
+        hasUnreadBackgroundCompletion = false
+        hasUnreadBackgroundFailure = false
+        endActiveTurnBackgroundTaskIfNeeded()
         isExtractingDocument = false
         isTestingConnection = false
         streamPreview = AiStreamPreview()
@@ -1307,6 +1342,46 @@ final class AppAiCoordinator {
         }
     }
 
+    func setWorkbenchPresented(_ presented: Bool) {
+        isWorkbenchPresented = presented
+        if presented {
+            hasUnreadBackgroundCompletion = false
+            hasUnreadBackgroundFailure = false
+        }
+    }
+
+    /// Preserves an in-flight Live AI turn briefly when the app transitions to `.background`,
+    /// mirroring `AppLanCoordinator` without adding background entitlements.
+    func handleScenePhaseChange(isActive: Bool, isBackground: Bool) {
+        if isBackground {
+            if isStreaming && !isMockMode {
+                beginActiveTurnBackgroundTaskIfNeeded()
+            }
+        } else if isActive {
+            endActiveTurnBackgroundTaskIfNeeded()
+        }
+    }
+
+    private func beginActiveTurnBackgroundTaskIfNeeded() {
+        #if canImport(UIKit)
+        guard activeTurnBackgroundTaskId == .invalid else { return }
+        activeTurnBackgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "OpenHOYI.AiActiveTurn") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.endActiveTurnBackgroundTaskIfNeeded()
+            }
+        }
+        #endif
+    }
+
+    private func endActiveTurnBackgroundTaskIfNeeded() {
+        #if canImport(UIKit)
+        guard activeTurnBackgroundTaskId != .invalid else { return }
+        let taskId = activeTurnBackgroundTaskId
+        activeTurnBackgroundTaskId = .invalid
+        UIApplication.shared.endBackgroundTask(taskId)
+        #endif
+    }
+
     func setContextShotScope(_ shotId: String?) {
         let normalized: String?
         if let shotId, ExtractionSamplesProjection.isValidShotId(shotId) {
@@ -1369,7 +1444,7 @@ final class AppAiCoordinator {
             return []
         }
 
-        let signature = "\(shotId)|\(visualContext.record.sha256)|\(visualContext.record.effectiveVideoStartOffsetMs)|\(visualContext.record.calibrationState.rawValue)|\(profile.id)"
+        let signature = "\(shotId)|\(visualContext.record.sha256)|\(visualContext.record.effectiveVideoStartOffsetMs)|\(visualContext.record.calibrationState.rawValue)|\(visualContext.record.displayRotationDegrees)|\(profile.id)"
         if let existing = stagedShotVisualContext,
            existing.signature == signature {
             let liveIds = Set(draftAttachments.map(\.id))
@@ -1557,11 +1632,13 @@ final class AppAiCoordinator {
             localeIsZh: localeIsZhProvider()
         )
 
+        hasUnreadBackgroundCompletion = false
+        hasUnreadBackgroundFailure = false
         isStreaming = true
         streamPreview = AiStreamPreview(
             phase: turnInput.thinkingEnabled ? .thinking : .answering,
-            maxToolCalls: AiChatPolicy.maxToolCallsPerTurn,
-            maxWebSearches: profile.capabilities.supportsWebSearch ? AiChatPolicy.maxWebSearchesPerTurn : 0,
+            maxToolCalls: nil,
+            maxWebSearches: profile.capabilities.supportsWebSearch ? nil : 0,
             estimatedContextTokens: estimatedContextTokens,
             contextBudgetTokens: contextBudgetTokens,
             startedAtMs: Self.wallNowMs()
@@ -1601,15 +1678,25 @@ final class AppAiCoordinator {
                 )
                 await self.onAiSessionDidChange()
                 self.isStreaming = false
+                if !self.isWorkbenchPresented {
+                    self.hasUnreadBackgroundCompletion = true
+                    self.hasUnreadBackgroundFailure = false
+                }
+                self.endActiveTurnBackgroundTaskIfNeeded()
                 self.sessionGeneration &+= 1
             } catch {
                 guard self.lifecycleGeneration == expectedGen else { return }
                 self.isStreaming = false
+                self.endActiveTurnBackgroundTaskIfNeeded()
                 if let failure = error as? AiFailure, failure.kind == .cancelled {
                     self.streamPreview.phase = .idle
                     return
                 }
                 self.streamPreview.phase = .failed
+                if !self.isWorkbenchPresented {
+                    self.hasUnreadBackgroundFailure = true
+                    self.hasUnreadBackgroundCompletion = false
+                }
                 self.presentError(error)
                 if let failure = error as? AiFailure, failure.kind == .sessionLocked {
                     await self.loadActiveSessionIntoUI()
@@ -1631,6 +1718,9 @@ final class AppAiCoordinator {
             activeTurnTask = nil
         }
         isStreaming = false
+        hasUnreadBackgroundCompletion = false
+        hasUnreadBackgroundFailure = false
+        endActiveTurnBackgroundTaskIfNeeded()
         if streamPreview.phase != .idle && streamPreview.phase != .completed {
             streamPreview.phase = .idle
             streamPreview.isCompacting = false
@@ -2733,6 +2823,10 @@ final class AppAiCoordinator {
                 )
                 self.streamPreview.phase = .completed
                 self.isStreaming = false
+                if !self.isWorkbenchPresented {
+                    self.hasUnreadBackgroundCompletion = true
+                    self.hasUnreadBackgroundFailure = false
+                }
                 self.sessionGeneration &+= 1
             } catch {
                 guard self.lifecycleGeneration == expectedGen else { return }
@@ -2742,6 +2836,10 @@ final class AppAiCoordinator {
                     return
                 }
                 self.streamPreview.phase = .failed
+                if !self.isWorkbenchPresented {
+                    self.hasUnreadBackgroundFailure = true
+                    self.hasUnreadBackgroundCompletion = false
+                }
                 self.presentError(error)
             }
         }
@@ -3040,7 +3138,8 @@ final class AppAiCoordinator {
         // Slow path: decode frames via AVAssetImageGenerator + CoreGraphics + EXIF strip.
         guard let package = try? await ShotVideoContactSheetRenderer.render(
             videoURL: context.videoURL,
-            plan: plan
+            plan: plan,
+            additionalRotationDegrees: context.record.displayRotationDegrees
         ) else {
             return nil
         }

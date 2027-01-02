@@ -41,6 +41,14 @@ extension AppShellStore {
         aiCoordinator?.extractionReviewDotState ?? .hidden
     }
 
+    var aiBackgroundActivityState: AiBackgroundActivityState {
+        aiCoordinator?.backgroundActivityState ?? .idle
+    }
+
+    func handleAiScenePhaseChange(isActive: Bool, isBackground: Bool) {
+        aiCoordinator?.handleScenePhaseChange(isActive: isActive, isBackground: isBackground)
+    }
+
     var aiCompletionReviewTicket: CompletionShotReviewTicket? {
         aiCoordinator?.completionReviewTicket
     }
@@ -59,7 +67,11 @@ extension AppShellStore {
     ) {
         let validContext = contextShotId.flatMap { ExtractionSamplesProjection.isValidShotId($0) ? $0 : nil }
         let validCompletion = completionShotId.flatMap { ExtractionSamplesProjection.isValidShotId($0) ? $0 : nil }
-        aiCoordinator?.setContextShotScope(validContext ?? validCompletion)
+        let explicitShotScope = validContext ?? validCompletion
+        if explicitShotScope != nil || aiCoordinator?.isStreaming != true {
+            aiCoordinator?.setContextShotScope(explicitShotScope)
+        }
+        aiCoordinator?.setWorkbenchPresented(true)
         activeAiWorkbenchRequest = AiWorkbenchSheetRequest(
             contextShotId: validContext,
             completionShotId: validCompletion,
@@ -119,6 +131,7 @@ extension AppShellStore {
 
     func closeAiWorkbench() {
         aiCoordinator?.dismissEditorHandoff()
+        aiCoordinator?.setWorkbenchPresented(false)
         activeAiWorkbenchRequest = nil
     }
 
@@ -1237,6 +1250,14 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
         }
         guard let history else { return [] }
         return try await history.loadSamples(id: shotId)
+    }
+
+    func pinnedGhostShotId() async -> String? {
+        await MainActor.run {
+            guard let store = box.store, store.sandbox == expectedSandbox else { return nil }
+            let trimmed = store.pinnedGhostShotId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmed?.isEmpty == false) ? trimmed : nil
+        }
     }
 
     // MARK: - Zero-Write Draft Proposal Validation & One-Shot Token Staging

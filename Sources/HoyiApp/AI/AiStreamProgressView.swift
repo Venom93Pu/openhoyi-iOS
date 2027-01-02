@@ -347,6 +347,56 @@ struct AiStreamProgressView: View {
     }
 }
 
+// MARK: - Compact Zero-Shift Entry Indicator for Background HOYI.AI Turns
+
+/// Fixed-slot icon reflecting background HOYI.AI execution (`running` / `unreadCompleted` / `unreadFailed`)
+/// with strict `0pt` layout shift across Home, Curves, Beans, and Extraction entry buttons.
+struct AiEntryStatusIconView: View {
+    let state: AiBackgroundActivityState
+    var iconSize: CGFloat = 13
+    var slotSize: CGFloat = 16
+    var fallbackDotColor: Color? = nil
+    var dotAccessibilityId: String? = nil
+
+    @Environment(\.hoyiTheme) private var theme
+
+    private var badgeDotColor: Color? {
+        switch state {
+        case .unreadCompleted:
+            return theme.success
+        case .unreadFailed:
+            return theme.preheatAmber
+        case .idle, .running:
+            return fallbackDotColor
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            if state == .running {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(theme.pressure)
+                    .accessibilityIdentifier("ai_bg_running_indicator")
+            } else {
+                Image(systemName: "sparkles")
+                    .font(.system(size: iconSize, weight: .semibold))
+            }
+        }
+        .frame(width: slotSize, height: slotSize)
+        .overlay(alignment: .topTrailing) {
+            if state != .running, let dotColor = badgeDotColor {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+                    .offset(x: 2, y: -2)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier(dotAccessibilityId ?? "ai_bg_unread_dot")
+            }
+        }
+    }
+}
+
 // MARK: - Human-Readable Tool Name Mapping
 
 enum AiToolDisplayNames {

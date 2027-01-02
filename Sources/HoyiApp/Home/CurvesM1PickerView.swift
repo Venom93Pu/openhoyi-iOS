@@ -466,8 +466,7 @@ struct CurvesM1PickerView: View {
                         store.openAiWorkbench()
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 13, weight: .semibold))
+                            AiEntryStatusIconView(state: store.aiBackgroundActivityState, iconSize: 13, slotSize: 16)
                             Text(strings.bi("问 HOYI.AI", "Ask HOYI.AI"))
                                 .hoyiTypography(.navRailCompactLabel, weightOverride: 700)
                         }

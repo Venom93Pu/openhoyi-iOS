@@ -442,6 +442,16 @@ public enum DomainReadOnlyQuery {
         serializeObject(["status": "invalid_arguments", "dataOnly": true])
     }
 
+    public static func invalidArgumentsJSON(detail: String) -> String {
+        let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return invalidArgumentsJSON() }
+        return serializeObject([
+            "status": "invalid_arguments",
+            "error": prefixUTF16(trimmed, 220),
+            "dataOnly": true,
+        ])
+    }
+
     public static func unavailableJSON() -> String {
         serializeObject(["status": "unavailable", "dataOnly": true])
     }
@@ -1234,8 +1244,281 @@ public enum DomainReadOnlyQuery {
 
     // MARK: - Extraction History
 
+    /// Shared enrichment outputs (physics diagnostics + consistency reports) for a filtered extraction-history page.
+    public struct ExtractionHistoryPageEnrichment: Sendable {
+        public let physicsDiagnosticsByShotId: [String: ShotPhysicsSummary]
+        public let consistencyByShotId: [String: ShotConsistencyReport]
+
+        public init(
+            physicsDiagnosticsByShotId: [String: ShotPhysicsSummary] = [:],
+            consistencyByShotId: [String: ShotConsistencyReport] = [:]
+        ) {
+            self.physicsDiagnosticsByShotId = physicsDiagnosticsByShotId
+            self.consistencyByShotId = consistencyByShotId
+        }
+    }
+
+    private static let consistencyPeerScanLimit = 15
+
+    public static func filterExtractionHistoryEntries(
+        entries: [BrewJournalEntry],
+        shotId: String? = nil,
+        curveId: String? = nil,
+        beanId: String? = nil,
+        beanQuery: String? = nil,
+        beanDisplayNames: [String: String] = [:],
+        sinceMs: Int64? = nil,
+        untilMs: Int64? = nil,
+        updatedSinceMs: Int64? = nil,
+        selectedHistoryId: String? = nil
+    ) -> [BrewJournalEntry] {
+        let query = beanQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalizedShotId = shotId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scoped = selectedHistoryId.map { target in entries.filter { $0.observation.id == target } } ?? entries
+        return scoped.filter { entry in
+            let obs = entry.observation
+            let notes = entry.notes
+            let effectiveName: String? = {
+                if let bId = notes.beanId, let display = beanDisplayNames[bId], !display.isEmpty {
+                    return display
+                }
+                return notes.beanName
+            }()
+            let obsTs = obs.endedAtMs ?? obs.startedAtMs
+            let effectiveUpdatedTs = max(obsTs, notes.notesUpdatedAtMs ?? 0)
+            return (normalizedShotId == nil || obs.id == normalizedShotId!)
+                && (curveId == nil || obs.curveId == curveId)
+                && (beanId == nil || notes.beanId == beanId)
+                && (sinceMs == nil || obs.startedAtMs >= sinceMs!)
+                && (untilMs == nil || obs.startedAtMs <= untilMs!)
+                && (updatedSinceMs == nil || effectiveUpdatedTs >= updatedSinceMs!)
+                && (query.isEmpty
+                    || effectiveName?.localizedCaseInsensitiveContains(query) == true
+                    || notes.beanName?.localizedCaseInsensitiveContains(query) == true)
+        }
+    }
+
+    /// Computes smoothed `physicsDiagnostics` and same-curve `consistencyReport` maps for one filtered
+    /// page of `extraction_history` / `list_extraction_history`, reusing loaded samples & analyses so
+    /// each shot is decoded and analyzed at most once per call (and across calls when cached upstream).
+    public static func enrichExtractionHistoryPage(
+        entries: [BrewJournalEntry],
+        shotId: String? = nil,
+        curveId: String? = nil,
+        beanId: String? = nil,
+        beanQuery: String? = nil,
+        beanDisplayNames: [String: String] = [:],
+        sinceMs: Int64? = nil,
+        untilMs: Int64? = nil,
+        updatedSinceMs: Int64? = nil,
+        selectedHistoryId: String? = nil,
+        offset: Int = 0,
+        limit: Int = extractionHistoryDefaultLimit,
+        pinnedGhostShotId: String? = nil,
+        loadSamples: @Sendable (String) async -> [ShotPoint],
+        resolveCurveRef: @Sendable (String) async -> ShotPhysicsCurveReference?,
+        analyzePhysics: (@Sendable ([ShotPoint], ShotPhysicsCurveReference?, String) async -> ShotPhysicsAnalysis)? = nil
+    ) async -> ExtractionHistoryPageEnrichment {
+        let matching = filterExtractionHistoryEntries(
+            entries: entries,
+            shotId: shotId,
+            curveId: curveId,
+            beanId: beanId,
+            beanQuery: beanQuery,
+            beanDisplayNames: beanDisplayNames,
+            sinceMs: sinceMs,
+            untilMs: untilMs,
+            updatedSinceMs: updatedSinceMs,
+            selectedHistoryId: selectedHistoryId
+        )
+        let clampedOffset = min(max(offset, 0), 500)
+        let clampedLimit = min(max(limit, 1), extractionHistoryMaxLimit)
+        let pageEntries = Array(matching.dropFirst(clampedOffset).prefix(clampedLimit))
+        guard !pageEntries.isEmpty else { return ExtractionHistoryPageEnrichment() }
+
+        var sampleCache: [String: [ShotPoint]] = [:]
+        var curveCache: [String: ShotPhysicsCurveReference?] = [:]
+        var analysisCache: [String: ShotPhysicsAnalysis] = [:]
+
+        func cachedSamples(for id: String) async -> [ShotPoint] {
+            if let existing = sampleCache[id] {
+                return existing
+            }
+            let loaded = await loadSamples(id)
+            sampleCache[id] = loaded
+            return loaded
+        }
+
+        func cachedCurveRef(for cId: String) async -> ShotPhysicsCurveReference? {
+            if let existing = curveCache[cId] {
+                return existing
+            }
+            let resolved = await resolveCurveRef(cId)
+            curveCache[cId] = resolved
+            return resolved
+        }
+
+        func cachedAnalysis(for id: String, curveId cId: String, points: [ShotPoint]) async -> ShotPhysicsAnalysis {
+            if let existing = analysisCache[id] {
+                return existing
+            }
+            let curveRef = await cachedCurveRef(for: cId)
+            let analysis: ShotPhysicsAnalysis
+            if let analyzePhysics {
+                analysis = await analyzePhysics(points, curveRef, id)
+            } else {
+                analysis = ShotPhysicsDiagnostics.analyze(points: points, curve: curveRef)
+            }
+            analysisCache[id] = analysis
+            return analysis
+        }
+
+        func hasMinimumValidConsistencySamples(_ points: [ShotPoint]) -> Bool {
+            guard points.count >= 2 else { return false }
+            return points.contains { $0.pressureTenthsBar > 0 || $0.machineFlowTenthsMlPerSecond > 0 }
+        }
+
+        func normalizedNonEmpty(_ raw: String?) -> String? {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
+
+        func makeConsistencyInput(for entry: BrewJournalEntry, points: [ShotPoint], analysis: ShotPhysicsAnalysis) -> ConsistencyShotInput {
+            let obs = entry.observation
+            return ConsistencyShotInput(
+                id: obs.id,
+                curveId: obs.curveId,
+                beanId: normalizedNonEmpty(entry.notes.beanId),
+                startedAtMs: obs.startedAtMs,
+                elapsedMs: obs.elapsedMs,
+                status: obs.status,
+                points: points,
+                analysis: analysis,
+                finalWeightHundredthsGram: obs.weightHundredthsGram
+            )
+        }
+
+        // Pre-group ended candidate peers by normalized curveId (newest first) across ALL entries.
+        var endedPeersByCurve: [String: [BrewJournalEntry]] = [:]
+        for entry in entries where entry.observation.status == .ended {
+            guard let cId = normalizedNonEmpty(entry.observation.curveId) else { continue }
+            endedPeersByCurve[cId, default: []].append(entry)
+        }
+        for (cId, list) in endedPeersByCurve {
+            endedPeersByCurve[cId] = list.sorted { lhs, rhs in
+                if lhs.observation.startedAtMs != rhs.observation.startedAtMs {
+                    return lhs.observation.startedAtMs > rhs.observation.startedAtMs
+                }
+                return lhs.observation.id > rhs.observation.id
+            }
+        }
+
+        let normalizedPinnedGhostId = normalizedNonEmpty(pinnedGhostShotId)
+        var physicsResult: [String: ShotPhysicsSummary] = [:]
+        var consistencyResult: [String: ShotConsistencyReport] = [:]
+
+        for entry in pageEntries {
+            let sId = entry.observation.id
+            let points = await cachedSamples(for: sId)
+            guard !points.isEmpty else { continue }
+            let analysis = await cachedAnalysis(for: sId, curveId: entry.observation.curveId, points: points)
+            physicsResult[sId] = analysis.summary
+
+            guard hasMinimumValidConsistencySamples(points),
+                  let targetCurveId = normalizedNonEmpty(entry.observation.curveId) else {
+                continue
+            }
+            let sameCurvePeers = (endedPeersByCurve[targetCurveId] ?? []).filter { $0.observation.id != sId }
+            guard !sameCurvePeers.isEmpty else {
+                consistencyResult[sId] = .insufficientBaseline()
+                continue
+            }
+
+            let targetInput = makeConsistencyInput(for: entry, points: points, analysis: analysis)
+            let validPinnedId: String? = (normalizedPinnedGhostId != nil && normalizedPinnedGhostId != sId)
+                ? normalizedPinnedGhostId
+                : nil
+
+            // Tier 1: Same-curve ended pinned Ghost benchmark.
+            var resolvedReport: ShotConsistencyReport?
+            if let validPinnedId,
+               let ghostEntry = sameCurvePeers.first(where: { $0.observation.id == validPinnedId }) {
+                let ghostPoints = await cachedSamples(for: ghostEntry.observation.id)
+                if hasMinimumValidConsistencySamples(ghostPoints) {
+                    let ghostAnalysis = await cachedAnalysis(
+                        for: ghostEntry.observation.id,
+                        curveId: ghostEntry.observation.curveId,
+                        points: ghostPoints
+                    )
+                    let ghostInput = makeConsistencyInput(for: ghostEntry, points: ghostPoints, analysis: ghostAnalysis)
+                    let report = ShotConsistencyScorer.scoreSingle(
+                        target: targetInput,
+                        historyCandidates: [ghostInput],
+                        pinnedGhostShotId: validPinnedId
+                    )
+                    if report.baselineKind == .pinnedGhost {
+                        resolvedReport = report
+                    }
+                }
+            }
+
+            // Tier 2: Up to 5 recent ended valid peers on the same curve (same bean preferred, cross-bean fallback).
+            if resolvedReport == nil {
+                let targetBeanId = normalizedNonEmpty(entry.notes.beanId)
+                let nonGhostPeers = sameCurvePeers.filter { $0.observation.id != validPinnedId }
+
+                func collectValidCandidates(from pool: [BrewJournalEntry]) async -> [ConsistencyShotInput] {
+                    var collected: [ConsistencyShotInput] = []
+                    collected.reserveCapacity(ShotConsistencyScorer.maxRecentBaselineCount)
+                    var scanned = 0
+                    for peer in pool {
+                        if collected.count >= ShotConsistencyScorer.maxRecentBaselineCount || scanned >= consistencyPeerScanLimit {
+                            break
+                        }
+                        scanned += 1
+                        let peerPoints = await cachedSamples(for: peer.observation.id)
+                        guard hasMinimumValidConsistencySamples(peerPoints) else { continue }
+                        let peerAnalysis = await cachedAnalysis(
+                            for: peer.observation.id,
+                            curveId: peer.observation.curveId,
+                            points: peerPoints
+                        )
+                        collected.append(makeConsistencyInput(for: peer, points: peerPoints, analysis: peerAnalysis))
+                    }
+                    return collected
+                }
+
+                var candidates: [ConsistencyShotInput] = []
+                if let targetBeanId {
+                    let sameBeanPeers = nonGhostPeers.filter {
+                        normalizedNonEmpty($0.notes.beanId) == targetBeanId
+                    }
+                    candidates = await collectValidCandidates(from: sameBeanPeers)
+                }
+                if candidates.isEmpty {
+                    candidates = await collectValidCandidates(from: nonGhostPeers)
+                }
+                resolvedReport = ShotConsistencyScorer.scoreSingle(
+                    target: targetInput,
+                    historyCandidates: candidates,
+                    pinnedGhostShotId: validPinnedId
+                )
+            }
+
+            consistencyResult[sId] = resolvedReport ?? .insufficientBaseline()
+        }
+
+        return ExtractionHistoryPageEnrichment(
+            physicsDiagnosticsByShotId: physicsResult,
+            consistencyByShotId: consistencyResult
+        )
+    }
+
     public static func extractionHistory(
         entries: [BrewJournalEntry],
+        shotId: String? = nil,
         curveId: String? = nil,
         beanId: String? = nil,
         beanQuery: String? = nil,
@@ -1250,8 +1533,13 @@ public enum DomainReadOnlyQuery {
         untilMs: Int64? = nil,
         updatedSinceMs: Int64? = nil,
         selectedHistoryId: String? = nil,
+        focusedShotId: String? = nil,
         capturedAtEpochMs: Int64 = BeanClock.defaultEpochMs()
     ) -> String {
+        let normalizedShotId = shotId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let normalizedShotId, !ExtractionSamplesProjection.isValidShotId(normalizedShotId) {
+            return invalidArgumentsJSON(detail: "Invalid shotId format.")
+        }
         guard validCurveId(curveId),
               validBeanId(beanId),
               validQuery(beanQuery ?? ""),
@@ -1259,9 +1547,8 @@ public enum DomainReadOnlyQuery {
               (untilMs == nil || untilMs! >= 0),
               (sinceMs == nil || untilMs == nil || untilMs! >= sinceMs!),
               (updatedSinceMs == nil || updatedSinceMs! >= 0) else {
-            return invalidArgumentsJSON()
+            return invalidArgumentsJSON(detail: "Invalid filter value in extraction_history arguments.")
         }
-        let query = beanQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         func resolvedBeanName(_ notes: BrewJournalNotes) -> String? {
             if let bId = notes.beanId, let display = beanDisplayNames[bId], !display.isEmpty {
                 return display
@@ -1302,21 +1589,26 @@ public enum DomainReadOnlyQuery {
             }
         }
 
-        let scoped = selectedHistoryId.map { target in entries.filter { $0.observation.id == target } } ?? entries
-        let matching = scoped.filter { entry in
-            let obs = entry.observation
-            let notes = entry.notes
-            let effectiveName = resolvedBeanName(notes)
-            let obsTs = obs.endedAtMs ?? obs.startedAtMs
-            let effectiveUpdatedTs = max(obsTs, notes.notesUpdatedAtMs ?? 0)
-            return (curveId == nil || obs.curveId == curveId)
-                && (beanId == nil || notes.beanId == beanId)
-                && (sinceMs == nil || obs.startedAtMs >= sinceMs!)
-                && (untilMs == nil || obs.startedAtMs <= untilMs!)
-                && (updatedSinceMs == nil || effectiveUpdatedTs >= updatedSinceMs!)
-                && (query.isEmpty
-                    || effectiveName?.localizedCaseInsensitiveContains(query) == true
-                    || notes.beanName?.localizedCaseInsensitiveContains(query) == true)
+        let matching = filterExtractionHistoryEntries(
+            entries: entries,
+            shotId: normalizedShotId,
+            curveId: curveId,
+            beanId: beanId,
+            beanQuery: beanQuery,
+            beanDisplayNames: beanDisplayNames,
+            sinceMs: sinceMs,
+            untilMs: untilMs,
+            updatedSinceMs: updatedSinceMs,
+            selectedHistoryId: selectedHistoryId
+        )
+
+        var extra: [String: Any] = [:]
+        if let focused = focusedShotId?.trimmingCharacters(in: .whitespacesAndNewlines), !focused.isEmpty {
+            extra["focusedShotId"] = focused
+        }
+        if let scopedId = selectedHistoryId?.trimmingCharacters(in: .whitespacesAndNewlines), !scopedId.isEmpty {
+            extra["scopedShotId"] = scopedId
+            extra["scopeLimited"] = true
         }
 
         return pagedJSON(
@@ -1325,7 +1617,8 @@ public enum DomainReadOnlyQuery {
             requestedLimit: limit,
             maxLimit: max(1, min(maxLimit, extractionHistoryMaxLimit)),
             maxChars: maxExtractionHistoryOutputChars,
-            capturedAtEpochMs: capturedAtEpochMs
+            capturedAtEpochMs: capturedAtEpochMs,
+            extra: extra
         ) { entry in
             let obs = entry.observation
             let notes = entry.notes

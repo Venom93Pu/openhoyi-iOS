@@ -138,5 +138,31 @@ struct OpenMcpPhysicsDiagnosticsTests {
         #expect((histPhys["machinePlusPuckRetentionMl"] as? NSNumber)?.doubleValue == (samplePhys["machinePlusPuckRetentionMl"] as? NSNumber)?.doubleValue)
         #expect((histPhys["meanPuckResistance"] as? NSNumber)?.doubleValue == (samplePhys["meanPuckResistance"] as? NSNumber)?.doubleValue)
         #expect((histPhys["hasScaleNetBeverageEvidence"] as? Bool) == true)
+
+        // Add a second same-curve shot with matching 15s duration to verify exact `shotId` filtering and `consistencyReport` scoring parity.
+        let shotId2 = try await shotHistory.begin(curveId: "factory-v3-001", atMs: nowMs - 17_000, slot: 1)
+        try await shotHistory.saveSamples(id: shotId2, points: samples)
+        try await shotHistory.transition(
+            status: .ended,
+            reason: "TARGET_WEIGHT",
+            weightHundredthsGram: 3_600,
+            atMs: nowMs - 2_000,
+            timing: ShotTimingEvidence(shotId: shotId2, seconds: 12, sampleCoverageMs: 12_000, interrupted: false)
+        )
+        await registry.setPinnedGhostShotIdProvider { shotId }
+
+        let singleShotRes = try await registry.callTool(
+            name: "list_extraction_history",
+            arguments: .object(["shotId": .string(shotId2)]),
+            context: readCtx
+        )
+        #expect(!singleShotRes.isError)
+        let singleRoot = try parseJSON(singleShotRes.contentText)
+        let singleItems = try #require(singleRoot["items"] as? [[String: Any]])
+        #expect(singleItems.count == 1)
+        #expect(singleItems[0]["shotId"] as? String == shotId2)
+        let consistency = try #require(singleItems[0][ShotConsistencyReport.JSONKey.consistencyReport] as? [String: Any])
+        #expect(consistency[ShotConsistencyReport.JSONKey.baselineKind] as? String == ConsistencyBaselineKind.pinnedGhost.rawValue)
+        #expect((consistency[ShotConsistencyReport.JSONKey.score] as? NSNumber)?.intValue == 100)
     }
 }

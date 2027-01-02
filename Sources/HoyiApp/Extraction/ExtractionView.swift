@@ -622,20 +622,14 @@ private struct ExtractionHeaderBarView: View {
 
     private var aiReviewToolButton: some View {
         Button(action: onTapAiReviewTool) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 24, height: 24)
-                .overlay(alignment: .topTrailing) {
-                    if let dotColor = reviewDotColor {
-                        Circle()
-                            .fill(dotColor)
-                            .frame(width: 6, height: 6)
-                            .offset(x: 2, y: -2)
-                            .allowsHitTesting(false)
-                            .accessibilityIdentifier("extraction_ai_review_dot")
-                    }
-                }
-                .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+            AiEntryStatusIconView(
+                state: store.aiBackgroundActivityState,
+                iconSize: 16,
+                slotSize: 24,
+                fallbackDotColor: reviewDotColor,
+                dotAccessibilityId: "extraction_ai_review_dot"
+            )
+            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
         }
         .buttonStyle(.hoyiSubtle(shape: .circle))
         .disabled(store.isNavigationLocked)

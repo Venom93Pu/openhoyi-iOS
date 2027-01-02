@@ -151,12 +151,53 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         }
     }
 
+    private actor TurnExtractionCache {
+        private var samplesByShotId: [String: [ShotPoint]] = [:]
+        private var analysisByKey: [String: ShotPhysicsAnalysis] = [:]
+        private var curveRefById: [String: ShotPhysicsCurveReference?] = [:]
+
+        func reset() {
+            samplesByShotId.removeAll()
+            analysisByKey.removeAll()
+            curveRefById.removeAll()
+        }
+
+        func samples(for shotId: String, loader: () async throws -> [ShotPoint]) async throws -> [ShotPoint] {
+            if let existing = samplesByShotId[shotId] {
+                return existing
+            }
+            let loaded = try await loader()
+            samplesByShotId[shotId] = loaded
+            return loaded
+        }
+
+        func curveRef(for curveId: String, loader: () async -> ShotPhysicsCurveReference?) async -> ShotPhysicsCurveReference? {
+            if let existing = curveRefById[curveId] {
+                return existing
+            }
+            let resolved = await loader()
+            curveRefById[curveId] = resolved
+            return resolved
+        }
+
+        func analysis(for shotId: String, curveId: String, points: [ShotPoint], curveRef: ShotPhysicsCurveReference?) -> ShotPhysicsAnalysis {
+            let key = "\(shotId)|\(curveId)|\(points.count)"
+            if let existing = analysisByKey[key] {
+                return existing
+            }
+            let computed = ShotPhysicsDiagnostics.analyze(points: points, curve: curveRef)
+            analysisByKey[key] = computed
+            return computed
+        }
+    }
+
     public let dataSource: any AiReadOnlyDataSource
     public let proposals: AiProposalSessionCoordinators
     public let curveCardCollector: AiCurveCardCollector
     public let enforceSeenAllowlist: Bool
     private let webSearchClient: (any AiWebSearchPerforming)?
     private let localSearchCounter = TurnSearchCounter()
+    private let turnExtractionCache = TurnExtractionCache()
 
     public init(
         dataSource: any AiReadOnlyDataSource,
@@ -202,6 +243,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
 
     public func beginTurn() async {
         await localSearchCounter.reset()
+        await turnExtractionCache.reset()
         await curveCardCollector.reset()
         await proposals.beginTurn()
     }
@@ -493,9 +535,25 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         scope: AiReadOnlyToolScope,
         capturedAtMs: Int64
     ) async -> AiToolResult {
-        let allowed: Set<String> = ["curveId", "beanId", "beanQuery", "offset", "limit", "sinceMs", "untilMs", "updatedSinceMs"]
-        guard let args = parseObject(call.argumentsJSON),
-              Set(args.keys).isSubset(of: allowed),
+        let allowed: Set<String> = ["shotId", "curveId", "beanId", "beanQuery", "offset", "limit", "sinceMs", "untilMs", "updatedSinceMs"]
+        guard let args = parseObject(call.argumentsJSON) else {
+            return makeResult(
+                call: call,
+                json: DomainReadOnlyQuery.invalidArgumentsJSON(detail: "Arguments must be a valid JSON object."),
+                isError: true
+            )
+        }
+        let unknownKeys = Set(args.keys).subtracting(allowed).sorted()
+        guard unknownKeys.isEmpty else {
+            return makeResult(
+                call: call,
+                json: DomainReadOnlyQuery.invalidArgumentsJSON(
+                    detail: "Unsupported argument(s): \(unknownKeys.joined(separator: ", ")). Allowed: shotId, curveId, beanId, beanQuery, offset, limit, sinceMs, untilMs, updatedSinceMs."
+                ),
+                isError: true
+            )
+        }
+        guard let shotId = parseNullableString(args["shotId"]),
               let curveId = parseNullableString(args["curveId"]),
               let beanId = parseNullableString(args["beanId"]),
               let beanQuery = parseNullableString(args["beanQuery"]),
@@ -504,14 +562,34 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
               let sinceMs = parseNullableInt64(args["sinceMs"]),
               let untilMs = parseNullableInt64(args["untilMs"]),
               let updatedSinceMs = parseNullableInt64(args["updatedSinceMs"]) else {
-            return makeResult(call: call, json: DomainReadOnlyQuery.invalidArgumentsJSON(), isError: true)
+            return makeResult(
+                call: call,
+                json: DomainReadOnlyQuery.invalidArgumentsJSON(
+                    detail: "Invalid parameter type. Expected strings for shotId/curveId/beanId/beanQuery and integers for offset/limit/sinceMs/untilMs/updatedSinceMs."
+                ),
+                isError: true
+            )
+        }
+        if let shotId, !ExtractionSamplesProjection.isValidShotId(shotId) {
+            return makeResult(
+                call: call,
+                json: DomainReadOnlyQuery.invalidArgumentsJSON(detail: "Invalid shotId format."),
+                isError: true
+            )
         }
 
         let entries = await dataSource.extractionHistoryEntries()
         let displayNames = await dataSource.beanDisplayNames()
         let curveNames = await dataSource.curveDisplayNames()
-        let physicsByShotId = await buildPhysicsDiagnosticsMap(
+        let pinnedGhostId = await dataSource.pinnedGhostShotId()
+        let cache = turnExtractionCache
+        let ds = dataSource
+
+        // Single-shot deep review allows read-only cross-shot comparison (e.g. same bean/curve trends)
+        // while tagging `focusedShotId`; write proposals remain strictly locked to `scope.selectedHistoryId`.
+        let enrichment = await DomainReadOnlyQuery.enrichExtractionHistoryPage(
             entries: entries,
+            shotId: shotId,
             curveId: curveId,
             beanId: beanId,
             beanQuery: beanQuery,
@@ -519,12 +597,24 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             sinceMs: sinceMs,
             untilMs: untilMs,
             updatedSinceMs: updatedSinceMs,
-            selectedHistoryId: scope.selectedHistoryId,
+            selectedHistoryId: nil,
             offset: offset,
-            limit: limit
+            limit: limit,
+            pinnedGhostShotId: pinnedGhostId,
+            loadSamples: { id in
+                (try? await cache.samples(for: id) { try await ds.loadExtractionSamples(shotId: id) }) ?? []
+            },
+            resolveCurveRef: { cId in
+                await cache.curveRef(for: cId) { await self.resolvePhysicsCurveReference(curveId: cId) }
+            },
+            analyzePhysics: { points, curveRef, id in
+                let cId = entries.first(where: { $0.observation.id == id })?.observation.curveId ?? ""
+                return await cache.analysis(for: id, curveId: cId, points: points, curveRef: curveRef)
+            }
         )
         let json = DomainReadOnlyQuery.extractionHistory(
             entries: entries,
+            shotId: shotId,
             curveId: curveId,
             beanId: beanId,
             beanQuery: beanQuery,
@@ -533,11 +623,13 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             maxLimit: DomainReadOnlyQuery.extractionHistoryMaxLimit,
             beanDisplayNames: displayNames,
             curveDisplayNames: curveNames,
-            physicsDiagnosticsByShotId: physicsByShotId,
+            physicsDiagnosticsByShotId: enrichment.physicsDiagnosticsByShotId,
+            consistencyByShotId: enrichment.consistencyByShotId,
             sinceMs: sinceMs,
             untilMs: untilMs,
             updatedSinceMs: updatedSinceMs,
-            selectedHistoryId: scope.selectedHistoryId,
+            selectedHistoryId: nil,
+            focusedShotId: scope.selectedHistoryId,
             capturedAtEpochMs: capturedAtMs
         )
         await recordSeenFromExtractionHistory(json)
@@ -553,23 +645,48 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
               let shotId = args["shotId"] as? String,
               let offset = parseOptionalInt(args["offset"], default: 0),
               let limit = parseOptionalInt(args["limit"], default: ExtractionSamplesProjection.maxLimit) else {
-            return makeResult(call: call, json: DomainReadOnlyQuery.invalidArgumentsJSON(), isError: true)
+            return makeResult(
+                call: call,
+                json: DomainReadOnlyQuery.invalidArgumentsJSON(
+                    detail: "Expected required string shotId and optional integer offset/limit."
+                ),
+                isError: true
+            )
         }
 
         let allObservations = await dataSource.extractionHistoryEntries().map(\.observation)
         let matchedCurveId = allObservations.first(where: { $0.id == shotId })?.curveId
-        let curveRef = await resolvePhysicsCurveReference(curveId: matchedCurveId)
+        let cache = turnExtractionCache
+        let ds = dataSource
+        let curveRef: ShotPhysicsCurveReference?
+        if let matchedCurveId, !matchedCurveId.isEmpty {
+            curveRef = await cache.curveRef(for: matchedCurveId) {
+                await self.resolvePhysicsCurveReference(curveId: matchedCurveId)
+            }
+        } else {
+            curveRef = nil
+        }
 
-        let json = await ExtractionSamplesProjection.readAsync(
+        var json = await ExtractionSamplesProjection.readAsync(
             shotId: shotId,
             offset: offset,
             limit: limit,
             observations: { allObservations },
-            loadSamples: { id in try await dataSource.loadExtractionSamples(shotId: id) },
+            loadSamples: { id in
+                try await cache.samples(for: id) { try await ds.loadExtractionSamples(shotId: id) }
+            },
             selectedHistoryId: scope.selectedHistoryId,
             authorizedShotId: scope.authorizedShotId,
             curve: curveRef
         )
+        if let scopedId = scope.selectedHistoryId,
+           scopedId != shotId,
+           var parsed = parseObject(json),
+           (parsed["status"] as? String) == "not_found" {
+            parsed["focusedShotId"] = scopedId
+            parsed["message"] = "Detailed 12-column telemetry samples are scoped to focused shot '\(scopedId)'. Use extraction_history summaries and physicsDiagnostics/consistencyReport to compare other shots."
+            json = Self.serializeObject(parsed)
+        }
         return makeResult(call: call, json: json)
     }
 
@@ -585,66 +702,6 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
             return ShotPhysicsCurveReference(customDocument: custom)
         }
         return nil
-    }
-
-    private func buildPhysicsDiagnosticsMap(
-        entries: [BrewJournalEntry],
-        curveId: String?,
-        beanId: String?,
-        beanQuery: String?,
-        beanDisplayNames: [String: String],
-        sinceMs: Int64?,
-        untilMs: Int64?,
-        updatedSinceMs: Int64?,
-        selectedHistoryId: String?,
-        offset: Int,
-        limit: Int
-    ) async -> [String: ShotPhysicsSummary] {
-        let query = beanQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let scoped = selectedHistoryId.map { target in entries.filter { $0.observation.id == target } } ?? entries
-        let matching = scoped.filter { entry in
-            let obs = entry.observation
-            let notes = entry.notes
-            let effectiveName = notes.beanId.flatMap { id in
-                let d = beanDisplayNames[id]
-                return (d?.isEmpty == false) ? d : nil
-            } ?? notes.beanName
-            let obsTs = obs.endedAtMs ?? obs.startedAtMs
-            let effectiveUpdatedTs = max(obsTs, notes.notesUpdatedAtMs ?? 0)
-            return (curveId == nil || obs.curveId == curveId)
-                && (beanId == nil || notes.beanId == beanId)
-                && (sinceMs == nil || obs.startedAtMs >= sinceMs!)
-                && (untilMs == nil || obs.startedAtMs <= untilMs!)
-                && (updatedSinceMs == nil || effectiveUpdatedTs >= updatedSinceMs!)
-                && (query.isEmpty
-                    || effectiveName?.localizedCaseInsensitiveContains(query) == true
-                    || notes.beanName?.localizedCaseInsensitiveContains(query) == true)
-        }
-        let clampedOffset = min(max(offset, 0), 500)
-        let clampedLimit = min(max(limit, 1), DomainReadOnlyQuery.extractionHistoryMaxLimit)
-        let pageEntries = Array(matching.dropFirst(clampedOffset).prefix(clampedLimit))
-        guard !pageEntries.isEmpty else { return [:] }
-
-        var curveCache: [String: ShotPhysicsCurveReference?] = [:]
-        var result: [String: ShotPhysicsSummary] = [:]
-        for entry in pageEntries {
-            let shotId = entry.observation.id
-            guard let samples = try? await dataSource.loadExtractionSamples(shotId: shotId),
-                  !samples.isEmpty else {
-                continue
-            }
-            let cId = entry.observation.curveId
-            let curveRef: ShotPhysicsCurveReference?
-            if let cached = curveCache[cId] {
-                curveRef = cached
-            } else {
-                let resolved = await resolvePhysicsCurveReference(curveId: cId)
-                curveCache[cId] = resolved
-                curveRef = resolved
-            }
-            result[shotId] = ShotPhysicsDiagnostics.analyze(points: samples, curve: curveRef).summary
-        }
-        return result
     }
 
     // MARK: - Seen-ID Allowlist Capture (Read-Before-Mutate)
@@ -1527,11 +1584,12 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .extractionHistory:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "List saved extraction observations, tasting notes, and smoothed `physicsDiagnostics` summaries (authoritative status, stopReason, curveId, curveName, slot, slotLabel, duration, finalWeightGrams, bean/grind/taste notes, plus `firstDripSeconds`, `meanPuckResistance`, `resistanceSlopePerSec`, `transientChannelSpikeCount`, `machinePlusPuckRetentionMl`, `steadyStateTempDriftC`), optionally filtered by curve, bean, or timestamps. Returns up to 200 items per call (default limit=50, max 200; omit limit or pass 50..200 to avoid small-page loops).",
+                description: "List saved extraction observations, tasting notes, smoothed `physicsDiagnostics` summaries, and same-curve `consistencyReport` baselines (authoritative status, stopReason, curveId, curveName, slot, slotLabel, duration, finalWeightGrams, bean/grind/taste notes, plus `firstDripSeconds`, `meanPuckResistance`, `resistanceSlopePerSec`, `transientChannelSpikeCount`, `machinePlusPuckRetentionMl`, `steadyStateTempDriftC`, and `consistencyReport`), optionally filtered by exact `shotId`, curve, bean, or timestamps. Pass `shotId` to fetch one specific shot directly; omit `limit` or pass 10..200 for comparison lookups (default 50, max 200) and avoid repeating identical calls.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
+                    "shotId": {"type": "string", "description": "Optional exact shotId filter to fetch one specific extraction directly."},
                     "curveId": {"type": "string"},
                     "beanId": {"type": "string"},
                     "beanQuery": {"type": "string"},

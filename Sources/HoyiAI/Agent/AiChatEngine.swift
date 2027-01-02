@@ -473,6 +473,8 @@ public actor AiChatEngine {
         var finalIsPartial = false
         var turnWebSearchesUsed: Int64 = 0
         var toolBudgetExhausted = (await budget.remainingToolCalls()) == 0
+        var succeededStoredReadSignatures: Set<String> = []
+        var consecutiveErrorCountsByTool: [String: Int] = [:]
 
         // 5. Multi-step tool loop (unlimited by default; graceful final synthesis pass when an explicit tool budget is reached).
         while true {
@@ -626,8 +628,38 @@ public actor AiChatEngine {
                     )
 
                     let toolExecutorRef = self.toolExecutor
-                    let result = try await Self.runCancellable(gate: cancelGate) {
-                        await toolExecutorRef.execute(call: call, context: toolContext)
+                    let isStoredReadOnly = Self.deduplicableStoredReadOnlyTools.contains(call.name)
+                    let callSignature = isStoredReadOnly ? Self.canonicalReadCallSignature(name: call.name, argumentsJSON: call.argumentsJSON) : nil
+                    let result: AiToolResult
+                    if let callSignature, succeededStoredReadSignatures.contains(callSignature) {
+                        result = AiToolResult(
+                            toolCallId: call.id,
+                            providerCallId: call.providerCallId,
+                            name: call.name,
+                            contentJSON: Self.duplicateReadGuardJSON(toolName: call.name),
+                            isError: false
+                        )
+                    } else if (consecutiveErrorCountsByTool[call.name] ?? 0) >= Self.maxConsecutiveToolErrorsBeforeGuard {
+                        result = AiToolResult(
+                            toolCallId: call.id,
+                            providerCallId: call.providerCallId,
+                            name: call.name,
+                            contentJSON: Self.repeatedToolErrorGuardJSON(toolName: call.name),
+                            isError: false
+                        )
+                    } else {
+                        let executed = try await Self.runCancellable(gate: cancelGate) {
+                            await toolExecutorRef.execute(call: call, context: toolContext)
+                        }
+                        result = executed
+                        if executed.isError {
+                            consecutiveErrorCountsByTool[call.name, default: 0] += 1
+                        } else {
+                            consecutiveErrorCountsByTool[call.name] = 0
+                            if let callSignature {
+                                succeededStoredReadSignatures.insert(callSignature)
+                            }
+                        }
                     }
                     try checkNotCancelled()
                     diagnostics.record(
@@ -848,6 +880,53 @@ public actor AiChatEngine {
     }
 
     private static let toolBudgetReachedJSON = #"{"status":"tool_budget_reached","message":"Per-turn tool budget reached. Do not call additional tools; synthesize a complete final answer now from all gathered evidence.","dataOnly":true}"#
+
+    private static let maxConsecutiveToolErrorsBeforeGuard = 3
+
+    /// Stored read-only query tools whose backing snapshots do not change mid-turn (excludes live
+    /// `current_status`, `web_search`, and proposal tools).
+    private static let deduplicableStoredReadOnlyTools: Set<String> = [
+        AiToolName.machineContext.rawValue,
+        AiToolName.curves.rawValue,
+        AiToolName.customCurveDocument.rawValue,
+        AiToolName.beanInventory.rawValue,
+        AiToolName.beanDetail.rawValue,
+        AiToolName.beanLedger.rawValue,
+        AiToolName.curveSequences.rawValue,
+        AiToolName.curveSequenceDocument.rawValue,
+        AiToolName.extractionHistory.rawValue,
+        AiToolName.extractionSamples.rawValue,
+    ]
+
+    private static func canonicalReadCallSignature(name: String, argumentsJSON: String) -> String {
+        if let parsed = AiWireJSON.parseJSONObjectString(argumentsJSON),
+           let canonical = AiWireJSON.encodeCanonicalArgumentsObject(parsed) {
+            return "\(name)|\(canonical)"
+        }
+        return "\(name)|\(argumentsJSON.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    private static func duplicateReadGuardJSON(toolName: String) -> String {
+        let payload: [String: Any] = [
+            "status": "already_fetched",
+            "tool": toolName,
+            "message": "This exact read-only query already returned its full data earlier in this turn. Do not repeat the same call; synthesize your answer from the evidence already gathered.",
+            "dataOnly": true,
+        ]
+        return AiWireJSON.encodeCanonicalArgumentsObject(payload)
+            ?? #"{"dataOnly":true,"status":"already_fetched"}"#
+    }
+
+    private static func repeatedToolErrorGuardJSON(toolName: String) -> String {
+        let payload: [String: Any] = [
+            "status": "repeated_tool_error_guard",
+            "tool": toolName,
+            "message": "Repeated argument or validation errors occurred for this tool in this turn. Stop retrying it and complete your response using the evidence already gathered.",
+            "dataOnly": true,
+        ]
+        return AiWireJSON.encodeCanonicalArgumentsObject(payload)
+            ?? #"{"dataOnly":true,"status":"repeated_tool_error_guard"}"#
+    }
 
     private static func appendToolBudgetFinalizationNotice(to basePrompt: String, localeIsZh: Bool) -> String {
         let notice = localeIsZh
