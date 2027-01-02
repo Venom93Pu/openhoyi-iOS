@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import HoyiData
+import HoyiDiagnostics
 import HoyiProtocol
 import HoyiSession
 @testable import HoyiAI
@@ -359,5 +360,256 @@ struct AiDeepReviewHistoryGuardTests {
         #expect(guardFlags.count("already_fetched") >= 1)
         #expect(guardFlags.count("repeated_tool_error_guard") >= 1)
         #expect(ds.sampleLoadCounter.count(obs.id) == 1)
+    }
+
+    @Test("extraction_history normalizes empty filters, reports unfilteredTotal/allRecordsReturned, and keeps all tools intact on soft cache hits")
+    func testFilterNormalizationAllHistorySoftCacheAndSanitizedDiagnostics() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ai-loop-converge-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .live, baseDirectory: base)
+        try sandbox.prepareDirectories()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+
+        let vault = InMemoryCredentialVault()
+        let keyStore = AiKeyStore(vault: vault, preferencesDirectory: sandbox.preferencesDirectory)
+        let profile = AiProviderPresetCatalog.defaultDeepSeekProfile()
+        try keyStore.save(apiKey: "sk-test-loop-key", forProfileId: profile.id)
+        let profileStore = try AiProviderProfileStore(sandbox: sandbox, keyStore: keyStore)
+        let sessionStore = AiSessionStore(sandbox: sandbox, keyStore: keyStore)
+        let usageStore = AiUsageStore(sandbox: sandbox)
+        let transport = AiSafeTransport(keyStore: keyStore)
+        let traceStore = TraceStore(directory: sandbox.tracesDirectory)
+        let diagnostics = AiDiagnosticRecorder(traceStore: traceStore)
+
+        let journalStore = try BrewJournalStore(sandbox: sandbox, clock: { nowMs })
+        let entries: [BrewJournalEntry] = (1...3).map { idx in
+            let obs = BrewJournalObservation(
+                id: "shot-loop-\(idx)",
+                curveId: "factory-v3-001",
+                startedAtMs: nowMs - Int64(idx * 60_000),
+                endedAtMs: nowMs - Int64(idx * 60_000 - 28_000),
+                elapsedMs: 28_000,
+                status: .ended,
+                reason: "TARGET_WEIGHT",
+                weightHundredthsGram: 3_800
+            )
+            return BrewJournalEntry(observation: obs, notes: BrewJournalNotes(beanId: "bean-ethiopia"))
+        }
+        let samplesById = Dictionary(uniqueKeysWithValues: entries.map { ($0.observation.id, makeShotPoints()) })
+        let ds = StubDeepReviewDataSource(
+            entries: entries,
+            samplesByShotId: samplesById,
+            pinnedGhostId: nil,
+            journalStore: journalStore
+        )
+        let registry = AiToolRegistry(dataSource: ds)
+        let scope = AiReadOnlyToolScope(selectedHistoryId: "shot-loop-1", capturedAtEpochMs: nowMs)
+        let execCtx = AiToolExecutionContext(profile: profile, scope: scope)
+
+        // 1. Empty-string filters normalize to nil -> returns all 3 shots with allRecordsReturned=true & unfilteredTotal=3.
+        let emptyFilterRes = await registry.execute(
+            call: AiToolCall(id: "e1", name: "extraction_history", argumentsJSON: #"{"shotId":"","curveId":"  ","beanId":"","beanQuery":""}"#),
+            context: execCtx
+        )
+        #expect(emptyFilterRes.isError == false)
+        let emptyFilterRoot = try parseJSON(emptyFilterRes.contentJSON)
+        #expect((emptyFilterRoot["items"] as? [[String: Any]])?.count == 3)
+        #expect(emptyFilterRoot["unfilteredTotal"] as? Int == 3)
+        #expect(emptyFilterRoot["allRecordsReturned"] as? Bool == true)
+
+        // 2. Zero-match filter returns actionable hint + unfilteredTotal=3.
+        let zeroMatchRes = await registry.execute(
+            call: AiToolCall(id: "e2", name: "extraction_history", argumentsJSON: #"{"curveId":"nonexistent-curve"}"#),
+            context: execCtx
+        )
+        #expect(zeroMatchRes.isError == false)
+        let zeroRoot = try parseJSON(zeroMatchRes.contentJSON)
+        #expect((zeroRoot["items"] as? [[String: Any]])?.isEmpty == true)
+        #expect(zeroRoot["unfilteredTotal"] as? Int == 3)
+        #expect((zeroRoot["hint"] as? String)?.contains("3") == true)
+
+        // 3. Invalid filter ordering (sinceMs > untilMs) maps to isError=true.
+        let badRangeRes = await registry.execute(
+            call: AiToolCall(id: "e3", name: "extraction_history", argumentsJSON: #"{"sinceMs":5000,"untilMs":1000}"#),
+            context: execCtx
+        )
+        #expect(badRangeRes.isError == true)
+
+        // 4. Engine softly caches unfiltered re-queries after allRecordsReturned=true WITHOUT pruning any tool,
+        //    and continues executing explicitly filtered queries cleanly.
+        let stepCounter = AtomicCounter()
+        let flags = AtomicCounter()
+        let allToolsAlwaysIntact = AtomicCounter()
+        let filteredQuerySucceeded = AtomicCounter()
+
+        let adapter = FakeWireAdapter { req in
+            let toolNames = Set(req.tools.map(\.name))
+            if toolNames.contains("extraction_history")
+                && toolNames.contains("custom_curve_document")
+                && toolNames.contains("propose_custom_curve")
+                && toolNames.contains("propose_brew_review") {
+                _ = allToolsAlwaysIntact.increment("intact")
+            }
+            for msg in req.messages where msg.role == .tool {
+                for res in msg.toolResults {
+                    if res.contentJSON.contains("all_history_already_fetched") {
+                        _ = flags.increment("all_history")
+                    }
+                    if res.toolCallId == "c3" && res.contentJSON.contains("shot-loop-1") && !res.contentJSON.contains("all_history_already_fetched") {
+                        _ = filteredQuerySucceeded.increment("filtered")
+                    }
+                }
+            }
+            let step = stepCounter.increment("step")
+            switch step {
+            case 1:
+                return AiCanonicalCompletion(
+                    finishReason: .toolCalls,
+                    text: "",
+                    toolCalls: [AiToolCall(id: "c1", name: "extraction_history", argumentsJSON: #"{}"#)]
+                )
+            case 2:
+                // Unfiltered re-query with tweaked limit after all 3 records returned -> soft all_history_already_fetched.
+                return AiCanonicalCompletion(
+                    finishReason: .toolCalls,
+                    text: "",
+                    toolCalls: [AiToolCall(id: "c2", name: "extraction_history", argumentsJSON: #"{"limit":10}"#)]
+                )
+            case 3:
+                // Explicitly filtered query MUST still execute cleanly without being pruned or blocked.
+                return AiCanonicalCompletion(
+                    finishReason: .toolCalls,
+                    text: "",
+                    toolCalls: [AiToolCall(id: "c3", name: "extraction_history", argumentsJSON: #"{"beanId":"bean-ethiopia","limit":5}"#)]
+                )
+            default:
+                return AiCanonicalCompletion(finishReason: .stop, text: "已保留全部工具并完成最终复盘。")
+            }
+        }
+
+        let engine = AiChatEngine(
+            profileStore: profileStore,
+            keyStore: keyStore,
+            sessionStore: sessionStore,
+            usageStore: usageStore,
+            transport: transport,
+            toolExecutor: registry,
+            diagnostics: diagnostics,
+            adapterProvider: { _ in adapter }
+        )
+
+        let outcome = try await engine.sendTurn(
+            AiTurnInput(text: "请深度复盘", selectedHistoryId: "shot-loop-1", localeIsZh: true)
+        )
+        #expect(outcome.assistantMessage.text.contains("最终复盘"))
+        #expect(flags.count("all_history") >= 1)
+        #expect(allToolsAlwaysIntact.count("intact") == 4)
+        #expect(filteredQuerySucceeded.count("filtered") == 1)
+
+        // Verify sanitized diagnostics include outcome & argKeys with zero raw filter values.
+        let traceFiles = try FileManager.default.contentsOfDirectory(at: sandbox.tracesDirectory, includingPropertiesForKeys: nil)
+        let traceText = try traceFiles.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+        #expect(traceText.contains(#""outcome":"all_history_fetched""#))
+        #expect(traceText.contains(#""argKeys":"beanId,limit""#))
+        #expect(!traceText.contains("bean-ethiopia"))
+    }
+
+    @Test("AiChatEngine keeps forward pagination and multi-filter queries completely unrestricted")
+    func testForwardPaginationAndMultipleFilteredQueriesStayUnrestricted() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ai-page-loop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .live, baseDirectory: base)
+        try sandbox.prepareDirectories()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+
+        let vault = InMemoryCredentialVault()
+        let keyStore = AiKeyStore(vault: vault, preferencesDirectory: sandbox.preferencesDirectory)
+        let profile = AiProviderPresetCatalog.defaultDeepSeekProfile()
+        try keyStore.save(apiKey: "sk-test-page-key", forProfileId: profile.id)
+        let profileStore = try AiProviderProfileStore(sandbox: sandbox, keyStore: keyStore)
+        let sessionStore = AiSessionStore(sandbox: sandbox, keyStore: keyStore)
+        let usageStore = AiUsageStore(sandbox: sandbox)
+        let transport = AiSafeTransport(keyStore: keyStore)
+
+        let journalStore = try BrewJournalStore(sandbox: sandbox, clock: { nowMs })
+        let entries: [BrewJournalEntry] = (1...6).map { idx in
+            let obs = BrewJournalObservation(
+                id: "shot-pg-\(idx)",
+                curveId: "factory-v3-001",
+                startedAtMs: nowMs - Int64(idx * 60_000),
+                endedAtMs: nowMs - Int64(idx * 60_000 - 28_000),
+                elapsedMs: 28_000,
+                status: .ended,
+                reason: "TARGET_WEIGHT",
+                weightHundredthsGram: 3_600
+            )
+            return BrewJournalEntry(observation: obs, notes: BrewJournalNotes(beanId: "bean-ethiopia"))
+        }
+        let samplesById = Dictionary(uniqueKeysWithValues: entries.map { ($0.observation.id, makeShotPoints()) })
+        let ds = StubDeepReviewDataSource(
+            entries: entries,
+            samplesByShotId: samplesById,
+            pinnedGhostId: nil,
+            journalStore: journalStore
+        )
+        let registry = AiToolRegistry(dataSource: ds)
+
+        // A. Legitimate forward pagination across 6 pages (limit=1, offset=0..5) succeeds cleanly with all tools intact.
+        let pageStep = AtomicCounter()
+        let pageAdapter = FakeWireAdapter { req in
+            #expect(req.tools.contains { $0.name == "extraction_history" })
+            let step = pageStep.increment("step")
+            if step <= 6 {
+                return AiCanonicalCompletion(
+                    finishReason: .toolCalls,
+                    text: "",
+                    toolCalls: [AiToolCall(id: "p\(step)", name: "extraction_history", argumentsJSON: #"{"beanId":"bean-ethiopia","limit":1,"offset":\#(step - 1)}"#)]
+                )
+            }
+            return AiCanonicalCompletion(finishReason: .stop, text: "顺序翻页完成。")
+        }
+
+        let pageEngine = AiChatEngine(
+            profileStore: profileStore,
+            keyStore: keyStore,
+            sessionStore: sessionStore,
+            usageStore: usageStore,
+            transport: transport,
+            toolExecutor: registry,
+            adapterProvider: { _ in pageAdapter }
+        )
+        let pageOutcome = try await pageEngine.sendTurn(AiTurnInput(text: "逐页查看", localeIsZh: true))
+        #expect(pageOutcome.assistantMessage.text == "顺序翻页完成。")
+
+        // B. Distinct filtered queries across 6 different curves never get artificially pruned or capped.
+        let filterStep = AtomicCounter()
+        let filterAdapter = FakeWireAdapter { req in
+            #expect(req.tools.contains { $0.name == "extraction_history" })
+            let step = filterStep.increment("step")
+            if step <= 6 {
+                return AiCanonicalCompletion(
+                    finishReason: .toolCalls,
+                    text: "",
+                    toolCalls: [AiToolCall(id: "f\(step)", name: "extraction_history", argumentsJSON: #"{"curveId":"curve-\#(step)","limit":10}"#)]
+                )
+            }
+            return AiCanonicalCompletion(finishReason: .stop, text: "多条件筛选完成。")
+        }
+
+        let filterEngine = AiChatEngine(
+            profileStore: profileStore,
+            keyStore: keyStore,
+            sessionStore: sessionStore,
+            usageStore: usageStore,
+            transport: transport,
+            toolExecutor: registry,
+            adapterProvider: { _ in filterAdapter }
+        )
+        let filterOutcome = try await filterEngine.sendTurn(AiTurnInput(text: "多曲线对比", localeIsZh: true))
+        #expect(filterOutcome.assistantMessage.text == "多条件筛选完成。")
     }
 }

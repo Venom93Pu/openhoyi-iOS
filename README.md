@@ -6,7 +6,7 @@
 
 **面向 iPad 吧台与 iPhone 的原生 HOYI 咖啡机中控应用**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.14.1-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.1)
+[![Latest Release](https://img.shields.io/badge/Release-v0.14.2-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.2)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-步免费自签安装)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#源码编译)
@@ -119,7 +119,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 - **全模型通用的 AI 视觉复盘与统一入口**：在「设置 → HOYI.AI 顾问」一站式管理模型视觉能力标识、自动三行点评总开关、视觉快评子开关（保留 Keychain Grant v2 独立隐私确认并在切换模型服务商、接口地址或密钥后自动重置）以及全 App 唯一的深度复盘无底关键帧开关（可一键直达「设备 → 镜头」）。历史详情页收口为唯一动态复盘主按钮与真实数据来源徽章（`曲线 + 无底画面` / `仅曲线`），自动按本杯遥测节点与通道峰值抽帧生成去 EXIF 的 3×3 关键帧时间轴拼图（外加异常特写，未校准片段诚实仅标视频自身秒数），通配 DeepSeek Flash / OpenAI / Claude / Gemini 四协议；手写打星条更名为「个人冲后速记」，与 AI 自动点评彻底区分。
 
 ### HOYI.AI 冲煮顾问、全模块确认卡片与高清长图分享
-- **原生接入四大主流模型，深度复盘高效且支持关窗后台运行（v0.14.1）**：支持 **DeepSeek 官方、OpenAI 兼容接口（含本地 Ollama）、Anthropic Claude、Google Gemini**；取消默认的分析次数和总时长上限，单杯深度复盘支持按单杯精准查询并只读对比同豆/同曲线往期记录与实时复现度基线（`consistencyReport`，同步对齐 Open MCP），同时内置同轮重复查询护栏与物理诊断缓存，告别反复查历史打转；执行过程中可直接点击 `×` 关闭小窗让任务继续在后台跑，首页/豆单/曲线/萃取各入口以零抖动状态点呈现「分析中 / 已完成待查看 / 失败」，重开保留当前聚焦单杯，并在短时切后台或锁屏时申请系统有界后台保活；完整读懂 1–20 段高级曲线与内置高级模板，可开启冲后自动三行简评（自动跟随 App 当前中文 / English 界面语言，并在余滴落定后基于真实成杯液重生成），也能发豆袋照片或 PDF 冲煮笔记一起讨论。
+- **原生接入四大主流模型，无状态推理链不断档且支持关窗后台运行（v0.14.2）**：支持 **DeepSeek 官方、OpenAI 兼容与原生 Responses API（含本地 Ollama）、Anthropic Claude、Google Gemini**；针对 OpenAI `/v1/responses` 无状态思考模式自动携带 `include: ["reasoning.encrypted_content"]` 并在同轮工具循环内原序回传加密推理项（落盘前自动剥离），根治工具调用间“推理失忆”导致的反复重查历史问题；取消默认的分析次数和总时长上限、不摘除模型工具列表，单杯深度复盘支持按单杯精准查询、空字符串过滤归一化、`unfilteredTotal`/`allRecordsReturned` 透明回传、实时复现度基线（`consistencyReport`，同步对齐 Open MCP）与温和软缓存，并补充零 PII 脱敏诊断字段；执行过程中可直接点击 `×` 关闭小窗让任务继续在后台跑，各入口以零抖动状态点呈现「分析中 / 已完成待查看 / 失败」，重开保留聚焦单杯并在短时切后台或锁屏时申请系统有界后台保活；完整读懂 1–20 段高级曲线与内置高级模板，支持语言一致的冲后自动三行简评与豆袋/PDF 讨论。
 - **全模块智能提案卡片，一点生效、随时撤销**：对话里可直接请 AI 帮你盘点校准豆仓余量、标记豆子喝完或恢复、切换默认豆、称豆备粉、调整曲线名称与烘焙分类、绑定快捷槽位（含内置高级模板），或批量清理无效萃取记录与旧曲线（单轮最多 6 张卡片）。常规调整支持卡片内一键生效并原位撤销，删除类操作保留红色二次确认与按条勾选；所有变更均须先查询再建议，绝不静默改写你的数据，也绝不直接控机。
 - **AI 报告导出高清长图，支持与历史曲线自由组合**：每条 AI 分析都能一键排成 1080px 瓷白或深黑高清长图，按需勾选附带 6+1 萃取曲线、豆种品鉴、粉饼状态与吧台署名；在历史曲线分享页里也可以勾选附带该杯的 AI 分析报告，支持保存到相册、系统分享或复制纯文本。
 - **和曲线编辑器双向配合**：在曲线编辑器里可以按当前默认豆一键请 AI 起草推荐曲线，也可以把 AI 提案带进编辑器点图微调，或者把写到一半的草稿发给 AI 复核优化。
@@ -142,7 +142,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 一个安装包同时支持 **iPad 和 iPhone**，使用个人免费 Apple ID 自签仅占 **1 个名额**，无需越狱，也无需付费开发者账号。
 
 1. **下载未签名安装包**
-   前往 [GitHub Releases（v0.14.1）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.1) 下载 [`OpenHOYI-v0.14.1-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.1/OpenHOYI-v0.14.1-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
+   前往 [GitHub Releases（v0.14.2）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.2) 下载 [`OpenHOYI-v0.14.2-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.2/OpenHOYI-v0.14.2-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
 2. **使用任意自签工具安装**
    - **SideStore（推荐，日常免连电脑）**：在 iPad / iPhone 上打开 SideStore，点左上角「+」选中刚下载的 IPA 即可签名安装。
    - **AltStore**：电脑启动 AltServer 并连在同一 Wi-Fi（或 USB），在设备端用 AltStore 导入 IPA 安装。
@@ -211,22 +211,23 @@ open OpenHOYI.xcodeproj
 以上真机与实网场景均建议你在初次使用时留在咖啡机旁逐步确认，发现问题欢迎提交 [Issue](https://github.com/Venom93Pu/openhoyi-iOS/issues)。
 
 <details>
-<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.14.1）</strong></summary>
+<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.14.2）</strong></summary>
 
-#### 自动测试与发布门禁实测（`v0.14.1` · 单测 / Mock / 模拟器已验）
+#### 自动测试与发布门禁实测（`v0.14.2` · 单测 / Mock / 模拟器已验）
 
 | 门禁项目 | 实测结果 |
 |---|---|
-| SwiftPM 全量单元测试（8 个 Target） | **787 / 787 PASS**（48 XCTest + 739 Swift Testing：`HoyiProtocolTests` 54、`HoyiSessionTests` 72、`HoyiBluetoothTests` 81、`HoyiDataTests` 223、`HoyiDiagnosticsTests` 18、`HoyiPresentationTests` 143、`HoyiAITests` 121、`HoyiNetworkTests` 75；新增 `AiDeepReviewHistoryGuardTests`、录像旋转与录制锁角回归测试、`ShotVideoKeyframeTests` 旋转拼图测试与 `OpenMcpPhysicsDiagnosticsTests` 复现度对齐测试，0 告警） |
+| SwiftPM 全量单元测试（8 个 Target） | **790 / 790 PASS**（48 XCTest + 742 Swift Testing：`HoyiProtocolTests` 54、`HoyiSessionTests` 72、`HoyiBluetoothTests` 81、`HoyiDataTests` 223、`HoyiDiagnosticsTests` 18、`HoyiPresentationTests` 143、`HoyiAITests` 124、`HoyiNetworkTests` 75；新增 Responses API `reasoning.encrypted_content` 同轮回传与落盘剥离回归测试、`extraction_history` 空白过滤归一化 / `allRecordsReturned` / 全工具保留与零 PII 诊断测试，0 告警） |
 | Web Share v3 跨端解码测试（Node） | **17 / 17 PASS**（`scripts/test_web_curve_v3.mjs`；`node --check website/curve/curve.js` & `website/app.js` 均 OK，零 RUM/统计代码） |
-| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | `v0.14.1` 定向回归套件双端 **2 / 2 用例（4 / 4 设备运行）PASS**：`M5bAiWorkbenchUITests` 1/1（iPad 232.3s / iPhone 235.6s）、`M8ShotVideoCaptureUITests` 1/1（iPad 197.0s / iPhone 206.2s），验证 HOYI.AI 工作台与入口状态徽标、无底录像自适应回放及横竖屏布局零回归 |
-| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`153,574` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 真机栈深红线） |
-| OpenSpec 严格校验 & `Info.plist` | Active **37 / 37 PASS** & Archived **31 / 31 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist` 与 `Config/OpenHOYI.entitlements.example` 均 OK（默认免费自签零激活 `.entitlements`、23 组 `PreferenceGroup` 零改动） |
+| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | `v0.14.2` 定向回归套件双端 **1 / 1 用例（2 / 2 设备运行）PASS**：`M5bAiWorkbenchUITests` 1/1（iPad 150.6s / iPhone 170.7s），验证 HOYI.AI 工作台、后台状态徽标与工具进度呈现零回归 |
+| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`153,665` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 真机栈深红线） |
+| OpenSpec 严格校验 & `Info.plist` | Active **37 / 37 PASS** & Archived **32 / 32 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist` 与 `Config/OpenHOYI.entitlements.example` 均 OK（默认免费自签零激活 `.entitlements`、23 组 `PreferenceGroup` 零改动） |
 | 公开仓隐私与安全审计（`scripts/audit_public_safety.py`） | **0 findings**（全量提交历史、远端配置与工作树零公司信息、零密钥、零本机绝对路径） |
-| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.14.1-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.1/OpenHOYI-v0.14.1-unsigned.ipa)（约 30.10 MiB）：`34b50c9d9e3bb1f7b5250280da51b12a0a7e81ef908603b3262354dc98d092ac`（[Release v0.14.1](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.1)） |
+| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.14.2-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.2/OpenHOYI-v0.14.2-unsigned.ipa)（约 30.11 MiB）：`902979631b39436b37c46a79c721f110e8dc8990a720421e8fd9bc2046767ec1`（[Release v0.14.2](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.2)） |
 
 #### 待真机与付费开发者账号验收明细（真实 HOYI 硬件与实网环境）
 
+- **OpenAI 官方 `/v1/responses` 高推理深度实网复盘（`v0.14.2`）**：在真实 iPad / iPhone 上使用真实 OpenAI API Key 开启思考模式（如 `gpt-6.3-astra` / `高` 推理强度）运行多步工具深度复盘，验证 `reasoning.encrypted_content` 实网同轮回传消除反复查询 `extraction_history` 循环，并在诊断包中核对 `responsesApi=true` 与 `replayedReasoning` 计数正常落盘。
 - **真实相机横竖屏录拍、实网 AI 深度复盘与切后台保活（`v0.14.1`）**：在物理 iPhone（无线镜头伴侣横置/竖置）与 iPad 上验证 `AVCaptureDevice.RotationCoordinator` 水平方向实时采集、录制中转动设备不中断、二维码扫码横屏预览方向、相册无损旋转导出；在真实多模型联网环境下验证单杯深度复盘跨杯对比收敛效率，以及 App 切入系统后台或锁屏时的有界后台任务保活边界。
 
 - **付费 Apple Developer 签名下的原生私有 iCloud 与共享 AI 钥匙串（`v0.14.0`）**：使用付费开发者账号配置 `Config/OpenHOYI.entitlements` 后，实机验证原生私有隐藏 iCloud 容器（`coffee-hub/v1/`）在 iPad / iPhone 与兼容豆仓应用间的跨设备双向同步、离线冲突收敛与冷启动 `.icloud` 占位文件拉取，验证 `coffeehub.ai.keys.v1` 共享 iCloud 钥匙串跨应用同步与 Grant v2 版本轮换，以及同设备 `beanhub://bean/<id>` ↔ `openhoyi://brew?beanId=<id>` 深链往返与萃取中拦截提示。

@@ -274,9 +274,11 @@ struct OpenAIResponsesAdapterTests {
         #expect(body["reasoning_effort"] == nil)
         #expect(body["response_format"] == nil)
 
-        // Reasoning effort only emits effort ("high"), never "none".
+        // Reasoning effort only emits effort ("high"), never "none", and requests encrypted_content for stateless replay.
         let reasoning = try #require(body["reasoning"] as? [String: Any])
         #expect((reasoning["effort"] as? String) == "high")
+        let include = try #require(body["include"] as? [String])
+        #expect(include == ["reasoning.encrypted_content"])
 
         // JSON object text format.
         let textObj = try #require(body["text"] as? [String: Any])
@@ -344,6 +346,7 @@ struct OpenAIResponsesAdapterTests {
         let noThinkBodyData = try #require(reqNoThink.httpBody)
         let noThinkBody = try #require(JSONSerialization.jsonObject(with: noThinkBodyData) as? [String: Any])
         #expect(noThinkBody["reasoning"] == nil)
+        #expect(noThinkBody["include"] == nil)
         #expect(noThinkBody["instructions"] == nil)
         #expect(noThinkBody["tools"] == nil)
         #expect(noThinkBody["text"] == nil)
@@ -958,5 +961,144 @@ struct OpenAIResponsesAdapterTests {
         for item in req2Input {
             #expect(item["reasoning_content"] == nil)
         }
+    }
+
+    @Test("responsesStatelessToolLoopIncludesAndReplaysEncryptedReasoningItemsWithinTurnOnlyAndStripsOnPersist")
+    func responsesStatelessToolLoopIncludesAndReplaysEncryptedReasoningItemsWithinTurnOnlyAndStripsOnPersist() async throws {
+        let (base, sandbox, keyStore) = try makeSandbox(prefix: "resp-enc-reason")
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let traceStore = TraceStore(directory: sandbox.tracesDirectory)
+        let diagnostics = AiDiagnosticRecorder(traceStore: traceStore)
+        let profileStore = try AiProviderProfileStore(sandbox: sandbox, keyStore: keyStore)
+        let sessionStore = AiSessionStore(sandbox: sandbox, keyStore: keyStore, diagnostics: diagnostics)
+        let usageStore = AiUsageStore(sandbox: sandbox)
+
+        let profile = makeOpenAIGpt6Profile(id: "openai-gpt63-astra", modelId: "gpt-6.3-astra")
+        _ = try await profileStore.upsertProfile(profile)
+        _ = try await profileStore.setActiveProfile(id: profile.id)
+        try keyStore.save(apiKey: "sk-openai-gpt63-test-1234", forProfileId: profile.id)
+
+        let routeId = "resp-enc-\(UUID().uuidString)"
+        defer { AiStubURLProtocol.unregister(routeId: routeId) }
+        let requestCounter = AtomicBox(0)
+
+        AiStubURLProtocol.register(routeId: routeId) { _ in
+            let step = requestCounter.modify { c -> Int in c += 1; return c }
+            if step == 1 {
+                let sse = """
+                event: response.output_item.done
+                data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_astra_01","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"查单杯历史"}],"encrypted_content":"gAAAAAB_ENCRYPTED_REASONING_TOKEN_01"}}
+
+                event: response.output_item.done
+                data: {"type":"response.output_item.done","output_index":1,"item":{"id":"fc_astra_01","type":"function_call","call_id":"call_astra_1","name":"extraction_history","arguments":"{\\"shotId\\":\\"shot-1\\"}"}}
+
+                event: response.completed
+                data: {"type":"response.completed","response":{"id":"resp_astra_1","status":"completed","output":[{"id":"rs_astra_01","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"查单杯历史"}],"encrypted_content":"gAAAAAB_ENCRYPTED_REASONING_TOKEN_01"},{"id":"fc_astra_01","type":"function_call","call_id":"call_astra_1","name":"extraction_history","arguments":"{\\"shotId\\":\\"shot-1\\"}"}],"usage":{"input_tokens":200,"output_tokens":35,"output_tokens_details":{"reasoning_tokens":20}}}}
+
+                """
+                return .sse(chunks: [Data(sse.utf8)])
+            } else {
+                let sse = """
+                event: response.output_text.delta
+                data: {"type":"response.output_text.delta","item_id":"msg_astra_2","output_index":0,"delta":"复盘完成。"}
+
+                event: response.completed
+                data: {"type":"response.completed","response":{"id":"resp_astra_2","status":"completed","output":[],"usage":{"input_tokens":350,"output_tokens":20,"output_tokens_details":{"reasoning_tokens":8}}}}
+
+                """
+                return .sse(chunks: [Data(sse.utf8)])
+            }
+        }
+
+        let transport = AiSafeTransport(
+            keyStore: keyStore,
+            diagnostics: diagnostics,
+            protocolClasses: [AiStubURLProtocol.self],
+            extraStaticHeaders: [AiStubURLProtocol.routeHeaderName: routeId],
+            retryPolicy: AiRetryPolicy(sleepNanoseconds: { _ in try Task.checkCancellation() })
+        )
+        let toolExecutor = FakeToolExecutor { call, _ in
+            AiToolResult(
+                toolCallId: call.id,
+                providerCallId: call.providerCallId,
+                name: call.name,
+                contentJSON: #"{"dataOnly":true,"items":[{"shotId":"shot-1"}],"status":"available","total":1,"truncated":false}"#
+            )
+        }
+
+        let engine = AiChatEngine(
+            profileStore: profileStore,
+            keyStore: keyStore,
+            sessionStore: sessionStore,
+            usageStore: usageStore,
+            transport: transport,
+            toolExecutor: toolExecutor,
+            diagnostics: diagnostics
+        )
+
+        let outcome = try await engine.sendTurn(
+            AiTurnInput(text: "深度复盘这杯", thinkingEnabled: true, reasoningEffort: .high, localeIsZh: true)
+        )
+        #expect(outcome.assistantMessage.text == "复盘完成。")
+
+        let recorded = AiStubURLProtocol.recordedRequests(for: routeId)
+        #expect(recorded.count == 2)
+
+        // Round 1 includes `reasoning.encrypted_content`.
+        let req1Body = try #require(JSONSerialization.jsonObject(with: recorded[0].body) as? [String: Any])
+        #expect((req1Body["include"] as? [String]) == ["reasoning.encrypted_content"])
+
+        // Round 2 replays the verbatim `reasoning` item immediately BEFORE `function_call`, followed by `function_call_output`.
+        let req2Body = try #require(JSONSerialization.jsonObject(with: recorded[1].body) as? [String: Any])
+        #expect((req2Body["include"] as? [String]) == ["reasoning.encrypted_content"])
+        let req2Input = try #require(req2Body["input"] as? [[String: Any]])
+        #expect(req2Input.count == 4)
+        #expect((req2Input[0]["type"] as? String) == "message")
+        #expect((req2Input[1]["type"] as? String) == "reasoning")
+        #expect((req2Input[1]["id"] as? String) == "rs_astra_01")
+        #expect((req2Input[1]["encrypted_content"] as? String) == "gAAAAAB_ENCRYPTED_REASONING_TOKEN_01")
+        #expect((req2Input[2]["type"] as? String) == "function_call")
+        #expect((req2Input[2]["call_id"] as? String) == "call_astra_1")
+        #expect((req2Input[3]["type"] as? String) == "function_call_output")
+        #expect((req2Input[3]["call_id"] as? String) == "call_astra_1")
+
+        // Persisted session MUST strip ephemeral encrypted reasoning items before disk save.
+        for msg in outcome.session.protocolHistory.messages {
+            #expect(msg.responsesReasoningItemsJSON == nil)
+        }
+
+        // Older-turn encrypted reasoning MUST NOT be replayed after a subsequent user message.
+        let adapter = OpenAIResponsesAdapter(transport: transport)
+        let crossTurnReq = try adapter.buildURLRequest(
+            for: AiCanonicalTurnRequest(
+                profile: profile,
+                systemPrompt: "sys",
+                messages: [
+                    AiCanonicalMessage(role: .user, text: "turn 1"),
+                    AiCanonicalMessage(
+                        role: .assistant,
+                        text: "answer 1",
+                        responsesReasoningItemsJSON: #"[{"encrypted_content":"gAAAAAB_STALE","id":"rs_old","summary":[],"type":"reasoning"}]"#
+                    ),
+                    AiCanonicalMessage(role: .user, text: "turn 2"),
+                ],
+                tools: [],
+                thinkingEnabled: true,
+                reasoningEffort: .high,
+                maxTokens: 256
+            )
+        )
+        let crossBodyData = try #require(crossTurnReq.httpBody)
+        let crossBody = try #require(JSONSerialization.jsonObject(with: crossBodyData) as? [String: Any])
+        let crossInput = try #require(crossBody["input"] as? [[String: Any]])
+        #expect(crossInput.allSatisfy { ($0["type"] as? String) != "reasoning" })
+
+        // Verify sanitized diagnostics recorded Responses API flag & replayed reasoning count with zero encrypted blob leakage.
+        let traceFiles = try FileManager.default.contentsOfDirectory(at: sandbox.tracesDirectory, includingPropertiesForKeys: nil)
+        let allTraceText = try traceFiles.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+        #expect(allTraceText.contains(#""responsesApi":"true""#))
+        #expect(allTraceText.contains(#""replayedReasoning":"1""#))
+        #expect(!allTraceText.contains("gAAAAAB_ENCRYPTED_REASONING_TOKEN_01"))
     }
 }

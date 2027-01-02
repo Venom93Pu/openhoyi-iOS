@@ -19,19 +19,22 @@ public struct AiToolStepPreview: Equatable, Hashable, Identifiable, Sendable {
     public let stepIndex: Int
     public var isFinished: Bool
     public var isError: Bool
+    public var isGuarded: Bool
 
     public init(
         id: String,
         toolName: String,
         stepIndex: Int,
         isFinished: Bool = false,
-        isError: Bool = false
+        isError: Bool = false,
+        isGuarded: Bool = false
     ) {
         self.id = id
         self.toolName = toolName
         self.stepIndex = stepIndex
         self.isFinished = isFinished
         self.isError = isError
+        self.isGuarded = isGuarded
     }
 }
 

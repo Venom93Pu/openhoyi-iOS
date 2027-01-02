@@ -1,0 +1,7 @@
+# Tasks: OpenAI Responses Encrypted Reasoning Replay & History Tool Clarity
+
+- [x] 1. OpenAI Responses API (`OpenAIResponsesAdapter`, `AiCanonicalWire`, `AiChatEngine`): emit `include: ["reasoning.encrypted_content"]` when thinking is enabled, capture verbatim `type == "reasoning"` output items with non-empty `encrypted_content`, replay them before following assistant items strictly within the active turn, and strip them before persisting `AiSessionStore` / portable sync.
+- [x] 2. `DomainReadOnlyQuery` + `AiToolRegistry` + `OpenMcpToolRegistry`: normalize whitespace-only filter strings to `nil`, propagate `isError: true` on `invalid_arguments`, expose `unfilteredTotal`, `allRecordsReturned`, and zero-match `hint`, and tighten `AiPromptTemplates` deep-review guidance.
+- [x] 3. `AiChatEngine`: normalize empty/null arguments in `canonicalReadCallSignature` and add non-destructive unfiltered `all_history_already_fetched` soft cache while keeping all tools intact (`turnRequest.tools` never pruned or force-cleared).
+- [x] 4. `AiDiagnostics`, `AiStreamPreview`, `AiStreamProgressView`: add strictly closed-set zero-PII diagnostic fields (`argKeys`, `outcome`, `items`, `total`, `responsesApi`, `replayedReasoning`) and guarded-step UI differentiation.
+- [x] 5. Unit tests & verification: extend `OpenAIResponsesAdapterTests` and `AiDeepReviewHistoryGuardTests`, run `swift test`, `xcodegen generate`, dual-sim targeted XCUITest (`M5bAiWorkbenchUITests`), Release `arm64` stack-depth audit, OpenSpec archive, safety audit, merge to `main`, and publish `v0.14.2`.

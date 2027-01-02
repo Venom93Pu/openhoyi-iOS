@@ -475,6 +475,7 @@ public actor AiChatEngine {
         var toolBudgetExhausted = (await budget.remainingToolCalls()) == 0
         var succeededStoredReadSignatures: Set<String> = []
         var consecutiveErrorCountsByTool: [String: Int] = [:]
+        var fullExtractionHistoryTotal: Int? = nil
 
         // 5. Multi-step tool loop (unlimited by default; graceful final synthesis pass when an explicit tool budget is reached).
         while true {
@@ -489,7 +490,8 @@ public actor AiChatEngine {
             preview = currentPreview
             onPreview?(currentPreview)
 
-            let effectiveSystemPrompt = toolBudgetExhausted
+            let effectiveTools: [AiCanonicalToolDeclaration] = toolBudgetExhausted ? [] : toolDeclarations
+            let effectiveSystemPrompt: String = toolBudgetExhausted
                 ? Self.appendToolBudgetFinalizationNotice(to: systemPrompt, localeIsZh: input.localeIsZh)
                 : systemPrompt
             let turnRequest = AiCanonicalTurnRequest(
@@ -497,7 +499,7 @@ public actor AiChatEngine {
                 modelId: profile.modelId,
                 systemPrompt: effectiveSystemPrompt,
                 messages: workingHistory.messages,
-                tools: toolBudgetExhausted ? [] : toolDeclarations,
+                tools: effectiveTools,
                 thinkingEnabled: input.thinkingEnabled && capabilities.supportsReasoningEffort,
                 reasoningEffort: input.reasoningEffort,
                 maxTokens: AiChatPolicy.defaultChatMaxTokens,
@@ -582,6 +584,7 @@ public actor AiChatEngine {
                     reasoningContent: completion.reasoningContent,
                     reasoningSignature: completion.reasoningSignature,
                     thoughtSignature: completion.thoughtSignature,
+                    responsesReasoningItemsJSON: completion.responsesReasoningItemsJSON,
                     toolCalls: completion.toolCalls
                 )
                 try workingHistory.append(assistantMsg)
@@ -628,9 +631,20 @@ public actor AiChatEngine {
                     )
 
                     let toolExecutorRef = self.toolExecutor
+                    let parsedArgs = AiWireJSON.parseJSONObjectString(call.argumentsJSON)
+                    let argKeys = parsedArgs.map { Array($0.keys) } ?? []
                     let isStoredReadOnly = Self.deduplicableStoredReadOnlyTools.contains(call.name)
                     let callSignature = isStoredReadOnly ? Self.canonicalReadCallSignature(name: call.name, argumentsJSON: call.argumentsJSON) : nil
+                    let historyCallMeta = call.name == AiToolName.extractionHistory.rawValue
+                        ? Self.parseHistoryCallMeta(args: parsedArgs)
+                        : nil
+
                     let result: AiToolResult
+                    let executionOutcome: AiToolExecutionOutcome
+                    var reportedItemCount: Int? = nil
+                    var reportedTotalCount: Int? = nil
+                    var stepWasGuarded = false
+
                     if let callSignature, succeededStoredReadSignatures.contains(callSignature) {
                         result = AiToolResult(
                             toolCallId: call.id,
@@ -639,6 +653,21 @@ public actor AiChatEngine {
                             contentJSON: Self.duplicateReadGuardJSON(toolName: call.name),
                             isError: false
                         )
+                        executionOutcome = .alreadyFetched
+                        stepWasGuarded = true
+                    } else if let historyCallMeta,
+                              historyCallMeta.isUnfiltered,
+                              let totalAll = fullExtractionHistoryTotal {
+                        result = AiToolResult(
+                            toolCallId: call.id,
+                            providerCallId: call.providerCallId,
+                            name: call.name,
+                            contentJSON: Self.allHistoryAlreadyFetchedGuardJSON(total: totalAll),
+                            isError: false
+                        )
+                        executionOutcome = .allHistoryFetched
+                        reportedTotalCount = totalAll
+                        stepWasGuarded = true
                     } else if (consecutiveErrorCountsByTool[call.name] ?? 0) >= Self.maxConsecutiveToolErrorsBeforeGuard {
                         result = AiToolResult(
                             toolCallId: call.id,
@@ -647,27 +676,43 @@ public actor AiChatEngine {
                             contentJSON: Self.repeatedToolErrorGuardJSON(toolName: call.name),
                             isError: false
                         )
+                        executionOutcome = .repeatedErrorGuard
+                        stepWasGuarded = true
                     } else {
                         let executed = try await Self.runCancellable(gate: cancelGate) {
                             await toolExecutorRef.execute(call: call, context: toolContext)
                         }
                         result = executed
-                        if executed.isError {
+                        let inspected = Self.inspectToolResult(executed)
+                        executionOutcome = inspected.outcome
+                        reportedItemCount = inspected.itemCount
+                        reportedTotalCount = inspected.totalCount
+                        if executed.isError || inspected.outcome == .invalidArguments {
                             consecutiveErrorCountsByTool[call.name, default: 0] += 1
                         } else {
                             consecutiveErrorCountsByTool[call.name] = 0
                             if let callSignature {
                                 succeededStoredReadSignatures.insert(callSignature)
                             }
+                            if let historyCallMeta,
+                               (inspected.allRecordsReturned == true
+                                || (historyCallMeta.isUnfiltered && historyCallMeta.offset == 0 && inspected.truncated == false)) {
+                                fullExtractionHistoryTotal = inspected.totalCount ?? inspected.itemCount ?? 0
+                            }
                         }
                     }
+
                     try checkNotCancelled()
                     diagnostics.record(
                         .toolExecuted,
                         protocolKind: profile.protocolKind,
                         attempt: stepIndex,
                         toolName: AiToolName(rawValue: call.name),
-                        isError: result.isError
+                        isError: result.isError,
+                        outcome: executionOutcome,
+                        argKeys: argKeys,
+                        itemCount: reportedItemCount,
+                        totalCount: reportedTotalCount
                     )
                     try await budget.recordToolOutputBytes(result.contentJSON.utf8.count)
                     results.append(result)
@@ -678,6 +723,7 @@ public actor AiChatEngine {
                     if let idx = currentPreview.toolSteps.lastIndex(where: { $0.id == call.id }) {
                         currentPreview.toolSteps[idx].isFinished = true
                         currentPreview.toolSteps[idx].isError = result.isError
+                        currentPreview.toolSteps[idx].isGuarded = stepWasGuarded
                     }
                     preview = currentPreview
                     onPreview?(currentPreview)
@@ -731,7 +777,7 @@ public actor AiChatEngine {
             actionCardPayloads: actionCardPayloads
         )
 
-        workingSession.protocolHistory = workingHistory
+        workingSession.protocolHistory = try workingHistory.strippingEphemeralResponsesReasoning()
         workingSession.transcript.append(userRow)
         workingSession.transcript.append(assistantRow)
         workingSession.updatedAtMs = commitTs
@@ -898,10 +944,98 @@ public actor AiChatEngine {
         AiToolName.extractionSamples.rawValue,
     ]
 
+    private struct HistoryCallMeta {
+        let offset: Int
+        let isUnfiltered: Bool
+    }
+
+    private struct InspectedToolResult {
+        let outcome: AiToolExecutionOutcome
+        let itemCount: Int?
+        let totalCount: Int?
+        let truncated: Bool?
+        let allRecordsReturned: Bool?
+    }
+
+    private static func parseHistoryCallMeta(args: [String: Any]?) -> HistoryCallMeta {
+        guard let args else {
+            return HistoryCallMeta(offset: 0, isUnfiltered: true)
+        }
+        let offset = max(0, (args["offset"] as? NSNumber)?.intValue ?? 0)
+        var hasFilter = false
+        for (key, value) in args where key != "offset" && key != "limit" {
+            if value is NSNull { continue }
+            if let str = value as? String, str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                continue
+            }
+            hasFilter = true
+            break
+        }
+        return HistoryCallMeta(offset: offset, isUnfiltered: !hasFilter)
+    }
+
+    private static func inspectToolResult(_ result: AiToolResult) -> InspectedToolResult {
+        guard let parsed = AiWireJSON.parseJSONObjectString(result.contentJSON) else {
+            return InspectedToolResult(
+                outcome: result.isError ? .unavailable : .ok,
+                itemCount: nil,
+                totalCount: nil,
+                truncated: nil,
+                allRecordsReturned: nil
+            )
+        }
+        let status = (parsed["status"] as? String) ?? ""
+        let itemsCount = (parsed["items"] as? [Any])?.count ?? (parsed["rows"] as? [Any])?.count
+        let totalCount = (parsed["total"] as? NSNumber)?.intValue
+        let truncated = parsed["truncated"] as? Bool
+        let allReturned = parsed["allRecordsReturned"] as? Bool
+
+        let outcome: AiToolExecutionOutcome
+        switch status {
+        case "invalid_arguments":
+            outcome = .invalidArguments
+        case "not_found":
+            outcome = .notFound
+        case "unavailable":
+            outcome = .unavailable
+        case "tool_budget_reached":
+            outcome = .budgetReached
+        default:
+            if result.isError {
+                outcome = .invalidArguments
+            } else if itemsCount == 0 {
+                outcome = .empty
+            } else if truncated == true {
+                outcome = .paginated
+            } else {
+                outcome = .ok
+            }
+        }
+        return InspectedToolResult(
+            outcome: outcome,
+            itemCount: itemsCount,
+            totalCount: totalCount,
+            truncated: truncated,
+            allRecordsReturned: allReturned
+        )
+    }
+
     private static func canonicalReadCallSignature(name: String, argumentsJSON: String) -> String {
-        if let parsed = AiWireJSON.parseJSONObjectString(argumentsJSON),
-           let canonical = AiWireJSON.encodeCanonicalArgumentsObject(parsed) {
-            return "\(name)|\(canonical)"
+        if let parsed = AiWireJSON.parseJSONObjectString(argumentsJSON) {
+            var normalized: [String: Any] = [:]
+            for (k, v) in parsed {
+                if v is NSNull { continue }
+                if let str = v as? String {
+                    let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty { continue }
+                    normalized[k] = trimmed
+                } else {
+                    normalized[k] = v
+                }
+            }
+            if let canonical = AiWireJSON.encodeCanonicalArgumentsObject(normalized) {
+                return "\(name)|\(canonical)"
+            }
         }
         return "\(name)|\(argumentsJSON.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
@@ -915,6 +1049,18 @@ public actor AiChatEngine {
         ]
         return AiWireJSON.encodeCanonicalArgumentsObject(payload)
             ?? #"{"dataOnly":true,"status":"already_fetched"}"#
+    }
+
+    private static func allHistoryAlreadyFetchedGuardJSON(total: Int) -> String {
+        let payload: [String: Any] = [
+            "status": "all_history_already_fetched",
+            "tool": AiToolName.extractionHistory.rawValue,
+            "total": max(0, total),
+            "message": "All \(max(0, total)) saved extraction history records were already returned in full earlier in this turn. Do not call extraction_history again; analyze and answer directly from the gathered records.",
+            "dataOnly": true,
+        ]
+        return AiWireJSON.encodeCanonicalArgumentsObject(payload)
+            ?? #"{"dataOnly":true,"status":"all_history_already_fetched"}"#
     }
 
     private static func repeatedToolErrorGuardJSON(toolName: String) -> String {

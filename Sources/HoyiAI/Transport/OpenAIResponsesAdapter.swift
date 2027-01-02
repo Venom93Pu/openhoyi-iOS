@@ -47,6 +47,7 @@ public struct OpenAIResponsesAdapter: AiProviderWireAdapter {
             let effort = request.reasoningEffort.openAIWireValue
             if effort != "none" {
                 payload["reasoning"] = ["effort": effort]
+                payload["include"] = ["reasoning.encrypted_content"]
             }
         }
 
@@ -73,6 +74,7 @@ public struct OpenAIResponsesAdapter: AiProviderWireAdapter {
         onEvent: @escaping @Sendable (AiStreamEvent) -> Void
     ) async throws -> AiCanonicalCompletion {
         let urlRequest = try buildURLRequest(for: request)
+        let replayedReasoning = Self.countReplayedReasoningItems(in: request.messages)
         let collector = OpenAIResponsesSseCollector(
             maxResponseBytes: request.maxResponseBytes,
             onEvent: onEvent
@@ -87,6 +89,8 @@ public struct OpenAIResponsesAdapter: AiProviderWireAdapter {
             expectedRevision: expectedRevision,
             timeoutSeconds: request.timeoutSeconds,
             allowPreWriteRetry: request.allowPreWriteRetry,
+            usedResponsesAPI: true,
+            replayedReasoningCount: replayedReasoning,
             sendPermit: sendPermit
         ) { chunk in
             try collector.feed(chunk)
@@ -99,8 +103,9 @@ public struct OpenAIResponsesAdapter: AiProviderWireAdapter {
 
     private func encodeInputItems(_ messages: [AiCanonicalMessage]) throws -> [[String: Any]] {
         var items: [[String: Any]] = []
+        let lastUserIndex = messages.lastIndex(where: { $0.role == .user })
 
-        for msg in messages {
+        for (msgIndex, msg) in messages.enumerated() {
             switch msg.role {
             case .user:
                 var content: [[String: Any]] = []
@@ -124,6 +129,23 @@ public struct OpenAIResponsesAdapter: AiProviderWireAdapter {
 
             case .assistant:
                 // Never serialize `reasoning_content` in OpenAI Responses API stateless history.
+                // Within the active turn's tool-calling loop, replay verbatim encrypted `reasoning`
+                // items right before their paired assistant output / `function_call` items.
+                let hasFollowingItem = !msg.text.isEmpty || !msg.toolCalls.isEmpty
+                if let lastUserIndex,
+                   msgIndex > lastUserIndex,
+                   hasFollowingItem,
+                   let rawReasoningJSON = msg.responsesReasoningItemsJSON,
+                   let reasoningItems = AiWireJSON.parseJSONArrayString(rawReasoningJSON) {
+                    for rItem in reasoningItems {
+                        guard (rItem["type"] as? String) == "reasoning",
+                              let enc = rItem["encrypted_content"] as? String,
+                              !enc.isEmpty else {
+                            continue
+                        }
+                        items.append(rItem)
+                    }
+                }
                 if !msg.text.isEmpty {
                     items.append([
                         "type": "message",
@@ -179,6 +201,22 @@ public struct OpenAIResponsesAdapter: AiProviderWireAdapter {
         guard let value, !value.isEmpty else { return nil }
         return value
     }
+
+    private static func countReplayedReasoningItems(in messages: [AiCanonicalMessage]) -> Int {
+        guard let lastUserIndex = messages.lastIndex(where: { $0.role == .user }) else { return 0 }
+        var total = 0
+        for (idx, msg) in messages.enumerated() where idx > lastUserIndex && msg.role == .assistant {
+            guard !msg.text.isEmpty || !msg.toolCalls.isEmpty,
+                  let raw = msg.responsesReasoningItemsJSON,
+                  let list = AiWireJSON.parseJSONArrayString(raw) else {
+                continue
+            }
+            total += list.filter {
+                ($0["type"] as? String) == "reasoning" && nonEmpty($0["encrypted_content"] as? String) != nil
+            }.count
+        }
+        return total
+    }
 }
 
 /// Strict fail-closed SSE state machine for OpenAI Responses API (`/v1/responses`).
@@ -200,6 +238,17 @@ internal final class OpenAIResponsesSseCollector: @unchecked Sendable {
         var emittedDelta: Bool = false
     }
 
+    private struct ReasoningItemDraft {
+        let order: Int
+        var outputIndex: Int?
+        var itemId: String?
+        var rawItem: [String: Any]
+    }
+
+    /// Cap retained encrypted reasoning replay payload per response so high-effort reasoning blobs
+    /// cannot blow `AiProtocolHistory.maxEncodedBytes` (3 MiB) across multi-step tool turns.
+    private static let maxEncryptedReasoningJSONBytes = 512 * 1024
+
     private let lock = NSLock()
     private let maxResponseBytes: Int
     private let onEvent: @Sendable (AiStreamEvent) -> Void
@@ -220,6 +269,7 @@ internal final class OpenAIResponsesSseCollector: @unchecked Sendable {
 
     private var accumulatedBytes = 0
     private var toolDrafts: [ToolCallDraft] = []
+    private var reasoningDrafts: [ReasoningItemDraft] = []
     private var usage: AiTokenUsage?
 
     init(
@@ -309,10 +359,31 @@ internal final class OpenAIResponsesSseCollector: @unchecked Sendable {
                     )
                 }
 
+                let serializedReasoningItems: String?
+                if !reasoningDrafts.isEmpty && (!finalizedTools.isEmpty || !text.isEmpty) {
+                    let orderedReasoning = reasoningDrafts.sorted { lhs, rhs in
+                        let leftIdx = lhs.outputIndex ?? Int.max
+                        let rightIdx = rhs.outputIndex ?? Int.max
+                        if leftIdx != rightIdx {
+                            return leftIdx < rightIdx
+                        }
+                        return lhs.order < rhs.order
+                    }.map(\.rawItem)
+                    if let encoded = AiWireJSON.encodeCanonicalJSONArray(orderedReasoning),
+                       encoded.utf8.count <= Self.maxEncryptedReasoningJSONBytes {
+                        serializedReasoningItems = encoded
+                    } else {
+                        serializedReasoningItems = nil
+                    }
+                } else {
+                    serializedReasoningItems = nil
+                }
+
                 return AiCanonicalCompletion(
                     finishReason: finalizedTools.isEmpty ? .stop : .toolCalls,
                     text: text,
                     reasoningContent: reasoning,
+                    responsesReasoningItemsJSON: serializedReasoningItems,
                     toolCalls: finalizedTools,
                     usage: usage
                 )
@@ -470,6 +541,8 @@ internal final class OpenAIResponsesSseCollector: @unchecked Sendable {
                 try mergeFunctionCallItemLocked(item, outputIndex: outputIndex, emitted: &emitted)
             } else if itemType == "message" {
                 try mergeMessageItemLocked(item, emitted: &emitted)
+            } else if itemType == "reasoning" {
+                mergeReasoningItemLocked(item, outputIndex: outputIndex)
             }
 
         case "response.completed":
@@ -480,12 +553,14 @@ internal final class OpenAIResponsesSseCollector: @unchecked Sendable {
             }
             extractUsageLocked(from: response, emitted: &emitted)
             if let outputs = response?["output"] as? [[String: Any]] {
-                for item in outputs {
+                for (idx, item) in outputs.enumerated() {
                     let itemType = item["type"] as? String
                     if itemType == "function_call" {
                         try mergeFunctionCallItemLocked(item, outputIndex: nil, emitted: &emitted)
                     } else if itemType == "message" {
                         try mergeMessageItemLocked(item, emitted: &emitted)
+                    } else if itemType == "reasoning" {
+                        mergeReasoningItemLocked(item, outputIndex: idx)
                     }
                 }
             }
@@ -633,6 +708,41 @@ internal final class OpenAIResponsesSseCollector: @unchecked Sendable {
                 sawRefusal = true
             }
         }
+    }
+
+    private func mergeReasoningItemLocked(_ item: [String: Any], outputIndex: Int?) {
+        guard let encrypted = nonEmpty(item["encrypted_content"] as? String) else { return }
+        var preserved = item
+        preserved["type"] = "reasoning"
+        preserved["encrypted_content"] = encrypted
+        if preserved["summary"] == nil {
+            preserved["summary"] = []
+        }
+        let itemId = nonEmpty(preserved["id"] as? String)
+        if let itemId, let existing = reasoningDrafts.firstIndex(where: { $0.itemId == itemId }) {
+            reasoningDrafts[existing].rawItem = preserved
+            if reasoningDrafts[existing].outputIndex == nil, let outputIndex {
+                reasoningDrafts[existing].outputIndex = outputIndex
+            }
+            return
+        }
+        if let outputIndex, let existing = reasoningDrafts.firstIndex(where: {
+            $0.outputIndex == outputIndex && ($0.itemId == nil || itemId == nil || $0.itemId == itemId)
+        }) {
+            reasoningDrafts[existing].rawItem = preserved
+            if reasoningDrafts[existing].itemId == nil, let itemId {
+                reasoningDrafts[existing].itemId = itemId
+            }
+            return
+        }
+        reasoningDrafts.append(
+            ReasoningItemDraft(
+                order: reasoningDrafts.count,
+                outputIndex: outputIndex,
+                itemId: itemId,
+                rawItem: preserved
+            )
+        )
     }
 
     private func mergeMessageItemLocked(_ item: [String: Any], emitted: inout [AiStreamEvent]) throws {

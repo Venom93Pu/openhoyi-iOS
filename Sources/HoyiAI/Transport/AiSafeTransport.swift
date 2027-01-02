@@ -58,6 +58,8 @@ public final class AiSafeTransport: Sendable {
         timeoutSeconds: TimeInterval,
         maxWireBytes: Int = AiChatPolicy.maxWireStreamBytes,
         allowPreWriteRetry: Bool,
+        usedResponsesAPI: Bool? = nil,
+        replayedReasoningCount: Int? = nil,
         sendPermit: @escaping @Sendable () -> Bool,
         onChunk: @escaping @Sendable (Data) throws -> Void
     ) async throws {
@@ -82,7 +84,13 @@ public final class AiSafeTransport: Sendable {
                 sendPermit: sendPermit
             )
 
-            diagnostics.record(.requestStarted, protocolKind: protocolKind, attempt: attempt)
+            diagnostics.record(
+                .requestStarted,
+                protocolKind: protocolKind,
+                attempt: attempt,
+                usedResponsesAPI: usedResponsesAPI,
+                replayedReasoningCount: replayedReasoningCount
+            )
 
             let remaining = await retryState.remainingBudgetSeconds()
             let attemptTimeout = max(1, min(timeoutSeconds, remaining > 0 ? remaining : timeoutSeconds))

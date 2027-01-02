@@ -157,9 +157,9 @@ struct AiStreamProgressView: View {
                                 .foregroundStyle(stepIconColor(step))
                                 .frame(width: 16)
 
-                            Text("\(step.stepIndex). \(AiToolDisplayNames.localized(step.toolName, zh: strings.language == .chinese))")
+                            Text(stepDisplayText(step))
                                 .hoyiTypography(.caption)
-                                .foregroundStyle(theme.ink)
+                                .foregroundStyle(step.isGuarded ? theme.muted : theme.ink)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -326,14 +326,22 @@ struct AiStreamProgressView: View {
         return max(1, Int(ceil(total - elapsed)))
     }
 
+    private func stepDisplayText(_ step: AiToolStepPreview) -> String {
+        let base = "\(step.stepIndex). \(AiToolDisplayNames.localized(step.toolName, zh: strings.language == .chinese))"
+        guard step.isGuarded else { return base }
+        return base + strings.bi("（已复用本轮查询）", " (reused in-turn data)")
+    }
+
     private func stepIconName(_ step: AiToolStepPreview) -> String {
         if step.isError { return "exclamationmark.triangle.fill" }
+        if step.isGuarded { return "arrow.uturn.left.circle.fill" }
         if step.isFinished { return "checkmark.circle.fill" }
         return "circle.dotted"
     }
 
     private func stepIconColor(_ step: AiToolStepPreview) -> Color {
         if step.isError { return theme.preheatAmber }
+        if step.isGuarded { return theme.muted }
         if step.isFinished { return theme.success }
         return theme.pressure
     }
