@@ -58,6 +58,33 @@ public struct AiCurveSequencesReadOnlySnapshot: Sendable {
     }
 }
 
+/// Read-only bottomless video alignment & keyframe metadata exposed to `shot_review_dossier`.
+public struct AiShotVideoReviewMetadata: Codable, Equatable, Sendable {
+    public let hasVideo: Bool
+    public let timelineCalibrated: Bool
+    public let clipDurationSeconds: Double?
+    public let effectiveOffsetSeconds: Double?
+    /// Sorted calibrated shot-elapsed seconds for `#1..#9` keyframes when calibrated; empty otherwise.
+    public let keyframeTimestampsSeconds: [Double]
+
+    public init(
+        hasVideo: Bool,
+        timelineCalibrated: Bool,
+        clipDurationSeconds: Double? = nil,
+        effectiveOffsetSeconds: Double? = nil,
+        keyframeTimestampsSeconds: [Double] = []
+    ) {
+        self.hasVideo = hasVideo
+        let calibrated = hasVideo && timelineCalibrated
+        self.timelineCalibrated = calibrated
+        self.clipDurationSeconds = clipDurationSeconds.flatMap { $0.isFinite ? $0 : nil }
+        self.effectiveOffsetSeconds = effectiveOffsetSeconds.flatMap { $0.isFinite ? $0 : nil }
+        self.keyframeTimestampsSeconds = calibrated
+            ? keyframeTimestampsSeconds.filter { $0.isFinite && $0 >= 0 }.sorted()
+            : []
+    }
+}
+
 /// Per-turn scope restricting shot inspection and trusted screenshot attachment IDs.
 public struct AiReadOnlyToolScope: Equatable, Sendable {
     public let selectedHistoryId: String?
@@ -141,11 +168,13 @@ public protocol AiReadOnlyDataSource: Sendable {
         onCommitted: @escaping @Sendable () async -> Void
     ) async throws -> String?
 
-    // Optional live-extraction, Ghost reference & preset-slot read hooks (defaulted in extension).
+    // Optional live-extraction, Ghost reference, stage markers & video review read hooks (defaulted in extension).
     func isBatchInActiveExtraction(batchId: String) async -> Bool
     func isShotActive(shotId: String) async -> Bool
     func isCurveInUse(id: String) async -> Bool
     func pinnedGhostShotId() async -> String?
+    func loadStageMarkers(shotId: String) async -> [ShotStageMarker]
+    func shotVideoReviewMetadata(shotId: String) async -> AiShotVideoReviewMetadata?
 }
 
 public extension AiReadOnlyDataSource {
@@ -194,6 +223,8 @@ public extension AiReadOnlyDataSource {
     func isShotActive(shotId _: String) async -> Bool { false }
     func isCurveInUse(id _: String) async -> Bool { false }
     func pinnedGhostShotId() async -> String? { nil }
+    func loadStageMarkers(shotId _: String) async -> [ShotStageMarker] { [] }
+    func shotVideoReviewMetadata(shotId _: String) async -> AiShotVideoReviewMetadata? { nil }
 
     func affectedPresetSlots(forCurveId id: String) async -> [Int] {
         let context = await machineContextSnapshot()

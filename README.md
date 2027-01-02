@@ -6,7 +6,7 @@
 
 **面向 iPad 吧台与 iPhone 的原生 HOYI 咖啡机中控应用**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.14.4-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.4)
+[![Latest Release](https://img.shields.io/badge/Release-v0.15.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.15.0)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-步免费自签安装)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#源码编译)
@@ -115,17 +115,17 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 ### 无底手柄萃取录拍、无线镜头伴侣与 AI 视觉复盘
 - **多来源静默无声录拍（零音频权限、零控机干扰）**：在「设备 → 镜头」里按需开启本机摄像头（支持 iPhone / iPad 内置镜头与 iPadOS 17+ 外接 USB-C UVC 摄像头）、无线镜头伴侣，或接入遵循开放局域网协议（`OpenHOYI Shot Camera v1`）的 ESP32-CAM / 树莓派等开源开发摄像头。萃取开始自动启停无声录拍并覆盖停泵后余滴尾段，任何相机或网络异常绝不阻塞蓝牙控机与急停。
 - **iPad 中控 + iPhone 无线镜头伴侣**：另一台 iPhone 进入全屏「镜头伴侣」界面即可自动暂停本机蓝牙防抢连、通过同一 Wi-Fi（6 位配对码或扫码）接受 iPad 触发录拍并分片回传，且仅停留在全屏伴侣页时允许拍摄与抓拍，杜绝后台静默拍摄。
-- **历史曲线 ↔ 视频三层自动/智能对齐、抗震动自适应 ROI 与同屏校准工作台（v0.14.4）**：录制源头升级为轻量多样本 `GET /v1/camera/time` 最小 RTT 时钟标定、`/stop` 补传真实首帧时间戳与 `CMSampleBuffer` 硬件采集 PTS 延迟扣除；纯本地零网络视觉自动对齐引擎在 `v0.14.4` 升级为 `4×4` 抗混叠降采样、全画面 AE/AWB 去闪烁、偏心/90°旋转自适应 Top-48 液柱 ROI、零相位宏观亮暗过冲扣除与背景安静区震动泵底噪减除，并结合稀疏蓝牙秤线性重采样、`2.5s` 停泵余滴尾段与 5 抽头启停导数双域 NCC 精准锁死 20 秒平稳出液平台（同步写入零 PII `shot_video.auto_align` 诊断事件，并保留全帧剧烈晃动与静态遮挡的诚实拒改）；配合免上下滚动「同屏校准」工作台（iPad 左右并排、iPhone 竖屏视频紧贴同步迷你曲线），支持拖动迷你曲线定帧、「当前帧 = 首滴 / 停泵」一键锚定、`±0.1s` / `±0.5s` 微调、水平方向自适应录制、一键无损 90° 旋转及防备份滚动缓存（30 段 / 1 GiB，30 天历史期内收藏防淘汰）。
+- **历史曲线 ↔ 视频精对齐、点选记忆液柱 ROI 与复盘影像工作室（v0.15.0）**：录制源头保持多样本 `GET /v1/camera/time` 最小 RTT 时钟标定、`/stop` 首帧补传与 `CMSampleBuffer` 硬件 PTS 扣除；纯本地离线视觉自动对齐在 `v0.15.0` 升级为 `48×48` 紧凑 Top-16 延迟基线模式，并支持在免滚屏「同屏校准」工作台轻点粉碗液柱锁定并按镜头来源记忆 `16×16` 局部高精 ROI（经旋转与黑边精确逆映射，机位移动自动回退全帧），已硬件标定片段收紧物理因果窗（`±2.0s` / `[-1.0s, +3.5s]`）与强边缘相关门禁，同时为 DiFluid 等仅报克重蓝牙秤按净液重求导绘制出液迷你曲线。新增纯离线复盘时刻提取器，在历史视频时间轴渲染可点击 AI 锚点图钉与 `±1.2s` 底部实时诊断字幕；HOYI.AI 与历史复盘卡片内嵌无底证据缩略条，点选即原位弹出 `0.5× ±2.0s` 循环慢放复核弹窗，支持 1-tap 可缩放 3×3 关键帧/照片灯箱、一键无损 90° 旋转及防备份滚动缓存（30 段 / 1 GiB，30 天历史期内收藏防淘汰）。
 - **全模型通用的 AI 视觉复盘与统一入口**：在「设置 → HOYI.AI 顾问」一站式管理模型视觉能力标识、自动三行点评总开关、视觉快评子开关（保留 Keychain Grant v2 独立隐私确认并在切换模型服务商、接口地址或密钥后自动重置）以及全 App 唯一的深度复盘无底关键帧开关（可一键直达「设备 → 镜头」）。历史详情页收口为唯一动态复盘主按钮与真实数据来源徽章（`曲线 + 无底画面` / `仅曲线`），自动按本杯遥测节点与通道峰值抽帧生成去 EXIF 的 3×3 关键帧时间轴拼图（外加异常特写，未校准片段诚实仅标视频自身秒数），通配 DeepSeek Flash / OpenAI / Claude / Gemini 四协议；手写打星条更名为「个人冲后速记」，与 AI 自动点评彻底区分。
 
-### HOYI.AI 冲煮顾问、全模块确认卡片与高清长图分享
-- **原生接入四大主流模型，无状态推理链不断档且支持关窗后台运行（v0.14.2）**：支持 **DeepSeek 官方、OpenAI 兼容与原生 Responses API（含本地 Ollama）、Anthropic Claude、Google Gemini**；针对 OpenAI `/v1/responses` 无状态思考模式自动携带 `include: ["reasoning.encrypted_content"]` 并在同轮工具循环内原序回传加密推理项（落盘前自动剥离），根治工具调用间“推理失忆”导致的反复重查历史问题；取消默认的分析次数和总时长上限、不摘除模型工具列表，单杯深度复盘支持按单杯精准查询、空字符串过滤归一化、`unfilteredTotal`/`allRecordsReturned` 透明回传、实时复现度基线（`consistencyReport`，同步对齐 Open MCP）与温和软缓存，并补充零 PII 脱敏诊断字段；执行过程中可直接点击 `×` 关闭小窗让任务继续在后台跑，各入口以零抖动状态点呈现「分析中 / 已完成待查看 / 失败」，重开保留聚焦单杯并在短时切后台或锁屏时申请系统有界后台保活；完整读懂 1–20 段高级曲线与内置高级模板，支持语言一致的冲后自动三行简评与豆袋/PDF 讨论。
+### HOYI.AI 冲煮顾问、Tool Harness 2.0、单杯独立会话与高清长图分享
+- **Tool Harness 2.0 与单杯独立加密会话跨端同步（v0.15.0）**：原生支持 **DeepSeek 官方、OpenAI 兼容与原生 Responses API（含本地 Ollama，支持无状态加密推理链同轮回传）、Anthropic Claude、Google Gemini**。`v0.15.0` 新增单次汇总只读工具 `shot_review_dossier`（24 项本地工具 / 25 项 DeepSeek 工具，一次返回单杯元数据、紧凑 8 列遥测 `< 14 KiB`、物理诊断、一致性评分、曲线配方、豆档、机况与已标定视频秒数并自动登记已读 ID）、连续只读工具批量并发执行（提案工具保持严格串行）、`extraction_history` 将 `<= 0` 时间戳过滤归零为 `nil`（修复严格模式填 0 返空）及精简系统提示词；每杯萃取拥有独立加密会话槽（绑定单杯 AAD、删杯级联清理），支持气泡内查看缩放本地与同步图证，并通过局域网 / iCloud Drive / 原生私有 iCloud 同步单杯独立会话（含墓碑与接收端本地重加密）及去 EXIF 有界 JPEG 预览图（受单文件预算严格约束），同时延续关窗后台流式运行、零抖动未读状态点与系统有界后台保活。
 - **全模块智能提案卡片，一点生效、随时撤销**：对话里可直接请 AI 帮你盘点校准豆仓余量、标记豆子喝完或恢复、切换默认豆、称豆备粉、调整曲线名称与烘焙分类、绑定快捷槽位（含内置高级模板），或批量清理无效萃取记录与旧曲线（单轮最多 6 张卡片）。常规调整支持卡片内一键生效并原位撤销，删除类操作保留红色二次确认与按条勾选；所有变更均须先查询再建议，绝不静默改写你的数据，也绝不直接控机。
-- **AI 报告导出高清长图，支持与历史曲线自由组合**：每条 AI 分析都能一键排成 1080px 瓷白或深黑高清长图，按需勾选附带 6+1 萃取曲线、豆种品鉴、粉饼状态与吧台署名；在历史曲线分享页里也可以勾选附带该杯的 AI 分析报告，支持保存到相册、系统分享或复制纯文本。
+- **历史页内原生 Markdown 报告阅读器与 4 格无底关键帧长图（v0.15.0）**：历史详情页「已保存的 AI 分析报告」升级为页内可展开原生 Markdown 阅读器（支持可选中文字、表格与无底证据缩略条，无 API 密钥亦可离线阅读），清晰分离「展开/收起」「继续本杯对话」「导出长图」三动作；导出 1080px 瓷白或深黑高清长图时，关联萃取具备就绪本地录像时默认勾选附带最多 4 张校准正向无底关键帧，与 6+1 萃取曲线、豆种品鉴、粉饼状态和吧台署名自由组合（总高严格限制 `<= 16000px`），支持保存相册、系统分享或复制纯文本。
 - **和曲线编辑器双向配合**：在曲线编辑器里可以按当前默认豆一键请 AI 起草推荐曲线，也可以把 AI 提案带进编辑器点图微调，或者把写到一半的草稿发给 AI 复核优化。
 
-### 局域网直连 + 原生私有 iCloud 与 CoffeeHub 生态桥接（v0.14.0）
-- **同一 Wi-Fi 一键全量增量同步（免选目录、免费自签零回归）**：在任意一台设备上打开「作为同步主机」，另一台设备在同一 Wi-Fi 下自动发现并输入 6 位配对码（或扫码、或在主机端一键放行）即可完成配对；冲煮记录、原始采样曲线与高级曲线切段标记、传统与 1–20 段自定义曲线、手冲序列、豆仓（含软删除状态与冻结暂停养豆状态）与默认豆、外观主题/壁纸、去图 AI 对话及独立保存的 **AI 分析报告**都会按差异自动增量同步——无需系统文件选择器，免费 Apple ID 与第三方重签安装均零回归，且向后兼容旧版设备。
+### 局域网直连 + 原生私有 iCloud 与 CoffeeHub 生态桥接（v0.15.0 增强）
+- **同一 Wi-Fi 一键全量增量同步（免选目录、免费自签零回归）**：在任意一台设备上打开「作为同步主机」，另一台设备在同一 Wi-Fi 下自动发现并输入 6 位配对码（或扫码、或在主机端一键放行）即可完成配对；冲煮记录、原始采样曲线与高级曲线切段标记、传统与 1–20 段自定义曲线、手冲序列、豆仓（含软删除状态与冻结暂停养豆状态）与默认豆、外观主题/壁纸、全局与**单杯独立 AI 会话**、去 EXIF 有界 **AI 图证预览**以及独立保存的 **AI 分析报告**都会按差异自动增量同步——无需系统文件选择器，免费 Apple ID 与第三方重签安装均零回归，且向后兼容旧版设备；原始 MP4 录像（`shot_media/`）、未压缩提示词原图、咖啡机密码与配对令牌永不出本机。
 - **原生私有 iCloud 容器与 `coffee-hub/v1/` 生态双向桥接（付费签名自动解锁）**：默认构建零付费 Entitlements、保持与免费自签完全兼容；当使用付费 Apple Developer 账号按 [`Config/OpenHOYI.entitlements.example`](Config/OpenHOYI.entitlements.example) 配置本地签名后，自动启用原生私有隐藏 iCloud 容器（`NSUbiquitousContainerIsDocumentScopePublic = false`，不在系统「文件」App 暴露内部文件），与兼容 `coffee-hub/v1/` 协议的豆仓伴侣应用双向同步豆单、**冻结暂停养豆计时**（按累计冻结天数精确扣除静置天数）、冲煮扣豆账本与评星笔记；豆子详情与 HOYI.AI / Open MCP 只读自动呈现 **RoastSee Fusion** 烘焙分析与 **Kaffelogic Nano 7** 烘焙曲线摘要，并支持闲置安全门禁下的 `openhoyi://brew` ↔ `beanhub://bean` 双向深链跳转（萃取/预热中安全拒绝自动切换）。
 - **可选共享 iCloud 钥匙串同步 AI 配置（默认关闭）**：付费签名构建可在「设置 → HOYI.AI 顾问」中按需开启同账号 iPad / iPhone 间的共享 AI 配置与密钥同步（绝不写入明文云盘或 ZIP 备份），更新或合并密钥时自动刷新视觉授权版本（Keychain Grant v2）防静默沿用；咖啡机密码、局域网配对令牌与离线模拟数据始终严格留在本机。
 - **保留 iCloud 云盘文件夹同步与 Android 兼容备份**：使用免费 Apple ID 且系统文件选择器可用的设备，仍可选择同一个 iCloud 云盘文件夹自动同步；同时保留完整 ZIP 备份（含切段标记旁路文件），兼容 Android 版 OpenHOYI 双向导入导出。
@@ -142,7 +142,7 @@ OpenHOYI for iOS &amp; iPadOS 是一款独立开发的纯 Swift / SwiftUI 原生
 一个安装包同时支持 **iPad 和 iPhone**，使用个人免费 Apple ID 自签仅占 **1 个名额**，无需越狱，也无需付费开发者账号。
 
 1. **下载未签名安装包**
-   前往 [GitHub Releases（v0.14.4）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.4) 下载 [`OpenHOYI-v0.14.4-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.4/OpenHOYI-v0.14.4-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
+   前往 [GitHub Releases（v0.15.0）](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.15.0) 下载 [`OpenHOYI-v0.15.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.15.0/OpenHOYI-v0.15.0-unsigned.ipa)（可选配合同页 `SHA256SUMS.txt` 校验文件完整性）。
 2. **使用任意自签工具安装**
    - **SideStore（推荐，日常免连电脑）**：在 iPad / iPhone 上打开 SideStore，点左上角「+」选中刚下载的 IPA 即可签名安装。
    - **AltStore**：电脑启动 AltServer 并连在同一 Wi-Fi（或 USB），在设备端用 AltStore 导入 IPA 安装。
@@ -211,21 +211,23 @@ open OpenHOYI.xcodeproj
 以上真机与实网场景均建议你在初次使用时留在咖啡机旁逐步确认，发现问题欢迎提交 [Issue](https://github.com/Venom93Pu/openhoyi-iOS/issues)。
 
 <details>
-<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.14.4）</strong></summary>
+<summary><strong>展开查看工程测试与发布审计详情（面向开发者 · v0.15.0）</strong></summary>
 
-#### 自动测试与发布门禁实测（`v0.14.4` · 单测 / Mock / 模拟器已验）
+#### 自动测试与发布门禁实测（`v0.15.0` · 单测 / Mock / 模拟器已验）
 
 | 门禁项目 | 实测结果 |
 |---|---|
-| SwiftPM 全量单元测试（8 个 Target） | **794 / 794 PASS**（48 XCTest + 746 Swift Testing：`HoyiProtocolTests` 54、`HoyiSessionTests` 72、`HoyiBluetoothTests` 81、`HoyiDataTests` 226、`HoyiDiagnosticsTests` 18、`HoyiPresentationTests` 143、`HoyiAITests` 124、`HoyiNetworkTests` 76；新增 32×32 全网格偏心/旋转窄液柱 + 20 秒平稳平台 + 震动泵微震 + 全帧 AE/AWB 闪烁 + 5Hz 稀疏/仅克重蓝牙秤遥测 + 剧烈晃动拒改回归测试，0 告警） |
+| SwiftPM 全量单元测试（8 个 Target） | **812 / 812 PASS**（48 XCTest + 764 Swift Testing：`HoyiProtocolTests` 72、`HoyiSessionTests` 54、`HoyiDiagnosticsTests` 144、`HoyiBluetoothTests` 76、`HoyiNetworkTests` 18、`HoyiDataTests` 232、`HoyiPresentationTests` 81、`HoyiAITests` 135；新增 Plan B 48×48/点选 16×16 ROI 坐标逆映射与因果门禁、仅克重秤出液求导、`ShotReviewMomentExtractor`、Tool Harness 2.0 `shot_review_dossier`/并发只读/`<=0` 归零、单杯独立加密会话与有界 JPEG 预览跨端同步及 4 格长图关键帧单测，0 告警） |
 | Web Share v3 跨端解码测试（Node） | **17 / 17 PASS**（`scripts/test_web_curve_v3.mjs`；`node --check website/curve/curve.js` & `website/app.js` 均 OK，零 RUM/统计代码） |
-| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | `v0.14.4` 定向回归套件双端 **1 / 1 用例（2 / 2 设备运行）PASS**：`M8ShotVideoCaptureUITests` 1/1（iPad 135.5s / iPhone 145.9s），验证视频回放卡片、免滚屏「同屏时间校准」工作台、同步迷你曲线与 `±0.1s` 精确微调双端零回归 |
-| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`154,912` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 真机栈深红线） |
-| OpenSpec 严格校验 & `Info.plist` | Active **37 / 37 PASS** & Archived **34 / 34 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist` 与 `Config/OpenHOYI.entitlements.example` 均 OK（默认免费自签零激活 `.entitlements`、23 组 `PreferenceGroup` 零改动） |
+| 双模拟器分片并行 Mock XCUITest（iPad Pro 11" M5 + iPhone 18 Pro Max） | `v0.15.0` 定向回归 3 套件 × 双端 **10 / 10 用例 PASS**：`M8ShotVideoCaptureUITests` 3/3（iPad 132.1s / iPhone 140.0s）、`M5bAiWorkbenchUITests` 1/1（iPad 140.6s / iPhone 148.2s）、`M2BeansAndHistoryUITests` 1/1（iPad 154.6s / iPhone 137.4s），全面覆盖视频对齐工作台、单杯独立会话横幅与 440pt 横屏安全区、历史页内报告阅读及双端零回归 |
+| Release `arm64` SwiftUI 栈深度审计（`scripts/audit_release_stack_depth.py`） | **`RELEASE_STACK_DEPTH_AUDIT_OK`**：`159,306` 符号，`DEMANGLE_BAILOUTS = 0`，`MAX_DEMANGLED = 10,903`（`OVER_12K = 0`，低于 `< 12,000` 真机栈深红线） |
+| OpenSpec 严格校验 & `Info.plist` | Active **37 / 37 PASS** & Archived **36 / 36 PASS**（0 错 0 警）；`plutil -lint Config/Info.plist` 与 `Config/OpenHOYI.entitlements.example` 均 OK（默认免费自签零激活 `.entitlements`、23 组 `PreferenceGroup` 零改动） |
 | 公开仓隐私与安全审计（`scripts/audit_public_safety.py`） | **0 findings**（全量提交历史、远端配置与工作树零公司信息、零密钥、零本机绝对路径） |
-| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.14.4-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.4/OpenHOYI-v0.14.4-unsigned.ipa)（约 30.28 MiB）：`bdc737f268244b396699ffdb92586ead3b7691cfd7613700fbd29c39a3e1b5af`（[Release v0.14.4](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.4)） |
+| Release 未签名 IPA SHA-256 | [`OpenHOYI-v0.15.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.15.0/OpenHOYI-v0.15.0-unsigned.ipa)（约 30.93 MiB）：`82af726686089e51f36205d392a310d4aaebf8f5cbf7b5d4c6ab5df4ab2ac91f`（[Release v0.15.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.15.0)） |
 
 #### 待真机与付费开发者账号验收明细（真实 HOYI 硬件与实网环境）
+
+- **复盘影像工作室、Tool Harness 2.0 实网表现与跨端单杯会话/图证同步（`v0.15.0`）**：在真实 iPad / iPhone 上实拍含远距窄液柱、金属反光与 DiFluid 等仅克重蓝牙秤的无底萃取，验证点选记忆 `16×16` 液柱 ROI、物理因果窗与迷你出液曲线；在真实多 Provider API Key 联网环境下验证 `shot_review_dossier` 单次汇总与并发只读工具延迟、长图 4 格无底关键帧保存系统相册权限流程，以及跨实体 iPad ↔ iPhone 经 LAN / iCloud 实时同步单杯独立加密会话与去 EXIF 预览图。
 
 - **真实无底手柄录拍抗震动智能对齐与无线伴侣时钟标定（`v0.14.4`）**：在真实 iPhone（本机录拍与无线镜头伴侣）+ iPad 上实拍含震动泵微震、金属机身反光、偏心或 90° 旋转机位与 20 秒平稳出液的无底浓缩液柱，验证 `4×4` 抗混叠降采样 + Top-48 自锁定 ROI + 震动底噪减除 + 双域导数 NCC 在真实旧片段与新录片段上的实际收敛精度，并在诊断包中核对 `shot_video.auto_align` 事件参数。
 - **OpenAI 官方 `/v1/responses` 高推理深度实网复盘（`v0.14.2`）**：在真实 iPad / iPhone 上使用真实 OpenAI API Key 开启思考模式（如 `gpt-6.3-astra` / `高` 推理强度）运行多步工具深度复盘，验证 `reasoning.encrypted_content` 实网同轮回传消除反复查询 `extraction_history` 循环，并在诊断包中核对 `responsesApi=true` 与 `replayedReasoning` 计数正常落盘。

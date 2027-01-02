@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - On-Device Visual Activity & Auto-Alignment Contracts
+// MARK: - On-Device Visual Activity, Remembered Stream ROI & Auto-Alignment Contracts
 
 /// Per-frame low-resolution visual activity summary extracted sequentially from a bottomless
 /// extraction video (`~10 Hz`, zero cloud calls, zero temp files).
@@ -26,6 +26,259 @@ public struct ShotVideoActivitySample: Equatable, Hashable, Sendable {
     }
 }
 
+/// User-pinned espresso-stream focus box stored in **displayed (post-rotation) normalized video
+/// image coordinates** (`0...1`, excluding letterbox/pillarbox black bars).
+/// Persisted per camera source inside local non-backed-up `shot_camera_v1` so fixed countertop
+/// stands reuse the exact portafilter region automatically.
+public struct ShotVideoStreamRoi: Codable, Equatable, Hashable, Sendable {
+    public static let defaultHalfExtent: Double = 0.08 // 16% × 16% focus box
+    public static let minHalfExtent: Double = 0.04
+    public static let maxHalfExtent: Double = 0.25
+
+    public let centerX: Double
+    public let centerY: Double
+    public let halfExtent: Double
+
+    public init(centerX: Double, centerY: Double, halfExtent: Double = defaultHalfExtent) {
+        let clampedHalf = halfExtent.isFinite
+            ? min(Self.maxHalfExtent, max(Self.minHalfExtent, halfExtent))
+            : Self.defaultHalfExtent
+        self.halfExtent = clampedHalf
+        self.centerX = centerX.isFinite ? min(1.0 - clampedHalf * 0.5, max(clampedHalf * 0.5, centerX)) : 0.5
+        self.centerY = centerY.isFinite ? min(1.0 - clampedHalf * 0.5, max(clampedHalf * 0.5, centerY)) : 0.5
+    }
+
+    public var normalizedRect: ShotVideoNormalizedRect {
+        let minX = max(0.0, centerX - halfExtent)
+        let minY = max(0.0, centerY - halfExtent)
+        let maxX = min(1.0, centerX + halfExtent)
+        let maxY = min(1.0, centerY + halfExtent)
+        return ShotVideoNormalizedRect(minX: minX, minY: minY, maxX: maxX, maxY: maxY)
+    }
+}
+
+/// Axis-aligned normalized rectangle (`0...1`) inside an image or raw `CVPixelBuffer`.
+public struct ShotVideoNormalizedRect: Equatable, Hashable, Sendable {
+    public let minX: Double
+    public let minY: Double
+    public let maxX: Double
+    public let maxY: Double
+
+    public var width: Double { max(0, maxX - minX) }
+    public var height: Double { max(0, maxY - minY) }
+
+    public init(minX: Double, minY: Double, maxX: Double, maxY: Double) {
+        let x0 = min(1.0, max(0.0, min(minX, maxX)))
+        let x1 = min(1.0, max(0.0, max(minX, maxX)))
+        let y0 = min(1.0, max(0.0, min(minY, maxY)))
+        let y1 = min(1.0, max(0.0, max(minY, maxY)))
+        self.minX = x0
+        self.minY = y0
+        self.maxX = max(x0 + 1e-4, x1)
+        self.maxY = max(y0 + 1e-4, y1)
+    }
+}
+
+/// Pure-Swift 2D affine matrix matching `CGAffineTransform` (`x' = a*x + c*y + tx`, `y' = b*x + d*y + ty`).
+public struct ShotVideoAffine2D: Equatable, Hashable, Sendable {
+    public let a: Double
+    public let b: Double
+    public let c: Double
+    public let d: Double
+    public let tx: Double
+    public let ty: Double
+
+    public static let identity = ShotVideoAffine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)
+
+    public init(a: Double, b: Double, c: Double, d: Double, tx: Double, ty: Double) {
+        self.a = a
+        self.b = b
+        self.c = c
+        self.d = d
+        self.tx = tx
+        self.ty = ty
+    }
+
+    public static func translation(x: Double, y: Double) -> ShotVideoAffine2D {
+        ShotVideoAffine2D(a: 1, b: 0, c: 0, d: 1, tx: x, ty: y)
+    }
+
+    public static func rotation(degreesClockwise: Int) -> ShotVideoAffine2D {
+        let norm = ((degreesClockwise % 360) + 360) % 360
+        switch norm {
+        case 0:
+            return .identity
+        case 90:
+            return ShotVideoAffine2D(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)
+        case 180:
+            return ShotVideoAffine2D(a: -1, b: 0, c: 0, d: -1, tx: 0, ty: 0)
+        case 270:
+            return ShotVideoAffine2D(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
+        default:
+            let r = Double(norm) * .pi / 180.0
+            return ShotVideoAffine2D(a: cos(r), b: sin(r), c: -sin(r), d: cos(r), tx: 0, ty: 0)
+        }
+    }
+
+    public func concatenating(_ next: ShotVideoAffine2D) -> ShotVideoAffine2D {
+        ShotVideoAffine2D(
+            a: a * next.a + b * next.c,
+            b: a * next.b + b * next.d,
+            c: c * next.a + d * next.c,
+            d: c * next.b + d * next.d,
+            tx: tx * next.a + ty * next.c + next.tx,
+            ty: tx * next.b + ty * next.d + next.ty
+        )
+    }
+
+    public func apply(x: Double, y: Double) -> (x: Double, y: Double) {
+        (a * x + c * y + tx, b * x + d * y + ty)
+    }
+
+    public func inverted() -> ShotVideoAffine2D? {
+        let det = a * d - b * c
+        guard abs(det) > 1e-9 else { return nil }
+        return ShotVideoAffine2D(
+            a: d / det,
+            b: -b / det,
+            c: -c / det,
+            d: a / det,
+            tx: (c * ty - d * tx) / det,
+            ty: (b * tx - a * ty) / det
+        )
+    }
+}
+
+/// Pure coordinate mapper bridging SwiftUI `.resizeAspect` viewports, displayed rotated video
+/// coordinates (`ShotVideoStreamRoi`), and raw `CVPixelBuffer` sensor pixel coordinates.
+public enum ShotVideoRoiCoordinateMapper {
+    public struct Rect2D: Equatable, Sendable {
+        public let x: Double
+        public let y: Double
+        public let width: Double
+        public let height: Double
+
+        public init(x: Double, y: Double, width: Double, height: Double) {
+            self.x = x
+            self.y = y
+            self.width = max(0, width)
+            self.height = max(0, height)
+        }
+    }
+
+    /// Computes the exact visible `.resizeAspect` picture frame inside a container viewport.
+    public static func aspectFitVideoRect(
+        containerWidth: Double,
+        containerHeight: Double,
+        displayAspectRatio: Double
+    ) -> Rect2D {
+        guard containerWidth > 0, containerHeight > 0, displayAspectRatio.isFinite, displayAspectRatio > 0 else {
+            return Rect2D(x: 0, y: 0, width: max(0, containerWidth), height: max(0, containerHeight))
+        }
+        let containerAspect = containerWidth / containerHeight
+        if containerAspect > displayAspectRatio {
+            let fittedW = containerHeight * displayAspectRatio
+            return Rect2D(x: (containerWidth - fittedW) * 0.5, y: 0, width: fittedW, height: containerHeight)
+        } else {
+            let fittedH = containerWidth / displayAspectRatio
+            return Rect2D(x: 0, y: (containerHeight - fittedH) * 0.5, width: containerWidth, height: fittedH)
+        }
+    }
+
+    /// Converts a local SwiftUI tap inside the video container into a clamped displayed `ShotVideoStreamRoi`.
+    public static func roiFromContainerTap(
+        tapX: Double,
+        tapY: Double,
+        containerWidth: Double,
+        containerHeight: Double,
+        displayAspectRatio: Double,
+        halfExtent: Double = ShotVideoStreamRoi.defaultHalfExtent
+    ) -> ShotVideoStreamRoi? {
+        let fit = aspectFitVideoRect(
+            containerWidth: containerWidth,
+            containerHeight: containerHeight,
+            displayAspectRatio: displayAspectRatio
+        )
+        guard fit.width > 1, fit.height > 1 else { return nil }
+        let u = (tapX - fit.x) / fit.width
+        let v = (tapY - fit.y) / fit.height
+        return ShotVideoStreamRoi(centerX: u, centerY: v, halfExtent: halfExtent)
+    }
+
+    /// Converts a displayed `ShotVideoStreamRoi` into a SwiftUI overlay box inside the video container.
+    public static func overlayRectInContainer(
+        roi: ShotVideoStreamRoi,
+        containerWidth: Double,
+        containerHeight: Double,
+        displayAspectRatio: Double
+    ) -> Rect2D {
+        let fit = aspectFitVideoRect(
+            containerWidth: containerWidth,
+            containerHeight: containerHeight,
+            displayAspectRatio: displayAspectRatio
+        )
+        let norm = roi.normalizedRect
+        return Rect2D(
+            x: fit.x + norm.minX * fit.width,
+            y: fit.y + norm.minY * fit.height,
+            width: norm.width * fit.width,
+            height: norm.height * fit.height
+        )
+    }
+
+    /// Maps a displayed-space `ShotVideoStreamRoi` back into normalized raw `CVPixelBuffer` coordinates
+    /// (`0...1 × 0...1`) by inverting `normalized(preferredTransform) • rotation(displayRotationDegrees)`.
+    public static func mapDisplayRoiToRawRect(
+        roi: ShotVideoStreamRoi,
+        naturalWidth: Double,
+        naturalHeight: Double,
+        preferredTransform: ShotVideoAffine2D,
+        displayRotationDegrees: Int
+    ) -> ShotVideoNormalizedRect {
+        guard naturalWidth > 1, naturalHeight > 1 else {
+            return roi.normalizedRect
+        }
+
+        // 1. Normalize `preferredTransform` so transformed raw frame starts at (0, 0).
+        let rawCorners: [(Double, Double)] = [
+            (0, 0), (naturalWidth, 0), (0, naturalHeight), (naturalWidth, naturalHeight),
+        ]
+        let t0Pts = rawCorners.map { preferredTransform.apply(x: $0.0, y: $0.1) }
+        let minX0 = t0Pts.map(\.x).min() ?? 0
+        let minY0 = t0Pts.map(\.y).min() ?? 0
+        let normTrack = preferredTransform.concatenating(.translation(x: -minX0, y: -minY0))
+
+        // 2. Apply user clockwise display rotation and normalize again to (0, 0)...(displayW, displayH).
+        let combined0 = normTrack.concatenating(.rotation(degreesClockwise: displayRotationDegrees))
+        let t1Pts = rawCorners.map { combined0.apply(x: $0.0, y: $0.1) }
+        let minX1 = t1Pts.map(\.x).min() ?? 0
+        let maxX1 = t1Pts.map(\.x).max() ?? naturalWidth
+        let minY1 = t1Pts.map(\.y).min() ?? 0
+        let maxY1 = t1Pts.map(\.y).max() ?? naturalHeight
+        let displayW = max(1.0, maxX1 - minX1)
+        let displayH = max(1.0, maxY1 - minY1)
+        let rawToDisplay = combined0.concatenating(.translation(x: -minX1, y: -minY1))
+
+        guard let displayToRaw = rawToDisplay.inverted() else {
+            return roi.normalizedRect
+        }
+
+        let norm = roi.normalizedRect
+        let dispCorners: [(Double, Double)] = [
+            (norm.minX * displayW, norm.minY * displayH),
+            (norm.maxX * displayW, norm.minY * displayH),
+            (norm.minX * displayW, norm.maxY * displayH),
+            (norm.maxX * displayW, norm.maxY * displayH),
+        ]
+        let mappedRaw = dispCorners.map { displayToRaw.apply(x: $0.0, y: $0.1) }
+        let rMinX = (mappedRaw.map(\.x).min() ?? 0) / naturalWidth
+        let rMaxX = (mappedRaw.map(\.x).max() ?? naturalWidth) / naturalWidth
+        let rMinY = (mappedRaw.map(\.y).min() ?? 0) / naturalHeight
+        let rMaxY = (mappedRaw.map(\.y).max() ?? naturalHeight) / naturalHeight
+        return ShotVideoNormalizedRect(minX: rMinX, minY: rMinY, maxX: rMaxX, maxY: rMaxY)
+    }
+}
+
 /// Low-resolution anti-aliased frame grid (`gridSize × gridSize`) fed into `ShotVideoActivityGridReducer`.
 public struct ShotVideoActivityGridFrame: Equatable, Sendable {
     public let timeMs: Int64
@@ -41,23 +294,43 @@ public struct ShotVideoActivityGridFrame: Equatable, Sendable {
     }
 }
 
-/// Pure deterministic spatial-temporal ROI reducer converting a sequence of low-resolution
-/// `(luma, warm)` frame grids into AE/AWB-compensated `ShotVideoActivitySample`s.
-///
-/// Key invariants:
-/// - **Per-frame global AE / 50–60 Hz flicker & AWB cancellation**: subtracts the spatial median
-///   frame-to-frame luma step and median drift vs quiet opening baseline before measuring cell energy.
-/// - **Orientation- & position-agnostic self-locking stream ROI**: ranks all interior cells by
-///   sustained temporal saliency (`p80 - p15` of excess motion + appearance contrast) so a narrow
-///   off-center or 90°-rotated espresso stream (~5% of frame) is locked automatically while brief
-///   1-second hand waves or constantly vibrating chrome edges are rejected.
-/// - **Robust background vibration floor**: averages the `[50%..90%]` upper-middle quantile of
-///   non-ROI interior cells, rejecting top-10% localized reflections/steam while faithfully tracking
-///   uniform pump micro-vibration or whole-frame camera shake even against smooth dark walls.
-public enum ShotVideoActivityGridReducer {
-    public static let defaultGridSize = 32
-    public static let defaultRoiCellCount = 48
+/// High-resolution cropped stream ROI (`cropGridSize × cropGridSize`) paired with full-frame
+/// outside-ROI background reference cells for AE/AWB drift cancellation and shake detection.
+public struct ShotVideoPinnedCropGridFrame: Equatable, Sendable {
+    public let timeMs: Int64
+    public let cropLuma: [Float]
+    public let cropWarm: [Float]
+    public let bgLuma: [Float]
+    public let bgWarm: [Float]
 
+    public init(
+        timeMs: Int64,
+        cropLuma: [Float],
+        cropWarm: [Float],
+        bgLuma: [Float],
+        bgWarm: [Float]
+    ) {
+        self.timeMs = max(0, timeMs)
+        self.cropLuma = cropLuma
+        self.cropWarm = cropWarm
+        self.bgLuma = bgLuma
+        self.bgWarm = bgWarm
+    }
+}
+
+/// Pure deterministic spatial-temporal ROI reducer converting low-resolution `(luma, warm)` frames
+/// (either full-frame `48×48` auto mode or user-pinned `16×16` high-res crop + outside background)
+/// into AE/AWB-compensated `ShotVideoActivitySample`s.
+public enum ShotVideoActivityGridReducer {
+    public static let defaultGridSize = 48
+    public static let defaultRoiCellCount = 16
+    public static let pinnedCropGridSize = 16
+    public static let pinnedCropTopCells = 24
+    public static let pinnedBackgroundGridSize = 24
+
+    /// Full-frame unsupervised mode: locks onto compact `Top-16` (~0.75% of interior on `48×48`)
+    /// with delayed `1.0s..2.2s` quiet baseline (skipping tap-start movement), warm-espresso bias,
+    /// early-motion suppression, zero-phase centered motion, and `[p50..p90]` background floor.
     public static func reduce(
         frames: [ShotVideoActivityGridFrame],
         gridSize: Int = defaultGridSize,
@@ -89,27 +362,28 @@ public enum ShotVideoActivityGridReducer {
         let interiorCount = interiorCells.count
         guard interiorCount >= 4 else { return [] }
 
-        // 1. Robust quiet opening baseline (per-cell median across first ~1.0s of frames).
-        let baselineCount = min(10, max(3, frameCount / 10))
+        // 1. Delayed quiet opening baseline: on clips >= 4.0s, sample frames 10..<22 (1.0s..2.2s)
+        //    to avoid tap-start arm/mount motion in 0..1.0s while staying strictly pre-first-drip.
+        let baselineRange = quietBaselineRange(frameCount: frameCount)
+        let baselineLen = baselineRange.count
         var baseLuma = [Double](repeating: 0, count: interiorCount)
         var baseWarm = [Double](repeating: 0, count: interiorCount)
-        var scratchBase = [Double](repeating: 0, count: baselineCount)
+        var scratchBase = [Double](repeating: 0, count: baselineLen)
 
         for localIdx in 0..<interiorCount {
             let cellIdx = interiorCells[localIdx]
-            for t in 0..<baselineCount {
-                scratchBase[t] = Double(frames[t].luma[cellIdx])
+            for (k, t) in baselineRange.enumerated() {
+                scratchBase[k] = Double(frames[t].luma[cellIdx])
             }
             baseLuma[localIdx] = median(&scratchBase)
 
-            for t in 0..<baselineCount {
-                scratchBase[t] = Double(frames[t].warm[cellIdx])
+            for (k, t) in baselineRange.enumerated() {
+                scratchBase[k] = Double(frames[t].warm[cellIdx])
             }
             baseWarm[localIdx] = median(&scratchBase)
         }
 
-        // 2. Per-frame AE/flicker/AWB compensated motion and appearance contrast matrices
-        //    stored cell-major (`cell * frameCount + t`) for fast per-cell percentile saliency.
+        // 2. Per-frame AE/flicker/AWB compensated motion and appearance contrast matrices.
         var motionCellMajor = [Double](repeating: 0, count: interiorCount * frameCount)
         var lumaDepartCellMajor = [Double](repeating: 0, count: interiorCount * frameCount)
         var appearCellMajor = [Double](repeating: 0, count: interiorCount * frameCount)
@@ -157,12 +431,13 @@ public enum ShotVideoActivityGridReducer {
                 let absLumaShift = abs(baseDiffs[i] - globalLumaDrift)
                 let warmGain = max(0.0, warmDiffs[i] - globalWarmDrift)
                 lumaDepartCellMajor[i * frameCount + t] = absLumaShift
-                appearCellMajor[i * frameCount + t] = absLumaShift + 0.65 * warmGain
+                appearCellMajor[i * frameCount + t] = absLumaShift + 1.15 * warmGain
             }
         }
 
-        // 3. Rank interior cells by sustained temporal saliency (`p80 - p15`), ignoring brief
-        //    1-second hand waves while locking onto persistent espresso stream + wet basket pixels.
+        // 3. Rank interior cells by sustained temporal saliency (`p80 - p15`), rewarding warm
+        //    espresso contrast and penalizing cells already jittering during 0..2.2s opening.
+        let earlyMotionEnd = min(frameCount, 22)
         var cellScores: [(localIdx: Int, score: Double)] = []
         cellScores.reserveCapacity(interiorCount)
         var colBuf = [Double](repeating: 0, count: frameCount)
@@ -175,13 +450,23 @@ public enum ShotVideoActivityGridReducer {
             colBuf.sort()
             let motionSpan = sortedQuantile(colBuf, p: 0.80) - sortedQuantile(colBuf, p: 0.15)
 
+            var earlySum = 0.0
+            let earlySamples = max(1, earlyMotionEnd - 1)
+            if earlyMotionEnd > 1 {
+                for t in 1..<earlyMotionEnd {
+                    earlySum += motionCellMajor[offset + t]
+                }
+            }
+            let earlyMean = earlySum / Double(earlySamples)
+
             for t in 0..<frameCount {
                 colBuf[t] = appearCellMajor[offset + t]
             }
             colBuf.sort()
             let appearSpan = sortedQuantile(colBuf, p: 0.80) - sortedQuantile(colBuf, p: 0.15)
 
-            let score = motionSpan + 0.55 * appearSpan
+            let netMotionSaliency = max(0.0, motionSpan - 0.75 * earlyMean)
+            let score = netMotionSaliency + 0.65 * appearSpan
             cellScores.append((localIdx: i, score: score))
         }
 
@@ -197,9 +482,6 @@ public enum ShotVideoActivityGridReducer {
         let invRoi = 1.0 / Double(max(1, roiLocalIndices.count))
         var bgBuf = [Double](repeating: 0, count: bgLocalIndices.count)
 
-        // 4. Emit per-frame locked ROI motion (with macro stream-appearance/disappearance |dY/dt|
-        //    transition spikes removed so stream break does not lag the falling edge), appearance
-        //    contrast, and [p50..p90] background floor.
         var rawRoiMotion = [Double](repeating: 0, count: frameCount)
         var roiLumaDepart = [Double](repeating: 0, count: frameCount)
         var roiAppear = [Double](repeating: 0, count: frameCount)
@@ -222,20 +504,212 @@ public enum ShotVideoActivityGridReducer {
                 for j in 0..<bgLocalIndices.count {
                     bgBuf[j] = motionCellMajor[bgLocalIndices[j] * frameCount + t]
                 }
-                bgBuf.sort()
-                let lo = Int((Double(bgBuf.count) * 0.50).rounded(.down))
-                let hi = max(lo + 1, Int((Double(bgBuf.count) * 0.90).rounded(.down)))
-                let clampedHi = min(bgBuf.count, hi)
-                var sum = 0.0
-                for j in lo..<clampedHi {
-                    sum += bgBuf[j]
-                }
-                bgMotionSeries[t] = sum / Double(max(1, clampedHi - lo))
+                bgMotionSeries[t] = upperMiddleQuantileMean(&bgBuf)
             }
         }
 
-        // Smooth macro luma departure so steady stream shimmer is untouched while monotonic
-        // stream-onset / stream-break luma ramps are subtracted cleanly from frame-diff motion.
+        return finalizeZeroPhaseSamples(
+            timesMs: frames.map(\.timeMs),
+            rawRoiMotion: rawRoiMotion,
+            roiLumaDepart: roiLumaDepart,
+            roiAppear: roiAppear,
+            bgMotionSeries: bgMotionSeries
+        )
+    }
+
+    /// Pinned-ROI mode: extracts high-resolution stream activity strictly inside the user's pinned
+    /// portafilter/stream box (`cropLuma`/`cropWarm`, selecting Top-24 fine cells) while learning
+    /// per-frame AE/AWB drift and `[p50..p90]` vibration/shake reference exclusively from the
+    /// outside-box background (`bgLuma`/`bgWarm`).
+    public static func reducePinnedCrop(
+        frames: [ShotVideoPinnedCropGridFrame],
+        topCropCells: Int = pinnedCropTopCells
+    ) -> [ShotVideoActivitySample] {
+        guard frames.count >= 2 else {
+            return frames.map { ShotVideoActivitySample(timeMs: $0.timeMs, centerMotionEnergy: 0) }
+        }
+        let cropCount = frames[0].cropLuma.count
+        let bgCount = frames[0].bgLuma.count
+        guard cropCount >= 4,
+              frames.allSatisfy({
+                  $0.cropLuma.count == cropCount
+                      && $0.cropWarm.count == cropCount
+                      && $0.bgLuma.count == bgCount
+                      && $0.bgWarm.count == bgCount
+              }) else {
+            return []
+        }
+
+        let frameCount = frames.count
+        let baselineRange = quietBaselineRange(frameCount: frameCount)
+        let baselineLen = baselineRange.count
+        var scratchBase = [Double](repeating: 0, count: baselineLen)
+
+        var baseCropLuma = [Double](repeating: 0, count: cropCount)
+        var baseCropWarm = [Double](repeating: 0, count: cropCount)
+        for i in 0..<cropCount {
+            for (k, t) in baselineRange.enumerated() { scratchBase[k] = Double(frames[t].cropLuma[i]) }
+            baseCropLuma[i] = median(&scratchBase)
+            for (k, t) in baselineRange.enumerated() { scratchBase[k] = Double(frames[t].cropWarm[i]) }
+            baseCropWarm[i] = median(&scratchBase)
+        }
+
+        var baseBgLuma = [Double](repeating: 0, count: bgCount)
+        var baseBgWarm = [Double](repeating: 0, count: bgCount)
+        for i in 0..<bgCount {
+            for (k, t) in baselineRange.enumerated() { scratchBase[k] = Double(frames[t].bgLuma[i]) }
+            baseBgLuma[i] = median(&scratchBase)
+            for (k, t) in baselineRange.enumerated() { scratchBase[k] = Double(frames[t].bgWarm[i]) }
+            baseBgWarm[i] = median(&scratchBase)
+        }
+
+        var cropMotionCM = [Double](repeating: 0, count: cropCount * frameCount)
+        var cropDepartCM = [Double](repeating: 0, count: cropCount * frameCount)
+        var cropAppearCM = [Double](repeating: 0, count: cropCount * frameCount)
+        var bgMotionSeries = [Double](repeating: 0, count: frameCount)
+
+        var bgStepBuf = [Double](repeating: 0, count: bgCount)
+        var bgLumaBuf = [Double](repeating: 0, count: bgCount)
+        var bgWarmBuf = [Double](repeating: 0, count: bgCount)
+        var bgMotionBuf = [Double](repeating: 0, count: bgCount)
+
+        for t in 0..<frameCount {
+            let f = frames[t]
+            var globalStep = 0.0
+            var globalLumaDrift = 0.0
+            var globalWarmDrift = 0.0
+
+            if bgCount > 0 {
+                if t > 0 {
+                    let prevBg = frames[t - 1].bgLuma
+                    for i in 0..<bgCount {
+                        bgStepBuf[i] = Double(f.bgLuma[i]) - Double(prevBg[i])
+                    }
+                    var stepSort = bgStepBuf
+                    globalStep = median(&stepSort)
+                    for i in 0..<bgCount {
+                        bgMotionBuf[i] = abs(bgStepBuf[i] - globalStep)
+                    }
+                    bgMotionSeries[t] = upperMiddleQuantileMean(&bgMotionBuf)
+                }
+
+                for i in 0..<bgCount {
+                    bgLumaBuf[i] = Double(f.bgLuma[i]) - baseBgLuma[i]
+                    bgWarmBuf[i] = Double(f.bgWarm[i]) - baseBgWarm[i]
+                }
+                globalLumaDrift = median(&bgLumaBuf)
+                globalWarmDrift = median(&bgWarmBuf)
+            }
+
+            if t > 0 {
+                let prevCrop = frames[t - 1].cropLuma
+                for i in 0..<cropCount {
+                    let d = Double(f.cropLuma[i]) - Double(prevCrop[i])
+                    cropMotionCM[i * frameCount + t] = abs(d - globalStep)
+                }
+            }
+
+            for i in 0..<cropCount {
+                let absLumaShift = abs((Double(f.cropLuma[i]) - baseCropLuma[i]) - globalLumaDrift)
+                let warmGain = max(0.0, (Double(f.cropWarm[i]) - baseCropWarm[i]) - globalWarmDrift)
+                cropDepartCM[i * frameCount + t] = absLumaShift
+                cropAppearCM[i * frameCount + t] = absLumaShift + 1.15 * warmGain
+            }
+        }
+
+        // Select Top fine cells strictly inside the user's pinned crop box.
+        let earlyMotionEnd = min(frameCount, 22)
+        var scores: [(idx: Int, score: Double)] = []
+        scores.reserveCapacity(cropCount)
+        var colBuf = [Double](repeating: 0, count: frameCount)
+
+        for i in 0..<cropCount {
+            let off = i * frameCount
+            for t in 0..<frameCount { colBuf[t] = cropMotionCM[off + t] }
+            colBuf.sort()
+            let mSpan = sortedQuantile(colBuf, p: 0.80) - sortedQuantile(colBuf, p: 0.15)
+
+            var earlySum = 0.0
+            let earlySamples = max(1, earlyMotionEnd - 1)
+            if earlyMotionEnd > 1 {
+                for t in 1..<earlyMotionEnd { earlySum += cropMotionCM[off + t] }
+            }
+            let earlyMean = earlySum / Double(earlySamples)
+
+            for t in 0..<frameCount { colBuf[t] = cropAppearCM[off + t] }
+            colBuf.sort()
+            let aSpan = sortedQuantile(colBuf, p: 0.80) - sortedQuantile(colBuf, p: 0.15)
+
+            let score = max(0.0, mSpan - 0.50 * earlyMean) + 0.65 * aSpan
+            scores.append((idx: i, score: score))
+        }
+
+        scores.sort { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.idx < rhs.idx
+        }
+
+        let targetK = min(max(4, topCropCells), cropCount)
+        let selected = scores.prefix(targetK).map(\.idx)
+        let invK = 1.0 / Double(selected.count)
+
+        var rawRoiMotion = [Double](repeating: 0, count: frameCount)
+        var roiLumaDepart = [Double](repeating: 0, count: frameCount)
+        var roiAppear = [Double](repeating: 0, count: frameCount)
+
+        for t in 0..<frameCount {
+            var mSum = 0.0
+            var dSum = 0.0
+            var aSum = 0.0
+            for idx in selected {
+                mSum += cropMotionCM[idx * frameCount + t]
+                dSum += cropDepartCM[idx * frameCount + t]
+                aSum += cropAppearCM[idx * frameCount + t]
+            }
+            rawRoiMotion[t] = mSum * invK
+            roiLumaDepart[t] = dSum * invK
+            roiAppear[t] = aSum * invK
+        }
+
+        return finalizeZeroPhaseSamples(
+            timesMs: frames.map(\.timeMs),
+            rawRoiMotion: rawRoiMotion,
+            roiLumaDepart: roiLumaDepart,
+            roiAppear: roiAppear,
+            bgMotionSeries: bgMotionSeries
+        )
+    }
+
+    // MARK: - Shared Helpers
+
+    private static func quietBaselineRange(frameCount: Int) -> Range<Int> {
+        if frameCount >= 40 {
+            return 10..<min(22, frameCount)
+        }
+        return 0..<min(10, max(3, frameCount / 4))
+    }
+
+    private static func upperMiddleQuantileMean(_ values: inout [Double]) -> Double {
+        guard !values.isEmpty else { return 0 }
+        values.sort()
+        let lo = Int((Double(values.count) * 0.50).rounded(.down))
+        let hi = max(lo + 1, Int((Double(values.count) * 0.90).rounded(.down)))
+        let clampedHi = min(values.count, hi)
+        var sum = 0.0
+        for j in lo..<clampedHi {
+            sum += values[j]
+        }
+        return sum / Double(max(1, clampedHi - lo))
+    }
+
+    private static func finalizeZeroPhaseSamples(
+        timesMs: [Int64],
+        rawRoiMotion: [Double],
+        roiLumaDepart: [Double],
+        roiAppear: [Double],
+        bgMotionSeries: [Double]
+    ) -> [ShotVideoActivitySample] {
+        let frameCount = timesMs.count
         var smoothDepart = roiLumaDepart
         if frameCount >= 3 {
             for t in 1..<(frameCount - 1) {
@@ -246,7 +720,6 @@ public enum ShotVideoActivityGridReducer {
         var samples: [ShotVideoActivitySample] = []
         samples.reserveCapacity(frameCount)
         for t in 0..<frameCount {
-            // Zero-phase centered motion & macro-luma slope eliminates the +50 ms backward-difference lag.
             let centeredMotion: Double
             let centeredBg: Double
             let macroStep: Double
@@ -262,14 +735,13 @@ public enum ShotVideoActivityGridReducer {
             let cleanRoiMotion = max(0.0, centeredMotion - macroStep)
             samples.append(
                 ShotVideoActivitySample(
-                    timeMs: frames[t].timeMs,
+                    timeMs: timesMs[t],
                     centerMotionEnergy: cleanRoiMotion,
                     borderMotionEnergy: centeredBg,
                     warmDarkDelta: roiAppear[t]
                 )
             )
         }
-
         return samples
     }
 
@@ -317,6 +789,8 @@ public struct ShotVideoAutoAlignEstimate: Equatable, Hashable, Sendable {
     public let suggestedEffectiveOffsetMs: Int64
     /// Combined dual-domain normalized cross-correlation (`0...1`).
     public let correlation: Double
+    /// Activity-envelope normalized cross-correlation (`-1...1`).
+    public let envCorrelation: Double
     /// 5-tap transition-edge derivative normalized cross-correlation (`-1...1`), locking onto
     /// first-drip ramp-up and pump-stop drop-off even across wide flat espresso plateaus.
     public let edgeCorrelation: Double
@@ -345,6 +819,7 @@ public struct ShotVideoAutoAlignEstimate: Equatable, Hashable, Sendable {
         suggestedDeltaMs: Int64,
         suggestedEffectiveOffsetMs: Int64,
         correlation: Double,
+        envCorrelation: Double = 0,
         edgeCorrelation: Double = 0,
         peakMargin: Double,
         confidence: ShotVideoAutoAlignConfidence,
@@ -354,6 +829,7 @@ public struct ShotVideoAutoAlignEstimate: Equatable, Hashable, Sendable {
         self.suggestedDeltaMs = suggestedDeltaMs
         self.suggestedEffectiveOffsetMs = suggestedEffectiveOffsetMs
         self.correlation = min(1.0, max(0.0, correlation))
+        self.envCorrelation = min(1.0, max(-1.0, envCorrelation))
         self.edgeCorrelation = min(1.0, max(-1.0, edgeCorrelation))
         self.peakMargin = max(0.0, peakMargin)
         self.confidence = confidence
@@ -362,7 +838,7 @@ public struct ShotVideoAutoAlignEstimate: Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: - Semantic Anchor Detection & Exact Offset Math
+// MARK: - Semantic Anchor Detection, Weight-Derived Outflow & Exact Offset Math
 
 /// Key physical events extracted deterministically from saved `ShotPoint` telemetry for
 /// one-tap semantic anchor alignment ("Current frame = First Drip / Pump Stop").
@@ -457,6 +933,63 @@ public struct ShotVideoAlignmentAnchors: Equatable, Hashable, Sendable {
         )
     }
 
+    /// Computes per-point cup outflow (g/s) for `ShotVideoSyncMiniCurveView`, preferring direct
+    /// `scaleFlowHundredths`, falling back to smoothed finite-difference outflow derived from
+    /// `beverageHundredthsGram` / `weightHundredthsGram` on weight-only scales (e.g. DiFluid,
+    /// Felicita, Acaia), and falling back to machine water flow (mL/s) only when no scale data exists.
+    public static func outflowSeries(points sortedPoints: [ShotPoint]) -> (values: [Double], usesScaleOutflow: Bool) {
+        guard !sortedPoints.isEmpty else { return ([], false) }
+
+        let activeDirectCount = sortedPoints.reduce(into: 0) { count, pt in
+            if (pt.scaleFlowHundredths ?? 0) >= 15 { count += 1 }
+        }
+        if activeDirectCount >= 3 {
+            let values = sortedPoints.map { Double(max(0, $0.scaleFlowHundredths ?? 0)) / 100.0 }
+            return (values, true)
+        }
+
+        let baselineWeightHg: Int? = sortedPoints.prefix(5).compactMap {
+            $0.beverageHundredthsGram ?? $0.weightHundredthsGram
+        }.first
+        let netWeightsG: [Double?] = sortedPoints.map { pt in
+            if let bev = pt.beverageHundredthsGram {
+                return Double(max(0, bev)) / 100.0
+            }
+            if let raw = pt.weightHundredthsGram {
+                return Double(max(0, raw - (baselineWeightHg ?? 0))) / 100.0
+            }
+            return nil
+        }
+        let maxNetWeightG = netWeightsG.compactMap { $0 }.max() ?? 0
+        if maxNetWeightG >= 2.0, sortedPoints.count >= 3 {
+            // Centered ±400 ms slope on net cup weight -> smooth real beverage outflow (0 before first drip).
+            var raw = [Double](repeating: 0, count: sortedPoints.count)
+            for i in sortedPoints.indices {
+                let t = sortedPoints[i].elapsedMs
+                var lo = i
+                while lo > 0 && (t - sortedPoints[lo].elapsedMs) < 400 {
+                    lo -= 1
+                }
+                var hi = i
+                while hi + 1 < sortedPoints.count && (sortedPoints[hi].elapsedMs - t) < 400 {
+                    hi += 1
+                }
+                let dtMs = sortedPoints[hi].elapsedMs - sortedPoints[lo].elapsedMs
+                if dtMs >= 150, let wLo = netWeightsG[lo], let wHi = netWeightsG[hi] {
+                    raw[i] = max(0.0, min(8.0, (wHi - wLo) / (Double(dtMs) / 1_000.0)))
+                }
+            }
+            var smoothed = raw
+            for i in 1..<(raw.count - 1) {
+                smoothed[i] = 0.25 * raw[i - 1] + 0.50 * raw[i] + 0.25 * raw[i + 1]
+            }
+            return (smoothed, true)
+        }
+
+        let machineFlow = sortedPoints.map { Double(max(0, $0.machineFlowTenthsMlPerSecond)) / 10.0 }
+        return (machineFlow, false)
+    }
+
     /// Computes the exact `manualOffsetAdjustMs` so that `videoTimeMs + videoStartOffsetMs + manualOffsetAdjustMs == anchorShotElapsedMs`.
     public static func manualAdjustMs(
         forVideoTimeMs videoTimeMs: Int64,
@@ -472,12 +1005,6 @@ public struct ShotVideoAlignmentAnchors: Equatable, Hashable, Sendable {
 
 /// Pure deterministic, zero-network visual↔telemetry auto-alignment engine for bottomless
 /// espresso extraction videos.
-///
-/// Matches the vibration-subtracted visual activity envelope (locked ROI net motion + AE/AWB
-/// compensated warm-appearance shift) against the shot telemetry envelope (linearly interpolated
-/// scale beverage flow with `200 ms` droplet-flight lead + `2.5 s` post-stop residual taper, or
-/// normalized pressure×flow brewing envelope otherwise) using dual-domain Normalized
-/// Cross-Correlation (activity envelope NCC + 5-tap Savitzky-Golay transition-edge derivative NCC).
 public enum ShotVideoAutoAligner {
     public static let gridStepMs: Int64 = 100
     public static let minOverlapBins = 30 // 3.0 seconds
@@ -486,14 +1013,19 @@ public enum ShotVideoAutoAligner {
     public static let minAutomaticApplyDeltaMs: Int64 = 80
     public static let maxAutomaticApplyDeltaMs: Int64 = 3_500
     public static let defaultMaxSearchDeltaMs: Int64 = 5_000
+    public static let calibratedMaxSearchDeltaMs: Int64 = 2_000
+    public static let calibratedMinEffectiveOffsetMs: Int64 = -1_000
+    public static let calibratedMaxEffectiveOffsetMs: Int64 = 3_500
 
     private static let minVisualEnergySpan = 0.004
     private static let maxAllowedShakeFraction = 0.78
     private static let postStopPadBins = 25 // 2.5s post-stop drip taper so trailing clip silence locks onto pump stop
-    private static let highConfidenceMinCombined = 0.52
-    private static let highConfidenceMinMargin = 0.05
-    private static let mediumConfidenceMinCombined = 0.36
-    private static let mediumConfidenceMinMargin = 0.025
+    private static let highConfidenceMinCombined = 0.55
+    private static let highConfidenceMinEdgeNCC = 0.30
+    private static let highConfidenceMinMargin = 0.06
+    private static let mediumConfidenceMinCombined = 0.44
+    private static let mediumConfidenceMinEdgeNCC = 0.22
+    private static let mediumConfidenceMinMargin = 0.04
     private static let distinctPeakSeparationMs: Int64 = 2_000
     private static let fallbackPeakSeparationMs: Int64 = 2_500
 
@@ -503,7 +1035,8 @@ public enum ShotVideoAutoAligner {
         baselineOffsetMs: Int64,
         clipDurationMs: Int64,
         shotDurationMs: Int64 = 0,
-        maxSearchDeltaMs: Int64 = defaultMaxSearchDeltaMs
+        maxSearchDeltaMs: Int64 = defaultMaxSearchDeltaMs,
+        isHardwareCalibrated: Bool = false
     ) -> ShotVideoAutoAlignEstimate {
         let sortedVisual = visualSamples.sorted { $0.timeMs < $1.timeMs }
         let sortedPoints = telemetryPoints.sorted { $0.elapsedMs < $1.elapsedMs }
@@ -521,6 +1054,7 @@ public enum ShotVideoAutoAligner {
                 suggestedDeltaMs: 0,
                 suggestedEffectiveOffsetMs: baselineOffsetMs,
                 correlation: 0,
+                envCorrelation: 0,
                 edgeCorrelation: 0,
                 peakMargin: 0,
                 confidence: .insufficientSignal,
@@ -548,6 +1082,7 @@ public enum ShotVideoAutoAligner {
                 suggestedDeltaMs: 0,
                 suggestedEffectiveOffsetMs: baselineOffsetMs,
                 correlation: 0,
+                envCorrelation: 0,
                 edgeCorrelation: 0,
                 peakMargin: 0,
                 confidence: .low,
@@ -560,12 +1095,18 @@ public enum ShotVideoAutoAligner {
         let visualDeriv = derivative5Tap(visualEnv)
         let telemetryDeriv = derivative5Tap(telemetryEnvelope)
 
-        let clampedMaxDelta = max(gridStepMs, abs(maxSearchDeltaMs))
+        let requestedMaxDelta = max(gridStepMs, abs(maxSearchDeltaMs))
+        let clampedMaxDelta = isHardwareCalibrated
+            ? min(requestedMaxDelta, calibratedMaxSearchDeltaMs)
+            : requestedMaxDelta
         let maxShiftBins = Int(clampedMaxDelta / gridStepMs)
         let minRequiredOverlap = max(
             minOverlapBins,
             Int((0.40 * Double(min(visualEnv.count, telemetryEnvelope.count))).rounded(.down))
         )
+
+        let priorScaleMs: Double = isHardwareCalibrated ? 1_500.0 : 5_000.0
+        let priorWeight: Double = isHardwareCalibrated ? 0.035 : 0.020
 
         struct Candidate {
             let deltaMs: Int64
@@ -581,6 +1122,15 @@ public enum ShotVideoAutoAligner {
         for shiftBin in (-maxShiftBins)...maxShiftBins {
             let deltaMs = Int64(shiftBin) * gridStepMs
             let effectiveOffsetMs = baselineOffsetMs + deltaMs
+
+            // Physical causality guard for hardware-calibrated triggered cameras: a clip started
+            // by `handleShotStarted` cannot start multi-seconds before shot start to crop away noise.
+            if isHardwareCalibrated {
+                if effectiveOffsetMs < calibratedMinEffectiveOffsetMs || effectiveOffsetMs > calibratedMaxEffectiveOffsetMs {
+                    continue
+                }
+            }
+
             let offsetBins = Int((Double(effectiveOffsetMs) / Double(gridStepMs)).rounded())
 
             guard let envNCC = overlapNCC(
@@ -603,8 +1153,8 @@ public enum ShotVideoAutoAligner {
                 ? (0.65 * envNCC + 0.35 * edgeNCC)
                 : envNCC
 
-            let prior = exp(-pow(Double(deltaMs) / 5_000.0, 2.0))
-            let score = combined + 0.020 * prior
+            let prior = exp(-pow(Double(deltaMs) / priorScaleMs, 2.0))
+            let score = combined + priorWeight * prior
             candidates.append(
                 Candidate(
                     deltaMs: deltaMs,
@@ -637,8 +1187,7 @@ public enum ShotVideoAutoAligner {
             }
         }
 
-        // Distinct peak margin: compare against highest distinct local peak >= 2.0s away
-        // (avoiding false penalties on the smooth shoulder of a single wide espresso plateau).
+        // Distinct peak margin: compare against highest distinct local peak >= 2.0s away.
         var secondDistinctPeak: Double? = nil
         for i in candidates.indices {
             let cand = candidates[i]
@@ -657,12 +1206,18 @@ public enum ShotVideoAutoAligner {
         let secondRef = max(0.0, secondDistinctPeak ?? 0.0)
         let peakMargin = max(0.0, best.combined - secondRef)
 
+        // Strict transition-edge correlation gate: never accept broad-hump coincidences whose
+        // actual first-drip / pump-stop edges do not align (`edgeNCC < 0.22`).
         let confidence: ShotVideoAutoAlignConfidence
-        if (best.combined >= highConfidenceMinCombined && peakMargin >= highConfidenceMinMargin)
-            || (best.envNCC >= 0.70 && best.edgeNCC >= 0.30 && peakMargin >= 0.03) {
+        if (best.combined >= highConfidenceMinCombined
+                && best.edgeNCC >= highConfidenceMinEdgeNCC
+                && peakMargin >= highConfidenceMinMargin)
+            || (best.envNCC >= 0.72 && best.edgeNCC >= 0.35 && peakMargin >= 0.03) {
             confidence = .high
-        } else if (best.combined >= mediumConfidenceMinCombined && peakMargin >= mediumConfidenceMinMargin)
-            || (best.envNCC >= 0.52 && best.edgeNCC >= 0.18) {
+        } else if (best.combined >= mediumConfidenceMinCombined
+                && best.edgeNCC >= mediumConfidenceMinEdgeNCC
+                && peakMargin >= mediumConfidenceMinMargin)
+            || (best.envNCC >= 0.58 && best.edgeNCC >= 0.25 && peakMargin >= 0.025) {
             confidence = .medium
         } else {
             confidence = .low
@@ -673,6 +1228,7 @@ public enum ShotVideoAutoAligner {
             suggestedDeltaMs: reportedDeltaMs,
             suggestedEffectiveOffsetMs: baselineOffsetMs + reportedDeltaMs,
             correlation: max(0.0, best.combined),
+            envCorrelation: best.envNCC,
             edgeCorrelation: best.edgeNCC,
             peakMargin: peakMargin,
             confidence: confidence,
@@ -725,8 +1281,6 @@ public enum ShotVideoAutoAligner {
             }
             center[i] = lastC
             border[i] = lastB
-            // Subtract uniform background micro-vibration floor (cancels vibration-pump shake
-            // during pre-infusion and steady flow alike).
             netMotion[i] = max(0.0, lastC - lastB)
             warm[i] = lastW
         }
@@ -739,9 +1293,6 @@ public enum ShotVideoAutoAligner {
         let netP80 = percentile(netMotion, p: 0.80)
         let netP95 = percentile(netMotion, p: 0.95)
         let netSpan = netP95 - netP15
-        // Prefer `p80 - p15` as the steady-flow normalization scale (soft-clamped at 1.15) so a
-        // brief frame-difference spike during stream break/disappearance cannot squash the entire
-        // steady espresso plateau or pull the falling edge late.
         let netNormSpan = (netP80 - netP15) >= minVisualEnergySpan ? (netP80 - netP15) : netSpan
 
         let warmP15 = percentile(warm, p: 0.15)
@@ -759,7 +1310,6 @@ public enum ShotVideoAutoAligner {
             )
         }
 
-        // Measure whole-frame camera shake on active motion frames.
         let activeThreshold = centerP15 + max(0.002, centerSpan * 0.25)
         var activeCount = 0
         var shakeCount = 0
@@ -820,8 +1370,6 @@ public enum ShotVideoAutoAligner {
         let baseBinCount = max(1, Int(shotDurationMs / gridStepMs) + 1)
         let totalBinCount = baseBinCount + postStopPadBins
 
-        // 1. Collect sparse direct scale flow and beverage weight points for linear interpolation
-        //    (prevents comb/sawtooth artifacts when real BLE telemetry samples arrive at 4–5 Hz).
         let baselineWeightHg: Int? = points.prefix(5).compactMap { $0.beverageHundredthsGram ?? $0.weightHundredthsGram }.first
         var directFlowSamples: [(tMs: Int64, value: Double)] = []
         var weightSamples: [(tMs: Int64, value: Double)] = []
@@ -859,8 +1407,6 @@ public enum ShotVideoAutoAligner {
                     }
                 }
             }
-            // Carry final valid centered derivative across the last 2 edge bins (`baseBinCount - 2 ..< baseBinCount`)
-            // so the falling edge aligns with `shotDurationMs` instead of dropping 200 ms early.
             let lastInteriorFlow = weightFlowGrid[baseBinCount - 3]
             weightFlowGrid[baseBinCount - 2] = lastInteriorFlow
             weightFlowGrid[baseBinCount - 1] = lastInteriorFlow
@@ -879,8 +1425,6 @@ public enum ShotVideoAutoAligner {
                 rawOutFlow[targetIdx] = max(rawOutFlow[targetIdx], flow)
             }
 
-            // Smooth post-stop residual drip decay starting immediately after the lead-shifted
-            // end of telemetry (`baseBinCount - leadBins`) with zero artificial gap/hole.
             let tailStartIdx = max(1, baseBinCount - leadBins)
             var tailVal = rawOutFlow[tailStartIdx - 1]
             for i in tailStartIdx..<totalBinCount {
@@ -893,8 +1437,6 @@ public enum ShotVideoAutoAligner {
             return (smooth3Tap(normalized), .beverageFlow)
         }
 
-        // 2. Fallback without scale: build brewing pressure × machine flow activity envelope
-        //    plus post-stop residual taper.
         var rawPressureFlow = [Double](repeating: 0, count: totalBinCount)
         var lastVal = 0.0
         var ptCursor = 0

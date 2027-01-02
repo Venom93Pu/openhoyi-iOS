@@ -179,6 +179,47 @@ public enum AiTranscriptRole: String, Codable, Equatable, Hashable, Sendable {
     case compactionNotice
 }
 
+/// Category of a human-viewable attachment preview persisted on `AiTranscriptMessage`.
+public enum AiTranscriptAttachmentKind: String, Codable, Equatable, Hashable, Sendable {
+    case shotContactSheet = "shot_contact_sheet"
+    case shotDetailFrame = "shot_detail_frame"
+    case userPhoto = "user_photo"
+}
+
+/// Lightweight metadata reference for a human-viewable image or video keyframe preview attached
+/// to a user transcript turn. During cross-device `PortableAiSessionSync`, source-device `vaultKey`
+/// is cleared and EXIF-stripped bounded JPEG previews are materialized under `ai/synced_previews/<id>.jpg`.
+public struct AiTranscriptAttachmentRef: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let kind: AiTranscriptAttachmentKind
+    public let title: String
+    public let shotId: String?
+    public let vaultKey: String?
+    public let relativeMediaPath: String?
+    public let timelineCalibrated: Bool?
+    public let shotElapsedMs: Int64?
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        kind: AiTranscriptAttachmentKind,
+        title: String,
+        shotId: String? = nil,
+        vaultKey: String? = nil,
+        relativeMediaPath: String? = nil,
+        timelineCalibrated: Bool? = nil,
+        shotElapsedMs: Int64? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.shotId = shotId
+        self.vaultKey = vaultKey
+        self.relativeMediaPath = relativeMediaPath
+        self.timelineCalibrated = timelineCalibrated
+        self.shotElapsedMs = shotElapsedMs
+    }
+}
+
 /// Persisted UI transcript row stored alongside `AiProtocolHistory` inside `AiSessionStore`.
 public struct AiTranscriptMessage: Codable, Equatable, Hashable, Identifiable, Sendable, CustomStringConvertible {
     public let id: String
@@ -191,6 +232,21 @@ public struct AiTranscriptMessage: Codable, Equatable, Hashable, Identifiable, S
     public let toolCallCount: Int
     public let curveCardIds: [String]
     public let actionCardPayloads: [String]
+    public let attachmentPreviews: [AiTranscriptAttachmentRef]
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case role
+        case text
+        case reasoningSummary
+        case isPartial
+        case createdAtMs
+        case attachmentCount
+        case toolCallCount
+        case curveCardIds
+        case actionCardPayloads
+        case attachmentPreviews
+    }
 
     public init(
         id: String = UUID().uuidString.lowercased(),
@@ -202,7 +258,8 @@ public struct AiTranscriptMessage: Codable, Equatable, Hashable, Identifiable, S
         attachmentCount: Int = 0,
         toolCallCount: Int = 0,
         curveCardIds: [String] = [],
-        actionCardPayloads: [String] = []
+        actionCardPayloads: [String] = [],
+        attachmentPreviews: [AiTranscriptAttachmentRef] = []
     ) {
         self.id = id
         self.role = role
@@ -214,6 +271,39 @@ public struct AiTranscriptMessage: Codable, Equatable, Hashable, Identifiable, S
         self.toolCallCount = max(0, toolCallCount)
         self.curveCardIds = curveCardIds
         self.actionCardPayloads = actionCardPayloads
+        self.attachmentPreviews = attachmentPreviews
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.role = try container.decode(AiTranscriptRole.self, forKey: .role)
+        self.text = try container.decode(String.self, forKey: .text)
+        self.reasoningSummary = try container.decodeIfPresent(String.self, forKey: .reasoningSummary)
+        self.isPartial = try container.decode(Bool.self, forKey: .isPartial)
+        self.createdAtMs = max(0, try container.decode(Int64.self, forKey: .createdAtMs))
+        self.attachmentCount = max(0, try container.decode(Int.self, forKey: .attachmentCount))
+        self.toolCallCount = max(0, try container.decode(Int.self, forKey: .toolCallCount))
+        self.curveCardIds = try container.decodeIfPresent([String].self, forKey: .curveCardIds) ?? []
+        self.actionCardPayloads = try container.decodeIfPresent([String].self, forKey: .actionCardPayloads) ?? []
+        self.attachmentPreviews = try container.decodeIfPresent([AiTranscriptAttachmentRef].self, forKey: .attachmentPreviews) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(role, forKey: .role)
+        try container.encode(text, forKey: .text)
+        try container.encodeIfPresent(reasoningSummary, forKey: .reasoningSummary)
+        try container.encode(isPartial, forKey: .isPartial)
+        try container.encode(createdAtMs, forKey: .createdAtMs)
+        try container.encode(attachmentCount, forKey: .attachmentCount)
+        try container.encode(toolCallCount, forKey: .toolCallCount)
+        try container.encode(curveCardIds, forKey: .curveCardIds)
+        try container.encode(actionCardPayloads, forKey: .actionCardPayloads)
+        if !attachmentPreviews.isEmpty {
+            try container.encode(attachmentPreviews, forKey: .attachmentPreviews)
+        }
     }
 
     public var description: String {

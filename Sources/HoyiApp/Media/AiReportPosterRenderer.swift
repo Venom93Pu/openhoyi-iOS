@@ -5,9 +5,33 @@ import HoyiData
 import HoyiPresentation
 import UIKit
 
+/// Single upright-oriented bottomless extraction video frame embedded into the
+/// 1080px AI report long poster alongside its calibrated/relative badge caption.
+public struct AiReportPosterKeyframeImage: Equatable, Sendable {
+    public let cgImage: CGImage
+    public let badgeText: String
+    public let isAnomaly: Bool
+
+    public init(
+        cgImage: CGImage,
+        badgeText: String,
+        isAnomaly: Bool = false
+    ) {
+        self.cgImage = cgImage
+        self.badgeText = badgeText
+        self.isAnomaly = isAnomaly
+    }
+
+    public static func == (lhs: AiReportPosterKeyframeImage, rhs: AiReportPosterKeyframeImage) -> Bool {
+        lhs.badgeText == rhs.badgeText
+            && lhs.isAnomaly == rhs.isAnomaly
+            && lhs.cgImage === rhs.cgImage
+    }
+}
+
 /// Sendable input payload for rendering an AI coffee analysis report as a 1080px HD long poster
-/// or clean plain-text export, optionally combined with extraction curve, bean/tasting notes,
-/// puck physics summary, and bar signature.
+/// or clean plain-text export, optionally combined with extraction curve, bottomless video keyframes,
+/// bean/tasting notes, puck physics summary, and bar signature.
 public struct AiReportShareInput: Equatable, Sendable {
     public let title: String
     public let markdownBody: String
@@ -17,6 +41,7 @@ public struct AiReportShareInput: Equatable, Sendable {
     public let physicsSummary: ShotPhysicsSummary?
     public let shopSignature: String?
     public let language: AppLanguage
+    public let shotVideoKeyframes: [AiReportPosterKeyframeImage]
 
     public init(
         title: String,
@@ -26,7 +51,8 @@ public struct AiReportShareInput: Equatable, Sendable {
         shotInput: ShotShareRenderInput? = nil,
         physicsSummary: ShotPhysicsSummary? = nil,
         shopSignature: String? = nil,
-        language: AppLanguage = .chinese
+        language: AppLanguage = .chinese,
+        shotVideoKeyframes: [AiReportPosterKeyframeImage] = []
     ) {
         self.title = title
         self.markdownBody = markdownBody
@@ -36,6 +62,7 @@ public struct AiReportShareInput: Equatable, Sendable {
         self.physicsSummary = physicsSummary
         self.shopSignature = shopSignature
         self.language = language
+        self.shotVideoKeyframes = shotVideoKeyframes
     }
 }
 
@@ -181,12 +208,18 @@ enum AiReportPosterRenderer {
             ? (shotSectionHeaderH + 12 + shotKpiHeight + 18 + shotChartHeight)
             : 0
 
-        // 3. Optional Bean & Tasting card
+        // 3. Optional Bottomless Video Keyframes Gallery card
+        let activeVideoKeyframes: [AiReportPosterKeyframeImage] = options.includeShotVideoKeyframes
+            ? Array(input.shotVideoKeyframes.prefix(4))
+            : []
+        let keyframesLayout = measureKeyframesGalleryCard(frames: activeVideoKeyframes, cardWidth: innerWidth)
+
+        // 4. Optional Bean & Tasting card
         let beanLayout = (options.includeBeanAndTasting && input.shotInput != nil)
             ? measureBeanAndTastingCard(shotInput: input.shotInput!, language: input.language)
             : nil
 
-        // 4. Optional Physics Summary card
+        // 5. Optional Physics Summary card
         let physicsDigest: AiReportPhysicsDigest? = {
             guard options.includePhysicsSummary, let summary = input.physicsSummary else { return nil }
             return AiReportPhysicsDigest.build(from: summary, language: input.language)
@@ -195,6 +228,7 @@ enum AiReportPosterRenderer {
 
         var prefixHeight = topPad + headerHeight + cardGap
         if showShotSection { prefixHeight += shotTotalBlockH + cardGap }
+        if let keyframesLayout { prefixHeight += keyframesLayout.cardHeight + cardGap }
         if let beanLayout { prefixHeight += beanLayout.cardHeight + cardGap }
         if physicsCardHeight > 0 { prefixHeight += physicsCardHeight + cardGap }
 
@@ -311,6 +345,19 @@ enum AiReportPosterRenderer {
                     language: input.language
                 )
                 y += shotChartHeight + cardGap
+            }
+
+            // Optional Bottomless Video Keyframes Gallery Card
+            if let keyframesLayout {
+                drawKeyframesGalleryCard(
+                    ctx: ctx,
+                    rect: CGRect(x: padX, y: y, width: innerWidth, height: keyframesLayout.cardHeight),
+                    frames: activeVideoKeyframes,
+                    layout: keyframesLayout,
+                    palette: palette,
+                    language: input.language
+                )
+                y += keyframesLayout.cardHeight + cardGap
             }
 
             // Optional Bean & Tasting Card
@@ -1021,6 +1068,261 @@ enum AiReportPosterRenderer {
             ctx.setLineWidth(2)
             ctx.move(to: CGPoint(x: leftX, y: lineY))
             ctx.addLine(to: CGPoint(x: leftX + contentWidth, y: lineY))
+            ctx.strokePath()
+        }
+    }
+
+    // MARK: - Optional Bottomless Video Keyframes Gallery Card
+
+    private struct KeyframesGalleryLayout {
+        let columns: Int
+        let rows: Int
+        let tileWidth: CGFloat
+        let tileHeight: CGFloat
+        let gapX: CGFloat
+        let gapY: CGFloat
+        let padX: CGFloat
+        let topPad: CGFloat
+        let bottomPad: CGFloat
+        let headerHeight: CGFloat
+        let headerSpacing: CGFloat
+        let cardHeight: CGFloat
+    }
+
+    private static func measureKeyframesGalleryCard(
+        frames: [AiReportPosterKeyframeImage],
+        cardWidth: CGFloat
+    ) -> KeyframesGalleryLayout? {
+        guard !frames.isEmpty else { return nil }
+        let count = min(4, frames.count)
+        let padX: CGFloat = 32
+        let topPad: CGFloat = 26
+        let bottomPad: CGFloat = 28
+        let headerHeight: CGFloat = 42
+        let headerSpacing: CGFloat = 16
+        let gapX: CGFloat = 18
+        let gapY: CGFloat = 18
+        let usableW = max(240, cardWidth - padX * 2)
+
+        let columns: Int
+        let rows: Int
+        let tileWidth: CGFloat
+        let tileHeight: CGFloat
+
+        if count == 1 {
+            columns = 1
+            rows = 1
+            tileWidth = usableW
+            tileHeight = min(480, floor(tileWidth * 0.56))
+        } else if count == 2 {
+            columns = 2
+            rows = 1
+            tileWidth = floor((usableW - gapX) / 2.0)
+            tileHeight = floor(tileWidth * 0.75)
+        } else {
+            columns = 2
+            rows = 2
+            tileWidth = floor((usableW - gapX) / 2.0)
+            tileHeight = floor(tileWidth * 0.75)
+        }
+
+        let gridHeight = CGFloat(rows) * tileHeight + CGFloat(max(0, rows - 1)) * gapY
+        let cardHeight = ceil(topPad + headerHeight + headerSpacing + gridHeight + bottomPad)
+        return KeyframesGalleryLayout(
+            columns: columns,
+            rows: rows,
+            tileWidth: tileWidth,
+            tileHeight: tileHeight,
+            gapX: gapX,
+            gapY: gapY,
+            padX: padX,
+            topPad: topPad,
+            bottomPad: bottomPad,
+            headerHeight: headerHeight,
+            headerSpacing: headerSpacing,
+            cardHeight: cardHeight
+        )
+    }
+
+    @MainActor
+    private static func drawKeyframesGalleryCard(
+        ctx: CGContext,
+        rect: CGRect,
+        frames: [AiReportPosterKeyframeImage],
+        layout: KeyframesGalleryLayout,
+        palette: ShareCardPalette,
+        language: AppLanguage
+    ) {
+        let visibleFrames = Array(frames.prefix(4))
+        guard !visibleFrames.isEmpty else { return }
+
+        PosterCardRenderer.drawSurfaceCard(ctx: ctx, rect: rect, radius: 26, palette: palette)
+
+        let isZh = (language == .chinese)
+        let leftX = rect.minX + layout.padX
+        let usableW = rect.width - layout.padX * 2
+        let headerY = rect.minY + layout.topPad
+
+        let titleFont = PosterCardRenderer.posterFont(size: 25, weight: 700, language: language)
+        let countFont = PosterCardRenderer.posterFont(size: 20, weight: 700, language: language, monospacedDigits: true)
+        let countText = isZh
+            ? "\(visibleFrames.count) 帧"
+            : (visibleFrames.count == 1 ? "1 Frame" : "\(visibleFrames.count) Frames")
+        let countPillW = min(180, PosterCardRenderer.textWidth(countText, font: countFont) + 32)
+        let countPillRect = CGRect(
+            x: rect.maxX - layout.padX - countPillW,
+            y: headerY - 2,
+            width: countPillW,
+            height: 36
+        )
+        PosterCardRenderer.drawRoundedRect(
+            ctx: ctx,
+            rect: countPillRect,
+            radius: 18,
+            fill: PosterCardRenderer.uiColor(palette.noteFill),
+            stroke: PosterCardRenderer.uiColor(palette.cardBorder),
+            lineWidth: 1.5
+        )
+        PosterCardRenderer.drawCenteredText(
+            countText,
+            in: countPillRect,
+            font: countFont,
+            color: PosterCardRenderer.uiColor(palette.muted)
+        )
+
+        // Accent dot + section title
+        ctx.setFillColor(PosterCardRenderer.cgColor(palette.coffeeFlow))
+        ctx.fillEllipse(in: CGRect(x: leftX, y: headerY + 10, width: 12, height: 12))
+        PosterCardRenderer.drawSingleLineText(
+            isZh ? "无底萃取关键帧" : "Bottomless Keyframes",
+            at: CGPoint(x: leftX + 22, y: headerY),
+            maxWidth: max(180, usableW - 22 - countPillW - 16),
+            font: titleFont,
+            color: PosterCardRenderer.uiColor(palette.ink)
+        )
+
+        let gridTopY = headerY + layout.headerHeight + layout.headerSpacing
+        let tileRadius: CGFloat = 18
+        let badgeFont = PosterCardRenderer.posterFont(size: 21, weight: 700, language: language, monospacedDigits: true)
+        let matteFill = palette.dark
+            ? UIColor(red: 0.05, green: 0.07, blue: 0.09, alpha: 1.0)
+            : UIColor(red: 0.09, green: 0.11, blue: 0.13, alpha: 1.0)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let scrimColors = [
+            UIColor(white: 0.0, alpha: 0.0).cgColor,
+            UIColor(white: 0.0, alpha: 0.56).cgColor,
+        ] as CFArray
+        let scrimGradient = CGGradient(colorsSpace: colorSpace, colors: scrimColors, locations: [0.0, 1.0])
+
+        for (idx, frame) in visibleFrames.enumerated() {
+            let col = idx % layout.columns
+            let row = idx / layout.columns
+            let tileX = leftX + CGFloat(col) * (layout.tileWidth + layout.gapX)
+            let tileY = gridTopY + CGFloat(row) * (layout.tileHeight + layout.gapY)
+            let tileRect = CGRect(x: tileX, y: tileY, width: layout.tileWidth, height: layout.tileHeight)
+            let tilePath = UIBezierPath(roundedRect: tileRect, cornerRadius: tileRadius).cgPath
+
+            ctx.saveGState()
+            ctx.addPath(tilePath)
+            ctx.clip()
+
+            // Dark neutral backing
+            ctx.setFillColor(matteFill.cgColor)
+            ctx.fill(tileRect)
+
+            // Aspect-fill cropped upright CGImage (flipped locally for UIKit top-left CGContext)
+            let imgW = CGFloat(frame.cgImage.width)
+            let imgH = CGFloat(frame.cgImage.height)
+            if imgW > 0, imgH > 0 {
+                let scale = max(tileRect.width / imgW, tileRect.height / imgH)
+                let drawW = imgW * scale
+                let drawH = imgH * scale
+                let drawRect = CGRect(
+                    x: tileRect.midX - drawW * 0.5,
+                    y: tileRect.midY - drawH * 0.5,
+                    width: drawW,
+                    height: drawH
+                )
+                ctx.saveGState()
+                ctx.interpolationQuality = .high
+                ctx.translateBy(x: drawRect.minX, y: drawRect.maxY)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.draw(frame.cgImage, in: CGRect(origin: .zero, size: drawRect.size))
+                ctx.restoreGState()
+            }
+
+            // Subtle bottom gradient scrim so pill caption stays crisp on bright crema or steel glare
+            if let scrimGradient {
+                let scrimH = min(92, tileRect.height * 0.34)
+                ctx.drawLinearGradient(
+                    scrimGradient,
+                    start: CGPoint(x: tileRect.minX, y: tileRect.maxY - scrimH),
+                    end: CGPoint(x: tileRect.minX, y: tileRect.maxY),
+                    options: []
+                )
+            }
+
+            // High-contrast bottom-left pill badge
+            if let badge = PosterCardRenderer.nonBlank(frame.badgeText) {
+                let insetX: CGFloat = 14
+                let insetY: CGFloat = 14
+                let pillH: CGFloat = 42
+                let maxPillW = max(84, tileRect.width - insetX * 2)
+                let leadingDotExtra: CGFloat = frame.isAnomaly ? 18 : 0
+                let measuredTextW = PosterCardRenderer.textWidth(badge, font: badgeFont)
+                let pillW = min(maxPillW, ceil(measuredTextW) + 32 + leadingDotExtra)
+                let pillRect = CGRect(
+                    x: tileRect.minX + insetX,
+                    y: tileRect.maxY - insetY - pillH,
+                    width: pillW,
+                    height: pillH
+                )
+
+                let pillFill: UIColor = frame.isAnomaly
+                    ? UIColor(red: 0.77, green: 0.18, blue: 0.13, alpha: 0.92)
+                    : UIColor(red: 0.05, green: 0.07, blue: 0.09, alpha: 0.84)
+                let pillStroke: UIColor = frame.isAnomaly
+                    ? UIColor(red: 1.0, green: 0.82, blue: 0.48, alpha: 0.88)
+                    : UIColor(white: 1.0, alpha: 0.24)
+
+                PosterCardRenderer.drawRoundedRect(
+                    ctx: ctx,
+                    rect: pillRect,
+                    radius: pillH * 0.5,
+                    fill: pillFill,
+                    stroke: pillStroke,
+                    lineWidth: 1.5
+                )
+
+                var textLeft = pillRect.minX + 16
+                if frame.isAnomaly {
+                    ctx.setFillColor(UIColor(red: 1.0, green: 0.88, blue: 0.46, alpha: 1.0).cgColor)
+                    ctx.fillEllipse(in: CGRect(x: textLeft, y: pillRect.midY - 4.5, width: 9, height: 9))
+                    textLeft += 16
+                }
+
+                let maxTextW = max(32, pillRect.maxX - 14 - textLeft)
+                let textY = pillRect.minY + floor((pillRect.height - badgeFont.lineHeight) * 0.5)
+                PosterCardRenderer.drawSingleLineText(
+                    badge,
+                    at: CGPoint(x: textLeft, y: textY),
+                    maxWidth: maxTextW,
+                    font: badgeFont,
+                    color: .white
+                )
+            }
+
+            ctx.restoreGState()
+
+            // Crisp outer tile border (subtle accent border for anomaly highlights)
+            ctx.addPath(tilePath)
+            if frame.isAnomaly {
+                ctx.setStrokeColor(PosterCardRenderer.uiColor(palette.temperature, alpha: palette.dark ? 0.90 : 0.82).cgColor)
+                ctx.setLineWidth(2.5)
+            } else {
+                ctx.setStrokeColor(PosterCardRenderer.cgColor(palette.cardBorder))
+                ctx.setLineWidth(2.0)
+            }
             ctx.strokePath()
         }
     }

@@ -1149,7 +1149,7 @@ struct M5bAgentAndCompactionTests {
             #expect(reqs.count == 2)
             let body1 = try #require(JSONSerialization.jsonObject(with: reqs[0].body) as? [String: Any])
             let tools1 = try #require(body1["tools"] as? [[String: Any]])
-            #expect(tools1.count == 23) // Exact 23 local tools, no web_search!
+            #expect(tools1.count == 24) // Exact 24 local tools (incl. shot_review_dossier), no web_search!
             let body2Str = String(decoding: reqs[1].body, as: UTF8.self)
             #expect(body2Str.contains("sig_claude_roundtrip_01"))
             #expect(body2Str.contains("toolu_01"))

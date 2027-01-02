@@ -128,19 +128,33 @@ struct AiWorkbenchView: View {
         .accessibilityIdentifier("ai_workbench_root")
         .aiExternalLinkConfirmationAlert(pendingURL: $viewModel.pendingExternalURL)
         .confirmationDialog(
-            strings.bi("开启新的对话？", "Start a New Conversation?"),
+            viewModel.activeSessionScopeShotId != nil
+                ? strings.bi("清空本杯独立复盘？", "Clear This Shot's Session?")
+                : strings.bi("开启新的对话？", "Start a New Conversation?"),
             isPresented: $viewModel.isConfirmingNewSession,
             titleVisibility: .visible
         ) {
-            Button(strings.bi("开启新对话", "Start New Conversation"), role: .destructive) {
+            Button(
+                viewModel.activeSessionScopeShotId != nil
+                    ? strings.bi("清空本杯对话", "Clear Shot Session")
+                    : strings.bi("开启新对话", "Start New Conversation"),
+                role: .destructive
+            ) {
                 Task { await viewModel.startNewSession() }
             }
             Button(strings.bi("取消", "Cancel"), role: .cancel) {}
         } message: {
-            Text(strings.bi(
-                "当前待确认草稿将被取消，并清空当前模型槽的对话上下文。",
-                "Pending draft proposals will be dismissed and the current model conversation will reset."
-            ))
+            Text(
+                viewModel.activeSessionScopeShotId != nil
+                    ? strings.bi(
+                        "仅清空当前萃取记录的独立对话与待确认草稿，通用对话与其他杯记录不受影响。",
+                        "Clears only this shot's session and pending drafts. General chat and other shots remain intact."
+                    )
+                    : strings.bi(
+                        "当前待确认草稿将被取消，并清空当前模型槽的对话上下文。",
+                        "Pending draft proposals will be dismissed and the current model conversation will reset."
+                    )
+            )
         }
         .sheet(isPresented: $viewModel.isShowingProviderManager) {
             AiProviderManagerView(
@@ -215,12 +229,89 @@ struct AiWorkbenchView: View {
             )
             .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
         }
+        .sheet(item: $viewModel.activeMomentReviewPayload) { payload in
+            ShotVideoMomentReviewSheetView(
+                initialMoment: payload.initialMoment,
+                allMoments: payload.allMoments,
+                mediaRecord: payload.videoContext.mediaRecord,
+                videoURL: payload.videoContext.videoURL,
+                shotPoints: payload.videoContext.shotPoints,
+                isChinese: language == .chinese,
+                onJumpToHistory: { _ in
+                    let targetShotId = payload.videoContext.shotId
+                    viewModel.activeMomentReviewPayload = nil
+                    guard !store.isNavigationLocked else {
+                        store.statusBannerMessage = strings("extraction_nav_locked_toast")
+                        return
+                    }
+                    store.selectedHistoryId = targetShotId
+                    store.closeAiWorkbench()
+                    store.selectDestination(.history)
+                }
+            )
+            .scrollIndicators(HoyiMotion.isDisabledForUITests ? .hidden : .automatic)
+        }
+        .fullScreenCover(item: $viewModel.activeImageLightboxItem) { item in
+            let matchingVideoContext: AiActiveShotVideoVerificationContext? = {
+                guard let shotId = item.shotId,
+                      let ctx = viewModel.activeShotVideoContext,
+                      ctx.shotId == shotId,
+                      ctx.isCalibratedReady else {
+                    return nil
+                }
+                return ctx
+            }()
+            let vmRef = viewModel
+            let isZh = (language == .chinese)
+            AiImagePreviewLightboxView(
+                item: item,
+                isChinese: isZh,
+                onOpenShotVideo: matchingVideoContext.map { ctx in
+                    {
+                        vmRef.activeImageLightboxItem = nil
+                        let fallbackMoments = ShotReviewMomentExtractor.extractMoments(
+                            fromTexts: [],
+                            shotDurationMs: ctx.shotDurationMs,
+                            clipDurationMs: ctx.mediaRecord.durationMs,
+                            effectiveVideoStartOffsetMs: ctx.mediaRecord.effectiveVideoStartOffsetMs,
+                            isTimelineCalibrated: true,
+                            physicsSummary: ctx.physicsSummary,
+                            stageMarkers: ctx.stageMarkers,
+                            maxCount: 4,
+                            isChinese: isZh
+                        )
+                        let anchor = fallbackMoments.first ?? ShotReviewVideoMoment(
+                            id: "video-start-\(ctx.shotId)",
+                            shotElapsedMs: max(0, ctx.mediaRecord.effectiveVideoStartOffsetMs),
+                            videoTimeMs: 0,
+                            title: isZh ? "起始" : "Start",
+                            excerpt: isZh ? "查看无底萃取原始视频" : "Inspect bottomless extraction video",
+                            tone: .neutral,
+                            isFromAiText: false
+                        )
+                        let allMoments = fallbackMoments.isEmpty ? [anchor] : fallbackMoments
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(260))
+                            vmRef.activeMomentReviewPayload = AiMomentReviewSheetPayload(
+                                id: "\(ctx.shotId)-\(anchor.id)",
+                                initialMoment: anchor,
+                                allMoments: allMoments,
+                                videoContext: ctx
+                            )
+                        }
+                    }
+                }
+            )
+        }
         .task(id: request.id) {
             if request.initialSection != .chat {
                 try? await Task.sleep(for: .milliseconds(320))
                 guard !Task.isCancelled else { return }
             }
-            viewModel.applyWorkbenchRequest(request)
+            await viewModel.applyWorkbenchRequest(request)
+        }
+        .task(id: viewModel.focusedShotId ?? "") {
+            await viewModel.refreshActiveShotVideoContext()
         }
         .onChange(of: coordinator.pendingComposerPrompt) { _, next in
             guard let prompt = next?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty else {
@@ -244,7 +335,7 @@ struct AiWorkbenchView: View {
             maxReadingWidth: 760,
             onOpenProviderManager: { viewModel.isShowingProviderManager = true },
             onShareAssistantMessage: { message in
-                let boundShotId = viewModel.contextShotId ?? store.selectedHistoryId
+                let boundShotId = viewModel.activeSessionScopeShotId ?? viewModel.contextShotId ?? store.selectedHistoryId
                 let fallbackTitle = strings.bi("HOYI.AI 咖啡分析报告", "HOYI.AI Coffee Analysis Report")
                 let suggestedTitle = AiReportMarkdownParser.suggestReportTitle(
                     from: message.text,
@@ -260,6 +351,7 @@ struct AiWorkbenchView: View {
                 )
             }
         )
+        .environment(\.aiTranscriptMediaActions, makeTranscriptMediaActions())
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             AiComposerDockView(
@@ -269,6 +361,31 @@ struct AiWorkbenchView: View {
             )
         }
         .hoyiTypeBoundary()
+    }
+
+    private func makeTranscriptMediaActions() -> AiTranscriptMediaActions {
+        let storeRef = store
+        let vmRef = viewModel
+        return AiTranscriptMediaActions(
+            activeShotVideoContext: vmRef.activeShotVideoContext,
+            loadAttachmentPreviewData: { ref in
+                storeRef.loadShotAttachmentPreviewImageData(ref: ref)
+            },
+            loadAttachmentPreviewDataAsync: { ref in
+                await storeRef.loadShotAttachmentPreviewImageDataAsync(ref: ref)
+            },
+            onOpenImageLightbox: { item in
+                vmRef.activeImageLightboxItem = item
+            },
+            onSelectVideoMoment: { moment, allMoments, ctx in
+                vmRef.activeMomentReviewPayload = AiMomentReviewSheetPayload(
+                    id: "\(ctx.shotId)-\(moment.id)",
+                    initialMoment: moment,
+                    allMoments: allMoments,
+                    videoContext: ctx
+                )
+            }
+        )
     }
 }
 
@@ -361,8 +478,8 @@ private struct AiWorkbenchContextSidebarView: View {
             capabilityRow(
                 label: strings.bi("可用工具", "Tools"),
                 value: viewModel.supportsWebSearch
-                    ? strings.bi("16 项（含联网搜索）", "16 (incl. Web Search)")
-                    : strings.bi("15 项（本地只读）", "15 (Local Read-Only)"),
+                    ? strings.bi("\(viewModel.availableToolCount) 项（含联网搜索）", "\(viewModel.availableToolCount) (incl. Web Search)")
+                    : strings.bi("\(viewModel.availableToolCount) 项（本地只读）", "\(viewModel.availableToolCount) (Local Read-Only)"),
                 valueColor: viewModel.supportsWebSearch ? theme.pressure : theme.tokens.waterFlow.color,
                 id: "ai_capability_tools_value"
             )

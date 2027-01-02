@@ -33,6 +33,8 @@ struct ShotVideoAlignmentSheetView: View {
     @State private var draftManualAdjustMs: Int64 = 0
     @State private var draftMethod: ShotMediaAlignmentMethod = .manual
     @State private var draftConfidence: Double? = nil
+    @State private var pinnedRoi: ShotVideoStreamRoi? = nil
+    @State private var isPickingRoi: Bool = false
     @State private var isAnalyzing: Bool = false
     @State private var isSaving: Bool = false
     @State private var statusBanner: String? = nil
@@ -58,6 +60,21 @@ struct ShotVideoAlignmentSheetView: View {
 
     private var syncedShotElapsedMs: Int64 {
         controller.currentVideoTimeMs + draftEffectiveOffsetMs
+    }
+
+    private var effectiveDisplayAspectRatio: Double {
+        let baseSize: CGSize
+        if let natural = controller.naturalDisplaySize, natural.width > 0, natural.height > 0 {
+            baseSize = natural
+        } else if record.width > 0 && record.height > 0 {
+            baseSize = CGSize(width: record.width, height: record.height)
+        } else {
+            return 16.0 / 9.0
+        }
+        let rot = ShotMediaRecord.normalizedDisplayRotationDegrees(record.displayRotationDegrees)
+        let displayW = (rot == 90 || rot == 270) ? Double(baseSize.height) : Double(baseSize.width)
+        let displayH = (rot == 90 || rot == 270) ? Double(baseSize.width) : Double(baseSize.height)
+        return max(0.35, min(3.0, displayW / max(1.0, displayH)))
     }
 
     var body: some View {
@@ -114,6 +131,7 @@ struct ShotVideoAlignmentSheetView: View {
             draftManualAdjustMs = record.manualOffsetAdjustMs
             draftMethod = record.alignmentMethod ?? (record.manualOffsetAdjustMs == 0 ? .hardware : .manual)
             draftConfidence = record.autoAlignConfidence
+            pinnedRoi = store.rememberedStreamAlignmentRoi(forSourceKind: record.sourceKind)
             await controller.load(url: videoURL, fallbackDurationMs: record.durationMs)
             let seekStart = initialVideoTimeMs > 0
                 ? initialVideoTimeMs
@@ -182,26 +200,88 @@ struct ShotVideoAlignmentSheetView: View {
 
     private func videoPane(viewportHeight: CGFloat, compact: Bool) -> some View {
         ZStack {
-            ShotVideoPlayerLayerView(
-                player: controller.player,
-                rotationDegrees: record.displayRotationDegrees
-            )
+            GeometryReader { geo in
+                let boxW = Double(geo.size.width)
+                let boxH = Double(geo.size.height)
+
+                ZStack {
+                    ShotVideoPlayerLayerView(
+                        player: controller.player,
+                        rotationDegrees: record.displayRotationDegrees
+                    )
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .background(Color.black)
+
+                    // Remembered / user-tapped portafilter stream ROI focus reticle.
+                    if let roi = pinnedRoi {
+                        let rect = ShotVideoRoiCoordinateMapper.overlayRectInContainer(
+                            roi: roi,
+                            containerWidth: boxW,
+                            containerHeight: boxH,
+                            displayAspectRatio: effectiveDisplayAspectRatio
+                        )
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(
+                                    theme.preheatAmber,
+                                    style: StrokeStyle(lineWidth: 2, dash: [5, 3])
+                                )
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(theme.preheatAmber.opacity(0.12))
+                                )
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(theme.preheatAmber)
+                        }
+                        .frame(width: max(28, rect.width), height: max(28, rect.height))
+                        .position(x: rect.x + rect.width * 0.5, y: rect.y + rect.height * 0.5)
+                        .allowsHitTesting(false)
+                    }
+
+                    if !controller.isPlaying && !isPickingRoi {
+                        Circle()
+                            .fill(Color.black.opacity(0.42))
+                            .frame(width: 48, height: 48)
+                            .overlay(
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(Color.white)
+                                    .offset(x: 1.5)
+                            )
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { location in
+                    if isPickingRoi {
+                        if let nextRoi = ShotVideoRoiCoordinateMapper.roiFromContainerTap(
+                            tapX: Double(location.x),
+                            tapY: Double(location.y),
+                            containerWidth: boxW,
+                            containerHeight: boxH,
+                            displayAspectRatio: effectiveDisplayAspectRatio
+                        ) {
+                            hapticSuccessTick &+= 1
+                            pinnedRoi = nextRoi
+                            isPickingRoi = false
+                            statusBanner = strings.bi(
+                                "已锁定粉碗液柱区（同机位自动记忆），点「智能自动对齐」精准匹配。",
+                                "Stream area pinned & remembered for this camera. Tap Smart Auto-Align."
+                            )
+                            statusIsWarning = false
+                            Task {
+                                await store.saveRememberedStreamAlignmentRoi(nextRoi, forSourceKind: record.sourceKind)
+                            }
+                        }
+                    } else {
+                        hapticSelectionTick &+= 1
+                        controller.togglePlayPause()
+                    }
+                }
+            }
             .frame(maxWidth: .infinity)
             .frame(height: viewportHeight)
-            .background(Color.black)
-
-            if !controller.isPlaying {
-                Circle()
-                    .fill(Color.black.opacity(0.42))
-                    .frame(width: 48, height: 48)
-                    .overlay(
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(Color.white)
-                            .offset(x: 1.5)
-                    )
-                    .allowsHitTesting(false)
-            }
 
             VStack {
                 HStack {
@@ -212,18 +292,28 @@ struct ShotVideoAlignmentSheetView: View {
                         .padding(.vertical, 4)
                         .background(Capsule(style: .continuous).fill(Color.black.opacity(0.62)))
                     Spacer()
-                    Text(verbatim: "\(strings.bi("视频", "Video")) \(Self.formatSeconds(controller.currentVideoTimeMs))")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule(style: .continuous).fill(Color.black.opacity(0.62)))
+                    if isPickingRoi {
+                        Text(strings.bi("轻点粉碗 / 液柱", "Tap Stream"))
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Color.black)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule(style: .continuous).fill(theme.preheatAmber))
+                    } else {
+                        Text(verbatim: "\(strings.bi("视频", "Video")) \(Self.formatSeconds(controller.currentVideoTimeMs))")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule(style: .continuous).fill(Color.black.opacity(0.62)))
+                    }
                 }
                 .padding(8)
+                .allowsHitTesting(false)
 
                 Spacer()
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Button {
                         hapticSelectionTick &+= 1
                         controller.togglePlayPause()
@@ -231,7 +321,7 @@ struct ShotVideoAlignmentSheetView: View {
                         Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(Color.white)
-                            .frame(width: 44, height: 34)
+                            .frame(width: 40, height: 34)
                             .background(Capsule(style: .continuous).fill(Color.black.opacity(0.62)))
                     }
                     .buttonStyle(.plain)
@@ -244,7 +334,7 @@ struct ShotVideoAlignmentSheetView: View {
                         Text(verbatim: "-0.1s")
                             .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                             .foregroundStyle(Color.white)
-                            .padding(.horizontal, 9)
+                            .padding(.horizontal, 8)
                             .frame(height: 34)
                             .background(Capsule(style: .continuous).fill(Color.black.opacity(0.62)))
                     }
@@ -258,14 +348,74 @@ struct ShotVideoAlignmentSheetView: View {
                         Text(verbatim: "+0.1s")
                             .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                             .foregroundStyle(Color.white)
-                            .padding(.horizontal, 9)
+                            .padding(.horizontal, 8)
                             .frame(height: 34)
                             .background(Capsule(style: .continuous).fill(Color.black.opacity(0.62)))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(strings.bi("画面前进 0.1 秒", "Step video forward 0.1s"))
 
-                    Spacer()
+                    Spacer(minLength: 4)
+
+                    Button {
+                        hapticSelectionTick &+= 1
+                        controller.pause()
+                        isPickingRoi.toggle()
+                        if isPickingRoi {
+                            statusBanner = strings.bi(
+                                "请在上方视频画面中轻点粉碗底部或液柱位置，屏蔽机身反光干扰。",
+                                "Tap the portafilter basket or espresso stream in the video to ignore chrome reflections."
+                            )
+                            statusIsWarning = false
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "scope")
+                                .font(.system(size: 11, weight: .bold))
+                            Text(
+                                isPickingRoi
+                                    ? strings.bi("点画面…", "Tap…")
+                                    : (pinnedRoi != nil ? strings.bi("重选液柱", "Move ROI") : strings.bi("框选液柱", "Pin Stream"))
+                            )
+                            .font(.system(size: 11, weight: .bold))
+                            .lineLimit(1)
+                        }
+                        .foregroundStyle(isPickingRoi ? Color.black : Color.white)
+                        .padding(.horizontal, 9)
+                        .frame(height: 34)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    isPickingRoi
+                                        ? theme.preheatAmber
+                                        : (pinnedRoi != nil ? theme.primary.opacity(0.90) : Color.black.opacity(0.62))
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("video_align_sheet_roi_toggle")
+
+                    if pinnedRoi != nil {
+                        Button {
+                            hapticSelectionTick &+= 1
+                            pinnedRoi = nil
+                            isPickingRoi = false
+                            statusBanner = strings.bi("已清除液柱框选，恢复全画面自动识别。", "Cleared pinned stream area; using full-frame auto mode.")
+                            statusIsWarning = false
+                            Task {
+                                await store.saveRememberedStreamAlignmentRoi(nil, forSourceKind: record.sourceKind)
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .frame(width: 28, height: 34)
+                                .background(Capsule(style: .continuous).fill(Color.black.opacity(0.62)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(strings.bi("清除液柱框选", "Clear pinned stream area"))
+                        .accessibilityIdentifier("video_align_sheet_roi_clear")
+                    }
 
                     Button {
                         hapticSelectionTick &+= 1
@@ -274,7 +424,7 @@ struct ShotVideoAlignmentSheetView: View {
                         Text(verbatim: controller.isHalfSpeed ? "0.5×" : "1×")
                             .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(Color.white)
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, 9)
                             .frame(height: 34)
                             .background(
                                 Capsule(style: .continuous)
@@ -291,13 +441,8 @@ struct ShotVideoAlignmentSheetView: View {
         .clipShape(RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
-                .strokeBorder(theme.cardBorderStroke, lineWidth: 0.75)
+                .strokeBorder(isPickingRoi ? theme.preheatAmber : theme.cardBorderStroke, lineWidth: isPickingRoi ? 1.5 : 0.75)
         )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            hapticSelectionTick &+= 1
-            controller.togglePlayPause()
-        }
     }
 
     // MARK: - Controls Column (Mini Curve + Auto-Align + Anchors + Precision Nudges)
@@ -504,7 +649,9 @@ struct ShotVideoAlignmentSheetView: View {
         guard let estimate = await store.estimateShotVideoAutoAlignment(
             forShotId: shotId,
             samples: samples,
-            shotDurationMs: effectiveShotDurationMs
+            shotDurationMs: effectiveShotDurationMs,
+            pinnedDisplayRoi: pinnedRoi,
+            allowFallbackToAuto: pinnedRoi == nil
         ) else {
             statusBanner = strings.bi(
                 "当前片段或曲线数据不足，可拖动下方曲线定位首滴后点击「此帧=首滴」。",
@@ -540,18 +687,23 @@ struct ShotVideoAlignmentSheetView: View {
                     "检测到整幅画面剧烈晃动，未自动改动；请将画面停在首滴并点「此帧=首滴」。",
                     "Strong whole-frame camera shake detected. Pause on first drip and tap Frame = Drip."
                 )
+            } else if pinnedRoi == nil {
+                statusBanner = strings.bi(
+                    "远距或反光导致边缘匹配偏低（\(pct)%），未改动；点「框选液柱」轻点粉碗位置后再试，或直接点「此帧=首滴」。",
+                    "Low edge match (\(pct)%) due to distance or reflections. Tap Pin Stream on the basket and retry, or tap Frame = Drip."
+                )
             } else {
                 statusBanner = strings.bi(
-                    "液柱与曲线匹配度偏低（\(pct)%），未自动改动；请将画面停在首滴并点「此帧=首滴」。",
-                    "Low visual match with curve (\(pct)%). Pause on first drip and tap Frame = Drip."
+                    "当前框选区液柱边缘匹配偏低（\(pct)%），未改动；可点「重选液柱」微调框位，或直接停在首滴点「此帧=首滴」。",
+                    "Low stream edge match (\(pct)%) inside pinned box. Tap Move ROI to adjust, or snap to Frame = Drip."
                 )
             }
             statusIsWarning = true
 
         case .insufficientSignal:
             statusBanner = strings.bi(
-                "有效液柱动态信号较弱，未自动改动；请用下方「此帧=首滴 / 停泵」一键对齐。",
-                "Weak stream contrast detected. Use Frame = Drip / Stop below for instant alignment."
+                "有效液柱动态信号较弱，未自动改动；请点「框选液柱」对准粉碗，或用「此帧=首滴 / 停泵」一键对齐。",
+                "Weak stream contrast detected. Tap Pin Stream on the basket or use Frame = Drip / Stop."
             )
             statusIsWarning = true
         }
@@ -614,7 +766,14 @@ private struct ShotVideoSyncMiniCurveView: View {
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
 
+    private var sortedSamples: [ShotPoint] {
+        samples.sorted { $0.elapsedMs < $1.elapsedMs }
+    }
+
     var body: some View {
+        let sorted = sortedSamples
+        let outflow = ShotVideoAlignmentAnchors.outflowSeries(points: sorted)
+
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
@@ -625,7 +784,7 @@ private struct ShotVideoSyncMiniCurveView: View {
                 }
                 HStack(spacing: 4) {
                     Circle().fill(theme.flow).frame(width: 6, height: 6)
-                    Text(strings.bi("流速", "Flow"))
+                    Text(outflow.usesScaleOutflow ? strings.bi("出液", "Outflow") : strings.bi("流速", "Flow"))
                         .hoyiTypography(.navBottomLabel, weightOverride: 600, singleLine: true)
                         .foregroundStyle(theme.muted)
                 }
@@ -646,7 +805,7 @@ private struct ShotVideoSyncMiniCurveView: View {
 
                 ZStack {
                     Canvas { ctx, size in
-                        drawMiniCurves(in: &ctx, size: size, maxMs: maxMs)
+                        drawMiniCurves(in: &ctx, size: size, maxMs: maxMs, sorted: sorted, outflowValues: outflow.values)
                     }
 
                     HorizontalChartScrubOverlay(
@@ -670,7 +829,13 @@ private struct ShotVideoSyncMiniCurveView: View {
         .accessibilityIdentifier("video_align_sheet_mini_curve")
     }
 
-    private func drawMiniCurves(in ctx: inout GraphicsContext, size: CGSize, maxMs: Double) {
+    private func drawMiniCurves(
+        in ctx: inout GraphicsContext,
+        size: CGSize,
+        maxMs: Double,
+        sorted: [ShotPoint],
+        outflowValues: [Double]
+    ) {
         let w = size.width
         let h = size.height
         let topPad: CGFloat = 14
@@ -690,17 +855,16 @@ private struct ShotVideoSyncMiniCurveView: View {
             ctx.fill(Path(rect), with: .color(theme.pressure.opacity(theme.isDark ? 0.09 : 0.06)))
         }
 
-        // 2. Pressure & Flow paths (fixed canonical scales: 12 bar, 6 ml/s or g/s).
-        if samples.count >= 2 {
-            let sorted = samples.sorted { $0.elapsedMs < $1.elapsedMs }
-            let hasScaleFlow = sorted.contains { ($0.scaleFlowHundredths ?? 0) > 10 }
-
+        // 2. Pressure & Outflow paths (fixed canonical scales: 12 bar, 4.5 g/s cup outflow or 6 mL/s).
+        if sorted.count >= 2 && outflowValues.count == sorted.count {
+            let flowCeiling = max(4.0, (outflowValues.max() ?? 0) * 1.15)
             var pressurePath = Path()
             var flowPath = Path()
             var firstP = true
             var firstF = true
 
-            for pt in sorted {
+            for idx in sorted.indices {
+                let pt = sorted[idx]
                 let x = xFor(pt.elapsedMs)
                 let pNorm = min(1.0, max(0.0, Double(max(0, pt.pressureTenthsBar)) / 120.0))
                 let py = topPad + plotH * CGFloat(1.0 - pNorm)
@@ -711,10 +875,7 @@ private struct ShotVideoSyncMiniCurveView: View {
                     pressurePath.addLine(to: CGPoint(x: x, y: py))
                 }
 
-                let rawFlow: Double = hasScaleFlow
-                    ? Double(max(0, pt.scaleFlowHundredths ?? 0)) / 100.0
-                    : Double(max(0, pt.machineFlowTenthsMlPerSecond)) / 10.0
-                let fNorm = min(1.0, max(0.0, rawFlow / 6.0))
+                let fNorm = min(1.0, max(0.0, outflowValues[idx] / flowCeiling))
                 let fy = topPad + plotH * CGFloat(1.0 - fNorm)
                 if firstF {
                     flowPath.move(to: CGPoint(x: x, y: fy))
@@ -724,7 +885,7 @@ private struct ShotVideoSyncMiniCurveView: View {
                 }
             }
 
-            ctx.stroke(flowPath, with: .color(theme.flow.opacity(0.85)), style: StrokeStyle(lineWidth: 1.8, lineJoin: .round))
+            ctx.stroke(flowPath, with: .color(theme.flow.opacity(0.88)), style: StrokeStyle(lineWidth: 1.8, lineJoin: .round))
             ctx.stroke(pressurePath, with: .color(theme.pressure), style: StrokeStyle(lineWidth: 2.0, lineJoin: .round))
         }
 

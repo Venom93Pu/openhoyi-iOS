@@ -29,6 +29,7 @@ final class ShotCaptureCoordinator {
         static let autoAttachDeepReview = "auto_attach_deep_review"
         static let preferredLensId = "preferred_lens_id"
         static let preferredTorchLevel = "preferred_torch_level"
+        static let streamAlignmentRoisJSON = "stream_alignment_rois_json"
     }
 
     private struct ActiveCaptureBinding {
@@ -78,6 +79,9 @@ final class ShotCaptureCoordinator {
     private(set) var isDiscoveringPeers: Bool = false
     private(set) var isLocalNetworkPermissionDenied: Bool = false
     private(set) var pairedHosts: [ShotCameraPairedHost] = []
+    /// Per-source remembered stream ROI (`sourceKind.rawValue -> ShotVideoStreamRoi`) persisted in
+    /// local non-backed-up `shot_camera_v1` so fixed countertop tripods lock onto the portafilter automatically.
+    private(set) var streamAlignmentRois: [String: ShotVideoStreamRoi] = [:]
     private(set) var manualOpenCameras: [ShotCameraManualEndpointConfig] = []
     private(set) var activeRemoteEndpointId: String? = nil
 
@@ -1470,6 +1474,26 @@ final class ShotCaptureCoordinator {
            let parsedTorch = ShotCameraTorchLevel(rawValue: torchRaw) {
             framingState.torchLevel = parsedTorch
         }
+        if case .string(let rawRois) = entries[PrefKey.streamAlignmentRoisJSON],
+           let data = rawRois.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String: ShotVideoStreamRoi].self, from: data) {
+            streamAlignmentRois = decoded
+        } else {
+            streamAlignmentRois = [:]
+        }
+    }
+
+    func streamAlignmentRoi(forSourceKind sourceKind: ShotCameraSourceKind) -> ShotVideoStreamRoi? {
+        streamAlignmentRois[sourceKind.rawValue]
+    }
+
+    func setStreamAlignmentRoi(_ roi: ShotVideoStreamRoi?, forSourceKind sourceKind: ShotCameraSourceKind) async {
+        if let roi {
+            streamAlignmentRois[sourceKind.rawValue] = roi
+        } else {
+            streamAlignmentRois.removeValue(forKey: sourceKind.rawValue)
+        }
+        await persistLocalPreferences()
     }
 
     private func persistLocalPreferences() async {
@@ -1490,6 +1514,10 @@ final class ShotCaptureCoordinator {
         if let encoded = try? JSONEncoder().encode(manualOpenCameras),
            let json = String(data: encoded, encoding: .utf8) {
             entries[PrefKey.manualOpenCamerasJSON] = .string(json)
+        }
+        if let encodedRois = try? JSONEncoder().encode(streamAlignmentRois),
+           let json = String(data: encodedRois, encoding: .utf8) {
+            entries[PrefKey.streamAlignmentRoisJSON] = .string(json)
         }
         try? await preferencesStore.writeEntries(entries, group: Self.preferencesGroup)
     }

@@ -412,4 +412,86 @@ struct AiReportShareFormattingTests {
         #expect(giantSingleBlock.omittedBlockCount == 1)
         #expect(giantSingleBlock.totalCanvasHeight <= AiReportPosterLayoutLimits.maxCanvasHeightPx)
     }
+
+    // MARK: - Shot Video Keyframes Option & Poster Keyframe Selection
+
+    @Test("includeShotVideoKeyframesDefaultsTrueAndSelectPosterKeyframesPrioritizesDeviationsHighlightsAndSpread")
+    func includeShotVideoKeyframesDefaultsTrueAndSelectPosterKeyframesPrioritizesDeviationsHighlightsAndSpread() {
+        // 1. Default option is true and existing 5-argument initializer preserves default true.
+        let defaultOptions = AiReportShareOptions()
+        #expect(defaultOptions.includeShotVideoKeyframes == true)
+
+        let legacyCallOptions = AiReportShareOptions(
+            theme: .obsidian,
+            includeShotCurve: true,
+            includeBeanAndTasting: true,
+            includePhysicsSummary: true,
+            includeSignature: false
+        )
+        #expect(legacyCallOptions.includeShotVideoKeyframes == true)
+
+        let disabledOptions = AiReportShareOptions(includeShotVideoKeyframes: false)
+        #expect(disabledOptions.includeShotVideoKeyframes == false)
+
+        // 2. Empty input and non-positive maxCount return empty list.
+        #expect(AiReportPosterKeyframeSpec.selectPosterKeyframes(from: []).isEmpty)
+
+        func makeMoment(
+            elapsedMs: Int64,
+            videoMs: Int64? = nil,
+            title: String,
+            tone: ShotReviewMomentTone,
+            isFromAiText: Bool = true
+        ) -> ShotReviewVideoMoment {
+            ShotReviewVideoMoment(
+                id: "m-\(elapsedMs)",
+                shotElapsedMs: elapsedMs,
+                videoTimeMs: videoMs ?? elapsedMs,
+                title: title,
+                excerpt: "测试片段 \(elapsedMs)",
+                tone: tone,
+                isFromAiText: isFromAiText
+            )
+        }
+
+        let mixedMoments: [ShotReviewVideoMoment] = [
+            makeMoment(elapsedMs: 5_000, videoMs: 4_600, title: "预浸泡", tone: .neutral),
+            makeMoment(elapsedMs: 7_400, videoMs: 7_000, title: "首滴落杯", tone: .highlight),
+            makeMoment(elapsedMs: 10_500, videoMs: 10_100, title: "中心汇合", tone: .highlight),
+            makeMoment(elapsedMs: 14_200, videoMs: 13_800, title: "通道刺穿", tone: .deviation),
+            makeMoment(elapsedMs: 19_000, videoMs: 18_600, title: "19.0s", tone: .neutral),
+            makeMoment(elapsedMs: 25_000, videoMs: 24_600, title: "收尾液色", tone: .neutral),
+        ]
+
+        #expect(AiReportPosterKeyframeSpec.selectPosterKeyframes(from: mixedMoments, maxCount: 0).isEmpty)
+
+        // Prioritizes .deviation (14.2s) + .highlight (7.4s, 10.5s) + widest chronological .neutral (25.0s), sorted chronologically.
+        let selected = AiReportPosterKeyframeSpec.selectPosterKeyframes(from: mixedMoments, maxCount: 4)
+        #expect(selected.count == 4)
+        #expect(selected.map(\.shotElapsedMs) == [7_400, 10_500, 14_200, 25_000])
+        #expect(selected.map(\.videoTimeMs) == [7_000, 10_100, 13_800, 24_600])
+        #expect(selected.map(\.isAnomaly) == [false, false, true, false])
+        #expect(selected[0].badgeText == "7.4s · 首滴落杯")
+        #expect(selected[2].badgeText == "14.2s · 通道刺穿")
+
+        // When title already equals formatted seconds, badgeText avoids duplicating `"19.0s · 19.0s"`.
+        let smallPool = [
+            makeMoment(elapsedMs: 19_000, title: "19.0s", tone: .neutral),
+            makeMoment(elapsedMs: 7_400, title: "首滴落杯", tone: .highlight),
+        ]
+        let smallSelected = AiReportPosterKeyframeSpec.selectPosterKeyframes(from: smallPool, maxCount: 4)
+        #expect(smallSelected.map(\.shotElapsedMs) == [7_400, 19_000])
+        #expect(smallSelected[1].badgeText == "19.0s")
+
+        // When > 4 deviations exist, selects 4 maximizing chronological spread (including earliest & latest).
+        let manyDeviations = [6_000, 9_000, 12_000, 16_000, 20_000, 25_000].map {
+            makeMoment(elapsedMs: Int64($0), title: "通道异常", tone: .deviation)
+        }
+        let spreadDevs = AiReportPosterKeyframeSpec.selectPosterKeyframes(from: manyDeviations, maxCount: 4)
+        #expect(spreadDevs.count == 4)
+        #expect(spreadDevs.first?.shotElapsedMs == 6_000)
+        #expect(spreadDevs.last?.shotElapsedMs == 25_000)
+        #expect(spreadDevs.allSatisfy { $0.isAnomaly })
+        #expect(spreadDevs.map(\.shotElapsedMs) == spreadDevs.map(\.shotElapsedMs).sorted())
+    }
 }

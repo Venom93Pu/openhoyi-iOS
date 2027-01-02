@@ -3,6 +3,31 @@ import HoyiAI
 import HoyiData
 import Observation
 
+/// Read-only calibrated video & telemetry bundle for the currently focused/scoped shot inside HOYI.AI.
+struct AiActiveShotVideoVerificationContext: Sendable {
+    let shotId: String
+    let mediaRecord: ShotMediaRecord
+    let videoURL: URL
+    let shotDurationMs: Int64
+    let shotPoints: [ShotPoint]
+    let physicsSummary: ShotPhysicsSummary?
+    let stageMarkers: [ShotStageMarker]
+
+    var isCalibratedReady: Bool {
+        mediaRecord.transferState == .ready
+            && mediaRecord.calibrationState == .calibrated
+            && mediaRecord.durationMs > 0
+    }
+}
+
+/// Payload driving the in-place bottomless video moment slow-motion verification sheet inside HOYI.AI.
+struct AiMomentReviewSheetPayload: Identifiable, Sendable {
+    let id: String
+    let initialMoment: ShotReviewVideoMoment
+    let allMoments: [ShotReviewVideoMoment]
+    let videoContext: AiActiveShotVideoVerificationContext
+}
+
 /// `@MainActor @Observable` view model driving the Universal HOYI.AI workbench subviews.
 ///
 /// Wraps `AppAiCoordinator` and `AppShellStore` without holding any BLE or direct-write
@@ -31,8 +56,19 @@ final class AiChatViewModel {
     var isShowingProviderManager: Bool = false
     var isShowingUsageSheet: Bool = false
     var isConfirmingNewSession: Bool = false
+    var activeImageLightboxItem: AiImagePreviewLightboxItem? = nil
+    var activeMomentReviewPayload: AiMomentReviewSheetPayload? = nil
+
+    /// Calibrated bottomless video & telemetry bundle synchronized with `focusedShotId`.
+    private(set) var activeShotVideoContext: AiActiveShotVideoVerificationContext? = nil
 
     private(set) var appliedRequestId: String? = nil
+
+    private static let scopeDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
 
     // MARK: - Init
 
@@ -44,27 +80,63 @@ final class AiChatViewModel {
         self.store = store
         self.coordinator = coordinator
         if let request {
-            applyWorkbenchRequest(request)
+            if let prompt = request.initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !prompt.isEmpty {
+                self.draftText = prompt
+            }
+            Task { @MainActor [weak self] in
+                await self?.applyWorkbenchRequest(request)
+            }
         }
     }
 
     // MARK: - Request & Context Initialization
 
-    /// Applies an incoming `AiWorkbenchSheetRequest` (idempotent by `request.id`), setting
-    /// the scoped `contextShotId`, initial draft prompt, or opening the requested sub-sheet.
-    func applyWorkbenchRequest(_ request: AiWorkbenchSheetRequest) {
+    /// Applies an incoming `AiWorkbenchSheetRequest` (idempotent by `request.id`), routing
+    /// per-shot vs global encrypted sessions, setting `contextShotId`, prefilling or optionally
+    /// auto-sending the initial prompt on an empty shot session, or opening the requested sub-sheet.
+    func applyWorkbenchRequest(_ request: AiWorkbenchSheetRequest) async {
         guard appliedRequestId != request.id else { return }
         appliedRequestId = request.id
 
-        let scopedShotId = request.contextShotId ?? request.completionShotId
-        if let scopedShotId, !scopedShotId.isEmpty {
+        if let sessionShotId = request.sessionScopeShotId,
+           ExtractionSamplesProjection.isValidShotId(sessionShotId) {
+            await coordinator.switchToShotSession(shotId: sessionShotId)
+        } else if let scopedShotId = request.contextShotId ?? request.completionShotId,
+                  ExtractionSamplesProjection.isValidShotId(scopedShotId) {
+            if coordinator.activeSessionScopeShotId != nil && !coordinator.isStreaming {
+                await coordinator.switchToGlobalSession()
+            }
             coordinator.setContextShotScope(scopedShotId)
+        } else if coordinator.activeSessionScopeShotId != nil && !coordinator.isStreaming {
+            await coordinator.switchToGlobalSession()
         }
 
-        if let prompt = request.initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !prompt.isEmpty,
-           draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            draftText = prompt
+        await refreshActiveShotVideoContext()
+
+        let isPerShotWithExistingHistory = (request.sessionScopeShotId != nil) && !coordinator.transcript.isEmpty
+        if isPerShotWithExistingHistory {
+            if let initial = request.initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
+               draftText.trimmingCharacters(in: .whitespacesAndNewlines) == initial {
+                draftText = ""
+            }
+        } else if let prompt = request.initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !prompt.isEmpty {
+            if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                draftText = prompt
+            }
+            if request.autoSendPromptIfEmpty,
+               coordinator.transcript.isEmpty,
+               coordinator.canSendCurrentTurn,
+               coordinator.activeProfileHasApiKeyOrAllowedEmpty,
+               coordinator.hasAcceptedConsentForActiveProfile {
+                if let shotId = request.sessionScopeShotId ?? request.contextShotId {
+                    _ = await coordinator.prepareShotVisualAttachments(forShotId: shotId, resetDismissed: false)
+                }
+                if coordinator.transcript.isEmpty && coordinator.canSendCurrentTurn && !trimmedDraftText.isEmpty {
+                    await sendCurrentDraft()
+                }
+            }
         }
 
         switch request.initialSection {
@@ -77,8 +149,16 @@ final class AiChatViewModel {
         }
     }
 
+    var activeSessionScopeShotId: String? {
+        coordinator.activeSessionScopeShotId
+    }
+
     var contextShotId: String? {
         coordinator.activeContextShotId
+    }
+
+    var focusedShotId: String? {
+        activeSessionScopeShotId ?? contextShotId
     }
 
     func contextShotLabel(zh: Bool) -> String? {
@@ -95,8 +175,81 @@ final class AiChatViewModel {
         return zh ? "指定单杯记录" : "Selected Shot"
     }
 
+    func activeSessionScopeLabel(zh: Bool) -> String? {
+        guard let shotId = activeSessionScopeShotId else { return nil }
+        if let entry = store.historyEntries.first(where: { $0.id == shotId }) {
+            let curveName = store.resolveCurveDisplayName(for: entry.curveId)
+                ?? (zh ? "单杯萃取" : "Espresso Shot")
+            if entry.startedAtMs > 0 {
+                let dateText = Self.scopeDateFormatter.string(
+                    from: Date(timeIntervalSince1970: Double(entry.startedAtMs) / 1_000.0)
+                )
+                return "\(curveName) · \(dateText)"
+            }
+            if let weightH = entry.weightHundredthsGram, weightH > 0 {
+                return "\(curveName) · \(String(format: "%.1fg", Double(weightH) / 100.0))"
+            }
+            return curveName
+        }
+        return zh ? "指定单杯记录" : "Selected Shot"
+    }
+
+    func switchToShotSession(shotId: String) async {
+        composerNoticeMessage = nil
+        await coordinator.switchToShotSession(shotId: shotId)
+        await refreshActiveShotVideoContext()
+    }
+
+    func switchToGlobalSession() async {
+        composerNoticeMessage = nil
+        await coordinator.switchToGlobalSession()
+        await refreshActiveShotVideoContext()
+    }
+
     func clearContextShotScope() {
-        coordinator.setContextShotScope(nil)
+        if activeSessionScopeShotId != nil {
+            Task { @MainActor [weak self] in
+                await self?.switchToGlobalSession()
+            }
+        } else {
+            coordinator.setContextShotScope(nil)
+            activeShotVideoContext = nil
+        }
+    }
+
+    func refreshActiveShotVideoContext() async {
+        guard let shotId = focusedShotId,
+              ExtractionSamplesProjection.isValidShotId(shotId),
+              let record = store.mediaRecord(forShotId: shotId),
+              record.transferState == .ready,
+              let videoURL = store.shotVideoFileURL(forShotId: shotId),
+              FileManager.default.fileExists(atPath: videoURL.path) else {
+            activeShotVideoContext = nil
+            return
+        }
+
+        let points = await store.loadHistorySamples(id: shotId)
+        let stageMarkers = await store.loadStageMarkers(forShotId: shotId)
+        guard focusedShotId == shotId else { return }
+
+        let entry = store.historyEntries.first(where: { $0.id == shotId })
+        let curveRef = entry.flatMap { store.physicsCurveReference(for: $0.curveId) }
+        let physicsSummary = points.isEmpty
+            ? nil
+            : ShotPhysicsDiagnostics.analyze(points: points, curve: curveRef).summary
+        let shotDurationMs = entry?.elapsedMs
+            ?? points.map(\.elapsedMs).max()
+            ?? record.durationMs
+
+        activeShotVideoContext = AiActiveShotVideoVerificationContext(
+            shotId: shotId,
+            mediaRecord: record,
+            videoURL: videoURL,
+            shotDurationMs: shotDurationMs,
+            shotPoints: points,
+            physicsSummary: physicsSummary,
+            stageMarkers: stageMarkers
+        )
     }
 
     // MARK: - Provider, Model & Reasoning Projections

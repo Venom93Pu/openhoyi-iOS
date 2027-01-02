@@ -859,7 +859,7 @@ struct ShotMediaStoreTests {
 
         // Case A: +650 ms shift on 5 Hz flat-plateau scale telemetry -> recovers within ±100 ms & .high!
         let gridFramesPos = makeSyntheticGridFrames(baselineOffsetMs: 300, trueDeltaMs: 650)
-        let extractedPos = ShotVideoActivityGridReducer.reduce(frames: gridFramesPos)
+        let extractedPos = ShotVideoActivityGridReducer.reduce(frames: gridFramesPos, gridSize: 32)
         #expect(extractedPos.count == 300)
 
         let estPos = ShotVideoAutoAligner.estimateAlignment(
@@ -877,7 +877,7 @@ struct ShotMediaStoreTests {
 
         // Case B: Weight-only scale (scaleFlowHundredths == 0) with -550 ms shift -> falls back to weight derivative cleanly!
         let gridFramesNeg = makeSyntheticGridFrames(baselineOffsetMs: 400, trueDeltaMs: -550)
-        let extractedNeg = ShotVideoActivityGridReducer.reduce(frames: gridFramesNeg)
+        let extractedNeg = ShotVideoActivityGridReducer.reduce(frames: gridFramesNeg, gridSize: 32)
         let estWeightOnly = ShotVideoAutoAligner.estimateAlignment(
             visualSamples: extractedNeg,
             telemetryPoints: weightOnlyPoints,
@@ -904,7 +904,7 @@ struct ShotMediaStoreTests {
             }
             shakeFrames.append(ShotVideoActivityGridFrame(timeMs: vMs, luma: luma, warm: warm))
         }
-        let extractedShake = ShotVideoActivityGridReducer.reduce(frames: shakeFrames)
+        let extractedShake = ShotVideoActivityGridReducer.reduce(frames: shakeFrames, gridSize: 32)
         let estShake = ShotVideoAutoAligner.estimateAlignment(
             visualSamples: extractedShake,
             telemetryPoints: sparsePoints,
@@ -975,6 +975,708 @@ struct ShotMediaStoreTests {
         )
         #expect(anchorUpdated.alignmentMethod == .anchor)
         #expect(anchorUpdated.autoAlignConfidence == nil)
+    }
+
+    // MARK: - Plan B Precision Alignment & ShotReviewMomentExtractor Tests
+
+    @Test("Plan B 48x48 Top-16 compact-stream detection aligns 0.8% warm stream within 250ms despite early hand motion")
+    func testPlanB48x48CompactStreamAlignmentWithEarlyHandMotion() {
+        // Delayed extraction: pre-infusion 0..8.5s, ramp 8.5..9.8s, steady 1.8 g/s until 28.0s.
+        var points: [ShotPoint] = []
+        var weightG = 0.0
+        for step in 0...140 {
+            let tMs = Int64(step * 200)
+            let tSec = Double(tMs) / 1_000.0
+            let flow: Double
+            if tSec < 8.5 {
+                flow = 0.0
+            } else if tSec < 9.8 {
+                flow = 1.8 * ((tSec - 8.5) / 1.3)
+            } else {
+                flow = 1.8
+            }
+            weightG += flow * 0.2
+            points.append(
+                ShotPoint(
+                    elapsedMs: tMs,
+                    pressureTenthsBar: tSec < 6.0 ? 22 : 90,
+                    machineFlowTenthsMlPerSecond: 19,
+                    waterTenthsMl: Int((tSec * 19.0).rounded()),
+                    temperatureHundredthsC: 9_300,
+                    weightHundredthsGram: Int((weightG * 100.0).rounded()),
+                    scaleFlowHundredths: Int((flow * 100.0).rounded()),
+                    brewing: true,
+                    beverageHundredthsGram: Int((weightG * 100.0).rounded())
+                )
+            )
+        }
+
+        let gridSize = ShotVideoActivityGridReducer.defaultGridSize // 48
+        #expect(gridSize == 48)
+        let cellCount = gridSize * gridSize // 2,304
+        let baselineOffsetMs: Int64 = 300
+        let trueDeltaMs: Int64 = 750
+        let effectiveTrueOffset = baselineOffsetMs + trueDeltaMs
+
+        var frames: [ShotVideoActivityGridFrame] = []
+        frames.reserveCapacity(320)
+        for k in 0..<320 {
+            let vMs = Int64(k * 100)
+            let vSec = Double(vMs) / 1_000.0
+            let shotMs = vMs + effectiveTrueOffset + ShotVideoAutoAligner.physicalDropFlightLeadMs
+            let shotSec = Double(shotMs) / 1_000.0
+
+            let streamStrength: Double
+            if shotSec >= 8.5 && shotSec < 9.8 {
+                streamStrength = (shotSec - 8.5) / 1.3
+            } else if shotSec >= 9.8 && shotSec <= 28.0 {
+                streamStrength = 1.0
+            } else if shotSec > 28.0 && shotSec <= 28.8 {
+                streamStrength = max(0.0, 1.0 - (shotSec - 28.0) / 0.8)
+            } else {
+                streamStrength = 0.0
+            }
+
+            let aeDrift = 0.04 * sin(Double(k) * 1.3)
+            let awbDrift = 0.02 * cos(Double(k) * 0.2)
+            let handWave = (vSec <= 1.5) ? (0.32 * sin(Double(k) * 2.1)) : 0.0
+
+            var luma = [Float](repeating: 0, count: cellCount)
+            var warm = [Float](repeating: 0, count: cellCount)
+
+            for gy in 0..<gridSize {
+                for gx in 0..<gridSize {
+                    let idx = gy * gridSize + gx
+                    // Compact 3x6 = 18 cells (~0.78% of 48x48 frame), off-center.
+                    let isCompactStream = (gx >= 30 && gx < 33 && gy >= 18 && gy < 24)
+                    // Large early hand/portafilter motion region (10x10 = 100 cells) active during 0..1.5s.
+                    let isEarlyHandZone = (gx >= 6 && gx < 16 && gy >= 10 && gy < 20)
+
+                    var y = ((gx + gy) % 2 == 0) ? 0.68 : 0.30
+                    var w = 0.03
+                    y += aeDrift
+                    w += awbDrift
+
+                    if isEarlyHandZone && vSec <= 1.5 {
+                        y += handWave
+                    }
+
+                    if isCompactStream && streamStrength > 0 {
+                        let shimmer = 0.035 * streamStrength * sin(Double(k) * 2.3 + Double(gx + gy))
+                        y -= 0.28 * streamStrength - shimmer
+                        w += 0.18 * streamStrength
+                    }
+
+                    luma[idx] = Float(min(1.0, max(0.0, y)))
+                    warm[idx] = Float(min(1.0, max(-1.0, w)))
+                }
+            }
+            frames.append(ShotVideoActivityGridFrame(timeMs: vMs, luma: luma, warm: warm))
+        }
+
+        let samples = ShotVideoActivityGridReducer.reduce(frames: frames)
+        #expect(samples.count == 320)
+
+        let estimate = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: samples,
+            telemetryPoints: points,
+            baselineOffsetMs: baselineOffsetMs,
+            clipDurationMs: 31_900,
+            shotDurationMs: 28_000,
+            isHardwareCalibrated: true
+        )
+        #expect(estimate.signalSource == .beverageFlow)
+        #expect(estimate.confidence == .high)
+        #expect(estimate.edgeCorrelation >= 0.30)
+        #expect(abs(estimate.suggestedDeltaMs - trueDeltaMs) <= 250)
+    }
+
+    @Test("ShotVideoRoiCoordinateMapper performs exact round-trip inverse mapping across rotations and aspectFit letterboxing")
+    func testShotVideoRoiCoordinateMapperRoundTripAndLetterboxing() {
+        // 1. Pillarboxed (landscape container, portrait 9:16 video) & letterboxed (portrait container, landscape 16:9 video).
+        let pillarbox = ShotVideoRoiCoordinateMapper.aspectFitVideoRect(
+            containerWidth: 400,
+            containerHeight: 200,
+            displayAspectRatio: 9.0 / 16.0
+        )
+        #expect(abs(pillarbox.width - 112.5) < 1e-6)
+        #expect(abs(pillarbox.height - 200.0) < 1e-6)
+        #expect(abs(pillarbox.x - 143.75) < 1e-6)
+        #expect(abs(pillarbox.y - 0.0) < 1e-6)
+
+        let letterbox = ShotVideoRoiCoordinateMapper.aspectFitVideoRect(
+            containerWidth: 300,
+            containerHeight: 600,
+            displayAspectRatio: 16.0 / 9.0
+        )
+        #expect(abs(letterbox.width - 300.0) < 1e-6)
+        #expect(abs(letterbox.height - 168.75) < 1e-6)
+        #expect(abs(letterbox.x - 0.0) < 1e-6)
+        #expect(abs(letterbox.y - 215.625) < 1e-6)
+
+        // Tap inside letterboxed video -> ROI -> overlay rect round-trips to the exact tapped center.
+        let tappedX = 96.0
+        let tappedY = 215.625 + 168.75 * 0.62
+        let tappedRoi = ShotVideoRoiCoordinateMapper.roiFromContainerTap(
+            tapX: tappedX,
+            tapY: tappedY,
+            containerWidth: 300,
+            containerHeight: 600,
+            displayAspectRatio: 16.0 / 9.0,
+            halfExtent: 0.08
+        )
+        #expect(tappedRoi != nil)
+        if let tappedRoi {
+            let overlay = ShotVideoRoiCoordinateMapper.overlayRectInContainer(
+                roi: tappedRoi,
+                containerWidth: 300,
+                containerHeight: 600,
+                displayAspectRatio: 16.0 / 9.0
+            )
+            #expect(abs((overlay.x + overlay.width * 0.5) - tappedX) < 1e-6)
+            #expect(abs((overlay.y + overlay.height * 0.5) - tappedY) < 1e-6)
+        }
+
+        // 2. Exact round-trip inverse mapping across all 16 combinations of preferredTransform (0/90/180/270)
+        //    × displayRotationDegrees (0/90/180/270) on non-square 1920x1080 raw sensor dimensions.
+        let naturalW = 1_920.0
+        let naturalH = 1_080.0
+        let roi = ShotVideoStreamRoi(centerX: 0.28, centerY: 0.71, halfExtent: 0.08)
+        let rawCorners: [(Double, Double)] = [
+            (0, 0), (naturalW, 0), (0, naturalH), (naturalW, naturalH),
+        ]
+
+        let trackTransforms: [(deg: Int, transform: ShotVideoAffine2D)] = [
+            (0, .identity),
+            (90, ShotVideoAffine2D.rotation(degreesClockwise: 90).concatenating(.translation(x: naturalH, y: 0))),
+            (180, ShotVideoAffine2D.rotation(degreesClockwise: 180).concatenating(.translation(x: naturalW, y: naturalH))),
+            (270, ShotVideoAffine2D.rotation(degreesClockwise: 270).concatenating(.translation(x: 0, y: naturalW))),
+        ]
+
+        for (trackDeg, pref) in trackTransforms {
+            for displayDeg in [0, 90, 180, 270] {
+                let mappedRaw = ShotVideoRoiCoordinateMapper.mapDisplayRoiToRawRect(
+                    roi: roi,
+                    naturalWidth: naturalW,
+                    naturalHeight: naturalH,
+                    preferredTransform: pref,
+                    displayRotationDegrees: displayDeg
+                )
+
+                // Recompute forward raw -> normalized display transform and verify exact inverse match.
+                let t0 = rawCorners.map { pref.apply(x: $0.0, y: $0.1) }
+                let normTrack = pref.concatenating(.translation(x: -(t0.map(\.x).min() ?? 0), y: -(t0.map(\.y).min() ?? 0)))
+                let combined0 = normTrack.concatenating(.rotation(degreesClockwise: displayDeg))
+                let t1 = rawCorners.map { combined0.apply(x: $0.0, y: $0.1) }
+                let minX1 = t1.map(\.x).min() ?? 0
+                let maxX1 = t1.map(\.x).max() ?? naturalW
+                let minY1 = t1.map(\.y).min() ?? 0
+                let maxY1 = t1.map(\.y).max() ?? naturalH
+                let dispW = maxX1 - minX1
+                let dispH = maxY1 - minY1
+                let rawToDisp = combined0.concatenating(.translation(x: -minX1, y: -minY1))
+
+                let mappedRawCorners: [(Double, Double)] = [
+                    (mappedRaw.minX * naturalW, mappedRaw.minY * naturalH),
+                    (mappedRaw.maxX * naturalW, mappedRaw.minY * naturalH),
+                    (mappedRaw.minX * naturalW, mappedRaw.maxY * naturalH),
+                    (mappedRaw.maxX * naturalW, mappedRaw.maxY * naturalH),
+                ]
+                let fwdPts = mappedRawCorners.map { rawToDisp.apply(x: $0.0, y: $0.1) }
+                let fwdMinX = (fwdPts.map(\.x).min() ?? 0) / dispW
+                let fwdMaxX = (fwdPts.map(\.x).max() ?? 0) / dispW
+                let fwdMinY = (fwdPts.map(\.y).min() ?? 0) / dispH
+                let fwdMaxY = (fwdPts.map(\.y).max() ?? 0) / dispH
+
+                let expected = roi.normalizedRect
+                #expect(abs(fwdMinX - expected.minX) < 1e-6)
+                #expect(abs(fwdMaxX - expected.maxX) < 1e-6)
+                #expect(abs(fwdMinY - expected.minY) < 1e-6)
+                #expect(abs(fwdMaxY - expected.maxY) < 1e-6)
+
+                // Concrete ground-truth checks for total rotation 0° (0+0, 90+270, 180+180) and 90° (0+90).
+                let totalRot = (trackDeg + displayDeg) % 360
+                if totalRot == 0 {
+                    #expect(abs(mappedRaw.minX - expected.minX) < 1e-6)
+                    #expect(abs(mappedRaw.maxX - expected.maxX) < 1e-6)
+                    #expect(abs(mappedRaw.minY - expected.minY) < 1e-6)
+                    #expect(abs(mappedRaw.maxY - expected.maxY) < 1e-6)
+                } else if totalRot == 90 {
+                    let rawCenterX = (mappedRaw.minX + mappedRaw.maxX) * 0.5
+                    let rawCenterY = (mappedRaw.minY + mappedRaw.maxY) * 0.5
+                    #expect(abs(rawCenterX - roi.centerY) < 1e-6)
+                    #expect(abs(rawCenterY - (1.0 - roi.centerX)) < 1e-6)
+                }
+            }
+        }
+    }
+
+    @Test("ShotVideoActivityGridReducer.reducePinnedCrop recovers stream onset despite strong outside-ROI chrome reflections")
+    func testReducePinnedCropIgnoresOutsideChromeReflections() {
+        var points: [ShotPoint] = []
+        var weightG = 0.0
+        for step in 0...138 {
+            let tMs = Int64(step * 200)
+            let tSec = Double(tMs) / 1_000.0
+            let flow: Double
+            if tSec < 6.4 {
+                flow = 0.0
+            } else if tSec < 7.6 {
+                flow = 1.6 * ((tSec - 6.4) / 1.2)
+            } else {
+                flow = 1.6
+            }
+            weightG += flow * 0.2
+            points.append(
+                ShotPoint(
+                    elapsedMs: tMs,
+                    pressureTenthsBar: tSec < 4.0 ? 20 : 88,
+                    machineFlowTenthsMlPerSecond: 18,
+                    waterTenthsMl: Int((tSec * 18.0).rounded()),
+                    temperatureHundredthsC: 9_300,
+                    weightHundredthsGram: Int((weightG * 100.0).rounded()),
+                    scaleFlowHundredths: Int((flow * 100.0).rounded()),
+                    brewing: true,
+                    beverageHundredthsGram: Int((weightG * 100.0).rounded())
+                )
+            )
+        }
+
+        let cropSize = ShotVideoActivityGridReducer.pinnedCropGridSize // 16
+        let cropCount = cropSize * cropSize // 256
+        let bgSize = ShotVideoActivityGridReducer.pinnedBackgroundGridSize // 24
+        let bgCount = bgSize * bgSize // 576
+        let baselineOffsetMs: Int64 = 200
+        let trueDeltaMs: Int64 = 600
+        let effectiveTrueOffset = baselineOffsetMs + trueDeltaMs
+
+        var pinnedFrames: [ShotVideoPinnedCropGridFrame] = []
+        pinnedFrames.reserveCapacity(300)
+
+        for k in 0..<300 {
+            let vMs = Int64(k * 100)
+            let shotMs = vMs + effectiveTrueOffset + ShotVideoAutoAligner.physicalDropFlightLeadMs
+            let shotSec = Double(shotMs) / 1_000.0
+
+            let streamStrength: Double
+            if shotSec >= 6.4 && shotSec < 7.6 {
+                streamStrength = (shotSec - 6.4) / 1.2
+            } else if shotSec >= 7.6 && shotSec <= 27.6 {
+                streamStrength = 1.0
+            } else if shotSec > 27.6 && shotSec <= 28.4 {
+                streamStrength = max(0.0, 1.0 - (shotSec - 27.6) / 0.8)
+            } else {
+                streamStrength = 0.0
+            }
+
+            let aeDrift = 0.045 * sin(Double(k) * 1.4)
+            let awbDrift = 0.025 * cos(Double(k) * 0.25)
+
+            var cropLuma = [Float](repeating: 0, count: cropCount)
+            var cropWarm = [Float](repeating: 0, count: cropCount)
+            for gy in 0..<cropSize {
+                for gx in 0..<cropSize {
+                    let idx = gy * cropSize + gx
+                    let isStream = (gx >= 5 && gx < 11 && gy >= 5 && gy < 11) // 36 fine cells inside crop
+                    var y = 0.66 + aeDrift
+                    var w = 0.04 + awbDrift
+                    if isStream && streamStrength > 0 {
+                        let shimmer = 0.036 * streamStrength * sin(Double(k) * 2.5 + Double(gx + gy))
+                        y -= 0.26 * streamStrength - shimmer
+                        w += 0.16 * streamStrength
+                    }
+                    cropLuma[idx] = Float(min(1.0, max(0.0, y)))
+                    cropWarm[idx] = Float(min(1.0, max(-1.0, w)))
+                }
+            }
+
+            var bgLuma = [Float](repeating: 0, count: bgCount)
+            var bgWarm = [Float](repeating: 0, count: bgCount)
+            for idx in 0..<bgCount {
+                var y = (idx % 2 == 0 ? 0.62 : 0.34) + aeDrift
+                let w = 0.04 + awbDrift
+                // Strong fluctuating specular chrome reflections outside the pinned ROI (~8% of bg cells).
+                if idx < 46 {
+                    let flash = 0.35 * sin(Double(k) * 1.7 + Double(idx) * 0.9)
+                    y += flash
+                }
+                bgLuma[idx] = Float(min(1.0, max(0.0, y)))
+                bgWarm[idx] = Float(min(1.0, max(-1.0, w)))
+            }
+
+            pinnedFrames.append(
+                ShotVideoPinnedCropGridFrame(
+                    timeMs: vMs,
+                    cropLuma: cropLuma,
+                    cropWarm: cropWarm,
+                    bgLuma: bgLuma,
+                    bgWarm: bgWarm
+                )
+            )
+        }
+
+        let samples = ShotVideoActivityGridReducer.reducePinnedCrop(frames: pinnedFrames)
+        #expect(samples.count == 300)
+        // Stream onset in samples: quiet before onset (~4.0s video), strongly active after onset (~8.0s video).
+        #expect(samples[40].warmDarkDelta < 0.05)
+        #expect(samples[85].warmDarkDelta > 0.25)
+
+        let estimate = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: samples,
+            telemetryPoints: points,
+            baselineOffsetMs: baselineOffsetMs,
+            clipDurationMs: 29_900,
+            shotDurationMs: 27_600,
+            isHardwareCalibrated: true
+        )
+        #expect(estimate.signalSource == .beverageFlow)
+        #expect(estimate.confidence == .high)
+        #expect(estimate.edgeCorrelation > 0.30)
+        #expect(abs(estimate.suggestedDeltaMs - trueDeltaMs) <= 150)
+    }
+
+    @Test("Hardware-calibrated causality gate rejects -3.5s impossible offsets and low edgeCorrelation below 0.22")
+    func testHardwareCalibratedCausalityGateAndLowEdgeCorrelationRejection() {
+        var points: [ShotPoint] = []
+        var weightG = 0.0
+        for step in 0...140 {
+            let tMs = Int64(step * 200)
+            let tSec = Double(tMs) / 1_000.0
+            let flow: Double
+            if tSec < 6.0 {
+                flow = 0.0
+            } else if tSec < 7.2 {
+                flow = 1.6 * ((tSec - 6.0) / 1.2)
+            } else if tSec <= 25.0 {
+                flow = 1.6
+            } else if tSec <= 25.8 {
+                flow = 1.6 * max(0.0, 1.0 - (tSec - 25.0) / 0.8)
+            } else {
+                flow = 0.0
+            }
+            weightG += flow * 0.2
+            points.append(
+                ShotPoint(
+                    elapsedMs: tMs,
+                    pressureTenthsBar: tSec <= 25.0 ? 88 : 5,
+                    machineFlowTenthsMlPerSecond: tSec <= 25.0 ? 18 : 0,
+                    waterTenthsMl: Int((min(tSec, 25.0) * 18.0).rounded()),
+                    temperatureHundredthsC: 9_300,
+                    weightHundredthsGram: Int((weightG * 100.0).rounded()),
+                    scaleFlowHundredths: Int((flow * 100.0).rounded()),
+                    brewing: tSec <= 25.0,
+                    beverageHundredthsGram: Int((weightG * 100.0).rounded())
+                )
+            )
+        }
+
+        // Case 1: Visual stream physically shifted by -3,500 ms (impossible for hardware-triggered capture).
+        var shiftedVisual: [ShotVideoActivitySample] = []
+        for k in 0...320 {
+            let vMs = Int64(k * 100)
+            let shotMs = vMs - 3_500 + ShotVideoAutoAligner.physicalDropFlightLeadMs
+            let shotSec = Double(shotMs) / 1_000.0
+            let active: Double
+            if shotSec >= 6.0 && shotSec < 7.2 {
+                active = (shotSec - 6.0) / 1.2
+            } else if shotSec >= 7.2 && shotSec <= 25.0 {
+                active = 1.0
+            } else if shotSec > 25.0 && shotSec <= 25.8 {
+                active = max(0.0, 1.0 - (shotSec - 25.0) / 0.8)
+            } else {
+                active = 0.0
+            }
+            shiftedVisual.append(
+                ShotVideoActivitySample(
+                    timeMs: vMs,
+                    centerMotionEnergy: 0.008 + 0.14 * active,
+                    borderMotionEnergy: 0.003,
+                    warmDarkDelta: 0.01 + 0.24 * active
+                )
+            )
+        }
+
+        // Uncalibrated mode CAN locate -3.5s, whereas hardware-calibrated causality gate MUST reject it.
+        let uncalibratedEst = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: shiftedVisual,
+            telemetryPoints: points,
+            baselineOffsetMs: 0,
+            clipDurationMs: 32_000,
+            shotDurationMs: 28_000,
+            maxSearchDeltaMs: 5_000,
+            isHardwareCalibrated: false
+        )
+        #expect(uncalibratedEst.confidence == .high)
+        #expect(abs(uncalibratedEst.suggestedDeltaMs - (-3_500)) <= 150)
+
+        let calibratedEst = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: shiftedVisual,
+            telemetryPoints: points,
+            baselineOffsetMs: 0,
+            clipDurationMs: 32_000,
+            shotDurationMs: 28_000,
+            maxSearchDeltaMs: 5_000,
+            isHardwareCalibrated: true
+        )
+        #expect(calibratedEst.suggestedEffectiveOffsetMs >= ShotVideoAutoAligner.calibratedMinEffectiveOffsetMs)
+        #expect(calibratedEst.confidence == .low)
+        #expect(calibratedEst.suggestedDeltaMs == 0)
+        #expect(calibratedEst.isEligibleForAutomaticApply == false)
+        #expect(calibratedEst.isApplicableByUserAction == false)
+
+        // Case 2: Broad oscillatory visual signal with uncorrelated transition edges -> edgeCorrelation < 0.22 -> .low.
+        var oscillatoryVisual: [ShotVideoActivitySample] = []
+        for k in 0...280 {
+            let vMs = Int64(k * 100)
+            let tSec = Double(vMs) / 1_000.0
+            let envelope: Double
+            if tSec < 1.0 || tSec > 27.0 {
+                envelope = 0.0
+            } else if tSec < 6.0 {
+                envelope = 0.50 * ((tSec - 1.0) / 5.0)
+            } else if tSec <= 24.0 {
+                envelope = 0.50 + 0.35 * sin(2.0 * .pi * tSec / 0.8)
+            } else {
+                envelope = 0.50 * max(0.0, 1.0 - (tSec - 24.0) / 3.0)
+            }
+            let clamped = max(0.0, envelope)
+            oscillatoryVisual.append(
+                ShotVideoActivitySample(
+                    timeMs: vMs,
+                    centerMotionEnergy: 0.01 + 0.14 * clamped,
+                    borderMotionEnergy: 0.002,
+                    warmDarkDelta: 0.01 + 0.20 * clamped
+                )
+            )
+        }
+
+        let lowEdgeEst = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: oscillatoryVisual,
+            telemetryPoints: points,
+            baselineOffsetMs: 0,
+            clipDurationMs: 28_000,
+            shotDurationMs: 28_000,
+            isHardwareCalibrated: true
+        )
+        #expect(lowEdgeEst.edgeCorrelation < 0.22)
+        #expect(lowEdgeEst.confidence == .low)
+        #expect(lowEdgeEst.suggestedDeltaMs == 0)
+        #expect(lowEdgeEst.isApplicableByUserAction == false)
+    }
+
+    @Test("ShotVideoAlignmentAnchors.outflowSeries derives cup outflow from weight-only scales without scaleFlowHundredths")
+    func testOutflowSeriesWeightOnlyScaleAndFallbacks() {
+        // 1. Weight-only scale (DiFluid / Felicita / Acaia): scaleFlowHundredths == nil, beverageHundredthsGram rises at 2.0 g/s after 5.0s.
+        var weightOnlyPoints: [ShotPoint] = []
+        var noScalePoints: [ShotPoint] = []
+        for step in 0...125 { // 0.0s .. 25.0s @ 200ms
+            let tMs = Int64(step * 200)
+            let tSec = Double(tMs) / 1_000.0
+            let bevG = tSec <= 5.0 ? 0.0 : (tSec - 5.0) * 2.0
+            let bevHg = Int((bevG * 100.0).rounded())
+            weightOnlyPoints.append(
+                ShotPoint(
+                    elapsedMs: tMs,
+                    pressureTenthsBar: tSec < 5.0 ? 20 : 90,
+                    machineFlowTenthsMlPerSecond: 25, // 2.5 mL/s machine water even during pre-infusion
+                    waterTenthsMl: Int((tSec * 25.0).rounded()),
+                    temperatureHundredthsC: 9_300,
+                    weightHundredthsGram: bevHg,
+                    scaleFlowHundredths: nil,
+                    brewing: true,
+                    beverageHundredthsGram: bevHg
+                )
+            )
+            noScalePoints.append(
+                ShotPoint(
+                    elapsedMs: tMs,
+                    pressureTenthsBar: tSec < 5.0 ? 20 : 90,
+                    machineFlowTenthsMlPerSecond: 25,
+                    waterTenthsMl: Int((tSec * 25.0).rounded()),
+                    temperatureHundredthsC: 9_300,
+                    weightHundredthsGram: nil,
+                    scaleFlowHundredths: nil,
+                    brewing: true,
+                    beverageHundredthsGram: nil
+                )
+            )
+        }
+
+        let derived = ShotVideoAlignmentAnchors.outflowSeries(points: weightOnlyPoints)
+        #expect(derived.usesScaleOutflow == true)
+        #expect(derived.values.count == weightOnlyPoints.count)
+        // Before first drip (t = 2.0s, index 10): cup outflow must be ~0.0 g/s (NOT 2.5 mL/s machine water flow!).
+        #expect(derived.values[10] < 0.05)
+        // During steady extraction (t = 14.0s, index 70): finite-difference cup outflow tracks ~2.0 g/s.
+        #expect(abs(derived.values[70] - 2.0) < 0.15)
+
+        // 2. Without any scale readings, falls back honestly to machine water flow (`usesScaleOutflow == false`).
+        let machineOnly = ShotVideoAlignmentAnchors.outflowSeries(points: noScalePoints)
+        #expect(machineOnly.usesScaleOutflow == false)
+        #expect(machineOnly.values.count == noScalePoints.count)
+        #expect(abs(machineOnly.values[10] - 2.5) < 1e-6)
+    }
+
+    @Test("ShotReviewMomentExtractor parses ZH/EN timestamps, rejects non-time units, deduplicates, never clamps, and backfills physics")
+    func testShotReviewMomentExtractorParsingUnitsDedupOverlapAndFallback() {
+        // 1. ZH parsing with tone classification, Markdown stripping, and negation safety ("无通道").
+        let zhText = """
+        - **7.4s** 首滴落杯顺滑，无通道；14.2秒右侧出现**通道刺穿**，尾段 `24.5s` 轻微泛白。
+        """
+        let zhMoments = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: [zhText],
+            shotDurationMs: 28_000,
+            clipDurationMs: 28_000,
+            effectiveVideoStartOffsetMs: 500,
+            isTimelineCalibrated: true,
+            physicsSummary: nil,
+            isChinese: true
+        )
+        #expect(zhMoments.count == 3)
+        #expect(zhMoments.map(\.shotElapsedMs) == [7_400, 14_200, 24_500])
+        #expect(zhMoments.map(\.videoTimeMs) == [6_900, 13_700, 24_000])
+        #expect(zhMoments.map(\.tone) == [.highlight, .deviation, .deviation])
+        #expect(zhMoments.allSatisfy { $0.isFromAiText })
+        #expect(zhMoments.allSatisfy { $0.excerpt.count <= 72 && !$0.excerpt.contains("**") && !$0.excerpt.contains("`") })
+
+        // 2. EN parsing including `0:14`, `12.5-15.0s` range midpoint (`13_750 ms`), and `0:24.5`.
+        let enText = "At 0:07 first drip looked smooth, 12.5-15.0s showed channeling spray, 0:14 steady pressure, and 0:24.5 stayed balanced."
+        let enMoments = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: [enText],
+            shotDurationMs: 28_000,
+            clipDurationMs: 28_000,
+            effectiveVideoStartOffsetMs: 0,
+            isTimelineCalibrated: true,
+            physicsSummary: nil,
+            isChinese: false
+        )
+        // `0:14` (14,000 ms) is within 1,200 ms of `12.5-15.0s` midpoint (13,750 ms, `.deviation`), so `.deviation` wins!
+        #expect(enMoments.map(\.shotElapsedMs) == [7_000, 13_750, 24_500])
+        #expect(enMoments.map(\.tone) == [.highlight, .deviation, .highlight])
+
+        // 3. Standalone `0:14` parses cleanly to 14,000 ms.
+        let clockOnly = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: ["Center confluence visible at 0:14."],
+            shotDurationMs: 28_000,
+            clipDurationMs: 28_000,
+            effectiveVideoStartOffsetMs: 0,
+            isTimelineCalibrated: true,
+            physicsSummary: nil,
+            isChinese: false
+        )
+        #expect(clockOnly.count == 1)
+        #expect(clockOnly[0].shotElapsedMs == 14_000)
+        #expect(clockOnly[0].tone == .highlight)
+
+        // 4. Rejects non-time units (`93.5°C`, `9.0 bar`, `2.1 g/s`, `2.2 mL/s`, `38.0 g`, `1:2`, `500 ms`, `1200 RPM`, `2.3格`, `85%`, `±1.2s`, `10/s`, `bar/s`).
+        let nonTimeText = """
+        水温 93.5°C，压力 9.0 bar（斜率 0.5 bar/s），流速 2.1 g/s 与 2.2 mL/s / 2.0 ml/s，液重 38.0 g，粉液比 1:2 / 1:2.1 / 18:1，延迟 500 ms，转速 1200 RPM，研磨 2.3格，占比 85%，波动 ±1.2s，采样 10/s。
+        """
+        let rejected = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: [nonTimeText],
+            shotDurationMs: 28_000,
+            clipDurationMs: 28_000,
+            effectiveVideoStartOffsetMs: 0,
+            isTimelineCalibrated: true,
+            physicsSummary: nil
+        )
+        #expect(rejected.isEmpty)
+
+        // 5. Deduplication within 1.2s keeps `.deviation` > `.highlight` > `.neutral`, then earlier text.
+        let dedupMoments = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: [
+                "7.4s 首滴出现。14.0s 进入中段阶段观察。",
+                "7.9s 首滴顺滑。14.8s 出现通道喷射。9.5s 中心汇合老鼠尾。"
+            ],
+            shotDurationMs: 28_000,
+            clipDurationMs: 28_000,
+            effectiveVideoStartOffsetMs: 0,
+            isTimelineCalibrated: true,
+            physicsSummary: nil
+        )
+        #expect(dedupMoments.map(\.shotElapsedMs) == [7_400, 9_500, 14_800])
+        #expect(dedupMoments.map(\.tone) == [.highlight, .highlight, .deviation])
+
+        // 6. Strict overlap filtering: out-of-range times are skipped, NEVER clamped to 0 or clipDurationMs.
+        let overlapMoments = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: ["1.0s 预浸，2.5s 首滴，25.5s 尾段泛白，27.0s 停机，35.0s 结束。"],
+            shotDurationMs: 28_000,
+            clipDurationMs: 24_000,
+            effectiveVideoStartOffsetMs: 2_000, // valid shotElapsedMs strictly in [2_000, 26_000]
+            isTimelineCalibrated: true,
+            physicsSummary: nil
+        )
+        #expect(overlapMoments.map(\.shotElapsedMs) == [2_500, 25_500])
+        #expect(overlapMoments.map(\.videoTimeMs) == [500, 23_500])
+
+        // 7. Uncalibrated clip or non-positive clipDuration ALWAYS returns `[]` even with AI timestamps & physics.
+        let samplePhysics = ShotPhysicsSummary(
+            firstDripSeconds: 6.5,
+            machinePlusPuckRetentionMl: 18.0,
+            meanPuckResistance: 4.1,
+            resistanceSlopePerSec: -0.02,
+            transientChannelSpikeCount: 1,
+            peakChannelSpikeSeconds: 17.8,
+            steadyStateTempMeanC: 93.0,
+            steadyStateTempDriftC: 0.1,
+            estimatedStageTransitions: [],
+            hasScaleNetBeverageEvidence: true,
+            effectiveSampleCount: 40
+        )
+        let uncalibrated = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: ["7.4s 首滴，14.2s 通道喷射。"],
+            shotDurationMs: 28_000,
+            clipDurationMs: 28_000,
+            effectiveVideoStartOffsetMs: 0,
+            isTimelineCalibrated: false,
+            physicsSummary: samplePhysics
+        )
+        #expect(uncalibrated.isEmpty)
+
+        let zeroClip = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: ["7.4s 首滴，14.2s 通道喷射。"],
+            shotDurationMs: 28_000,
+            clipDurationMs: 0,
+            effectiveVideoStartOffsetMs: 0,
+            isTimelineCalibrated: true,
+            physicsSummary: samplePhysics
+        )
+        #expect(zeroClip.isEmpty)
+
+        // 8. Physics fallback when AI text has no timestamps (capped to min(maxCount, 4), skips out-of-range).
+        let stageMarkers = [
+            ShotStageMarker(stageNumber: 2, elapsedMs: 12_000, summary: "主萃取 8.8 bar")
+        ]
+        let fallbackFull = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: ["整体风味干净甜感均衡，建议下次维持当前研磨度。"],
+            shotDurationMs: 28_000,
+            clipDurationMs: 28_000,
+            effectiveVideoStartOffsetMs: 0,
+            isTimelineCalibrated: true,
+            physicsSummary: samplePhysics,
+            stageMarkers: stageMarkers,
+            maxCount: 6,
+            isChinese: true
+        )
+        #expect(fallbackFull.count == 4)
+        #expect(fallbackFull.allSatisfy { !$0.isFromAiText })
+        #expect(fallbackFull.map(\.shotElapsedMs) == [6_500, 9_500, 17_800, 25_200])
+        #expect(fallbackFull.map(\.tone) == [.highlight, .highlight, .deviation, .neutral])
+
+        // Partial clip window skips out-of-range physics moments (firstDrip 6.5s & stopTail 25.2s) and backfills stageMarker cleanly.
+        let fallbackClipped = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: ["风味不错。"],
+            shotDurationMs: 28_000,
+            clipDurationMs: 15_000,
+            effectiveVideoStartOffsetMs: 8_000, // valid shotElapsedMs in [8_000, 23_000]
+            isTimelineCalibrated: true,
+            physicsSummary: samplePhysics,
+            stageMarkers: stageMarkers,
+            maxCount: 6,
+            isChinese: true
+        )
+        #expect(fallbackClipped.map(\.shotElapsedMs) == [9_500, 12_000, 17_800])
+        #expect(fallbackClipped.map(\.videoTimeMs) == [1_500, 4_000, 9_800])
     }
 }
 

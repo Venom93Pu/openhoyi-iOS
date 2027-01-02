@@ -6,33 +6,71 @@ import SwiftUI
 import UIKit
 #endif
 
+// MARK: - Environment Media & In-Place Verification Actions
+
+/// Environment bridge allowing `AiWorkbenchView` to wire zoomable image previews and
+/// in-place calibrated bottomless video moment verification into `AiUserMessageRow` and
+/// `AiAssistantMessageRow` without altering `AiTranscriptListView` initializers.
+struct AiTranscriptMediaActions: Sendable {
+    var activeShotVideoContext: AiActiveShotVideoVerificationContext? = nil
+    var loadAttachmentPreviewData: @MainActor @Sendable (AiTranscriptAttachmentRef) -> Data? = { _ in nil }
+    var loadAttachmentPreviewDataAsync: @MainActor @Sendable (AiTranscriptAttachmentRef) async -> Data? = { _ in nil }
+    var onOpenImageLightbox: (@MainActor @Sendable (AiImagePreviewLightboxItem) -> Void)? = nil
+    var onSelectVideoMoment: (@MainActor @Sendable (ShotReviewVideoMoment, [ShotReviewVideoMoment], AiActiveShotVideoVerificationContext) -> Void)? = nil
+}
+
+private struct AiTranscriptMediaActionsKey: EnvironmentKey {
+    static let defaultValue = AiTranscriptMediaActions()
+}
+
+extension EnvironmentValues {
+    var aiTranscriptMediaActions: AiTranscriptMediaActions {
+        get { self[AiTranscriptMediaActionsKey.self] }
+        set { self[AiTranscriptMediaActionsKey.self] = newValue }
+    }
+}
+
 // MARK: - User Message Row
 
-/// Right-aligned user message bubble with redacted attachment badge, optional timestamp,
-/// copy action, and flat `.hoyiTypeBoundary()`.
+/// Right-aligned user message bubble with zoomable attachment preview cards, fallback attachment
+/// badge, copy action, and flat `.hoyiTypeBoundary()`.
 struct AiUserMessageRow: View {
     let message: AiTranscriptMessage
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+    @Environment(\.aiTranscriptMediaActions) private var mediaActions
 
     init(message: AiTranscriptMessage) {
         self.message = message
     }
 
     var body: some View {
+        let nonPreviewAttachmentCount = max(0, message.attachmentCount - message.attachmentPreviews.count)
+
         HStack(alignment: .bottom, spacing: 0) {
             Spacer(minLength: 44)
 
             VStack(alignment: .trailing, spacing: 6) {
-                if message.attachmentCount > 0 {
+                if !message.attachmentPreviews.isEmpty {
+                    AiUserAttachmentPreviewStripView(
+                        previews: message.attachmentPreviews,
+                        mediaActions: mediaActions
+                    )
+                }
+
+                if nonPreviewAttachmentCount > 0 {
                     HStack(spacing: 4) {
                         Image(systemName: "paperclip")
                             .font(.system(size: 11, weight: .semibold))
                         Text(
                             strings.bi(
-                                "附带 \(message.attachmentCount) 个附件",
-                                "\(message.attachmentCount) attachment(s)"
+                                message.attachmentPreviews.isEmpty
+                                    ? "附带 \(nonPreviewAttachmentCount) 个附件"
+                                    : "另附 \(nonPreviewAttachmentCount) 个附件",
+                                message.attachmentPreviews.isEmpty
+                                    ? "\(nonPreviewAttachmentCount) attachment(s)"
+                                    : "+\(nonPreviewAttachmentCount) more attachment(s)"
                             )
                         )
                         .hoyiTypography(.caption, weightOverride: 500, singleLine: true)
@@ -68,10 +106,173 @@ struct AiUserMessageRow: View {
     }
 }
 
+private struct AiUserAttachmentPreviewStripView: View {
+    let previews: [AiTranscriptAttachmentRef]
+    let mediaActions: AiTranscriptMediaActions
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(previews) { ref in
+                    AiUserAttachmentPreviewCardView(
+                        ref: ref,
+                        mediaActions: mediaActions
+                    )
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .hoyiTypeBoundary()
+    }
+}
+
+private struct AiUserAttachmentPreviewCardView: View {
+    let ref: AiTranscriptAttachmentRef
+    let mediaActions: AiTranscriptMediaActions
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    @State private var loadedData: Data? = nil
+    @State private var didAttemptAsyncLoad: Bool = false
+
+    private var resolvedData: Data? {
+        loadedData ?? mediaActions.loadAttachmentPreviewData(ref)
+    }
+
+    private var elapsedBadgeText: String? {
+        guard ref.timelineCalibrated == true,
+              let elapsedMs = ref.shotElapsedMs,
+              elapsedMs >= 0 else {
+            return nil
+        }
+        return String(format: "%.1fs", Double(elapsedMs) / 1_000.0)
+    }
+
+    private var lightboxSubtitle: String? {
+        if let elapsed = elapsedBadgeText {
+            return strings.bi("已校准 · \(elapsed)", "Calibrated · \(elapsed)")
+        }
+        if ref.kind == .shotContactSheet {
+            if ref.timelineCalibrated == true {
+                return strings.bi("已校准无底关键帧", "Calibrated Bottomless Keyframes")
+            }
+            if ref.timelineCalibrated == false {
+                return strings.bi("未校准无底关键帧", "Uncalibrated Bottomless Keyframes")
+            }
+        }
+        return nil
+    }
+
+    var body: some View {
+        let currentData = resolvedData
+
+        Button {
+            guard let data = currentData, !data.isEmpty else { return }
+            let item = AiImagePreviewLightboxItem(
+                id: ref.id,
+                title: ref.title,
+                subtitle: lightboxSubtitle,
+                imageData: data,
+                shotId: ref.shotId
+            )
+            mediaActions.onOpenImageLightbox?(item)
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                thumbnailBox(imageData: currentData)
+
+                HStack(spacing: 4) {
+                    Text(ref.title)
+                        .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                        .foregroundStyle(theme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if let elapsed = elapsedBadgeText {
+                        Spacer(minLength: 2)
+                        Text(verbatim: elapsed)
+                            .hoyiNumericReadout(.navBottomLabel, weightOverride: 700, rounded: false)
+                            .foregroundStyle(theme.pressure)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+            .frame(width: 140)
+            .hoyiSurface(.innerCell, cornerRadius: 12)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.hoyiChrome())
+        .disabled(currentData == nil)
+        .accessibilityIdentifier("ai_user_attachment_preview_\(ref.id)")
+        .accessibilityLabel(
+            currentData != nil
+                ? strings.bi("查看大图：\(ref.title)", "Inspect image: \(ref.title)")
+                : strings.bi("图片暂未同步：\(ref.title)", "Preview unavailable: \(ref.title)")
+        )
+        .task(id: ref.id) {
+            guard !didAttemptAsyncLoad else { return }
+            didAttemptAsyncLoad = true
+            if let syncData = mediaActions.loadAttachmentPreviewData(ref), !syncData.isEmpty {
+                loadedData = syncData
+                return
+            }
+            if let asyncData = await mediaActions.loadAttachmentPreviewDataAsync(ref), !asyncData.isEmpty {
+                loadedData = asyncData
+            }
+        }
+        .hoyiTypeBoundary()
+    }
+
+    @ViewBuilder
+    private func thumbnailBox(imageData: Data?) -> some View {
+        ZStack(alignment: .topTrailing) {
+            #if canImport(UIKit)
+            if let imageData, let uiImage = UIImage(data: imageData) {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 140, height: 86)
+                    .clipped()
+            } else {
+                placeholderThumbnail
+            }
+            #else
+            placeholderThumbnail
+            #endif
+
+            if imageData != nil {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .background(Circle().fill(Color.black.opacity(0.56)))
+                    .padding(6)
+            }
+        }
+        .frame(width: 140, height: 86)
+    }
+
+    private var placeholderThumbnail: some View {
+        VStack(spacing: 4) {
+            Image(systemName: "photo")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(theme.muted)
+            Text(strings.bi("预览待同步", "Not Synced"))
+                .hoyiTypography(.navBottomLabel, weightOverride: 500, singleLine: true)
+                .foregroundStyle(theme.muted)
+        }
+        .frame(width: 140, height: 86)
+        .background(theme.innerCellFill)
+    }
+}
+
 // MARK: - Assistant Message Row
 
 /// Left-aligned assistant message card rendering bounded `AiMarkdown`, optional collapsible
-/// reasoning notes, read-only tool count pill, partial-completion warning, and copy control.
+/// reasoning notes, calibrated bottomless video evidence strip, read-only tool count pill,
+/// partial-completion warning, and copy/share controls.
 struct AiAssistantMessageRow: View {
     let message: AiTranscriptMessage
     let onRequestOpenExternalURL: (URL) -> Void
@@ -79,6 +280,8 @@ struct AiAssistantMessageRow: View {
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+    @Environment(\.hoyiLanguage) private var language
+    @Environment(\.aiTranscriptMediaActions) private var mediaActions
 
     @State private var isReasoningExpanded: Bool = false
     @State private var didCopyFeedback: Bool = false
@@ -108,6 +311,19 @@ struct AiAssistantMessageRow: View {
                 AiMarkdownContentView(
                     markdown: message.text,
                     onRequestOpenExternalURL: onRequestOpenExternalURL
+                )
+            }
+
+            if let videoContext = mediaActions.activeShotVideoContext,
+               videoContext.isCalibratedReady,
+               !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                AiAssistantVideoEvidenceSectionView(
+                    messageText: message.text,
+                    videoContext: videoContext,
+                    isChinese: language == .chinese,
+                    onSelectMoment: { moment, allMoments in
+                        mediaActions.onSelectVideoMoment?(moment, allMoments, videoContext)
+                    }
                 )
             }
 
@@ -266,6 +482,58 @@ struct AiAssistantMessageRow: View {
             Text(strings.bi("仅提供建议 · 不直写不控机", "Advisory only · Read-only"))
                 .hoyiTypography(.caption)
                 .foregroundStyle(theme.muted)
+        }
+    }
+}
+
+private struct AiAssistantVideoEvidenceSectionView: View {
+    let messageText: String
+    let videoContext: AiActiveShotVideoVerificationContext
+    let isChinese: Bool
+    let onSelectMoment: (ShotReviewVideoMoment, [ShotReviewVideoMoment]) -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+
+    var body: some View {
+        let moments = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: [messageText],
+            shotDurationMs: videoContext.shotDurationMs,
+            clipDurationMs: videoContext.mediaRecord.durationMs,
+            effectiveVideoStartOffsetMs: videoContext.mediaRecord.effectiveVideoStartOffsetMs,
+            isTimelineCalibrated: true,
+            physicsSummary: videoContext.physicsSummary,
+            stageMarkers: videoContext.stageMarkers,
+            maxCount: 6,
+            isChinese: isChinese
+        )
+
+        if !moments.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "video.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.pressure)
+                    Text(
+                        isChinese
+                            ? "无底视频对照 · 点击原位慢放核验"
+                            : "Bottomless Video Evidence · Tap for 0.5× Review"
+                    )
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                }
+
+                ShotVideoEvidenceStripView(
+                    moments: moments,
+                    mediaRecord: videoContext.mediaRecord,
+                    videoURL: videoContext.videoURL,
+                    isChinese: isChinese,
+                    onSelectMoment: { selected in
+                        onSelectMoment(selected, moments)
+                    }
+                )
+            }
+            .padding(.top, 4)
+            .hoyiTypeBoundary()
         }
     }
 }

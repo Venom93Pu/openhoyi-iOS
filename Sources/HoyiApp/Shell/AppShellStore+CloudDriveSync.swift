@@ -291,11 +291,13 @@ extension AppShellStore {
         }
         let activeProfileId = ai.activeProfile.id
         let activeModelId = ai.activeProfile.modelId
+        let previewProvider = makePortableAiSyncPreviewImageDataProvider(for: targetSandbox)
         return PortableAiSessionSync(
             sandbox: targetSandbox,
             sessionStore: ai.sessionStore,
             profileStore: profileStore,
-            extraKnownSlotsProvider: { [(activeProfileId, activeModelId)] }
+            extraKnownSlotsProvider: { [(activeProfileId, activeModelId)] },
+            previewImageDataProvider: previewProvider
         )
     }
 

@@ -110,8 +110,9 @@ struct M5fPromptToolAndMarkdownTableTests {
                 contextWindowTokens: 128_000
             )
         )
-        #expect(deepSeekDecls.count == 24)
-        #expect(localDecls.count == 23)
+        #expect(deepSeekDecls.count == 25)
+        #expect(localDecls.count == 24)
+        #expect(localDecls.contains(where: { $0.name == AiToolName.shotReviewDossier.rawValue }))
 
         let decl = try #require(localDecls.first(where: { $0.name == AiToolName.customCurveDocument.rawValue }))
         #expect(decl.description.contains("factory-v3-001"))

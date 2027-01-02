@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import HoyiAI
 import HoyiData
@@ -41,19 +42,25 @@ struct AiWorkbenchSheetRequest: Identifiable, Equatable, Sendable {
     let completionShotId: String?
     let initialSection: InitialSection
     let initialPrompt: String?
+    let sessionScopeShotId: String?
+    let autoSendPromptIfEmpty: Bool
 
     init(
         id: String = UUID().uuidString.lowercased(),
         contextShotId: String? = nil,
         completionShotId: String? = nil,
         initialSection: InitialSection = .chat,
-        initialPrompt: String? = nil
+        initialPrompt: String? = nil,
+        sessionScopeShotId: String? = nil,
+        autoSendPromptIfEmpty: Bool = false
     ) {
         self.id = id
         self.contextShotId = contextShotId
         self.completionShotId = completionShotId
         self.initialSection = initialSection
         self.initialPrompt = initialPrompt
+        self.sessionScopeShotId = sessionScopeShotId
+        self.autoSendPromptIfEmpty = autoSendPromptIfEmpty
     }
 }
 
@@ -207,7 +214,9 @@ final class AppAiCoordinator {
     private let isAutoAttachShotVideoInDeepReviewEnabled: @MainActor () -> Bool
     private let loadShotVisualContext: @MainActor (String) async -> ShotVisualReviewContext?
     private let awaitShotVisualContext: @MainActor (String, Double) async -> ShotVisualReviewContext?
+    private let persistAttachmentPreview: @MainActor (Data, String) -> String?
     private let localeIsZhProvider: @MainActor () -> Bool
+    private let portableSessionSync: PortableAiSessionSync?
     @ObservationIgnored private var directActionUndoTokens: [String: AiDirectActionUndoToken] = [:]
 
     // MARK: - Observable Provider, Key & Capability State
@@ -234,6 +243,8 @@ final class AppAiCoordinator {
     private(set) var streamPreview: AiStreamPreview = AiStreamPreview()
     private(set) var estimatedContextTokens: Int = 0
     private(set) var contextBudgetTokens: Int = AiContextPolicy.maxInputBudgetTokens
+    private(set) var activeSessionScopeShotId: String? = nil
+    private(set) var perShotAiSessionIds: Set<String> = []
     private(set) var activeContextShotId: String? = nil
     private(set) var lastFailure: AiFailure? = nil
     private(set) var lastErrorMessage: String? = nil
@@ -312,11 +323,23 @@ final class AppAiCoordinator {
         }
     }
 
+    private struct StagedVisualAttachmentMeta {
+        let draftAttachmentId: String
+        let deterministicAttachmentId: String
+        let kind: AiTranscriptAttachmentKind
+        let title: String
+        let shotId: String
+        let timelineCalibrated: Bool
+        let shotElapsedMs: Int64?
+        let jpegData: Data
+    }
+
     private struct StagedShotVisualContext {
         let shotId: String
         let profileId: String
         let signature: String
         var attachmentIds: Set<String>
+        var attachmentsById: [String: StagedVisualAttachmentMeta]
         let metadataJSON: String
     }
 
@@ -494,6 +517,7 @@ final class AppAiCoordinator {
         isAutoAttachShotVideoInDeepReviewEnabled: @escaping @MainActor () -> Bool = { true },
         loadShotVisualContext: @escaping @MainActor (String) async -> ShotVisualReviewContext? = { _ in nil },
         awaitShotVisualContext: @escaping @MainActor (String, Double) async -> ShotVisualReviewContext? = { _, _ in nil },
+        persistAttachmentPreview: @escaping @MainActor (Data, String) -> String? = { _, _ in nil },
         localeIsZh: @escaping @MainActor () -> Bool
     ) {
         self.runtimeMode = sandbox.mode
@@ -511,6 +535,7 @@ final class AppAiCoordinator {
         self.isAutoAttachShotVideoInDeepReviewEnabled = isAutoAttachShotVideoInDeepReviewEnabled
         self.loadShotVisualContext = loadShotVisualContext
         self.awaitShotVisualContext = awaitShotVisualContext
+        self.persistAttachmentPreview = persistAttachmentPreview
         self.localeIsZhProvider = localeIsZh
 
         let recorder = AiDiagnosticRecorder(traceStore: traceStore)
@@ -554,6 +579,7 @@ final class AppAiCoordinator {
             self.profiles = demoProfiles
             self.activeProfile = demoProfiles[0]
             self.profileStore = nil
+            self.portableSessionSync = nil
             self.transport = nil
             self.chatEngine = nil
             self.automaticShotReviewController = nil
@@ -578,6 +604,15 @@ final class AppAiCoordinator {
 
             let resolvedProfileStore = try? AiProviderProfileStore(sandbox: sandbox, keyStore: resolvedKeyStore)
             self.profileStore = resolvedProfileStore
+            if let resolvedProfileStore {
+                self.portableSessionSync = PortableAiSessionSync(
+                    sandbox: sandbox,
+                    sessionStore: sessionStore,
+                    profileStore: resolvedProfileStore
+                )
+            } else {
+                self.portableSessionSync = nil
+            }
             let defaultDeepSeek = AiProviderPresetCatalog.defaultDeepSeekProfile()
             self.profiles = [defaultDeepSeek]
             self.activeProfile = defaultDeepSeek
@@ -671,6 +706,7 @@ final class AppAiCoordinator {
         await refreshShotReviewAuthorization()
         await refreshUsageSnapshot()
         await refreshDraftAttachments()
+        await refreshPerShotSessionIds()
         await loadActiveSessionIntoUI()
         guard lifecycleGeneration == expectedGen else { return }
 
@@ -818,6 +854,11 @@ final class AppAiCoordinator {
         await refreshShotReviewAuthorization()
         await refreshUsageSnapshot()
         await refreshDraftAttachments()
+        if let scopedId = activeSessionScopeShotId, !retainedShotIds.contains(scopedId) {
+            activeSessionScopeShotId = nil
+            activeContextShotId = nil
+        }
+        await refreshPerShotSessionIds()
         await loadActiveSessionIntoUI()
 
         isBackupRestoreInFlight = false
@@ -890,6 +931,9 @@ final class AppAiCoordinator {
         mockDemoExtractedTexts = [:]
         draftAttachments = []
         transcript = []
+        activeSessionScopeShotId = nil
+        activeContextShotId = nil
+        perShotAiSessionIds = []
         isStreaming = false
         hasUnreadBackgroundCompletion = false
         hasUnreadBackgroundFailure = false
@@ -1382,6 +1426,106 @@ final class AppAiCoordinator {
         #endif
     }
 
+    func hasPerShotAiSession(shotId: String) -> Bool {
+        guard ExtractionSamplesProjection.isValidShotId(shotId) else { return false }
+        return perShotAiSessionIds.contains(shotId)
+    }
+
+    func refreshPerShotSessionIds() async {
+        if isMockMode {
+            var ids = Set<String>()
+            for (slotKey, rows) in mockTranscriptsBySlot where !rows.isEmpty {
+                if let range = slotKey.range(of: "::shot::") {
+                    let shotId = String(slotKey[range.upperBound...])
+                    if ExtractionSamplesProjection.isValidShotId(shotId) {
+                        ids.insert(shotId)
+                    }
+                }
+            }
+            perShotAiSessionIds = ids
+            return
+        }
+        let knownSlots = await sessionStore.listKnownSlots()
+        var ids = Set<String>()
+        for slot in knownSlots {
+            if let shotId = slot.shotScopeId, ExtractionSamplesProjection.isValidShotId(shotId) {
+                ids.insert(shotId)
+            }
+        }
+        perShotAiSessionIds = ids
+    }
+
+    /// Switches HOYI.AI into the independent encrypted session scoped strictly to `shotId`.
+    func switchToShotSession(shotId: String) async {
+        guard !isBackupRestoreInFlight,
+              ExtractionSamplesProjection.isValidShotId(shotId) else {
+            return
+        }
+        if activeSessionScopeShotId == shotId && isStreaming {
+            activeContextShotId = shotId
+            return
+        }
+        let scopeChanged = (activeSessionScopeShotId != shotId)
+        clearError()
+        if scopeChanged {
+            await cancelActiveTurn()
+            await proposalCoordinators.cancelAll()
+            await curveCardCollector.reset()
+            resetTurnEphemeralUIState()
+            if activeVisualStagingShotId != shotId {
+                visualStagingGeneration &+= 1
+                activeVisualStagingTask?.cancel()
+                activeVisualStagingTask = nil
+                activeVisualStagingShotId = nil
+            }
+            if stagedShotVisualContext?.shotId != shotId {
+                await clearAutoStagedShotVisualAttachments()
+            }
+        }
+        activeSessionScopeShotId = shotId
+        setContextShotScope(shotId)
+        await loadActiveSessionIntoUI()
+    }
+
+    /// Switches HOYI.AI back to the global `(profileId, modelId)` conversation slot (`shotScopeId == nil`).
+    func switchToGlobalSession() async {
+        guard !isBackupRestoreInFlight else { return }
+        if activeSessionScopeShotId == nil && activeContextShotId == nil && !isStreaming {
+            return
+        }
+        clearError()
+        await cancelActiveTurn()
+        await proposalCoordinators.cancelAll()
+        await curveCardCollector.reset()
+        activeSessionScopeShotId = nil
+        setContextShotScope(nil)
+        resetTurnEphemeralUIState()
+        await loadActiveSessionIntoUI()
+    }
+
+    /// Deletes all encrypted per-shot session files for `shotId` across all profiles/models,
+    /// returning to global chat if `shotId` is currently open.
+    func deletePerShotSessions(forShotId shotId: String) async {
+        guard ExtractionSamplesProjection.isValidShotId(shotId) else { return }
+        if activeSessionScopeShotId == shotId {
+            await switchToGlobalSession()
+        } else if activeContextShotId == shotId {
+            setContextShotScope(nil)
+        }
+        if isMockMode {
+            let suffix = "::shot::\(shotId)"
+            let keysToRemove = mockTranscriptsBySlot.keys.filter { $0.hasSuffix(suffix) }
+            for key in keysToRemove {
+                mockTranscriptsBySlot.removeValue(forKey: key)
+            }
+            await refreshPerShotSessionIds()
+            return
+        }
+        await sessionStore.deleteSessions(forShotScopeId: shotId)
+        await refreshPerShotSessionIds()
+        await onAiSessionDidChange()
+    }
+
     func setContextShotScope(_ shotId: String?) {
         let normalized: String?
         if let shotId, ExtractionSamplesProjection.isValidShotId(shotId) {
@@ -1494,7 +1638,13 @@ final class AppAiCoordinator {
 
             var stagedItems: [AiPreparedAttachment] = []
             var stagedIds: Set<String> = []
+            var stagedMetaById: [String: StagedVisualAttachmentMeta] = [:]
+            let sigHash = Self.shortSha256Hex(signature, byteCount: 4)
+            let shotSlug = Self.shortSha256Hex(shotId, byteCount: 8)
 
+            let sheetTitle = zh
+                ? "无底萃取 \(rendered.plan.gridColumns)×\(rendered.plan.gridRows) 关键帧"
+                : "Bottomless \(rendered.plan.gridColumns)×\(rendered.plan.gridRows) Keyframes"
             let sheetName = zh
                 ? "无底萃取 \(rendered.plan.gridColumns)×\(rendered.plan.gridRows) 关键帧.jpg"
                 : "bottomless-keyframes-\(rendered.plan.gridColumns)x\(rendered.plan.gridRows).jpg"
@@ -1505,11 +1655,30 @@ final class AppAiCoordinator {
             ) {
                 stagedItems.append(sheetAttachment)
                 stagedIds.insert(sheetAttachment.id)
+                stagedMetaById[sheetAttachment.id] = StagedVisualAttachmentMeta(
+                    draftAttachmentId: sheetAttachment.id,
+                    deterministicAttachmentId: "att_sheet_\(shotSlug)_\(sigHash)",
+                    kind: .shotContactSheet,
+                    title: sheetTitle,
+                    shotId: shotId,
+                    timelineCalibrated: rendered.plan.timelineCalibrated,
+                    shotElapsedMs: nil,
+                    jpegData: rendered.sheetJpegData
+                )
             }
 
             if availableSlots >= 2,
                let detailData = rendered.detailJpegDatas.first,
                stagedItems.count < availableSlots {
+                let detailFrame = rendered.plan.detailFrames.first
+                let detailElapsedMs: Int64? = rendered.plan.timelineCalibrated ? detailFrame?.shotElapsedMs : nil
+                let detailTitle: String = {
+                    if let ms = detailElapsedMs {
+                        let secStr = String(format: "%.1fs", Double(ms) / 1_000.0)
+                        return zh ? "通道异常特写 \(secStr)" : "Channel Spike \(secStr)"
+                    }
+                    return zh ? "通道异常特写帧" : "Channel Spike Close-up"
+                }()
                 let detailName = zh ? "通道异常特写帧.jpg" : "channel-spike-closeup.jpg"
                 if let detailAttachment = try? await self.attachmentConversation.stageImage(
                     data: detailData,
@@ -1518,6 +1687,17 @@ final class AppAiCoordinator {
                 ) {
                     stagedItems.append(detailAttachment)
                     stagedIds.insert(detailAttachment.id)
+                    let elapsedTag = detailElapsedMs.map { String($0) } ?? "0"
+                    stagedMetaById[detailAttachment.id] = StagedVisualAttachmentMeta(
+                        draftAttachmentId: detailAttachment.id,
+                        deterministicAttachmentId: "att_detail_\(shotSlug)_\(sigHash)_\(elapsedTag)",
+                        kind: .shotDetailFrame,
+                        title: detailTitle,
+                        shotId: shotId,
+                        timelineCalibrated: rendered.plan.timelineCalibrated,
+                        shotElapsedMs: detailElapsedMs,
+                        jpegData: detailData
+                    )
                 }
             }
 
@@ -1527,6 +1707,7 @@ final class AppAiCoordinator {
                 profileId: self.activeProfile.id,
                 signature: signature,
                 attachmentIds: stagedIds,
+                attachmentsById: stagedMetaById,
                 metadataJSON: rendered.metadataJSON
             )
             if self.lastFailure == nil {
@@ -1567,7 +1748,10 @@ final class AppAiCoordinator {
         if let contextShotId, ExtractionSamplesProjection.isValidShotId(contextShotId) {
             activeContextShotId = contextShotId
         }
-        let effectiveShotId = contextShotId ?? activeContextShotId
+        let effectiveShotId = activeSessionScopeShotId ?? contextShotId ?? activeContextShotId
+        if let effectiveShotId {
+            activeContextShotId = effectiveShotId
+        }
 
         if let effectiveShotId {
             if let inFlight = activeVisualStagingTask, activeVisualStagingShotId == effectiveShotId {
@@ -1620,6 +1804,16 @@ final class AppAiCoordinator {
             turnTextAttachments.append(visualCtx.metadataJSON)
         }
 
+        let attachmentPreviews = await buildAndPersistAttachmentPreviews(
+            forProfileId: profile.id,
+            effectiveShotId: effectiveShotId
+        )
+
+        if await chatEngine.currentSessionScopeShotId() != activeSessionScopeShotId {
+            _ = try? await chatEngine.loadActiveSession(shotScopeId: activeSessionScopeShotId)
+        }
+
+        let targetShotScopeId = activeSessionScopeShotId
         let turnInput = AiTurnInput(
             text: trimmed,
             images: resolvedAttachments.images,
@@ -1629,7 +1823,8 @@ final class AppAiCoordinator {
             authorizedShotId: effectiveShotId,
             thinkingEnabled: thinkingEnabled && profile.capabilities.supportsReasoningEffort,
             reasoningEffort: reasoningEffort,
-            localeIsZh: localeIsZhProvider()
+            localeIsZh: localeIsZhProvider(),
+            attachmentPreviews: attachmentPreviews
         )
 
         hasUnreadBackgroundCompletion = false
@@ -1676,6 +1871,14 @@ final class AppAiCoordinator {
                     shotId: effectiveShotId,
                     modelId: outcome.modelId
                 )
+                if let portableSync = self.portableSessionSync {
+                    await portableSync.registerKnownSlot(
+                        profileId: outcome.profileId,
+                        modelId: outcome.modelId,
+                        shotScopeId: targetShotScopeId
+                    )
+                }
+                await self.refreshPerShotSessionIds()
                 await self.onAiSessionDidChange()
                 self.isStreaming = false
                 if !self.isWorkbenchPresented {
@@ -1735,22 +1938,26 @@ final class AppAiCoordinator {
         await curveCardCollector.reset()
         await clearDraftAttachments()
 
+        let targetShotScopeId = activeSessionScopeShotId
         if isMockMode {
-            mockTranscriptsBySlot[Self.slotKey(for: activeProfile)] = []
+            mockTranscriptsBySlot[Self.slotKey(for: activeProfile, shotScopeId: targetShotScopeId)] = []
             resetTurnEphemeralUIState()
             transcript = []
             estimatedContextTokens = 0
+            await refreshPerShotSessionIds()
             sessionGeneration &+= 1
             return
         }
 
         guard let chatEngine else { return }
         do {
-            try await chatEngine.startNewSession()
+            try await chatEngine.startNewSession(shotScopeId: targetShotScopeId)
             resetTurnEphemeralUIState()
             transcript = []
             sessionLockReason = nil
             estimatedContextTokens = 0
+            await refreshPerShotSessionIds()
+            await onAiSessionDidChange()
             sessionGeneration &+= 1
         } catch {
             presentError(error)
@@ -1763,12 +1970,15 @@ final class AppAiCoordinator {
     func preserveUnreadableSession() async -> Bool {
         guard !isMockMode, !isBackupRestoreInFlight, let chatEngine else { return false }
         clearError()
+        let targetShotScopeId = activeSessionScopeShotId
         do {
-            _ = try await chatEngine.preserveUnreadableSession()
+            _ = try await chatEngine.preserveUnreadableSession(shotScopeId: targetShotScopeId)
             resetTurnEphemeralUIState()
             transcript = []
             sessionLockReason = nil
             estimatedContextTokens = 0
+            await refreshPerShotSessionIds()
+            await onAiSessionDidChange()
             sessionGeneration &+= 1
             return true
         } catch {
@@ -2032,6 +2242,7 @@ final class AppAiCoordinator {
         mockDemoDrafts.removeAll { $0.id == id }
         mockDemoExtractedTexts.removeValue(forKey: id)
         if var visualCtx = stagedShotVisualContext, visualCtx.attachmentIds.remove(id) != nil {
+            visualCtx.attachmentsById.removeValue(forKey: id)
             dismissedAutoVisualShotId = visualCtx.shotId
             stagedShotVisualContext = visualCtx.attachmentIds.isEmpty ? nil : visualCtx
         }
@@ -2687,6 +2898,11 @@ final class AppAiCoordinator {
         }
 
         let attachmentCount = draftAttachments.count
+        let attachmentPreviews = await buildAndPersistAttachmentPreviews(
+            forProfileId: profile.id,
+            effectiveShotId: contextShotId
+        )
+        let targetShotScopeId = activeSessionScopeShotId
         let expectedGen = lifecycleGeneration
         isStreaming = true
         streamPreview = AiStreamPreview(
@@ -2777,7 +2993,8 @@ final class AppAiCoordinator {
                     role: .user,
                     text: trimmed.isEmpty ? "（已发送附件）" : trimmed,
                     createdAtMs: ts,
-                    attachmentCount: attachmentCount
+                    attachmentCount: attachmentCount,
+                    attachmentPreviews: attachmentPreviews
                 )
                 let assistantRow = AiTranscriptMessage(
                     role: .assistant,
@@ -2790,12 +3007,13 @@ final class AppAiCoordinator {
                     actionCardPayloads: actionPayloads
                 )
 
-                let slot = Self.slotKey(for: profile)
+                let slot = Self.slotKey(for: profile, shotScopeId: targetShotScopeId)
                 var rows = self.mockTranscriptsBySlot[slot] ?? []
                 rows.append(userRow)
                 rows.append(assistantRow)
                 self.mockTranscriptsBySlot[slot] = rows
                 self.transcript = rows
+                await self.refreshPerShotSessionIds()
 
                 self.sessionUsage.inputTokens += result.usage.inputTokens
                 self.sessionUsage.outputTokens += result.usage.outputTokens
@@ -3259,6 +3477,58 @@ final class AppAiCoordinator {
         draftAttachments = realDrafts + mockDemoDrafts
     }
 
+    private func buildAndPersistAttachmentPreviews(
+        forProfileId profileId: String,
+        effectiveShotId: String?
+    ) async -> [AiTranscriptAttachmentRef] {
+        let zh = localeIsZhProvider()
+        var refs: [AiTranscriptAttachmentRef] = []
+        var seenIds = Set<String>()
+
+        for draft in draftAttachments where draft.kind == .image {
+            if let visualMeta = stagedShotVisualContext?.attachmentsById[draft.id] {
+                let previewId = visualMeta.deterministicAttachmentId
+                guard PortableAiSessionSync.isValidAttachmentId(previewId),
+                      seenIds.insert(previewId).inserted else {
+                    continue
+                }
+                let relativePath = persistAttachmentPreview(visualMeta.jpegData, previewId)
+                refs.append(AiTranscriptAttachmentRef(
+                    id: previewId,
+                    kind: visualMeta.kind,
+                    title: visualMeta.title,
+                    shotId: visualMeta.shotId,
+                    vaultKey: draft.id,
+                    relativeMediaPath: relativePath,
+                    timelineCalibrated: visualMeta.timelineCalibrated,
+                    shotElapsedMs: visualMeta.shotElapsedMs
+                ))
+            } else {
+                let rawBytes = try? await imageVault.load(id: draft.id, profileId: profileId)
+                let hashPrefix = String(draft.sha256Hex.prefix(16))
+                let rawPreviewId = hashPrefix.isEmpty ? "att_photo_\(draft.id)" : "att_photo_\(hashPrefix)"
+                let previewId = PortableAiSessionSync.isValidAttachmentId(rawPreviewId)
+                    ? rawPreviewId
+                    : "att_photo_\(Self.shortSha256Hex(draft.id, byteCount: 8))"
+                guard seenIds.insert(previewId).inserted else { continue }
+                let relativePath = rawBytes.flatMap { persistAttachmentPreview($0, previewId) }
+                let trimmedName = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = trimmedName.isEmpty ? (zh ? "上传照片" : "Photo") : trimmedName
+                refs.append(AiTranscriptAttachmentRef(
+                    id: previewId,
+                    kind: .userPhoto,
+                    title: title,
+                    shotId: effectiveShotId,
+                    vaultKey: draft.id,
+                    relativeMediaPath: relativePath,
+                    timelineCalibrated: nil,
+                    shotElapsedMs: nil
+                ))
+            }
+        }
+        return refs
+    }
+
     private func loadActiveSessionIntoUI() async {
         contextBudgetTokens = AiContextPolicy.workingBudgetTokens(
             for: activeProfile.capabilities.contextWindowTokens
@@ -3274,7 +3544,7 @@ final class AppAiCoordinator {
             return
         }
         do {
-            let state = try await chatEngine.loadActiveSession()
+            let state = try await chatEngine.loadActiveSession(shotScopeId: activeSessionScopeShotId)
             applyLoadedSessionState(state)
         } catch {
             presentError(error)
@@ -3285,7 +3555,7 @@ final class AppAiCoordinator {
         contextBudgetTokens = AiContextPolicy.workingBudgetTokens(
             for: activeProfile.capabilities.contextWindowTokens
         )
-        let rows = mockTranscriptsBySlot[Self.slotKey(for: activeProfile)] ?? []
+        let rows = mockTranscriptsBySlot[Self.slotKey(for: activeProfile, shotScopeId: activeSessionScopeShotId)] ?? []
         transcript = rows
         sessionLockReason = nil
         estimatedContextTokens = rows.reduce(0) { $0 + max(16, $1.text.utf8.count / 2) }
@@ -3477,8 +3747,17 @@ final class AppAiCoordinator {
         }
     }
 
-    private static func slotKey(for profile: AiProviderProfile) -> String {
-        "\(profile.id)::\(profile.modelId)"
+    private static func slotKey(for profile: AiProviderProfile, shotScopeId: String? = nil) -> String {
+        PortableAiSessionRecord.makeSlotKey(
+            profileId: profile.id,
+            modelId: profile.modelId,
+            shotScopeId: shotScopeId
+        )
+    }
+
+    private static func shortSha256Hex(_ raw: String, byteCount: Int) -> String {
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        return digest.prefix(max(1, byteCount)).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func wallNowMs() -> Int64 {

@@ -40,9 +40,13 @@ struct ShotVideoPlaybackPanelView: View {
     let compactLandscape: Bool
     let photoWallpaper: Bool
     let scrubSeekRequest: ShotVideoScrubSeekRequest?
+    var reviewMoments: [ShotReviewVideoMoment] = []
+    var externalSeekRequest: ShotVideoSeekCommand? = nil
+    var onOpenKeyframeLightbox: (() -> Void)? = nil
     let onPlaybackElapsedMsChanged: (Int64?) -> Void
 
     @State private var controller = ShotVideoPlaybackController()
+    @State private var pendingExternalSeek: ShotVideoSeekCommand? = nil
     @State private var isExpanded: Bool = true
     @State private var isWorking: Bool = false
     @State private var isAutoAligning: Bool = false
@@ -68,6 +72,29 @@ struct ShotVideoPlaybackPanelView: View {
 
     private var syncedShotElapsedMs: Int64 {
         controller.currentVideoTimeMs + record.effectiveVideoStartOffsetMs
+    }
+
+    private var activeDiagnosisMoment: ShotReviewVideoMoment? {
+        guard record.calibrationState == .calibrated, !reviewMoments.isEmpty else {
+            return nil
+        }
+        let currentMs = syncedShotElapsedMs
+        let candidates = reviewMoments.filter { abs(currentMs - $0.shotElapsedMs) <= 1_200 }
+        guard !candidates.isEmpty else { return nil }
+        return candidates.min { lhs, rhs in
+            let dl = abs(currentMs - lhs.shotElapsedMs)
+            let dr = abs(currentMs - rhs.shotElapsedMs)
+            if dl != dr { return dl < dr }
+            return Self.tonePriority(lhs.tone) > Self.tonePriority(rhs.tone)
+        }
+    }
+
+    private static func tonePriority(_ tone: ShotReviewMomentTone) -> Int {
+        switch tone {
+        case .deviation: return 3
+        case .highlight: return 2
+        case .neutral: return 1
+        }
     }
 
     var body: some View {
@@ -108,7 +135,12 @@ struct ShotVideoPlaybackPanelView: View {
             }
             if record.transferState == .ready, let videoURL {
                 await controller.load(url: videoURL, fallbackDurationMs: record.durationMs)
+                if let pending = pendingExternalSeek {
+                    pendingExternalSeek = nil
+                    applyExternalSeek(pending)
+                }
             } else {
+                pendingExternalSeek = nil
                 controller.teardown()
             }
         }
@@ -117,7 +149,21 @@ struct ShotVideoPlaybackPanelView: View {
             let targetVideoMs = max(Int64(0), next.elapsedMs - record.effectiveVideoStartOffsetMs)
             controller.seekFromExternalScrub(videoTimeMs: targetVideoMs)
         }
+        .onChange(of: externalSeekRequest) { _, next in
+            guard let next, record.transferState == .ready else { return }
+            if !isExpanded {
+                withAnimation(HoyiMotion.quickFade) {
+                    isExpanded = true
+                }
+            }
+            if controller.isLoaded {
+                applyExternalSeek(next)
+            } else {
+                pendingExternalSeek = next
+            }
+        }
         .onDisappear {
+            pendingExternalSeek = nil
             controller.teardown()
         }
         .sheet(isPresented: $showAlignmentStudio) {
@@ -264,6 +310,30 @@ struct ShotVideoPlaybackPanelView: View {
             videoViewport
                 .hoyiTypeBoundary()
 
+            if record.calibrationState == .calibrated,
+               !reviewMoments.isEmpty,
+               effectiveDurationMs > 0 {
+                ShotVideoMomentTimelineBar(
+                    moments: reviewMoments,
+                    currentVideoTimeMs: controller.currentVideoTimeMs,
+                    durationMs: effectiveDurationMs,
+                    activeMomentId: activeDiagnosisMoment?.id,
+                    photoWallpaper: photoWallpaper,
+                    onSeekVideoTimeMs: { targetMs in
+                        hapticSelectionTick &+= 1
+                        controller.seekPrecise(videoTimeMs: targetMs)
+                    },
+                    onSelectMoment: { moment in
+                        hapticSelectionTick &+= 1
+                        let latestOffset = store.mediaRecord(forShotId: shotId)?.effectiveVideoStartOffsetMs
+                            ?? record.effectiveVideoStartOffsetMs
+                        let targetVideoMs = max(Int64(0), moment.shotElapsedMs - latestOffset)
+                        controller.seekAndPlay(videoTimeMs: targetVideoMs, playbackRate: 0.5)
+                    }
+                )
+                .hoyiTypeBoundary()
+            }
+
             transportBar
                 .hoyiTypeBoundary()
 
@@ -348,6 +418,12 @@ struct ShotVideoPlaybackPanelView: View {
                 }
                 .padding(8)
                 Spacer()
+
+                if let caption = activeDiagnosisMoment {
+                    videoDiagnosisCaptionPill(for: caption)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
+                }
             }
             .allowsHitTesting(false)
         }
@@ -361,6 +437,46 @@ struct ShotVideoPlaybackPanelView: View {
             hapticSelectionTick &+= 1
             controller.togglePlayPause()
         }
+    }
+
+    private func videoDiagnosisCaptionPill(for moment: ShotReviewVideoMoment) -> some View {
+        let dotColor: Color = {
+            switch moment.tone {
+            case .deviation: return theme.alarm
+            case .highlight: return theme.success
+            case .neutral: return Color.white.opacity(0.8)
+            }
+        }()
+        let timeLabel = ShotVideoMomentFormatting.secondsLabel(moment.shotElapsedMs)
+        let captionText: String
+        if moment.excerpt.isEmpty || moment.excerpt == moment.title {
+            captionText = "\(timeLabel) · \(moment.title)"
+        } else {
+            captionText = "\(timeLabel) · \(moment.title) — \(moment.excerpt)"
+        }
+
+        return HStack(alignment: .center, spacing: 6) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+            Text(captionText)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.black.opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(dotColor.opacity(0.45), lineWidth: 0.75)
+        )
+        .accessibilityIdentifier("history_video_moment_caption_pill")
     }
 
     private var transportBar: some View {
@@ -458,7 +574,7 @@ struct ShotVideoPlaybackPanelView: View {
                 .hoyiSurface(.semanticWarning, cornerRadius: theme.innerCellRadius, photoWallpaper: photoWallpaper)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
                     Task { await performSmartAutoAlign() }
                 } label: {
@@ -476,7 +592,7 @@ struct ShotVideoPlaybackPanelView: View {
                         )
                         .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        .minimumScaleFactor(0.76)
                     }
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
@@ -496,7 +612,7 @@ struct ShotVideoPlaybackPanelView: View {
                         Text(strings.bi("同屏校准", "Align Studio"))
                             .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.82)
+                            .minimumScaleFactor(0.76)
                     }
                     .frame(maxWidth: .infinity)
                     .hoyiTouchTarget(minWidth: 48, minHeight: 48)
@@ -504,6 +620,28 @@ struct ShotVideoPlaybackPanelView: View {
                 .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
                 .disabled(isWorking || isAutoAligning || videoURL == nil)
                 .accessibilityIdentifier("history_video_open_calibrator_button")
+
+                if let onOpenKeyframeLightbox {
+                    Button {
+                        hapticSelectionTick &+= 1
+                        controller.pause()
+                        onOpenKeyframeLightbox()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.grid.3x3")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text(strings.bi("3×3 关键帧", "3×3 Sheet"))
+                                .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.74)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                    }
+                    .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                    .disabled(isWorking || isAutoAligning)
+                    .accessibilityIdentifier("history_video_keyframe_lightbox_button")
+                }
             }
 
             HStack(spacing: 8) {
@@ -755,6 +893,13 @@ struct ShotVideoPlaybackPanelView: View {
 
     // MARK: - Actions
 
+    private func applyExternalSeek(_ command: ShotVideoSeekCommand) {
+        let latestOffset = store.mediaRecord(forShotId: shotId)?.effectiveVideoStartOffsetMs
+            ?? record.effectiveVideoStartOffsetMs
+        let targetVideoMs = max(Int64(0), command.shotElapsedMs - latestOffset)
+        controller.seekAndPlay(videoTimeMs: targetVideoMs, playbackRate: command.playbackRate)
+    }
+
     private func performSmartAutoAlign() async {
         guard !isAutoAligning, !isWorking else { return }
         isAutoAligning = true
@@ -789,8 +934,8 @@ struct ShotVideoPlaybackPanelView: View {
                 )
             } else {
                 feedbackMessage = strings.bi(
-                    "液柱画面与曲线匹配度偏低（\(pct)%），未自动修改；请点「同屏校准」直接对准首滴或停泵。",
-                    "Low visual match with curve (\(pct)%); offset left unchanged. Open Align Studio to snap to First Drip."
+                    "远距或反光导致边缘匹配度偏低（\(pct)%），未改动；请点「同屏校准」轻点粉碗框选液柱，或直接对准首滴/停泵。",
+                    "Low edge match (\(pct)%) due to distance or reflections; offset unchanged. Open Align Studio to pin the stream or snap to First Drip."
                 )
             }
             feedbackIsError = true
@@ -1023,6 +1168,144 @@ struct ShotVideoPlaybackPanelView: View {
     }
 }
 
+// MARK: - Calibrated Video Timeline with Clickable AI / Physics Moment Pins
+
+private struct ShotVideoMomentTimelineBar: View {
+    let moments: [ShotReviewVideoMoment]
+    let currentVideoTimeMs: Int64
+    let durationMs: Int64
+    let activeMomentId: String?
+    let photoWallpaper: Bool
+    let onSeekVideoTimeMs: (Int64) -> Void
+    let onSelectMoment: (ShotReviewVideoMoment) -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+
+    private var safeDurationMs: Int64 {
+        max(1, durationMs)
+    }
+
+    private func pinColor(for tone: ShotReviewMomentTone) -> Color {
+        switch tone {
+        case .deviation: return theme.alarm
+        case .highlight: return theme.success
+        case .neutral: return theme.muted
+        }
+    }
+
+    var body: some View {
+        let clampedProgress = max(0.0, min(1.0, Double(currentVideoTimeMs) / Double(safeDurationMs)))
+
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let trackY: CGFloat = 14
+
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(theme.surface)
+                        .frame(height: 5)
+                        .position(x: width * 0.5, y: trackY)
+
+                    Capsule(style: .continuous)
+                        .fill(theme.pressure.opacity(0.82))
+                        .frame(width: max(5, width * clampedProgress), height: 5)
+                        .position(x: max(2.5, width * clampedProgress * 0.5), y: trackY)
+
+                    ForEach(moments) { moment in
+                        let frac = max(0.0, min(1.0, Double(moment.videoTimeMs) / Double(safeDurationMs)))
+                        let isActive = (moment.id == activeMomentId)
+                        let color = pinColor(for: moment.tone)
+                        let xPos = max(7, min(width - 7, width * frac))
+
+                        Button {
+                            onSelectMoment(moment)
+                        } label: {
+                            Circle()
+                                .fill(color)
+                                .frame(width: isActive ? 12 : 9, height: isActive ? 12 : 9)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.white, lineWidth: isActive ? 2 : 1.25)
+                                )
+                                .frame(width: 28, height: 28)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .position(x: xPos, y: trackY)
+                        .accessibilityLabel(
+                            "\(ShotVideoMomentFormatting.secondsLabel(moment.shotElapsedMs)) \(moment.title)"
+                        )
+                        .accessibilityIdentifier("history_video_timeline_pin_\(moment.id)")
+                    }
+
+                    Circle()
+                        .fill(theme.ink)
+                        .frame(width: 8, height: 8)
+                        .overlay(Circle().strokeBorder(theme.surface, lineWidth: 1.5))
+                        .position(x: max(4, min(width - 4, width * clampedProgress)), y: trackY)
+                        .allowsHitTesting(false)
+                }
+                .frame(height: 28)
+                .contentShape(Rectangle())
+                .onTapGesture { location in
+                    let frac = max(0.0, min(1.0, Double(location.x / width)))
+                    let targetMs = Int64((Double(safeDurationMs) * frac).rounded())
+                    onSeekVideoTimeMs(targetMs)
+                }
+            }
+            .frame(height: 28)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(moments) { moment in
+                        let isActive = (moment.id == activeMomentId)
+                        let color = pinColor(for: moment.tone)
+                        Button {
+                            onSelectMoment(moment)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(color)
+                                    .frame(width: 6, height: 6)
+                                Text(verbatim: ShotVideoMomentFormatting.secondsLabel(moment.shotElapsedMs))
+                                    .hoyiNumericReadout(.navBottomLabel, weightOverride: 700, rounded: false)
+                                    .foregroundStyle(isActive ? color : theme.ink)
+                                Text(moment.title)
+                                    .hoyiTypography(.navBottomLabel, weightOverride: isActive ? 700 : 500, singleLine: true)
+                                    .foregroundStyle(isActive ? theme.ink : theme.muted)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .frame(minHeight: 32)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(isActive ? color.opacity(theme.isDark ? 0.24 : 0.14) : theme.surface)
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        isActive ? color.opacity(0.65) : theme.cardBorderStroke,
+                                        lineWidth: isActive ? 1.0 : 0.75
+                                    )
+                            )
+                        }
+                        .buttonStyle(.hoyiChrome(scaleOnPress: true))
+                        .accessibilityIdentifier("history_video_moment_chip_\(moment.id)")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .hoyiSurface(.card, cornerRadius: theme.innerCellRadius, photoWallpaper: photoWallpaper)
+        .hoyiTypeBoundary()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("history_video_moment_timeline_bar")
+    }
+}
+
 // MARK: - MainActor AVPlayer Controller (~30 Hz Observer + Throttled 100ms Seek)
 
 @MainActor
@@ -1083,6 +1366,7 @@ final class ShotVideoPlaybackController {
     private(set) var naturalDisplaySize: CGSize? = nil
 
     var isHalfSpeed: Bool { playbackRate < 0.75 }
+    var isLoaded: Bool { loadedURL != nil }
 
     @ObservationIgnored var onPlaybackVideoTimeMs: ((Int64) -> Void)?
     @ObservationIgnored private let observerBox: ObserverCleanupBox
@@ -1091,6 +1375,7 @@ final class ShotVideoPlaybackController {
     @ObservationIgnored private var pendingSeekTargetMs: Int64?
     @ObservationIgnored private var lastSeekIssuedAt: Date = .distantPast
     @ObservationIgnored private var seekThrottleTask: Task<Void, Never>?
+    @ObservationIgnored private var seekAndPlayGeneration: UInt64 = 0
 
     private static let minSeekIntervalSeconds: TimeInterval = 0.04
     private static let seekTolerance = CMTime(value: 100, timescale: 1_000)
@@ -1144,12 +1429,16 @@ final class ShotVideoPlaybackController {
             pause()
         } else {
             cancelPendingSeeks()
+            seekAndPlayGeneration &+= 1
+            let expectedGen = seekAndPlayGeneration
             let nearEnd = durationMs > 200 && currentVideoTimeMs >= (durationMs - 120)
             if nearEnd {
                 currentVideoTimeMs = 0
                 player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        guard let self else { return }
+                        guard let self,
+                              self.loadedURL != nil,
+                              self.seekAndPlayGeneration == expectedGen else { return }
                         self.startPlaybackAtCurrentRate()
                     }
                 }
@@ -1160,6 +1449,7 @@ final class ShotVideoPlaybackController {
     }
 
     func pause() {
+        seekAndPlayGeneration &+= 1
         player.pause()
         isPlaying = false
     }
@@ -1173,6 +1463,7 @@ final class ShotVideoPlaybackController {
 
     func seekFromExternalScrub(videoTimeMs: Int64) {
         guard loadedURL != nil else { return }
+        seekAndPlayGeneration &+= 1
         if isPlaying {
             pause()
         }
@@ -1185,6 +1476,7 @@ final class ShotVideoPlaybackController {
 
     func seekPrecise(videoTimeMs: Int64) {
         guard loadedURL != nil else { return }
+        seekAndPlayGeneration &+= 1
         if isPlaying {
             pause()
         }
@@ -1198,7 +1490,30 @@ final class ShotVideoPlaybackController {
         player.seek(to: cmTime, toleranceBefore: tol, toleranceAfter: tol)
     }
 
+    func seekAndPlay(videoTimeMs: Int64, playbackRate targetRate: Float) {
+        guard loadedURL != nil else { return }
+        cancelPendingSeeks()
+        seekAndPlayGeneration &+= 1
+        let expectedGen = seekAndPlayGeneration
+        playbackRate = max(0.25, min(2.0, targetRate))
+        let upper = max(durationMs, videoTimeMs)
+        let clamped = max(Int64(0), min(upper, videoTimeMs))
+        currentVideoTimeMs = clamped
+        onPlaybackVideoTimeMs?(clamped)
+        let cmTime = CMTime(value: clamped, timescale: 1_000)
+        let tol = CMTime(value: 30, timescale: 1_000)
+        player.seek(to: cmTime, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.loadedURL != nil,
+                      self.seekAndPlayGeneration == expectedGen else { return }
+                self.startPlaybackAtCurrentRate()
+            }
+        }
+    }
+
     func teardown() {
+        seekAndPlayGeneration &+= 1
         cancelPendingSeeks()
         player.pause()
         isPlaying = false

@@ -49,6 +49,16 @@ struct HistoryListAndDetailView: View {
     @State private var videoCursorElapsedMs: Int64? = nil
     @State private var chartScrubSeekRequest: ShotVideoScrubSeekRequest? = nil
     @State private var chartScrubSeekCounter: UInt64 = 0
+    @State private var externalVideoSeekRequest: ShotVideoSeekCommand? = nil
+    @State private var expandedSavedReportIds: Set<String> = []
+    @State private var pendingExternalMarkdownURL: URL? = nil
+    @State private var activeKeyframeLightboxItem: AiImagePreviewLightboxItem? = nil
+    @State private var availableKeyframeLightboxItem: AiImagePreviewLightboxItem? = nil
+    @State private var keyframeLightboxShotId: String? = nil
+    @State private var cachedCombinedVideoMoments: [ShotReviewVideoMoment] = []
+    @State private var cachedAutoReviewMoments: [ShotReviewVideoMoment] = []
+    @State private var cachedSavedReportMoments: [String: [ShotReviewVideoMoment]] = [:]
+    @State private var cachedMomentsShotId: String? = nil
 
     // Inline BrewJournal review editor state (never mutated in View.body)
     @State private var loadedJournalShotId: String?
@@ -88,6 +98,46 @@ struct HistoryListAndDetailView: View {
 
     private var consistencyExternalTriggerKey: String {
         "\(store.pinnedGhostShotId ?? "none")|\(store.historyEntries.count)"
+    }
+
+    private var videoMomentsRefreshKey: String {
+        guard let entry = selectedEntry else { return "none" }
+        let media = store.mediaRecord(forShotId: entry.id)
+        let autoReview = store.shotReviewResult(for: entry.id)
+        let reportDigest = store.aiAnalysisReports(forShotId: entry.id)
+            .prefix(5)
+            .map { "\($0.id):\($0.updatedAtMs)" }
+            .joined(separator: ",")
+        let sampleCount = loadedShotId == entry.id ? loadedSamples.count : -1
+        let markerCount = loadedShotId == entry.id ? loadedStageMarkers.count : -1
+        return [
+            entry.id,
+            "\(sampleCount)",
+            "\(markerCount)",
+            media?.sha256 ?? "no-media",
+            media?.transferState.rawValue ?? "none",
+            media?.calibrationState.rawValue ?? "none",
+            "\(media?.effectiveVideoStartOffsetMs ?? 0)",
+            "\(media?.durationMs ?? 0)",
+            autoReview?.status.rawValue ?? "none",
+            autoReview?.text ?? "",
+            reportDigest,
+            store.language.rawValue,
+        ].joined(separator: "|")
+    }
+
+    private var keyframeLightboxRefreshKey: String {
+        guard let entry = selectedEntry else { return "none" }
+        let media = store.mediaRecord(forShotId: entry.id)
+        return [
+            entry.id,
+            media?.sha256 ?? "no-media",
+            media?.transferState.rawValue ?? "none",
+            "\(media?.displayRotationDegrees ?? 0)",
+            "\(media?.effectiveVideoStartOffsetMs ?? 0)",
+            "\(store.selectedDestination == .history)",
+            "\(store.activeAiWorkbenchRequest == nil)",
+        ].joined(separator: "|")
     }
 
     private var displayedHistoryEntries: [ShotHistoryEntry] {
@@ -161,6 +211,7 @@ struct HistoryListAndDetailView: View {
         .onChange(of: selectedEntry?.id) { _, _ in
             videoCursorElapsedMs = nil
             chartScrubSeekRequest = nil
+            externalVideoSeekRequest = nil
             loadedConsistencyReport = nil
             loadedConsistencyShotId = nil
             syncReviewDraftIfNeeded(force: false)
@@ -168,6 +219,12 @@ struct HistoryListAndDetailView: View {
         .task(id: sampleReloadKey) {
             syncReviewDraftIfNeeded(force: false)
             await loadSamplesForSelected()
+        }
+        .task(id: videoMomentsRefreshKey) {
+            recomputeVideoMomentsCache()
+        }
+        .task(id: keyframeLightboxRefreshKey) {
+            refreshAvailableKeyframeLightboxItem()
         }
         .task(id: consistencyExternalTriggerKey) {
             guard let entry = selectedEntry,
@@ -218,6 +275,14 @@ struct HistoryListAndDetailView: View {
         .sheet(item: $pendingClonedCurveDraft) { draft in
             clonedCurveEditorSheetContent(for: draft)
         }
+        .fullScreenCover(item: $activeKeyframeLightboxItem) { item in
+            AiImagePreviewLightboxView(
+                item: item,
+                isChinese: store.language == .chinese,
+                onOpenShotVideo: nil
+            )
+        }
+        .aiExternalLinkConfirmationAlert(pendingURL: $pendingExternalMarkdownURL)
         .hoyiTypeBoundary()
         .confirmationDialog(
             strings("history_revert_bean_title"),
@@ -662,8 +727,9 @@ struct HistoryListAndDetailView: View {
             )
             let isPinnedAsGhost = store.pinnedGhostShotId == entry.id
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: decision.compactLandscapeExtraction ? 12 : 16) {
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: decision.compactLandscapeExtraction ? 12 : 16) {
                     // Header with single localized status pill (de-duplicated)
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
@@ -728,21 +794,38 @@ struct HistoryListAndDetailView: View {
                     }
 
                     let mediaRecord = store.mediaRecord(forShotId: entry.id)
+                    let mediaVideoURL = mediaRecord != nil ? store.shotVideoFileURL(forShotId: entry.id) : nil
+                    let isVideoCalibratedReady = mediaRecord?.transferState == .ready
+                        && mediaRecord?.calibrationState == .calibrated
+                        && mediaVideoURL != nil
+                    let combinedVideoMoments = cachedMomentsShotId == entry.id ? cachedCombinedVideoMoments : []
+                    let canOpenKeyframeSheet = keyframeLightboxShotId == entry.id && availableKeyframeLightboxItem != nil
+
                     if let mediaRecord {
                         ShotVideoPlaybackPanelView(
                             store: store,
                             shotId: entry.id,
                             record: mediaRecord,
-                            videoURL: store.shotVideoFileURL(forShotId: entry.id),
+                            videoURL: mediaVideoURL,
                             samples: currentSamples,
                             shotDurationMs: entry.elapsedMs ?? (currentSamples.map(\.elapsedMs).max() ?? 0),
                             compactLandscape: decision.compactLandscapeExtraction,
                             photoWallpaper: isPhotoWallpaper,
                             scrubSeekRequest: chartScrubSeekRequest,
+                            reviewMoments: combinedVideoMoments,
+                            externalSeekRequest: externalVideoSeekRequest,
+                            onOpenKeyframeLightbox: canOpenKeyframeSheet
+                                ? {
+                                    if let item = availableKeyframeLightboxItem {
+                                        activeKeyframeLightboxItem = item
+                                    }
+                                }
+                                : nil,
                             onPlaybackElapsedMsChanged: { elapsedMs in
                                 videoCursorElapsedMs = elapsedMs
                             }
                         )
+                        .id("history_shot_video_anchor")
                     }
 
                     if !currentSamples.isEmpty {
@@ -951,6 +1034,30 @@ struct HistoryListAndDetailView: View {
 
                     let associatedReports = store.associatedAiReports(forShotId: entry.id)
                     let savedReports = store.aiAnalysisReports(forShotId: entry.id)
+                    let hasPerShotSession = store.hasPerShotAiSession(shotId: entry.id)
+                    let autoReviewMoments = (cachedMomentsShotId == entry.id) ? cachedAutoReviewMoments : []
+
+                    if hasPerShotSession {
+                        Button {
+                            selectionHapticTrigger &+= 1
+                            store.openPerShotAiSession(shotId: entry.id, autoPromptIfEmpty: false)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text(strings.bi("继续本杯 AI 复盘", "Continue Shot AI Review"))
+                                    .hoyiTypography(.action, weightOverride: 700, singleLine: true)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.84)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                        }
+                        .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                        .accessibilityIdentifier("history_continue_per_shot_ai_button")
+                        .hoyiTypeBoundary()
+                    }
+
                     AiAutoShotReviewCardView(
                         shotId: entry.id,
                         reviewResult: store.shotReviewResult(for: entry.id),
@@ -959,13 +1066,17 @@ struct HistoryListAndDetailView: View {
                         photoWallpaper: isPhotoWallpaper,
                         hasShareableReport: !associatedReports.isEmpty,
                         hasShotVideo: mediaRecord?.transferState == .ready
-                            && store.shotVideoFileURL(forShotId: entry.id) != nil,
+                            && mediaVideoURL != nil,
                         activeModelSupportsVision: store.aiCoordinator?.activeModelSupportsVision ?? true,
                         isVisualAutoReviewAuthorized: (store.aiCoordinator?.effectiveShotReviewSupportsVision == true)
                             && (store.aiCoordinator?.isVisualAutoShotReviewAuthorized == true),
                         autoAttachVideoInDeepReview: store.shotCaptureCoordinator?.autoAttachShotVideoInDeepReview ?? true,
                         onOpenDeepAnalysis: {
-                            store.openAiDeepAnalysis(forShotId: entry.id)
+                            if store.hasPerShotAiSession(shotId: entry.id) {
+                                store.openPerShotAiSession(shotId: entry.id, autoPromptIfEmpty: false)
+                            } else {
+                                store.openAiDeepAnalysis(forShotId: entry.id)
+                            }
                         },
                         onShareReport: {
                             presentAiReportShare(for: entry, reports: associatedReports, preferredReportId: nil)
@@ -973,11 +1084,33 @@ struct HistoryListAndDetailView: View {
                     )
                     .hoyiTypeBoundary()
 
+                    if isVideoCalibratedReady,
+                       let mediaRecord,
+                       let mediaVideoURL,
+                       !autoReviewMoments.isEmpty {
+                        HistoryAutoReviewEvidenceStripCard(
+                            moments: autoReviewMoments,
+                            mediaRecord: mediaRecord,
+                            videoURL: mediaVideoURL,
+                            isChinese: store.language == .chinese,
+                            photoWallpaper: isPhotoWallpaper,
+                            onSelectMoment: { moment in
+                                jumpToVideoMoment(moment, scrollProxy: scrollProxy)
+                            }
+                        )
+                        .hoyiTypeBoundary()
+                    }
+
                     if !savedReports.isEmpty {
                         savedAiReportsCard(
                             for: entry,
                             savedReports: savedReports,
-                            associatedReports: associatedReports
+                            associatedReports: associatedReports,
+                            mediaRecord: isVideoCalibratedReady ? mediaRecord : nil,
+                            videoURL: isVideoCalibratedReady ? mediaVideoURL : nil,
+                            onSelectMoment: { moment in
+                                jumpToVideoMoment(moment, scrollProxy: scrollProxy)
+                            }
                         )
                         .hoyiTypeBoundary()
                     }
@@ -995,9 +1128,10 @@ struct HistoryListAndDetailView: View {
                     }
                     .buttonStyle(.hoyiDestructive(prominent: false, shape: .rounded(theme.innerCellRadius)))
                     .disabled(store.isNavigationLocked || entry.id == store.activeShotId || entry.status.isUnsettled)
+                    }
+                    .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
+                    .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
                 }
-                .padding(CGFloat(HoyiDesignMetrics.cardPaddingPt))
-                .hoyiSurface(.card, photoWallpaper: isPhotoWallpaper)
             }
         } else {
             VStack(spacing: 10) {
@@ -1050,9 +1184,15 @@ struct HistoryListAndDetailView: View {
     private func savedAiReportsCard(
         for entry: ShotHistoryEntry,
         savedReports: [AiAnalysisReport],
-        associatedReports: [AiAssociatedReportItem]
+        associatedReports: [AiAssociatedReportItem],
+        mediaRecord: ShotMediaRecord?,
+        videoURL: URL?,
+        onSelectMoment: @escaping (ShotReviewVideoMoment) -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let isChinese = (store.language == .chinese)
+        let momentsByReportId = (cachedMomentsShotId == entry.id) ? cachedSavedReportMoments : [:]
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "doc.text.magnifyingglass")
                     .font(.system(size: 14, weight: .semibold))
@@ -1067,57 +1207,47 @@ struct HistoryListAndDetailView: View {
                     .monospacedDigit()
             }
 
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
                 ForEach(savedReports.prefix(5)) { report in
-                    let preview = AiReportMarkdownParser.plainText(from: report.markdownBody)
-                    let modelLabel = store.friendlyAiModelLabel(for: report.modelId)
-                    let dateText = formatSavedReportDate(report.updatedAtMs)
-                    Button {
-                        selectionHapticTrigger &+= 1
-                        presentAiReportShare(
-                            for: entry,
-                            reports: associatedReports,
-                            preferredReportId: report.id
-                        )
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(report.title)
-                                    .hoyiTypography(.auxiliary, weightOverride: 700)
-                                    .foregroundStyle(theme.ink)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(strings.bi("阅读与分享", "Read & Share"))
-                                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
-                                    .foregroundStyle(theme.primary)
-                            }
-                            if !preview.isEmpty {
-                                Text(preview)
-                                    .hoyiTypography(.caption)
-                                    .foregroundStyle(theme.muted)
-                                    .lineLimit(3)
-                                    .multilineTextAlignment(.leading)
-                            }
-                            HStack(spacing: 8) {
-                                Text(verbatim: dateText)
-                                    .hoyiTypography(.navBottomLabel, singleLine: true)
-                                    .foregroundStyle(theme.muted)
-                                    .monospacedDigit()
-                                if let modelLabel, !modelLabel.isEmpty {
-                                    Text(verbatim: "· \(modelLabel)")
-                                        .hoyiTypography(.navBottomLabel, singleLine: true)
-                                        .foregroundStyle(theme.muted)
-                                        .lineLimit(1)
+                    let isExpanded = expandedSavedReportIds.contains(report.id)
+                    let reportMoments = momentsByReportId[report.id] ?? []
+                    HistorySavedAiReportCard(
+                        report: report,
+                        modelLabel: store.friendlyAiModelLabel(for: report.modelId),
+                        dateText: formatSavedReportDate(report.updatedAtMs),
+                        isExpanded: isExpanded,
+                        isChinese: isChinese,
+                        photoWallpaper: isPhotoWallpaper,
+                        mediaRecord: mediaRecord,
+                        videoURL: videoURL,
+                        moments: reportMoments,
+                        onToggleExpand: {
+                            selectionHapticTrigger &+= 1
+                            withAnimation(HoyiMotion.quickFade) {
+                                if expandedSavedReportIds.contains(report.id) {
+                                    expandedSavedReportIds.remove(report.id)
+                                } else {
+                                    expandedSavedReportIds.insert(report.id)
                                 }
-                                Spacer(minLength: 0)
                             }
+                        },
+                        onContinueChat: {
+                            selectionHapticTrigger &+= 1
+                            store.openPerShotAiSession(shotId: entry.id, autoPromptIfEmpty: false)
+                        },
+                        onExportPoster: {
+                            selectionHapticTrigger &+= 1
+                            presentAiReportShare(
+                                for: entry,
+                                reports: associatedReports,
+                                preferredReportId: report.id
+                            )
+                        },
+                        onSelectMoment: onSelectMoment,
+                        onRequestOpenExternalURL: { url in
+                            pendingExternalMarkdownURL = url
                         }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-                        .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: isPhotoWallpaper)
-                    }
-                    .buttonStyle(.hoyiChrome(scaleOnPress: false))
-                    .accessibilityIdentifier("history_saved_ai_report_\(report.id)")
+                    )
                 }
             }
         }
@@ -1612,6 +1742,116 @@ struct HistoryListAndDetailView: View {
                 videoCursorElapsedMs = nil
             }
         }
+    }
+
+    private func jumpToVideoMoment(
+        _ moment: ShotReviewVideoMoment,
+        scrollProxy: ScrollViewProxy
+    ) {
+        selectionHapticTrigger &+= 1
+        videoCursorElapsedMs = moment.shotElapsedMs
+        externalVideoSeekRequest = ShotVideoSeekCommand(
+            shotElapsedMs: moment.shotElapsedMs,
+            playbackRate: 0.5
+        )
+        withAnimation(.easeInOut(duration: 0.25)) {
+            scrollProxy.scrollTo("history_shot_video_anchor", anchor: .top)
+        }
+    }
+
+    private func recomputeVideoMomentsCache() {
+        guard let entry = selectedEntry,
+              let mediaRecord = store.mediaRecord(forShotId: entry.id),
+              mediaRecord.transferState == .ready,
+              mediaRecord.calibrationState == .calibrated,
+              store.shotVideoFileURL(forShotId: entry.id) != nil else {
+            cachedCombinedVideoMoments = []
+            cachedAutoReviewMoments = []
+            cachedSavedReportMoments = [:]
+            cachedMomentsShotId = selectedEntry?.id
+            return
+        }
+
+        let currentSamples = loadedShotId == entry.id ? loadedSamples : []
+        let currentMarkers = loadedShotId == entry.id ? loadedStageMarkers : []
+        let shotDurationMs = entry.elapsedMs ?? (currentSamples.map(\.elapsedMs).max() ?? 0)
+        let physicsSummary: ShotPhysicsSummary? = currentSamples.isEmpty
+            ? nil
+            : ShotPhysicsDiagnostics.analyze(
+                points: currentSamples,
+                curve: store.physicsCurveReference(for: entry.curveId)
+            ).summary
+        let isChinese = (store.language == .chinese)
+        let savedReports = Array(store.aiAnalysisReports(forShotId: entry.id).prefix(5))
+        let autoReviewResult = store.shotReviewResult(for: entry.id)
+        let autoReviewText: String? = (autoReviewResult?.status == .ready)
+            ? autoReviewResult?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
+
+        var combinedTexts = savedReports.map(\.markdownBody)
+        if let autoReviewText, !autoReviewText.isEmpty {
+            combinedTexts.append(autoReviewText)
+        }
+
+        cachedCombinedVideoMoments = ShotReviewMomentExtractor.extractMoments(
+            fromTexts: combinedTexts,
+            shotDurationMs: shotDurationMs,
+            clipDurationMs: mediaRecord.durationMs,
+            effectiveVideoStartOffsetMs: mediaRecord.effectiveVideoStartOffsetMs,
+            isTimelineCalibrated: true,
+            physicsSummary: physicsSummary,
+            stageMarkers: currentMarkers,
+            maxCount: 6,
+            isChinese: isChinese
+        )
+
+        if let autoReviewText, !autoReviewText.isEmpty {
+            cachedAutoReviewMoments = ShotReviewMomentExtractor.extractMoments(
+                fromTexts: [autoReviewText],
+                shotDurationMs: shotDurationMs,
+                clipDurationMs: mediaRecord.durationMs,
+                effectiveVideoStartOffsetMs: mediaRecord.effectiveVideoStartOffsetMs,
+                isTimelineCalibrated: true,
+                physicsSummary: physicsSummary,
+                stageMarkers: currentMarkers,
+                maxCount: 4,
+                isChinese: isChinese
+            )
+        } else {
+            cachedAutoReviewMoments = []
+        }
+
+        var perReport: [String: [ShotReviewVideoMoment]] = [:]
+        for report in savedReports {
+            let moments = ShotReviewMomentExtractor.extractMoments(
+                fromTexts: [report.markdownBody],
+                shotDurationMs: shotDurationMs,
+                clipDurationMs: mediaRecord.durationMs,
+                effectiveVideoStartOffsetMs: mediaRecord.effectiveVideoStartOffsetMs,
+                isTimelineCalibrated: true,
+                physicsSummary: physicsSummary,
+                stageMarkers: currentMarkers,
+                maxCount: 6,
+                isChinese: isChinese
+            )
+            if !moments.isEmpty {
+                perReport[report.id] = moments
+            }
+        }
+        cachedSavedReportMoments = perReport
+        cachedMomentsShotId = entry.id
+    }
+
+    private func refreshAvailableKeyframeLightboxItem() {
+        guard let entry = selectedEntry,
+              let mediaRecord = store.mediaRecord(forShotId: entry.id),
+              mediaRecord.transferState == .ready else {
+            availableKeyframeLightboxItem = nil
+            keyframeLightboxShotId = selectedEntry?.id
+            return
+        }
+        availableKeyframeLightboxItem = store.loadLatestShotContactSheetLightboxItem(forShotId: entry.id)
+        keyframeLightboxShotId = entry.id
     }
 
     private func loadSamplesForSelected() async {
@@ -2190,5 +2430,216 @@ private struct HistorySearchEmptyCard: View {
         .padding(18)
         .frame(maxWidth: .infinity)
         .hoyiSurface(.card, photoWallpaper: photoWallpaper)
+    }
+}
+
+/// Compact calibrated video evidence strip attached directly under `AiAutoShotReviewCardView`.
+private struct HistoryAutoReviewEvidenceStripCard: View {
+    let moments: [ShotReviewVideoMoment]
+    let mediaRecord: ShotMediaRecord
+    let videoURL: URL
+    let isChinese: Bool
+    let photoWallpaper: Bool
+    let onSelectMoment: (ShotReviewVideoMoment) -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "film.stack")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(theme.pressure)
+                Text(strings.bi("点评对应画面 · 点缩略图 0.5× 慢放定位", "Review Video Moments · Tap for 0.5× seek"))
+                    .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                Spacer(minLength: 0)
+            }
+
+            ShotVideoEvidenceStripView(
+                moments: moments,
+                mediaRecord: mediaRecord,
+                videoURL: videoURL,
+                isChinese: isChinese,
+                onSelectMoment: onSelectMoment
+            )
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.innerCell, cornerRadius: theme.innerCellRadius, photoWallpaper: photoWallpaper)
+        .hoyiTypeBoundary()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("history_auto_review_evidence_strip")
+    }
+}
+
+/// In-place native Markdown reader card for saved AI analysis reports (zero screenshot round-trip).
+/// Supports crisp 4-line collapsed preview, full native `AiMarkdownContentView` with `.textSelection(.enabled)`,
+/// calibrated `ShotVideoEvidenceStripView`, and 3 separated actions (Expand/Collapse, Continue Chat, Export Poster).
+private struct HistorySavedAiReportCard: View {
+    let report: AiAnalysisReport
+    let modelLabel: String?
+    let dateText: String
+    let isExpanded: Bool
+    let isChinese: Bool
+    let photoWallpaper: Bool
+    let mediaRecord: ShotMediaRecord?
+    let videoURL: URL?
+    let moments: [ShotReviewVideoMoment]
+    let onToggleExpand: () -> Void
+    let onContinueChat: () -> Void
+    let onExportPoster: () -> Void
+    let onSelectMoment: (ShotReviewVideoMoment) -> Void
+    let onRequestOpenExternalURL: (URL) -> Void
+
+    @Environment(\.hoyiTheme) private var theme
+    @Environment(\.hoyiStrings) private var strings
+
+    private var collapsedPreview: String {
+        AiReportMarkdownParser.plainText(from: report.markdownBody)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button(action: onToggleExpand) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(report.title)
+                            .hoyiTypography(.auxiliary, weightOverride: 700)
+                            .foregroundStyle(theme.ink)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        HStack(spacing: 6) {
+                            Text(verbatim: dateText)
+                                .hoyiTypography(.navBottomLabel, singleLine: true)
+                                .foregroundStyle(theme.muted)
+                                .monospacedDigit()
+                            if let modelLabel, !modelLabel.isEmpty {
+                                Text(verbatim: "· \(modelLabel)")
+                                    .hoyiTypography(.navBottomLabel, singleLine: true)
+                                    .foregroundStyle(theme.muted)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(theme.muted)
+                        .padding(.top, 3)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.hoyiChrome(scaleOnPress: false))
+
+            if isExpanded {
+                AiMarkdownContentView(
+                    markdown: report.markdownBody,
+                    onRequestOpenExternalURL: onRequestOpenExternalURL
+                )
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hoyiSurface(.card, cornerRadius: theme.innerCellRadius, photoWallpaper: photoWallpaper)
+                .hoyiTypeBoundary()
+            } else if !collapsedPreview.isEmpty {
+                Button(action: onToggleExpand) {
+                    Text(collapsedPreview)
+                        .hoyiTypography(.caption)
+                        .foregroundStyle(theme.muted)
+                        .lineLimit(4)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.hoyiChrome(scaleOnPress: false))
+            }
+
+            if let mediaRecord, let videoURL, !moments.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "film")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(theme.pressure)
+                        Text(strings.bi("报告关键瞬间 · 点缩略图 0.5× 定位", "Cited Moments · Tap for 0.5× seek"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(1)
+                    }
+                    ShotVideoEvidenceStripView(
+                        moments: moments,
+                        mediaRecord: mediaRecord,
+                        videoURL: videoURL,
+                        isChinese: isChinese,
+                        onSelectMoment: onSelectMoment
+                    )
+                }
+                .hoyiTypeBoundary()
+            }
+
+            HStack(spacing: 6) {
+                Button(action: onToggleExpand) {
+                    HStack(spacing: 4) {
+                        Image(systemName: isExpanded ? "rectangle.compress.vertical" : "doc.plaintext")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(
+                            isExpanded
+                                ? strings.bi("收起", "Collapse")
+                                : strings.bi("展开全文", "Expand")
+                        )
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                .accessibilityIdentifier("history_saved_ai_report_toggle_\(report.id)")
+
+                Button(action: onContinueChat) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "bubble.left.and.text.bubble.right")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(strings.bi("继续本杯对话", "Continue Chat"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.74)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .accessibilityIdentifier("history_saved_ai_report_continue_\(report.id)")
+
+                Button(action: onExportPoster) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(strings.bi("导出长图", "Export Poster"))
+                            .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.74)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .accessibilityIdentifier("history_saved_ai_report_export_\(report.id)")
+            }
+            .hoyiTypeBoundary()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hoyiSurface(.card, cornerRadius: theme.innerCellRadius, photoWallpaper: photoWallpaper)
+        .hoyiTypeBoundary()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("history_saved_ai_report_\(report.id)")
     }
 }
