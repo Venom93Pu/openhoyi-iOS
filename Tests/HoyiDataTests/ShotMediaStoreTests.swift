@@ -554,6 +554,240 @@ struct ShotMediaStoreTests {
         #expect(ShotCameraRotationLockPolicy.fallbackCaptureAngle(interfaceOrientationRaw: 3, isExternalUVC: false) == 180)
         #expect(ShotCameraRotationLockPolicy.fallbackCaptureAngle(interfaceOrientationRaw: 1, isExternalUVC: false) == 90)
     }
+
+    @Test("ShotVideoAutoAligner recovers sub-second offset on scale & no-scale shots and honestly rejects shake or static frames")
+    func testVisualAutoAlignerRecoversSubSecondOffsetAndRejectsShakeAndStatic() {
+        // 1. Build realistic 28s espresso telemetry with scale (first drip ~6.0s, pump stop ~25.0s).
+        var scaledPoints: [ShotPoint] = []
+        var unscaledPoints: [ShotPoint] = []
+        var weightG = 0.0
+        for step in 0...280 {
+            let tMs = Int64(step * 100)
+            let tSec = Double(tMs) / 1_000.0
+            let brewing = tSec <= 25.0
+            let pressureBar: Double
+            let machineFlow: Double
+            let scaleFlow: Double
+            if tSec < 4.0 {
+                pressureBar = 2.0
+                machineFlow = 2.5
+                scaleFlow = 0.0
+            } else if tSec < 6.0 {
+                pressureBar = 2.0 + (tSec - 4.0) * 3.5
+                machineFlow = 1.6
+                scaleFlow = 0.0
+            } else if tSec <= 25.0 {
+                pressureBar = 9.0 - max(0, (tSec - 18.0) * 0.35)
+                machineFlow = 1.9
+                // Modulated flow profile (ramp -> steady -> slight acceleration) for sharp unique NCC peak
+                let ramp = min(1.0, (tSec - 6.0) / 2.2)
+                scaleFlow = ramp * (1.55 + 0.35 * sin((tSec - 6.0) * 0.45))
+            } else if tSec <= 26.2 {
+                pressureBar = max(0.0, 6.0 - (tSec - 25.0) * 5.0)
+                machineFlow = 0.0
+                scaleFlow = max(0.0, 1.4 * (1.0 - (tSec - 25.0) / 1.2))
+            } else {
+                pressureBar = 0.0
+                machineFlow = 0.0
+                scaleFlow = 0.0
+            }
+            weightG += scaleFlow * 0.1
+            scaledPoints.append(
+                ShotPoint(
+                    elapsedMs: tMs,
+                    pressureTenthsBar: Int((pressureBar * 10.0).rounded()),
+                    machineFlowTenthsMlPerSecond: Int((machineFlow * 10.0).rounded()),
+                    waterTenthsMl: Int((tSec * 20.0).rounded()),
+                    temperatureHundredthsC: 9_300,
+                    weightHundredthsGram: Int((weightG * 100.0).rounded()),
+                    scaleFlowHundredths: Int((scaleFlow * 100.0).rounded()),
+                    brewing: brewing,
+                    beverageHundredthsGram: Int((weightG * 100.0).rounded())
+                )
+            )
+            unscaledPoints.append(
+                ShotPoint(
+                    elapsedMs: tMs,
+                    pressureTenthsBar: Int((pressureBar * 10.0).rounded()),
+                    machineFlowTenthsMlPerSecond: Int((machineFlow * 10.0).rounded()),
+                    waterTenthsMl: Int((tSec * 20.0).rounded()),
+                    temperatureHundredthsC: 9_300,
+                    weightHundredthsGram: nil,
+                    scaleFlowHundredths: nil,
+                    brewing: brewing,
+                    beverageHundredthsGram: nil
+                )
+            )
+        }
+
+        // Helper: generate visual activity series shifted so true videoStartOffsetMs = baseline + trueDeltaMs.
+        func makeVisual(baselineOffsetMs: Int64, trueDeltaMs: Int64, borderShakeMultiplier: Double = 0.04) -> [ShotVideoActivitySample] {
+            let effectiveTrueOffset = baselineOffsetMs + trueDeltaMs
+            var out: [ShotVideoActivitySample] = []
+            for k in 0...290 {
+                let vMs = Int64(k * 100)
+                // Basket stream leaves 200ms before scale registers flow, matching ShotVideoAutoAligner.physicalDropFlightLeadMs.
+                let shotMs = vMs + effectiveTrueOffset + ShotVideoAutoAligner.physicalDropFlightLeadMs
+                let shotSec = Double(shotMs) / 1_000.0
+                let energy: Double
+                let warm: Double
+                if shotSec >= 6.0 && shotSec <= 25.0 {
+                    let ramp = min(1.0, (shotSec - 6.0) / 2.2)
+                    energy = 0.01 + 0.14 * ramp * (1.55 + 0.35 * sin((shotSec - 6.0) * 0.45)) / 1.9
+                    warm = 0.05 + 0.20 * ramp
+                } else if shotSec > 25.0 && shotSec <= 26.2 {
+                    let decay = max(0.0, 1.0 - (shotSec - 25.0) / 1.2)
+                    energy = 0.01 + 0.10 * decay
+                    warm = 0.05 + 0.12 * decay
+                } else {
+                    energy = 0.008
+                    warm = 0.01
+                }
+                out.append(
+                    ShotVideoActivitySample(
+                        timeMs: vMs,
+                        centerMotionEnergy: energy,
+                        borderMotionEnergy: energy * borderShakeMultiplier,
+                        warmDarkDelta: warm
+                    )
+                )
+            }
+            return out
+        }
+
+        // 2. Scale shot with +650ms true shift -> MUST recover within ±100ms with high confidence.
+        let visualScaled = makeVisual(baselineOffsetMs: 300, trueDeltaMs: 650)
+        let estScaled = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: visualScaled,
+            telemetryPoints: scaledPoints,
+            baselineOffsetMs: 300,
+            clipDurationMs: 29_000,
+            shotDurationMs: 28_000
+        )
+        #expect(estScaled.signalSource == .beverageFlow)
+        #expect(estScaled.confidence == .high)
+        #expect(abs(estScaled.suggestedDeltaMs - 650) <= 100)
+        #expect(estScaled.isEligibleForAutomaticApply == true)
+
+        // 3. No-scale fallback (pressure × flow envelope) recovers -450ms offset cleanly.
+        var visualNoScale: [ShotVideoActivitySample] = []
+        for k in 0...290 {
+            let vMs = Int64(k * 100)
+            let shotSec = Double(vMs + 400 - 450) / 1_000.0
+            let active: Double
+            if shotSec >= 0.0 && shotSec < 4.0 {
+                active = 0.055
+            } else if shotSec >= 4.0 && shotSec < 6.0 {
+                active = 0.055 + (shotSec - 4.0) / 2.0 * 0.125
+            } else if shotSec >= 6.0 && shotSec <= 25.0 {
+                active = 0.18
+            } else if shotSec > 25.0 && shotSec <= 25.6 {
+                active = 0.008 + 0.172 * max(0.0, 1.0 - (shotSec - 25.0) / 0.6)
+            } else {
+                active = 0.008
+            }
+            visualNoScale.append(
+                ShotVideoActivitySample(timeMs: vMs, centerMotionEnergy: active, borderMotionEnergy: 0.003, warmDarkDelta: active)
+            )
+        }
+        let estNoScale = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: visualNoScale,
+            telemetryPoints: unscaledPoints,
+            baselineOffsetMs: 400,
+            clipDurationMs: 29_000,
+            shotDurationMs: 28_000
+        )
+        #expect(estNoScale.signalSource == .pressureFlow)
+        #expect(estNoScale.isApplicableByUserAction == true)
+        #expect(abs(estNoScale.suggestedDeltaMs - (-450)) <= 100)
+
+        // 4. Whole-frame camera shake (borderMotion >= centerMotion) -> honest .low confidence & 0 delta.
+        let visualShaky = makeVisual(baselineOffsetMs: 300, trueDeltaMs: 650, borderShakeMultiplier: 1.05)
+        let estShaky = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: visualShaky,
+            telemetryPoints: scaledPoints,
+            baselineOffsetMs: 300,
+            clipDurationMs: 29_000,
+            shotDurationMs: 28_000
+        )
+        #expect(estShaky.confidence == .low)
+        #expect(estShaky.suggestedDeltaMs == 0)
+        #expect(estShaky.isEligibleForAutomaticApply == false)
+
+        // 5. Flat static / covered lens -> honest .insufficientSignal & 0 delta.
+        let visualStatic = (0...200).map {
+            ShotVideoActivitySample(timeMs: Int64($0 * 100), centerMotionEnergy: 0.002, borderMotionEnergy: 0.001, warmDarkDelta: 0.001)
+        }
+        let estStatic = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: visualStatic,
+            telemetryPoints: scaledPoints,
+            baselineOffsetMs: 300,
+            clipDurationMs: 20_000,
+            shotDurationMs: 28_000
+        )
+        #expect(estStatic.confidence == .insufficientSignal)
+        #expect(estStatic.suggestedDeltaMs == 0)
+    }
+
+    @Test("ShotVideoAlignmentAnchors snaps frame to first-drip/pump-stop exactly and persists alignmentMethod backward-compatibly")
+    func testSemanticAnchorDetectionAndAlignmentMetadataRoundTrip() async throws {
+        let points: [ShotPoint] = [
+            ShotPoint(elapsedMs: 0, pressureTenthsBar: 20, machineFlowTenthsMlPerSecond: 20, waterTenthsMl: 0, temperatureHundredthsC: 9300, weightHundredthsGram: 0, scaleFlowHundredths: 0, brewing: true, beverageHundredthsGram: 0),
+            ShotPoint(elapsedMs: 6_400, pressureTenthsBar: 88, machineFlowTenthsMlPerSecond: 18, waterTenthsMl: 120, temperatureHundredthsC: 9300, weightHundredthsGram: 35, scaleFlowHundredths: 40, brewing: true, beverageHundredthsGram: 35),
+            ShotPoint(elapsedMs: 14_000, pressureTenthsBar: 92, machineFlowTenthsMlPerSecond: 18, waterTenthsMl: 280, temperatureHundredthsC: 9300, weightHundredthsGram: 1800, scaleFlowHundredths: 180, brewing: true, beverageHundredthsGram: 1800),
+            ShotPoint(elapsedMs: 27_600, pressureTenthsBar: 75, machineFlowTenthsMlPerSecond: 15, waterTenthsMl: 480, temperatureHundredthsC: 9300, weightHundredthsGram: 3600, scaleFlowHundredths: 140, brewing: true, beverageHundredthsGram: 3600),
+            ShotPoint(elapsedMs: 29_000, pressureTenthsBar: 5, machineFlowTenthsMlPerSecond: 0, waterTenthsMl: 480, temperatureHundredthsC: 9300, weightHundredthsGram: 3750, scaleFlowHundredths: 10, brewing: false, beverageHundredthsGram: 3750),
+        ]
+        let anchors = ShotVideoAlignmentAnchors.detect(points: points, shotDurationMs: 29_000)
+        #expect(anchors.firstDripMs == 6_400)
+        #expect(anchors.pumpStopMs == 27_600)
+        #expect(anchors.peakPressureMs == 14_000)
+
+        let manualAdjust = ShotVideoAlignmentAnchors.manualAdjustMs(
+            forVideoTimeMs: 6_500,
+            alignedToShotElapsedMs: 6_400,
+            hardwareVideoStartOffsetMs: 400
+        )
+        #expect(manualAdjust == -500)
+        #expect(6_500 + 400 + manualAdjust == 6_400)
+
+        let base = try makeTempDir(prefix: "shot-media-align-meta")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sandbox = StorageSandbox(mode: .live, baseDirectory: base)
+        try sandbox.prepareDirectories()
+        let store = ShotMediaStore(sandbox: sandbox)
+
+        let src = base.appendingPathComponent("clip.mp4")
+        try writeClipData(Data(repeating: 0x5A, count: 512), to: src)
+        _ = try await store.saveClip(record: .fixture(shotId: "shot_align_1", createdAtMs: 1_000, sizeBytes: 512), sourceVideoURL: src)
+
+        let autoUpdated = try await store.updateManualOffset(
+            adjustMs: 350,
+            markCalibrated: true,
+            alignmentMethod: .visualAuto,
+            autoAlignConfidence: 0.87,
+            forShotId: "shot_align_1"
+        )
+        #expect(autoUpdated.alignmentMethod == .visualAuto)
+        #expect(autoUpdated.autoAlignConfidence == 0.87)
+
+        try await store.reload()
+        let reloaded = try #require(await store.record(forShotId: "shot_align_1"))
+        #expect(reloaded.manualOffsetAdjustMs == 350)
+        #expect(reloaded.alignmentMethod == .visualAuto)
+        #expect(reloaded.autoAlignConfidence == 0.87)
+
+        // Switching to anchor alignment clears autoAlignConfidence cleanly.
+        let anchorUpdated = try await store.updateManualOffset(
+            adjustMs: -500,
+            markCalibrated: true,
+            alignmentMethod: .anchor,
+            autoAlignConfidence: nil,
+            forShotId: "shot_align_1"
+        )
+        #expect(anchorUpdated.alignmentMethod == .anchor)
+        #expect(anchorUpdated.autoAlignConfidence == nil)
+    }
 }
 
 private extension ShotMediaRecord {

@@ -965,4 +965,78 @@ struct ShotCameraServerAndClientTests {
         #expect(snap.shotCameraState.isRunning == true)
         #expect(snap.shotCameraCompanionActive == false)
     }
+
+    @Test("Multi-sample min-RTT clock probe rejects Wi-Fi spikes, works while companion inactive, and stop-time firstFrame recovers calibration")
+    func testMultiSampleMinRttClockProbeAndStopFirstFrameRecovery() async throws {
+        // 1. Pure min-RTT selector picks lowest-RTT sample (true offset = +500ms) over a 280ms asymmetric spike.
+        let samples: [ShotCameraClockSample] = [
+            // Wi-Fi uplink spike: 260ms up, 20ms down -> raw offset skewed by +120ms, RTT=280ms
+            ShotCameraClockSample(t0: 1_000, t1: 1_760, t2: 1_762, t3: 1_282),
+            // Clean LAN sample: 4ms up, 4ms down -> exact offset +500ms, RTT=8ms
+            ShotCameraClockSample(t0: 2_000, t1: 2_504, t2: 2_505, t3: 2_009),
+            // Moderate jitter: 25ms up, 5ms down -> RTT=30ms
+            ShotCameraClockSample(t0: 3_000, t1: 3_525, t2: 3_526, t3: 3_031),
+        ]
+        let best = try #require(ShotCameraTimeCalibration.selectBestClockSample(samples))
+        #expect(best.sampleCount == 3)
+        #expect(best.rttMs == 8)
+        #expect(best.clockOffsetMs == 500)
+
+        // 2. When /start missed firstFrame (nil) due to >650ms cold start, /stop supplying recordingFirstFrameAtMs recovers .calibrated!
+        let missingStart = ShotCameraTimeCalibration.computeOffsetWithKnownClock(
+            clockOffsetMs: best.clockOffsetMs,
+            rttMs: best.rttMs,
+            recordingFirstFrameAtMs: nil,
+            shotStartedAtMs: 10_000
+        )
+        #expect(missingStart.calibrationState == .uncalibrated)
+
+        let recoveredFromStop = ShotCameraTimeCalibration.computeOffsetWithKnownClock(
+            clockOffsetMs: best.clockOffsetMs,
+            rttMs: best.rttMs,
+            recordingFirstFrameAtMs: 11_320, // server clock (+500ms ahead) -> client clock 10_820 -> offset +820ms
+            shotStartedAtMs: 10_000
+        )
+        #expect(recoveredFromStop.calibrationState == .calibrated)
+        #expect(recoveredFromStop.videoStartOffsetMs == 820)
+
+        // 3. Legacy ShotCameraStopResponse JSON omitting recordingFirstFrameAtMs decodes backward-compatibly as nil.
+        let legacyStopJSON = Data(#"{"clipId":"c1","codec":"h264","durationMs":10000,"fps":30,"height":720,"sha256":"abc","sizeBytes":100,"status":"ready","width":1280}"#.utf8)
+        let decodedLegacy = try ShotCameraDTOCodec.decode(ShotCameraStopResponse.self, from: legacyStopJSON)
+        #expect(decodedLegacy.recordingFirstFrameAtMs == nil)
+
+        // 4. Live loopback GET /v1/camera/time works even when companionActive == false & probeClockOffset succeeds.
+        let clock = ShotCamTestClock()
+        let vault = InMemoryCredentialVault()
+        let secrets = try ShotCameraSecretsStore(vault: vault)
+        let fakeDelegate = FakeShotCameraDelegate(clock: clock)
+        let host = ShotCameraServerHost(
+            secretsStore: secrets,
+            delegate: fakeDelegate,
+            identityProvider: { LanWireIdentity.forMode(.live, deviceClass: .iPhone) },
+            clock: { clock.now() }
+        )
+        await host.setCompanionActive(false)
+
+        let server = HoyiNWHTTPServer(
+            config: HoyiNWHTTPServerConfig(
+                serviceKind: .shotCamera,
+                preferredPort: 0,
+                allowEphemeralFallback: true,
+                limits: .shotCamera,
+                bonjour: nil,
+                loopbackOnly: true
+            ),
+            handler: await host.makeRequestHandler()
+        )
+        let port = try await server.start()
+        defer { Task { await server.stop() } }
+
+        let client = ShotCameraClient(nowMs: { clock.now() })
+        let endpoint = ShotCameraEndpoint(host: "127.0.0.1", port: Int(port), kind: .iphoneCompanion, mode: .clip, auth: .none)
+        let probe = await client.probeClockOffset(endpoint: endpoint, sampleCount: 3)
+        let validProbe = try #require(probe)
+        #expect(validProbe.sampleCount == 3)
+        #expect(validProbe.rttMs <= ShotCameraProtocol.calibratedMaxRttMs)
+    }
 }

@@ -243,11 +243,13 @@ public actor ShotMediaStore {
         return target
     }
 
-    /// Persists user manual timeline offset adjustment, invalidates cached keyframes for `shotId`,
-    /// and promotes `calibrationState` to `.calibrated` when `markCalibrated` is true.
+    /// Persists timeline offset adjustment (manual, anchor, or visual auto-alignment), invalidates
+    /// cached keyframes for `shotId`, and promotes `calibrationState` to `.calibrated` when `markCalibrated` is true.
     public func updateManualOffset(
         adjustMs: Int64,
         markCalibrated: Bool,
+        alignmentMethod: ShotMediaAlignmentMethod? = nil,
+        autoAlignConfidence: Double? = nil,
         forShotId shotId: String
     ) throws -> ShotMediaRecord {
         try Self.validateShotId(shotId)
@@ -261,6 +263,17 @@ public actor ShotMediaStore {
         target.manualOffsetAdjustMs = adjustMs
         if markCalibrated {
             target.calibrationState = .calibrated
+        }
+        if let alignmentMethod {
+            target.alignmentMethod = alignmentMethod
+            if alignmentMethod == .visualAuto {
+                target.autoAlignConfidence = autoAlignConfidence.map { min(1.0, max(0.0, $0)) }
+            } else {
+                target.autoAlignConfidence = nil
+            }
+        } else if adjustMs == 0 && target.alignmentMethod == .visualAuto {
+            target.alignmentMethod = .hardware
+            target.autoAlignConfidence = nil
         }
 
         let metaURL = try validatedMetadataURL(forShotId: shotId)

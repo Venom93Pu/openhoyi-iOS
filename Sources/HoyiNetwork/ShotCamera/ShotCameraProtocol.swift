@@ -90,6 +90,7 @@ public enum ShotCameraProtocol {
     // MARK: - Routes
 
     public static let pathInfo = "/v1/camera/info"
+    public static let pathTime = "/v1/camera/time"
     public static let pathPairComplete = "/v1/camera/pair/complete"
     public static let pathPairRequest = "/v1/camera/pair/request"
     public static let pathPairStatus = "/v1/camera/pair/status"
@@ -453,6 +454,17 @@ public struct ShotCameraStopRequest: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Lightweight read-only LAN clock probe response from `GET /v1/camera/time`.
+public struct ShotCameraTimeResponse: Codable, Equatable, Hashable, Sendable {
+    public let serverReceivedAtMs: Int64
+    public let serverRepliedAtMs: Int64
+
+    public init(serverReceivedAtMs: Int64, serverRepliedAtMs: Int64) {
+        self.serverReceivedAtMs = serverReceivedAtMs
+        self.serverRepliedAtMs = serverRepliedAtMs
+    }
+}
+
 public struct ShotCameraStopResponse: Codable, Equatable, Hashable, Sendable {
     public let clipId: String
     public let status: ShotCameraClipStatus
@@ -463,6 +475,10 @@ public struct ShotCameraStopResponse: Codable, Equatable, Hashable, Sendable {
     public let height: Int
     public let fps: Double
     public let codec: String
+    /// Authoritative server-clock wall timestamp of the first captured video frame (optional,
+    /// backward-compatible with older companions / open cameras). Recovers calibrated alignment
+    /// even when cold camera startup exceeded `/start`'s brief first-frame wait.
+    public let recordingFirstFrameAtMs: Int64?
 
     public init(
         clipId: String,
@@ -473,7 +489,8 @@ public struct ShotCameraStopResponse: Codable, Equatable, Hashable, Sendable {
         width: Int,
         height: Int,
         fps: Double,
-        codec: String
+        codec: String,
+        recordingFirstFrameAtMs: Int64? = nil
     ) {
         self.clipId = clipId
         self.status = status
@@ -484,6 +501,34 @@ public struct ShotCameraStopResponse: Codable, Equatable, Hashable, Sendable {
         self.height = height
         self.fps = fps
         self.codec = codec
+        self.recordingFirstFrameAtMs = recordingFirstFrameAtMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case clipId
+        case status
+        case durationMs
+        case sizeBytes
+        case sha256
+        case width
+        case height
+        case fps
+        case codec
+        case recordingFirstFrameAtMs
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.clipId = try c.decode(String.self, forKey: .clipId)
+        self.status = try c.decode(ShotCameraClipStatus.self, forKey: .status)
+        self.durationMs = try c.decode(Int64.self, forKey: .durationMs)
+        self.sizeBytes = try c.decode(Int64.self, forKey: .sizeBytes)
+        self.sha256 = try c.decode(String.self, forKey: .sha256)
+        self.width = try c.decode(Int.self, forKey: .width)
+        self.height = try c.decode(Int.self, forKey: .height)
+        self.fps = try c.decode(Double.self, forKey: .fps)
+        self.codec = try c.decode(String.self, forKey: .codec)
+        self.recordingFirstFrameAtMs = try c.decodeIfPresent(Int64.self, forKey: .recordingFirstFrameAtMs)
     }
 }
 
@@ -499,6 +544,7 @@ public struct ShotCameraClipStatusResponse: Codable, Equatable, Hashable, Sendab
     public let fps: Double
     public let codec: String
     public let errorMessage: String?
+    public let recordingFirstFrameAtMs: Int64?
 
     public init(
         clipId: String,
@@ -511,7 +557,8 @@ public struct ShotCameraClipStatusResponse: Codable, Equatable, Hashable, Sendab
         height: Int = 0,
         fps: Double = 0,
         codec: String = "",
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        recordingFirstFrameAtMs: Int64? = nil
     ) {
         self.clipId = clipId
         self.shotId = shotId
@@ -524,6 +571,38 @@ public struct ShotCameraClipStatusResponse: Codable, Equatable, Hashable, Sendab
         self.fps = fps
         self.codec = codec
         self.errorMessage = errorMessage
+        self.recordingFirstFrameAtMs = recordingFirstFrameAtMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case clipId
+        case shotId
+        case status
+        case durationMs
+        case sizeBytes
+        case sha256
+        case width
+        case height
+        case fps
+        case codec
+        case errorMessage
+        case recordingFirstFrameAtMs
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.clipId = try c.decode(String.self, forKey: .clipId)
+        self.shotId = try c.decodeIfPresent(String.self, forKey: .shotId) ?? ""
+        self.status = try c.decode(ShotCameraClipStatus.self, forKey: .status)
+        self.durationMs = try c.decodeIfPresent(Int64.self, forKey: .durationMs) ?? 0
+        self.sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes) ?? 0
+        self.sha256 = try c.decodeIfPresent(String.self, forKey: .sha256) ?? ""
+        self.width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        self.height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+        self.fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
+        self.codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? ""
+        self.errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        self.recordingFirstFrameAtMs = try c.decodeIfPresent(Int64.self, forKey: .recordingFirstFrameAtMs)
     }
 }
 

@@ -6,7 +6,7 @@
 
 **A native SwiftUI control center for HOYI espresso machines on iPad &amp; iPhone**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.14.2-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.2)
+[![Latest Release](https://img.shields.io/badge/Release-v0.14.3-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.3)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-step-free-self-signing-install)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#build-from-source)
@@ -115,7 +115,7 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 ### Bottomless Shot Video Capture, Wireless Companion &amp; AI Visual Review
 - **Silent multi-source capture (zero mic permission, zero BLE interference)**: Under **Devices → Camera**, record bottomless extractions automatically using built-in iPhone/iPad cameras, iPadOS 17+ external USB-C UVC cameras, a wireless iPhone Companion, or DIY LAN cameras (such as ESP32-CAM or Raspberry Pi) implementing the open `OpenHOYI Shot Camera v1` HTTP protocol. Recording starts and stops automatically across the post-stop drip tail and never blocks Bluetooth machine control or emergency stop.
 - **iPad console + iPhone Wireless Camera Companion**: Put a second iPhone into full-screen Companion mode to pause its local BLE auto-reconnect, pair over local Wi-Fi via 6-digit PIN or QR code, and auto-transfer recorded clips back to your iPad. Capture and snapshots are strictly locked to the active full-screen Companion view to prevent background capture.
-- **Bidirectional curve-synced playback &amp; full-chain orientation fix (v0.14.1)**: Capture now adapts to real horizon orientation (locking pixels mid-recording to keep `AVAssetWriter` stable, plus fixing landscape QR scanner preview). Shot History automatically sizes the video frame for portrait or landscape aspect ratios, lets you scrub frame-by-frame at `0.5×` / `1×` with `±0.5s` offset alignment, and adds one-tap non-destructive 90° rotation for existing sideways clips—staying synced with AI 3×3 keyframe contact sheets and lossless Photos export. Clips live in a backup-excluded rolling cache (30 clips / 1 GiB default) with 30-day pinning.
+- **Three-layer video↔curve auto-alignment, zero-scroll Alignment Studio &amp; horizon-level orientation (v0.14.3)**: Capture upgrades to lightweight multi-sample `GET /v1/camera/time` min-RTT clock calibration, stop-time `recordingFirstFrameAtMs` recovery, and hardware `CMSampleBuffer` capture PTS lag subtraction to shrink sub-second cross-device drift. Built-in 100% offline visual auto-alignment correlates bottomless stream motion &amp; amber darkening against beverage flow (or pressure/stop falloff when unscaled) with shake rejection and honest confidence tiers—auto-applying on high-confidence new clips and available one-tap for saved clips. A new zero-scroll **Align Studio** sheet (side-by-side on iPad landscape, tightly stacked video + synchronized mini curve on iPhone portrait) adds direct mini-curve scrubbing, one-tap **Frame = First Drip / Pump Stop** semantic anchors, and `±0.1s` / `±0.5s` nudges alongside one-tap 90° lossless rotation, rotated AI 3×3 keyframe sheets, and the 30-clip / 1 GiB rolling cache.
 - **Unified model-agnostic AI visual review**: Manage model vision capability badges, the top-level auto-review switch, opt-in visual auto-review (with Keychain Grant v2 consent that auto-resets on provider, base URL, or API key changes), and the app's single deep-review video attachment toggle (with a shortcut straight to **Devices → Camera**) all inside **Settings → HOYI.AI Advisor**. Shot History consolidates into one dynamic deep-review CTA and truthful source pill (`Curve + Video` / `Curve Only`), auto-staging an EXIF-stripped 3×3 telemetry-aligned contact sheet (plus anomaly close-up when calibrated) across DeepSeek Flash, OpenAI, Claude, and Gemini; the manual post-shot bar is renamed to **Quick Tasting Note** to stay distinct from AI reviews.
 
 ### HOYI.AI Brewing Advisor, Full-Module Action Cards &amp; HD Long Posters
@@ -142,7 +142,7 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 One Universal installer covers both **iPad and iPhone** and uses just **1 free Apple ID App ID**—no jailbreak and no paid Apple Developer account required.
 
 1. **Download the unsigned IPA**
-   Download [`OpenHOYI-v0.14.2-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.2/OpenHOYI-v0.14.2-unsigned.ipa) from [GitHub Releases (v0.14.2)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.2) (and optionally verify integrity with `SHA256SUMS.txt` on the same page).
+   Download [`OpenHOYI-v0.14.3-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.3/OpenHOYI-v0.14.3-unsigned.ipa) from [GitHub Releases (v0.14.3)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.3) (and optionally verify integrity with `SHA256SUMS.txt` on the same page).
 2. **Install with your preferred sideloading tool**
    - **SideStore (recommended, computer-free refresh)**: Open SideStore on your iPad/iPhone, tap `+`, and choose the downloaded IPA.
    - **AltStore**: Run AltServer on macOS/Windows over the same Wi-Fi (or USB) and import the IPA in AltStore.
@@ -209,22 +209,23 @@ All core logic, safety guards, and iPad/iPhone UI flows have been verified throu
 Please stay beside the machine during your first real runs and report any hardware quirks via [GitHub Issues](https://github.com/Venom93Pu/openhoyi-iOS/issues).
 
 <details>
-<summary><strong>Developer Verification &amp; Release Audit Details (v0.14.2)</strong></summary>
+<summary><strong>Developer Verification &amp; Release Audit Details (v0.14.3)</strong></summary>
 
-#### Automated Gates &amp; Audits (`v0.14.2` · Verified in Unit Tests / Mock / Simulators)
+#### Automated Gates &amp; Audits (`v0.14.3` · Verified in Unit Tests / Mock / Simulators)
 
 | Check | Result |
 |---|---|
-| SwiftPM unit tests (8 test targets) | **790 / 790 PASS** (48 XCTest + 742 Swift Testing: `HoyiProtocolTests` 54, `HoyiSessionTests` 72, `HoyiBluetoothTests` 81, `HoyiDataTests` 223, `HoyiDiagnosticsTests` 18, `HoyiPresentationTests` 143, `HoyiAITests` 124, `HoyiNetworkTests` 75 — adding OpenAI Responses `reasoning.encrypted_content` same-turn replay &amp; persist-strip tests, empty-filter normalization / `allRecordsReturned` / intact-tools &amp; zero-PII diagnostic tests, zero warnings) |
+| SwiftPM unit tests (8 test targets) | **793 / 793 PASS** (48 XCTest + 745 Swift Testing: `HoyiProtocolTests` 54, `HoyiSessionTests` 72, `HoyiBluetoothTests` 81, `HoyiDataTests` 225, `HoyiDiagnosticsTests` 18, `HoyiPresentationTests` 143, `HoyiAITests` 124, `HoyiNetworkTests` 76 — adding multi-sample min-RTT clock probe &amp; stop-time first-frame recovery tests, `ShotVideoAutoAligner` scaled/unscaled/shake/static tests, and `ShotVideoAlignmentAnchors` &amp; backward-compatible metadata tests, zero warnings) |
 | Web Share v3 cross-codec tests (Node) | **17 / 17 PASS** (`scripts/test_web_curve_v3.mjs`; `node --check website/curve/curve.js` &amp; `website/app.js` OK, zero RUM/analytics) |
-| Dual-simulator sharded Mock XCUITests (iPad Pro 11" M5 + iPhone 18 Pro Max) | `v0.14.2` targeted regression shard **1 / 1 test (2 / 2 device runs) PASS**: `M5bAiWorkbenchUITests` 1/1 (iPad 150.6s / iPhone 170.7s) verifying HOYI.AI workbench, background status indicators, and tool progress rows |
-| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `153,665` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 10,903` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
-| OpenSpec strict validation &amp; `Info.plist` | Active **37 / 37 PASS** &amp; Archived **32 / 32 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist` &amp; `Config/OpenHOYI.entitlements.example` OK (zero active `.entitlements` in default free-signing builds, 23 `PreferenceGroup` cases unchanged) |
+| Dual-simulator sharded Mock XCUITests (iPad Pro 11" M5 + iPhone 18 Pro Max) | `v0.14.3` targeted regression shard **1 / 1 test (2 / 2 device runs) PASS**: `M8ShotVideoCaptureUITests` 1/1 (iPad 134.5s / iPhone 145.3s) verifying shot video playback, zero-scroll Alignment Studio sheet, synchronized mini telemetry curve, and `±0.1s` precision nudges |
+| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `154,838` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 10,903` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
+| OpenSpec strict validation &amp; `Info.plist` | Active **37 / 37 PASS** &amp; Archived **33 / 33 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist` &amp; `Config/OpenHOYI.entitlements.example` OK (zero active `.entitlements` in default free-signing builds, 23 `PreferenceGroup` cases unchanged) |
 | Public safety &amp; privacy audit (`scripts/audit_public_safety.py`) | **0 findings** (across remotes, git config, commit history, and tracked/historical blobs) |
-| Release Unsigned IPA SHA-256 | [`OpenHOYI-v0.14.2-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.2/OpenHOYI-v0.14.2-unsigned.ipa) (~30.11 MiB): `902979631b39436b37c46a79c721f110e8dc8990a720421e8fd9bc2046767ec1` ([Release v0.14.2](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.2)) |
+| Release Unsigned IPA SHA-256 | [`OpenHOYI-v0.14.3-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.3/OpenHOYI-v0.14.3-unsigned.ipa) (~30.27 MiB): `ce78577a260878f47cf6b3a6d115d2cb1997ce853ba3aa0ec80248c39564f04d` ([Release v0.14.3](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.3)) |
 
 #### Pending Physical Hardware &amp; Paid Developer Account Acceptance
 
+- **Physical bottomless capture auto-alignment &amp; companion clock calibration (`v0.14.3`)**: verify multi-sample `GET /v1/camera/time` min-RTT calibration, hardware `CMSampleBuffer` PTS lag subtraction, on-device visual cross-correlation accuracy across varied bar lighting/framing on physical iPhone (local &amp; Wireless Companion) + iPad, and zero-scroll Align Studio anchor snapping on live extractions.
 - **Live OpenAI `/v1/responses` high-reasoning deep review (`v0.14.2`)**: run multi-step single-shot deep reviews against a real OpenAI API key with thinking enabled (e.g., `gpt-6.3-astra` at high reasoning effort) on a physical iPad/iPhone to confirm live `reasoning.encrypted_content` replay eliminates repeated `extraction_history` calls and records `responsesApi=true` / `replayedReasoning` cleanly in diagnostics.
 - **Physical camera orientation, live cloud deep review &amp; iOS background task preservation (`v0.14.1`)**: verify `AVCaptureDevice.RotationCoordinator` landscape/portrait horizon capture on physical iPhone (including Wireless Companion) and iPad, mid-recording rotation stability, landscape QR scanner preview, lossless rotated Photos export, live multi-provider single-shot deep review comparison convergence, and bounded iOS background task survival across screen lock or brief app switching.
 

@@ -734,6 +734,8 @@ struct HistoryListAndDetailView: View {
                             shotId: entry.id,
                             record: mediaRecord,
                             videoURL: store.shotVideoFileURL(forShotId: entry.id),
+                            samples: currentSamples,
+                            shotDurationMs: entry.elapsedMs ?? (currentSamples.map(\.elapsedMs).max() ?? 0),
                             compactLandscape: decision.compactLandscapeExtraction,
                             photoWallpaper: isPhotoWallpaper,
                             scrubSeekRequest: chartScrubSeekRequest,

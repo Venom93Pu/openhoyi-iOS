@@ -211,7 +211,7 @@
     hero_badge: 'Native iPad Bar Console + iPhone Companion · GPL-2.0 Open Source · Zero Tracking',
     hero_h1_line1: 'HOYI espresso craft,',
     hero_h1_line2: 'crafted natively for iPad & iPhone',
-    hero_lede: 'An independent native Apple app for HOYI espresso machines. Designed in Studio warm white and OLED pure black, v0.14.2 completes OpenAI Responses API stateless encrypted reasoning replay (reasoning.encrypted_content) and empty-filter normalization to fix multi-step reasoning amnesia without pruning tools—alongside background HOYI.AI streaming with compact status badges, horizon-level bottomless video orientation & one-tap 90° rotation, native private iCloud & coffee-hub/v1/ sync, the Extraction Lab, 5-category Settings, acoustic radar, 1–20 stage curves, and Local Wi-Fi sync. One app for both iPad and iPhone—all data stays yours.',
+    hero_lede: 'An independent native Apple app for HOYI espresso machines. Designed in Studio warm white and OLED pure black, v0.14.3 introduces three-layer video↔curve auto-alignment (multi-sample min-RTT clock calibration, hardware capture PTS lag subtraction, 100% offline visual stream cross-correlation, and a zero-scroll Align Studio with one-tap First Drip / Pump Stop anchors and ±0.1s nudges)—alongside OpenAI Responses encrypted reasoning continuity, background HOYI.AI streaming, native private iCloud & coffee-hub/v1/ sync, the Extraction Lab, 5-category Settings, acoustic radar, 1–20 stage curves, and Local Wi-Fi sync. One app for both iPad and iPhone—all data stays yours.',
     rel_spec: 'Universal iPad & iPhone Package (Unsigned IPA) · iOS 17+',
     rel_sha_label: 'SHA-256',
     copy_btn: 'Copy',
@@ -242,11 +242,11 @@
     hl2_t: '1–20 Stage Advanced Curves',
     hl2_d: 'Mix constant pressure, flow control, and pump-off bloom by weight, time, or water—with 4 built-in templates and Share v3 previews.',
     hl3_t: 'Shot Video & AI Visual Review',
-    hl3_d: 'Horizon-level capture & Wireless Companion orientation fix, adaptive portrait/landscape replay, one-tap 90° lossless rotation, and rotated 3×3 AI keyframe sheets.',
+    hl3_d: 'Multi-sample clock sync & offline visual stream auto-alignment, zero-scroll Align Studio with First Drip/Stop anchors & ±0.1s nudges, horizon-level capture, one-tap 90° rotation, and 3×3 AI keyframe sheets.',
     hl4_t: 'Preheat ETA, Acoustic Radar & Cup Wake',
     hl4_d: 'Self-learning preheat alerts, music-friendly audio espresso cues, and 5×7 OLED dim standby with cup-drop wake.',
     feat_title: 'Thoughtful tools for every cup at your bar',
-    feat_lede: 'Clean, legible, and free of clutter—from v0.14.2 OpenAI Responses reasoning continuity and background-ready HOYI.AI deep reviews to horizon-level bottomless video orientation, native private iCloud & CoffeeHub sync, the Extraction Lab, 1–20 stage curves, and Local Wi-Fi sync.',
+    feat_lede: 'Clean, legible, and free of clutter—from v0.14.3 three-layer video↔curve auto-alignment and zero-scroll Align Studio to OpenAI Responses reasoning continuity, native private iCloud & CoffeeHub sync, the Extraction Lab, 1–20 stage curves, and Local Wi-Fi sync.',
     fv14_tag: 'v0.14.0 · Native Private iCloud · CoffeeHub Bridge · Shared AI Keychain',
     fv14_title: 'Hidden Private iCloud Container, coffee-hub/v1/ Ecosystem Bridge, Freeze-Paused Aging & Opt-In Shared AI Keychain',
     fv14_desc: 'v0.14.0 establishes the shared coffee-ecosystem sync layer while keeping free Apple ID self-signing 100% intact: default builds carry zero paid entitlements and keep Local Wi-Fi + folder-picker sync working out of the box; paid Apple Developer builds unlock a hidden private Ubiquity Container for bidirectional bean/brew sync, freeze-paused degassing clocks, RoastSee & Kaffelogic read-only context, opt-in shared iCloud Keychain AI sync, and idle-gated deep links.',
@@ -343,7 +343,7 @@
     tool_sidestore: 'SideStore (Recommended)',
     tool_xcode: 'Xcode Source Build',
     ss_1_t: 'Download the Unsigned IPA & Check SHA-256',
-    ss_1_d: 'Download OpenHOYI-v0.14.2-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
+    ss_1_d: 'Download OpenHOYI-v0.14.3-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
     ss_2_t: 'Tap "+" in SideStore to Install',
     ss_2_d: 'Open SideStore (with its local loopback VPN enabled) and pick the IPA. It uses only 1 free slot and installs in seconds.',
     ss_3_t: 'Trust Your Certificate & Enable Developer Mode',
@@ -351,11 +351,11 @@
     as_1_t: 'Run AltServer on Your Computer (Same Wi-Fi)',
     as_1_d: 'Start AltServer on macOS or Windows and keep your iPad/iPhone on the same Wi-Fi network (or connected via USB).',
     as_2_t: 'Import the IPA into AltStore',
-    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.14.2-unsigned.ipa.',
+    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.14.3-unsigned.ipa.',
     as_3_t: 'Refresh Every 7 Days Without Losing Data',
     as_3_d: 'Tap Refresh over Wi-Fi before the 7-day certificate expires—no uninstall needed.',
     sl_1_t: 'Connect via USB & Drop the IPA',
-    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.14.2-unsigned.ipa.',
+    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.14.3-unsigned.ipa.',
     sl_2_t: 'Sign with Your Personal Apple ID',
     sl_2_d: 'Keep standard install mode with no extra injections and click Start.',
     sl_3_t: 'Always Renew In-Place—Never Uninstall First',
@@ -372,14 +372,14 @@
     renew_3: 'Try offline before pairing: explore the curve studio, beans, and AI advisor in built-in demo mode without touching real machine data.',
     compat_title: 'Device Support & Honest Testing Progress',
     compat_lede: 'We clearly separate what is thoroughly verified in software from what benefits from ongoing real-machine testing.',
-    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.14.2)',
-    bnd_ok_1: '790 unit tests and 17 Web Share v3 cross-codec tests pass across v0.14.2 OpenAI Responses API encrypted reasoning same-turn replay & persist stripping, empty-filter normalization & zero-PII tool diagnostics, non-destructive video rotation & rotated 3×3 keyframe sheets, plus coffee-hub/v1/ bidirectional sync, freeze-paused bean aging, opt-in shared iCloud Keychain, the Extraction Lab, 1–20 stage curves, 12 scales, LAN sync, and Open MCP.',
-    bnd_ok_2: 'v0.14.2 targeted regression dual-simulator UI suite passes 1/1 test (2/2 device runs) across iPad Pro 11" and iPhone 18 Pro Max (M5bAiWorkbenchUITests 1/1) verifying HOYI.AI workbench, background status indicators, and tool progress rows.',
-    bnd_ok_3: 'Passed Release arm64 real-device stack-depth checks (153,665 symbols, 0 bailouts, max 10,903 < 12,000), strict OpenSpec validation (Active 37/37, Archived 32/32), and full open-source privacy audits (0 findings), with zero active paid entitlements in default free-signing builds.',
+    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.14.3)',
+    bnd_ok_1: '793 unit tests and 17 Web Share v3 cross-codec tests pass across v0.14.3 multi-sample min-RTT clock probing & stop-time first-frame recovery, offline visual cross-correlation auto-alignment with shake/static rejection, semantic anchor math, plus OpenAI Responses encrypted reasoning replay, coffee-hub/v1/ bidirectional sync, the Extraction Lab, 1–20 stage curves, 12 scales, LAN sync, and Open MCP.',
+    bnd_ok_2: 'v0.14.3 targeted regression dual-simulator UI suite passes 1/1 test (2/2 device runs) across iPad Pro 11" and iPhone 18 Pro Max (M8ShotVideoCaptureUITests 1/1) verifying shot video playback, the zero-scroll Align Studio sheet, synchronized mini telemetry curve, and ±0.1s precision nudges.',
+    bnd_ok_3: 'Passed Release arm64 real-device stack-depth checks (154,838 symbols, 0 bailouts, max 10,903 < 12,000), strict OpenSpec validation (Active 37/37, Archived 33/33), and full open-source privacy audits (0 findings), with zero active paid entitlements in default free-signing builds.',
     bnd_ok_4: 'Want the full engineering test suite numbers and technical audit log? Expand the developer details at the bottom of the GitHub README.',
     bnd_wait_t: '! Pending Physical Hardware & Paid Developer Account Acceptance',
     bnd_wait_1: 'Physical machine (1.1.3–1.1.6) & Bluetooth scale runs: real-machine pressure/flow tracking accuracy on lever-cloned Schema 4 hot-switch curves and live multi-cup blind brewing, real cold-start heating slope convergence and soak cadence, live 1–20 stage hot-switching, physical scale disconnect stop, real scale cup-drop wake vs grinder/countertop vibration, after-drip learning, and ≤60°C descale checks.',
-    bnd_wait_2: 'Live OpenAI Responses reasoning, physical cameras & paid-signed iCloud / Keychain: live OpenAI /v1/responses high-reasoning deep reviews confirming encrypted reasoning replay prevents repeated history lookups, physical iPhone/iPad & Wireless Companion horizon-level capture with lossless rotated Photos export, bounded iOS background task preservation, plus paid-signed native private iCloud container (coffee-hub/v1/), opt-in shared iCloud Keychain, same-device beanhub:// ⇄ openhoyi:// deep links, Silent-Mode audio previews, Local Wi-Fi / iCloud sync, and Visualizer uploads.',
+    bnd_wait_2: 'Physical capture auto-alignment, live OpenAI Responses & paid-signed iCloud / Keychain: physical iPhone/iPad & Wireless Companion multi-sample min-RTT clock sync, hardware PTS & offline visual auto-alignment accuracy across varied bar lighting, Align Studio First Drip/Stop snapping, live OpenAI /v1/responses high-reasoning deep reviews, bounded iOS background task preservation, plus paid-signed native private iCloud container (coffee-hub/v1/), opt-in shared iCloud Keychain, same-device beanhub:// ⇄ openhoyi:// deep links, Silent-Mode audio previews, Local Wi-Fi / iCloud sync, and Visualizer uploads.',
     bnd_wait_3: 'Safety Notice: Never leave an active brew unattended. Stay beside the machine during initial runs, confirm live readings update normally, and keep the physical hardware stop within reach.',
     scale_summary: 'View All 12 Supported Bluetooth Scales (5 Brands)',
     th_brand: 'Brand & Models',
@@ -808,7 +808,7 @@
   });
 
   // =========================================================================
-  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.14.2)
+  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.14.3)
   // =========================================================================
   function hydrateLatestRelease() {
     if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
@@ -835,7 +835,7 @@
           }
         }
         if (dlBtn) {
-          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.2');
+          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.3');
         }
         if (ipa && Number.isFinite(ipa.size) && ipa.size > 0) {
           latestIpaSizeMb = (ipa.size / (1024 * 1024)).toFixed(1);
@@ -849,7 +849,7 @@
         }
       })
       .catch(() => {
-        // Repo may be private or network offline — static v0.14.2 fallback remains active and valid.
+        // Repo may be private or network offline — static v0.14.3 fallback remains active and valid.
       })
       .finally(() => clearTimeout(timer));
   }

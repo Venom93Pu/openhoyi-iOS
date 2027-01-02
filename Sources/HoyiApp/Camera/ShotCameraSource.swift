@@ -229,6 +229,7 @@ struct ShotCameraCompletedClip: Equatable, Hashable, Sendable {
     let videoFileURL: URL?
     let durationMs: Int64
     let videoStartOffsetMs: Int64
+    let firstFrameCapturedAtMs: Int64?
     let calibrationState: ShotMediaCalibrationState
     let calibrationRttMs: Int?
     let width: Int
@@ -250,6 +251,7 @@ struct ShotCameraCompletedClip: Equatable, Hashable, Sendable {
         videoFileURL: URL?,
         durationMs: Int64,
         videoStartOffsetMs: Int64,
+        firstFrameCapturedAtMs: Int64? = nil,
         calibrationState: ShotMediaCalibrationState,
         calibrationRttMs: Int? = nil,
         width: Int,
@@ -270,6 +272,7 @@ struct ShotCameraCompletedClip: Equatable, Hashable, Sendable {
         self.videoFileURL = videoFileURL
         self.durationMs = max(0, durationMs)
         self.videoStartOffsetMs = videoStartOffsetMs
+        self.firstFrameCapturedAtMs = firstFrameCapturedAtMs
         self.calibrationState = calibrationState
         self.calibrationRttMs = calibrationRttMs
         self.width = max(0, width)
