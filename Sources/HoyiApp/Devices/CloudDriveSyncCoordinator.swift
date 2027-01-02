@@ -23,7 +23,12 @@ private enum CloudDriveFolderIO {
     }
 
     enum SyncOutcome: Sendable {
-        case succeeded(summary: CloudDriveSyncSummary, label: String?, refreshedBookmark: Data?)
+        case succeeded(
+            summary: CloudDriveSyncSummary,
+            label: String?,
+            refreshedBookmark: Data?,
+            coffeeHubOutcome: CoffeeHubSyncOutcome?
+        )
         case pausedBrewing
         case permissionLost(String)
         case failed(String)
@@ -103,13 +108,103 @@ private enum CloudDriveFolderIO {
             return .succeeded(
                 summary: summary,
                 label: label,
-                refreshedBookmark: refreshedBookmark
+                refreshedBookmark: refreshedBookmark,
+                coffeeHubOutcome: nil
             )
         } catch CloudDriveSyncError.extractionActive {
             return .pausedBrewing
         } catch {
             let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
             return CloudDriveFolderAccess.isPermissionError(error) ? .permissionLost(message) : .failed(message)
+        }
+    }
+
+    static func runNativePrivateUbiquitySynchronize(
+        availability: NativeUbiquityContainerAvailability,
+        sandbox: StorageSandbox,
+        deviceId: String,
+        syncAppearanceAndWallpaper: Bool,
+        aiBridge: (any CloudDriveAiSyncBridge)?,
+        coffeeHubAiBridge: (any CoffeeHubAiProfileSyncBridge)?,
+        unsettledShotIds: Set<String>,
+        isExtractionActive: @escaping @Sendable () -> Bool
+    ) async -> SyncOutcome {
+        guard availability.isAvailable,
+              let containerId = availability.configuredIdentifier,
+              let containerRoot = availability.containerRootURL,
+              let openHoyiV1Root = availability.openHoyiV1RootURL else {
+            return .failed("Native iCloud container unavailable")
+        }
+
+        do {
+            let transport = try NativeUbiquityContainerTransport(
+                containerIdentifier: containerId,
+                containerRootURL: containerRoot
+            )
+            let coffeeHubDeviceId = CoffeeHubSyncDeviceId.normalized(from: deviceId)
+            let coffeeHubEngine = CoffeeHubBridgeEngine(
+                sandbox: sandbox,
+                deviceId: coffeeHubDeviceId,
+                transport: transport,
+                aiProfileBridge: coffeeHubAiBridge
+            )
+            let coffeeHubOutcome = try await coffeeHubEngine.synchronize(
+                isShotActiveOrUnsettled: isExtractionActive,
+                unsettledShotIds: unsettledShotIds
+            )
+
+            try await transport.ensureDirectory(relativePath: CoffeeHubSyncSpec.openHoyiContainerSubpath)
+
+            let cloudEngine = CloudDriveSyncEngine(
+                sandbox: sandbox,
+                deviceId: deviceId,
+                aiBridge: aiBridge
+            )
+            let openHoyiSummary = try await cloudEngine.synchronize(
+                syncRootURL: openHoyiV1Root,
+                syncAppearanceAndWallpaper: syncAppearanceAndWallpaper,
+                isExtractionActive: isExtractionActive,
+                transportMode: .nativePrivateUbiquity,
+                externalShotTombstones: coffeeHubOutcome.deletedBrewTombstones
+            )
+
+            let combined = CloudDriveSyncSummary(
+                shotsUploaded: openHoyiSummary.shotsUploaded + coffeeHubOutcome.brewsPublished,
+                shotsDownloaded: openHoyiSummary.shotsDownloaded,
+                shotsDeleted: openHoyiSummary.shotsDeleted,
+                curvesMerged: openHoyiSummary.curvesMerged,
+                sequencesMerged: openHoyiSummary.sequencesMerged,
+                journalMerged: max(openHoyiSummary.journalMerged, coffeeHubOutcome.overlaysMerged),
+                shotReviewsMerged: openHoyiSummary.shotReviewsMerged,
+                beanEventsMerged: max(openHoyiSummary.beanEventsMerged, coffeeHubOutcome.ledgerEventsMerged),
+                beanMetadataMerged: max(openHoyiSummary.beanMetadataMerged, coffeeHubOutcome.lotsMerged),
+                preferenceGroupsMerged: openHoyiSummary.preferenceGroupsMerged,
+                wallpaperSynced: openHoyiSummary.wallpaperSynced,
+                aiSessionsMerged: openHoyiSummary.aiSessionsMerged,
+                aiProfilesMerged: max(openHoyiSummary.aiProfilesMerged, coffeeHubOutcome.aiProfilesMerged),
+                aiReportsMerged: openHoyiSummary.aiReportsMerged,
+                peerDeviceCount: max(openHoyiSummary.peerDeviceCount, coffeeHubOutcome.peerDeviceCount),
+                pendingCloudDownloads: openHoyiSummary.pendingCloudDownloads + coffeeHubOutcome.pendingCloudDownloads,
+                localChangesApplied: openHoyiSummary.localChangesApplied
+                    || coffeeHubOutcome.localChangesApplied
+                    || !coffeeHubOutcome.remoteAiProfileChanges.isEmpty,
+                syncedAtMs: max(openHoyiSummary.syncedAtMs, coffeeHubOutcome.syncedAtMs)
+            )
+            return .succeeded(
+                summary: combined,
+                label: nil,
+                refreshedBookmark: nil,
+                coffeeHubOutcome: coffeeHubOutcome
+            )
+        } catch CoffeeHubBridgeError.shotActiveOrUnsettled {
+            return .pausedBrewing
+        } catch CloudDriveSyncError.extractionActive {
+            return .pausedBrewing
+        } catch CoffeeHubBridgeError.manifestEvictedPendingDownload {
+            return .failed("iCloud CoffeeHub manifest is downloading")
+        } catch {
+            let message = CloudDriveFolderAccess.nonSensitiveErrorCodeSummary(for: error)
+            return .failed(message)
         }
     }
 
@@ -133,15 +228,31 @@ final class CloudDriveSyncCoordinator {
     private let settingsKey: String
 
     private(set) var settings: CloudDriveSyncSettings
+    private(set) var nativeContainerAvailability: NativeUbiquityContainerAvailability
     private(set) var isSyncing: Bool = false
     private(set) var lastRunResult: CloudDriveSyncRunResult?
+    private(set) var lastCoffeeHubOutcome: CoffeeHubSyncOutcome?
     private(set) var hasPendingDeferredSync: Bool = false
     private(set) var activeTriggerReason: String?
 
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
+    @ObservationIgnored private let metadataObserver = NativeUbiquityMetadataObserver()
 
     var folderDisplayName: String? {
         settings.folderLabel
+    }
+
+    var isNativePrivateUbiquityAvailable: Bool {
+        nativeContainerAvailability.isAvailable
+    }
+
+    /// Resolves the effective runtime sync transport mode, always falling back safely to
+    /// `.folderBookmark` when the current build lacks a valid paid native Ubiquity container.
+    var effectiveTransportMode: CloudSyncTransportMode {
+        if settings.transportMode == .nativePrivateUbiquity && nativeContainerAvailability.isAvailable {
+            return .nativePrivateUbiquity
+        }
+        return .folderBookmark
     }
 
     var hasAuthorizedFolder: Bool {
@@ -149,8 +260,19 @@ final class CloudDriveSyncCoordinator {
         return settings.lastOutcome != .permissionLost
     }
 
+    /// True whenever the currently selected sync transport has a usable target (either a live
+    /// paid native Ubiquity container or an authorized zero-entitlement iCloud Drive folder).
+    var hasReadySyncTarget: Bool {
+        switch effectiveTransportMode {
+        case .nativePrivateUbiquity:
+            return nativeContainerAvailability.isAvailable
+        case .folderBookmark:
+            return hasAuthorizedFolder
+        }
+    }
+
     var isPermissionLost: Bool {
-        settings.lastOutcome == .permissionLost
+        effectiveTransportMode == .folderBookmark && settings.lastOutcome == .permissionLost
     }
 
     var shortDeviceId: String {
@@ -168,6 +290,7 @@ final class CloudDriveSyncCoordinator {
         self.userDefaults = userDefaults
         self.bookmarkKey = "openhoyi.clouddrive.folderBookmark.\(namespace)"
         self.settingsKey = "openhoyi.clouddrive.settings.\(namespace)"
+        self.nativeContainerAvailability = NativeUbiquityContainerAccess.resolveAvailability()
 
         if let data = userDefaults.data(forKey: settingsKey),
            let decoded = try? JSONDecoder().decode(CloudDriveSyncSettings.self, from: data) {
@@ -177,6 +300,51 @@ final class CloudDriveSyncCoordinator {
             self.settings = initial
             persistSettings()
         }
+    }
+
+    @discardableResult
+    func refreshNativeContainerAvailability() -> NativeUbiquityContainerAvailability {
+        let resolved = NativeUbiquityContainerAccess.resolveAvailability()
+        nativeContainerAvailability = resolved
+        return resolved
+    }
+
+    func setTransportMode(_ mode: CloudSyncTransportMode) {
+        let resolvedMode: CloudSyncTransportMode = (mode == .nativePrivateUbiquity && nativeContainerAvailability.isAvailable)
+            ? .nativePrivateUbiquity
+            : .folderBookmark
+        guard settings.transportMode != resolvedMode else { return }
+        cancelDebouncedSync()
+        if resolvedMode != .nativePrivateUbiquity {
+            stopNativeMetadataObservation()
+        } else if settings.lastOutcome == .permissionLost {
+            settings.lastOutcome = .none
+            settings.lastError = nil
+        }
+        settings.transportMode = resolvedMode
+        persistSettings()
+    }
+
+    func startNativeMetadataObservationIfNeeded(
+        runtimeMode: AppRuntimeMode,
+        onRemoteChange: @escaping @MainActor () -> Void
+    ) {
+        guard runtimeMode == .live,
+              settings.enabled,
+              effectiveTransportMode == .nativePrivateUbiquity else {
+            metadataObserver.stop()
+            return
+        }
+        guard !metadataObserver.active else { return }
+        _ = metadataObserver.start {
+            Task { @MainActor in
+                onRemoteChange()
+            }
+        }
+    }
+
+    func stopNativeMetadataObservation() {
+        metadataObserver.stop()
     }
 
     // MARK: - Folder Authorization & Settings
@@ -219,6 +387,7 @@ final class CloudDriveSyncCoordinator {
     func setEnabled(_ enabled: Bool) {
         if !enabled {
             cancelDebouncedSync()
+            stopNativeMetadataObservation()
             hasPendingDeferredSync = false
         }
         settings.enabled = enabled
@@ -231,6 +400,10 @@ final class CloudDriveSyncCoordinator {
     }
 
     func refreshAccessStatus() async -> Bool {
+        let availability = refreshNativeContainerAvailability()
+        if effectiveTransportMode == .nativePrivateUbiquity {
+            return availability.isAvailable
+        }
         guard let bookmark = userDefaults.data(forKey: bookmarkKey), !bookmark.isEmpty else {
             if settings.folderLabel != nil || settings.enabled {
                 settings.markPermissionLost(error: "Sync folder bookmark missing")
@@ -278,7 +451,7 @@ final class CloudDriveSyncCoordinator {
         reason: String,
         action: @escaping @MainActor () async -> Void
     ) {
-        guard settings.enabled, hasAuthorizedFolder else { return }
+        guard settings.enabled, hasReadySyncTarget else { return }
         debounceTask?.cancel()
         debounceTask = Task { @MainActor [weak self] in
             do {
@@ -309,11 +482,14 @@ final class CloudDriveSyncCoordinator {
         isManual: Bool,
         isExtractionActiveOrBusy: @escaping @Sendable () -> Bool,
         aiBridge: (any CloudDriveAiSyncBridge)?,
+        coffeeHubAiBridge: (any CoffeeHubAiProfileSyncBridge)? = nil,
+        unsettledShotIds: Set<String> = [],
         reason: String
     ) async -> CloudDriveSyncRunResult {
         // Hard isolation: strictly refuse Mock sandbox.
         guard runtimeMode == .live && sandbox.mode == .live else {
             cancelDebouncedSync()
+            stopNativeMetadataObservation()
             hasPendingDeferredSync = false
             lastRunResult = .pausedMock
             return .pausedMock
@@ -338,24 +514,37 @@ final class CloudDriveSyncCoordinator {
             return .pausedBrewing
         }
 
-        if settings.lastOutcome == .permissionLost {
-            let msg = settings.lastError ?? "Sync folder permission lost"
-            let res = CloudDriveSyncRunResult.permissionLost(msg)
-            lastRunResult = res
-            return res
-        }
+        let activeMode = effectiveTransportMode
+        let currentAvailability = nativeContainerAvailability
+        let bookmark: Data?
 
-        guard let bookmark = userDefaults.data(forKey: bookmarkKey), !bookmark.isEmpty else {
-            if settings.folderLabel != nil || settings.enabled {
-                let msg = "Sync folder bookmark missing"
-                settings.markPermissionLost(error: msg)
-                persistSettings()
+        if activeMode == .nativePrivateUbiquity {
+            guard currentAvailability.isAvailable else {
+                lastRunResult = .skippedNoFolder
+                return .skippedNoFolder
+            }
+            bookmark = nil
+        } else {
+            if settings.lastOutcome == .permissionLost {
+                let msg = settings.lastError ?? "Sync folder permission lost"
                 let res = CloudDriveSyncRunResult.permissionLost(msg)
                 lastRunResult = res
                 return res
             }
-            lastRunResult = .skippedNoFolder
-            return .skippedNoFolder
+
+            guard let storedBookmark = userDefaults.data(forKey: bookmarkKey), !storedBookmark.isEmpty else {
+                if settings.folderLabel != nil || settings.enabled {
+                    let msg = "Sync folder bookmark missing"
+                    settings.markPermissionLost(error: msg)
+                    persistSettings()
+                    let res = CloudDriveSyncRunResult.permissionLost(msg)
+                    lastRunResult = res
+                    return res
+                }
+                lastRunResult = .skippedNoFolder
+                return .skippedNoFolder
+            }
+            bookmark = storedBookmark
         }
 
         isSyncing = true
@@ -369,25 +558,45 @@ final class CloudDriveSyncCoordinator {
         let deviceId = settings.deviceId
         let syncAppearance = settings.syncAppearanceAndWallpaper
 
-        let outcome = await Task.detached(priority: .utility) {
-            await CloudDriveFolderIO.runSynchronize(
-                bookmarkData: bookmark,
-                sandbox: sandbox,
-                deviceId: deviceId,
-                syncAppearanceAndWallpaper: syncAppearance,
-                aiBridge: aiBridge,
-                isExtractionActive: isExtractionActiveOrBusy
-            )
-        }.value
+        let outcome: CloudDriveFolderIO.SyncOutcome
+        if activeMode == .nativePrivateUbiquity {
+            outcome = await Task.detached(priority: .utility) {
+                await CloudDriveFolderIO.runNativePrivateUbiquitySynchronize(
+                    availability: currentAvailability,
+                    sandbox: sandbox,
+                    deviceId: deviceId,
+                    syncAppearanceAndWallpaper: syncAppearance,
+                    aiBridge: aiBridge,
+                    coffeeHubAiBridge: coffeeHubAiBridge,
+                    unsettledShotIds: unsettledShotIds,
+                    isExtractionActive: isExtractionActiveOrBusy
+                )
+            }.value
+        } else if let bookmark {
+            outcome = await Task.detached(priority: .utility) {
+                await CloudDriveFolderIO.runSynchronize(
+                    bookmarkData: bookmark,
+                    sandbox: sandbox,
+                    deviceId: deviceId,
+                    syncAppearanceAndWallpaper: syncAppearance,
+                    aiBridge: aiBridge,
+                    isExtractionActive: isExtractionActiveOrBusy
+                )
+            }.value
+        } else {
+            lastRunResult = .skippedNoFolder
+            return .skippedNoFolder
+        }
 
         switch outcome {
-        case .succeeded(let summary, let label, let refreshedBookmark):
+        case .succeeded(let summary, let label, let refreshedBookmark, let coffeeHubOutcome):
             if let refreshedBookmark {
                 userDefaults.set(refreshedBookmark, forKey: bookmarkKey)
             }
             if let label, settings.folderLabel != label {
                 settings.folderLabel = label
             }
+            lastCoffeeHubOutcome = coffeeHubOutcome
             settings.recordSuccess(summary: summary)
             persistSettings()
             let res = CloudDriveSyncRunResult.succeeded(summary)

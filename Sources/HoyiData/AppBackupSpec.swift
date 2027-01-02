@@ -335,6 +335,7 @@ public enum AppBackupSpec {
         "open_mcp_service",
         "lan_device_identity",
         "visualizer_credentials_v1",
+        "coffeehub_cache/",
     ]
 
     static let coreFileSet: Set<String> = Set(coreFiles)

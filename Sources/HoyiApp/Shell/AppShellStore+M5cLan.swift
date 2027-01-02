@@ -104,6 +104,7 @@ extension AppShellStore {
             )
             await attachLanFullSyncHostBridgeIfEligible(to: coordinator)
             await attachShotCameraServerDelegateIfAvailable(to: coordinator)
+            await coordinator.engine.openMcpToolRegistry.setCoffeeHubLabRoastCache(coffeeHubLabRoastCacheStore)
         }
         syncIdleTimer()
         forwardCurrentDeviceTelemetryToLanIfActive()
@@ -137,6 +138,7 @@ extension AppShellStore {
             setLanCoordinatorInternal(coordinator)
             await attachLanFullSyncHostBridgeIfEligible(to: coordinator)
             await attachShotCameraServerDelegateIfAvailable(to: coordinator)
+            await coordinator.engine.openMcpToolRegistry.setCoffeeHubLabRoastCache(coffeeHubLabRoastCacheStore)
             await coordinator.bootstrap(isForeground: appInForegroundInternal)
             guard runtimeMode == targetMode, sandbox == targetSandbox else {
                 await coordinator.teardownForSandboxSwitch()

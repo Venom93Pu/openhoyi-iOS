@@ -6,7 +6,7 @@
 
 **A native SwiftUI control center for HOYI espresso machines on iPad &amp; iPhone**
 
-[![Latest Release](https://img.shields.io/badge/Release-v0.13.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.13.0)
+[![Latest Release](https://img.shields.io/badge/Release-v0.14.0-111111?style=flat-square)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.0)
 [![License](https://img.shields.io/badge/License-GPL--2.0-2E7D32?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2017%2B-0A84FF?style=flat-square)](#3-step-free-self-signing-install)
 [![Swift](https://img.shields.io/badge/Built%20with-Swift%206%20%C2%B7%20SwiftUI-F05138?style=flat-square)](#build-from-source)
@@ -18,7 +18,7 @@
 
 ---
 
-OpenHOYI for iOS &amp; iPadOS is an independently built, pure Swift / SwiftUI client designed to turn an iPad into a clear countertop espresso console while adapting cleanly to iPhone portrait and landscape screens. One Universal installer covers both iPad and iPhone using just **1 free Apple ID signing slot**. Zero third-party analytics—your passwords and API keys never leave your device.
+OpenHOYI for iOS &amp; iPadOS is an independently built, pure Swift / SwiftUI client designed to turn an iPad into a clear countertop espresso console while adapting cleanly to iPhone portrait and landscape screens. One Universal installer covers both iPad and iPhone using just **1 free Apple ID signing slot**. Zero third-party analytics—your machine passwords and API keys stay local to your device by default.
 
 > Sincere thanks to the upstream Android open-source project [boolean93/openhoyi](https://github.com/boolean93/openhoyi) (GPL-2.0) for pioneering protocol analysis and product ideas. This repository is an independent native iOS / iPadOS implementation, **not an official HOYI app and not endorsed by the manufacturer**.
 
@@ -124,10 +124,11 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 - **Export AI reports as HD long images &amp; combine with shot curves**: Turn any AI analysis into a crisp 1080px Porcelain or Obsidian long poster with optional 6+1 extraction curve, bean notes, puck summary, and bar signature—or toggle **Include AI Report** right inside the Shot Share poster workbench. Save to Photos, share via iOS Share Sheet, or copy clean text in one tap.
 - **Three-way curve collaboration**: Ask AI to draft a starting curve for your active bean from inside the editor, fine-tune an AI curve proposal with the wizard or tap-to-edit chart, or send a work-in-progress draft to AI for feedback.
 
-### Local Wi-Fi Direct Sync + iCloud Drive Across Devices
-- **One-tap incremental Wi-Fi sync (no folder picker or paid account needed)**: Turn on **Act as Sync Host** on one device and pair another device on the same Wi-Fi via automatic discovery + 6-digit PIN, QR code, or host approval. Shot history, raw telemetry curves and stage-transition markers, traditional and 1–20 stage custom curves, pour sequences, beans (including soft-delete status), default bean, themes/wallpapers, text-only AI chats, and **saved AI analysis reports** all sync incrementally—working reliably even with third-party re-signing tools while staying backward-compatible with older peers.
-- **iCloud Drive folder sync kept as an option**: On Xcode / AltStore / SideStore setups where the system Files folder picker is available, you can still point your devices to a shared iCloud Drive subfolder.
-- **Secrets stay local**: Machine passwords, AI keys, LAN pairing tokens, and offline demo data stay strictly in each device's local Keychain and are never synced. Full ZIP export/import (including stage-marker sidecars) also stays compatible with Android OpenHOYI backups.
+### Local Wi-Fi Direct Sync + Native Private iCloud &amp; CoffeeHub Bridge (v0.14.0)
+- **One-tap incremental Wi-Fi sync (zero regression for free self-signing)**: Turn on **Act as Sync Host** on one device and pair another device on the same Wi-Fi via automatic discovery + 6-digit PIN, QR code, or host approval. Shot history, raw telemetry curves and stage-transition markers, traditional and 1–20 stage custom curves, pour sequences, beans (including soft-delete and freeze-paused aging state), default bean, themes/wallpapers, text-only AI chats, and **saved AI analysis reports** all sync incrementally—working reliably even with free Apple IDs and third-party re-signing while staying backward-compatible with older peers.
+- **Native private-scope iCloud container &amp; `coffee-hub/v1/` ecosystem bridge (paid signing opt-in)**: Default builds carry zero paid entitlements so free self-signing stays untouched. When signed with a paid Apple Developer account using [`Config/OpenHOYI.entitlements.example`](Config/OpenHOYI.entitlements.example), OpenHOYI unlocks a hidden private Ubiquity Container (`NSUbiquitousContainerIsDocumentScopePublic = false`, never cluttering the Files app) to exchange bean lots, **freeze-paused degassing clocks** (`frozenSinceISO` + accumulated frozen days), deduplicated brew ledgers, and tasting notes over `coffee-hub/v1/` with compatible bean-hub apps. Read-only **RoastSee Fusion** lab metrics and **Kaffelogic Nano 7** roast summaries surface in bean details, HOYI.AI, and Open MCP, alongside idle-gated `openhoyi://brew` ↔ `beanhub://bean` deep links (refusing automatic switches while brewing or preheating).
+- **Opt-in shared iCloud Keychain AI credential sync (off by default)**: Paid-signed builds can opt in under **Settings → HOYI.AI Advisor** to share AI provider profiles and API keys across iPad and iPhone on the same Apple ID (never written to plaintext cloud folders or ZIP backups), automatically rotating visual consent Grant v2 epochs whenever a key updates. Machine passwords, LAN pairing tokens, and offline demo data always remain strictly local.
+- **iCloud Drive folder sync &amp; Android-compatible backups kept**: Free-account devices with Files folder-picker support can still sync via a shared iCloud Drive subfolder, and full ZIP export/import (including stage-marker sidecars) remains compatible with Android OpenHOYI backups.
 
 ### Frameless Home Bean Menu, Smart Grind Recommendations &amp; Open Ecosystem
 - **Frameless Home Bean Menu &amp; history-weighted grind guidance**: Open today's bean menu right from the top of Home. Without changing storage schemas, the app computes a recency- and rating-weighted reference grind from your actual brew logs (separating espresso from filter, down-weighting low-rated outliers, and surfacing your latest next-shot adjustment note), falling back to each bean's **Initial reference grind** when no logs exist, with an optional toggle to show or hide grind rows on front cards.
@@ -141,7 +142,7 @@ Captured directly from the native app on iPad landscape and iPhone portrait, sho
 One Universal installer covers both **iPad and iPhone** and uses just **1 free Apple ID App ID**—no jailbreak and no paid Apple Developer account required.
 
 1. **Download the unsigned IPA**
-   Download [`OpenHOYI-v0.13.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.13.0/OpenHOYI-v0.13.0-unsigned.ipa) from [GitHub Releases (v0.13.0)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.13.0) (and optionally verify integrity with `SHA256SUMS.txt` on the same page).
+   Download [`OpenHOYI-v0.14.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.0/OpenHOYI-v0.14.0-unsigned.ipa) from [GitHub Releases (v0.14.0)](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.0) (and optionally verify integrity with `SHA256SUMS.txt` on the same page).
 2. **Install with your preferred sideloading tool**
    - **SideStore (recommended, computer-free refresh)**: Open SideStore on your iPad/iPhone, tap `+`, and choose the downloaded IPA.
    - **AltStore**: Run AltServer on macOS/Windows over the same Wi-Fi (or USB) and import the IPA in AltStore.
@@ -201,29 +202,30 @@ All core logic, safety guards, and iPad/iPhone UI flows have been verified throu
 
 - Live **1–20 stage advanced curve real-time hot-switching** (`0x02`) on a physical HOYI machine (`1.1.3`–`1.1.6`) across pressure, follow, flow, and bloom transitions—plus real cold-start boiler heating slope convergence, physical Bluetooth scale mid-shot disconnect emergency stop, mid-shot BLE recovery, real scale tare and adaptive drip-lag learning, and guided descaling checks;
 - Real-device audio, notifications, brightness, and vibration handling: physical Silent-Mode audio previews across all three sound channels, CoreAudio background music mixing/ducking and Bluetooth speaker DAC wake feel, Taptic Engine feedback, iPhone lock-screen and Apple Watch preheat local notification delivery, real `UIScreen.brightness` dimming and restoration on exit/background/alarm, and physical Bluetooth scale cup-drop wake vs grinder/countertop vibration rejection;
-- Local Wi-Fi auto-discovery, 6-digit PIN / QR pairing, and full incremental sync between physical iPads/iPhones, long-term iCloud Drive folder sync, plus local-network Bonjour discovery for BeanShelf and Open MCP;
+- Local Wi-Fi auto-discovery, 6-digit PIN / QR pairing, and full incremental sync between physical iPads/iPhones, long-term iCloud Drive folder sync, paid-developer native private iCloud container (`coffee-hub/v1/`) sync, opt-in shared iCloud Keychain AI sync, same-device `beanhub://` ↔ `openhoyi://` deep links, plus local-network Bonjour discovery for BeanShelf and Open MCP;
 - Physical iPhone/iPad camera recording (focus/AE-AF lock and torch), iPadOS 17+ USB-C external UVC cameras, cross-device physical iPad ↔ iPhone Wireless Camera Companion recording/transfer, physical ESP32-CAM / Raspberry Pi `OpenHOYI Shot Camera v1` cameras, and live multimodal API visual reviews;
 - On-device Siri / Shortcuts invocation, paid live AI provider calls, and direct Visualizer.coffee uploads;
 
 Please stay beside the machine during your first real runs and report any hardware quirks via [GitHub Issues](https://github.com/Venom93Pu/openhoyi-iOS/issues).
 
 <details>
-<summary><strong>Developer Verification &amp; Release Audit Details (v0.13.0)</strong></summary>
+<summary><strong>Developer Verification &amp; Release Audit Details (v0.14.0)</strong></summary>
 
-#### Automated Gates &amp; Audits (`v0.13.0` · Verified in Unit Tests / Mock / Simulators)
+#### Automated Gates &amp; Audits (`v0.14.0` · Verified in Unit Tests / Mock / Simulators)
 
 | Check | Result |
 |---|---|
-| SwiftPM unit tests (8 test targets) | **757 / 757 PASS** (48 XCTest + 709 Swift Testing: `HoyiProtocolTests` 54, `HoyiSessionTests` 72, `HoyiBluetoothTests` 81, `HoyiDataTests` 207, `HoyiDiagnosticsTests` 18, `HoyiPresentationTests` 143, `HoyiAITests` 107, `HoyiNetworkTests` 75 — adding `LeverToAutoCurveFitterTests`, `ShotConsistencyScorerTests`, `ShotPhasePortraitProjectionTests`, `BlindCuppingStoreTests`, `DomainReadOnlyExtractionLabTests`, and `ExtractionLabAiPromptTests`) |
+| SwiftPM unit tests (8 test targets) | **782 / 782 PASS** (48 XCTest + 734 Swift Testing: `HoyiProtocolTests` 54, `HoyiSessionTests` 72, `HoyiBluetoothTests` 81, `HoyiDataTests` 221, `HoyiDiagnosticsTests` 18, `HoyiPresentationTests` 143, `HoyiAITests` 118, `HoyiNetworkTests` 75 — adding `CoffeeHubBridgeTests`, `DomainReadOnlyQueryCoffeeHubTests`, `SharedAiKeychainBridgeTests`, and `AiPromptCoffeeHubContextTests`, zero warnings) |
 | Web Share v3 cross-codec tests (Node) | **17 / 17 PASS** (`scripts/test_web_curve_v3.mjs`; `node --check website/curve/curve.js` &amp; `website/app.js` OK, zero RUM/analytics) |
-| Dual-simulator sharded Mock XCUITests (iPad Pro 11" M5 + iPhone 18 Pro Max) | `v0.13.0` core &amp; regression shard **10 / 10 tests (20 / 20 device runs) PASS**: `M9ExtractionLabUITests` 3/3 (iPad 134.9s / iPhone 126.4s covering P–Q switch, consistency, 3-tier clone → Advanced Curve Editor, 4-step anti-spoiler blind cupping &amp; 5-group Settings parity), `M8ShotVideoCaptureUITests` 3/3 (iPad 239.2s / iPhone 244.3s), `M2SettingsAndBackupUITests` 4/4 (3/4 + targeted picker re-run PASS on both devices) |
-| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `146,233` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 10,903` (`OVER_12K = 0`, highest new v0.13.0 view `4,914`, well below the `< 12,000` real-device 1 MB stack limit) |
-| OpenSpec strict validation &amp; `Info.plist` | Active **35 / 35 PASS** &amp; Archived **29 / 29 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist: OK` (zero new permissions, zero `.entitlements`, 23 `PreferenceGroup` cases unchanged) |
+| Dual-simulator sharded Mock XCUITests (iPad Pro 11" M5 + iPhone 18 Pro Max) | `v0.14.0` targeted core &amp; regression shard **6 / 6 tests (12 / 12 device runs) PASS**: `M2BeansAndHistoryUITests` 1/1 (iPad 141.0s / iPhone 127.1s), `M2SettingsAndBackupUITests` 4/4 (iPad 129.3s / iPhone 152.4s), `M5bAiWorkbenchUITests` 1/1 (iPad 197.5s / iPhone 221.9s) verifying bean hub, sync settings, and free-signing fallback parity |
+| Release `arm64` SwiftUI stack-depth audit (`scripts/audit_release_stack_depth.py`) | **`RELEASE_STACK_DEPTH_AUDIT_OK`**: `152,951` symbols, `DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED = 10,903` (`OVER_12K = 0`, well below the `< 12,000` real-device 1 MB stack limit) |
+| OpenSpec strict validation &amp; `Info.plist` | Active **36 / 36 PASS** &amp; Archived **30 / 30 PASS** (0 errors, 0 warnings); `plutil -lint Config/Info.plist` &amp; `Config/OpenHOYI.entitlements.example` OK (zero active `.entitlements` in default free-signing builds, 23 `PreferenceGroup` cases unchanged) |
 | Public safety &amp; privacy audit (`scripts/audit_public_safety.py`) | **0 findings** (across remotes, git config, commit history, and tracked/historical blobs) |
-| Release Unsigned IPA SHA-256 | [`OpenHOYI-v0.13.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.13.0/OpenHOYI-v0.13.0-unsigned.ipa) (~29.29 MiB): `56bdf600da91b9b1a9b3e230120769d212fa12c31cd12758b372367c790cb352` ([Release v0.13.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.13.0)) |
+| Release Unsigned IPA SHA-256 | [`OpenHOYI-v0.14.0-unsigned.ipa`](https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.0/OpenHOYI-v0.14.0-unsigned.ipa) (~29.99 MiB): `8c705ed1aad2d68cdce0b32530d785e1be5f676a8018efcde95d49072525afe5` ([Release v0.14.0](https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.0)) |
 
-#### Pending Physical Hardware &amp; Live Network Acceptance
+#### Pending Physical Hardware &amp; Paid Developer Account Acceptance
 
+- **Paid Apple Developer native private iCloud &amp; shared Keychain (`v0.14.0`)**: after signing with a paid Apple Developer account and `Config/OpenHOYI.entitlements`, verify cross-device private-scope Ubiquity Container (`coffee-hub/v1/`) sync, offline conflict convergence, cold `.icloud` placeholder materialization, opt-in `coffeehub.ai.keys.v1` shared iCloud Keychain rotation + Grant v2 invalidation, and same-device `beanhub://bean/<id>` ↔ `openhoyi://brew?beanId=<id>` deep-link handoff &amp; active-brew safety blocking.
 - **Physical lever-cloned hot-switch tracking &amp; live multi-cup blind brewing (`v0.13.0`)**: real-machine pressure/flow tracking accuracy when running cloned Schema 4 multi-stage curves via `0x02` hot-switching on a physical HOYI (`1.1.3`–`1.1.6`), plus live back-to-back 2–3 cup blind cupping with physical hardware and live HOYI.AI interpretation.
 
 - **Physical Silent-Mode audio previews, CoreAudio mixing/ducking &amp; Bluetooth DAC feel (`v0.12.1`)**: audible playback on physical iPhone/iPad with Silent Mode engaged across all three sound previews, clean background music mixing &amp; `.duckOthers` restoration, `< 3%` media-volume hint behavior, and clean Bluetooth speaker attack with the `35 ms` DAC wake lead-in.

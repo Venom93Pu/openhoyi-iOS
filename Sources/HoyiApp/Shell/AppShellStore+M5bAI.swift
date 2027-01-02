@@ -122,6 +122,69 @@ extension AppShellStore {
         activeAiWorkbenchRequest = nil
     }
 
+    // MARK: - Opt-In Shared iCloud Keychain AI Credentials (`coffeehub.ai.keys.v1`)
+
+    func enableSharedAiKeychainSync() async throws -> [SharedAiKeyConflict] {
+        guard runtimeMode == .live, let ai = aiCoordinator else {
+            throw SharedAiKeychainError.unavailable
+        }
+        let profileIds = ai.profiles.map(\.id)
+        var remoteUpdatedAt: [String: Int64] = [:]
+        for (id, sharedProfile) in coffeeHubLabRoastSnapshot.aiProfilesById where sharedProfile.keyUpdatedAtMs > 0 {
+            remoteUpdatedAt[id] = sharedProfile.keyUpdatedAtMs
+        }
+        let conflicts = try ai.keyStore.enableSharedKeychainSync(
+            profileIds: profileIds,
+            sharedKeyUpdatedAtMs: remoteUpdatedAt
+        )
+        sharedAiKeychainSyncRevision &+= 1
+        if conflicts.isEmpty {
+            await ai.refreshAfterSharedKeychainChange()
+            notifyCloudDriveLocalChange(reason: "shared_ai_keychain_enabled")
+        }
+        return conflicts
+    }
+
+    @discardableResult
+    func resolveSharedAiKeychainConflicts(
+        _ resolutions: [String: SharedAiKeyConflictResolution]
+    ) async throws -> Set<String> {
+        guard runtimeMode == .live, let ai = aiCoordinator else {
+            throw SharedAiKeychainError.unavailable
+        }
+        let profileIds = Set(ai.profiles.map(\.id))
+        var remoteMetadata: [String: AiKeyRevisionMetadata] = [:]
+        for (id, sharedProfile) in coffeeHubLabRoastSnapshot.aiProfilesById
+            where !sharedProfile.keyRevision.isEmpty {
+            remoteMetadata[id] = AiKeyRevisionMetadata(
+                profileId: id,
+                keyRevision: sharedProfile.keyRevision,
+                keyUpdatedAtMs: sharedProfile.keyUpdatedAtMs
+            )
+        }
+        let rotated = try ai.keyStore.resolveSharedKeychainConflicts(
+            resolutions,
+            profileIds: profileIds,
+            sharedKeyMetadata: remoteMetadata
+        )
+        sharedAiKeychainSyncRevision &+= 1
+        await ai.refreshAfterSharedKeychainChange()
+        notifyCloudDriveLocalChange(reason: "shared_ai_keychain_resolved")
+        return rotated
+    }
+
+    @discardableResult
+    func disableSharedAiKeychainSync() async throws -> Set<String> {
+        guard runtimeMode == .live, let ai = aiCoordinator else {
+            return []
+        }
+        let profileIds = ai.profiles.map(\.id)
+        let copied = try ai.keyStore.disableSharedKeychainSync(profileIds: profileIds)
+        sharedAiKeychainSyncRevision &+= 1
+        await ai.refreshAfterSharedKeychainChange()
+        return copied
+    }
+
     /// Display-only curve recommendation handoff (`present_curve_cards`, strictly `writes: false`).
     /// Selects the curve and navigates to Extraction / Home WITHOUT auto-starting extraction.
     func openRecommendedCurveInExtraction(curveId: String) async {
@@ -997,7 +1060,8 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
                     nil as BeanMetadataStore?,
                     nil as BeanPreparationStore?,
                     nil as DefaultBeanPreferenceStore?,
-                    [String: String]()
+                    [String: String](),
+                    nil as CoffeeHubLabRoastCacheStore?
                 )
             }
             var names: [String: String] = [:]
@@ -1021,7 +1085,8 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
                 store.beanMetadataStore,
                 store.beanPreparationStore,
                 store.defaultBeanPreferenceStore,
-                names
+                names,
+                store.coffeeHubLabRoastCacheStore
             )
         }
 
@@ -1031,6 +1096,7 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
         let batchMeta = await handles.1?.allBatches() ?? [:]
         let prep = await handles.2?.current()
         let defaultBean = try? await handles.3?.current()
+        let coffeeHubCache = await handles.5?.snapshot()
 
         return AiBeansReadOnlySnapshot(
             batches: batches,
@@ -1042,7 +1108,8 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
             preparationAvailable: handles.2 != nil,
             curveNames: handles.4,
             defaultBean: defaultBean,
-            events: events
+            events: events,
+            coffeeHubCache: coffeeHubCache
         )
     }
 

@@ -469,12 +469,14 @@ public actor CloudDriveSyncEngine {
     public func publishLocalSnapshot(
         to syncRootURL: URL,
         syncAppearanceAndWallpaper: Bool,
-        isExtractionActive: @Sendable () -> Bool = { false }
+        isExtractionActive: @Sendable () -> Bool = { false },
+        transportMode: CloudSyncTransportMode = .folderBookmark
     ) async throws -> Int {
         let published = try await publishLocalSnapshotInternal(
             syncRootURL: syncRootURL,
             syncAppearanceAndWallpaper: syncAppearanceAndWallpaper,
-            isExtractionActive: isExtractionActive
+            isExtractionActive: isExtractionActive,
+            transportMode: transportMode
         )
         return published.shotsUploaded
     }
@@ -495,7 +497,8 @@ public actor CloudDriveSyncEngine {
     private func publishLocalSnapshotInternal(
         syncRootURL: URL,
         syncAppearanceAndWallpaper: Bool,
-        isExtractionActive: @Sendable () -> Bool
+        isExtractionActive: @Sendable () -> Bool,
+        transportMode: CloudSyncTransportMode
     ) async throws -> PublishedLocalSnapshot {
         guard sandbox.mode == .live else {
             throw CloudDriveSyncError.mockSandboxForbidden
@@ -507,6 +510,7 @@ public actor CloudDriveSyncEngine {
             throw CloudDriveSyncError.extractionActive
         }
 
+        let excludeCoffeeHubDomains = transportMode.defersSharedDomainsToCoffeeHub
         let rootURL = syncRootURL.standardizedFileURL
         try validateSyncRootDirectory(at: rootURL)
         try sandbox.prepareDirectories()
@@ -529,6 +533,7 @@ public actor CloudDriveSyncEngine {
         let localSnapshot = try await captureLocalSnapshot(
             localState: &localState,
             syncAppearanceAndWallpaper: syncAppearanceAndWallpaper,
+            excludeCoffeeHubDomains: excludeCoffeeHubDomains,
             nowMs: syncTimestampMs
         )
 
@@ -574,21 +579,23 @@ public actor CloudDriveSyncEngine {
             data: try Self.encodePrettyJSON(localSnapshot.sequencesDoc),
             to: ownDeviceDir.appendingPathComponent(CloudDriveSyncSpec.sequencesFileName)
         )
-        try CloudDriveCoordinatedFS.writeCoordinatedAtomic(
-            data: try Self.encodePrettyJSON(localSnapshot.journalDoc),
-            to: ownDeviceDir.appendingPathComponent(CloudDriveSyncSpec.journalFileName)
-        )
-        try CloudDriveCoordinatedFS.writeCoordinatedAtomic(
-            data: try Self.encodePrettyJSON(localSnapshot.shotReviewsDoc),
-            to: ownDeviceDir.appendingPathComponent(CloudDriveSyncSpec.shotReviewsFileName)
-        )
+        if !excludeCoffeeHubDomains {
+            try CloudDriveCoordinatedFS.writeCoordinatedAtomic(
+                data: try Self.encodePrettyJSON(localSnapshot.journalDoc),
+                to: ownDeviceDir.appendingPathComponent(CloudDriveSyncSpec.journalFileName)
+            )
+            try CloudDriveCoordinatedFS.writeCoordinatedAtomic(
+                data: try Self.encodePrettyJSON(localSnapshot.shotReviewsDoc),
+                to: ownDeviceDir.appendingPathComponent(CloudDriveSyncSpec.shotReviewsFileName)
+            )
+            try CloudDriveCoordinatedFS.writeCoordinatedAtomic(
+                data: try Self.encodePrettyJSON(localSnapshot.beansDoc),
+                to: ownDeviceDir.appendingPathComponent(CloudDriveSyncSpec.beansFileName)
+            )
+        }
         try CloudDriveCoordinatedFS.writeCoordinatedAtomic(
             data: try Self.encodePrettyJSON(localSnapshot.prefsDoc),
             to: ownDeviceDir.appendingPathComponent(CloudDriveSyncSpec.prefsFileName)
-        )
-        try CloudDriveCoordinatedFS.writeCoordinatedAtomic(
-            data: try Self.encodePrettyJSON(localSnapshot.beansDoc),
-            to: ownDeviceDir.appendingPathComponent(CloudDriveSyncSpec.beansFileName)
         )
         try CloudDriveCoordinatedFS.writeCoordinatedAtomic(
             data: try Self.encodePrettyJSON(localSnapshot.aiReportsDoc),
@@ -597,7 +604,11 @@ public actor CloudDriveSyncEngine {
 
         var ownAiPayload: Data?
         if let aiBridge {
-            ownAiPayload = try await aiBridge.exportLocalPortablePayload(deviceId: deviceId, nowMs: syncTimestampMs)
+            ownAiPayload = try await aiBridge.exportLocalPortablePayload(
+                deviceId: deviceId,
+                nowMs: syncTimestampMs,
+                excludeProviderProfiles: excludeCoffeeHubDomains
+            )
             if let ownAiPayload {
                 try CloudDriveCoordinatedFS.writeCoordinatedAtomic(
                     data: ownAiPayload,
@@ -621,15 +632,26 @@ public actor CloudDriveSyncEngine {
     }
 
     /// Executes one full bidirectional incremental sync pass against `syncRootURL`.
+    ///
+    /// - Parameters:
+    ///   - syncRootURL: Root directory (`openhoyi/v1/` in `.nativePrivateUbiquity` mode, or user-selected folder in `.folderBookmark` mode).
+    ///   - syncAppearanceAndWallpaper: Whether to sync appearance/wallpaper preferences and wallpaper JPEG assets.
+    ///   - isExtractionActive: Closure returning `true` while an extraction is active or awaiting drip-settle (`isShotActiveOrUnsettled`).
+    ///   - transportMode: `.folderBookmark` (default, full domains) or `.nativePrivateUbiquity` (OpenHOYI-exclusive domains only, deferring the 4 shared domains to `coffee-hub/v1/`).
+    ///   - externalShotTombstones: Optional brew deletion tombstones from `coffee-hub/v1/brew_overlays.json` to prevent resurrecting deleted shots from `shots/`.
     public func synchronize(
         syncRootURL: URL,
         syncAppearanceAndWallpaper: Bool,
-        isExtractionActive: @Sendable () -> Bool = { false }
+        isExtractionActive: @Sendable () -> Bool = { false },
+        transportMode: CloudSyncTransportMode = .folderBookmark,
+        externalShotTombstones: [SyncTombstone] = []
     ) async throws -> CloudDriveSyncSummary {
+        let excludeCoffeeHubDomains = transportMode.defersSharedDomainsToCoffeeHub
         let published = try await publishLocalSnapshotInternal(
             syncRootURL: syncRootURL,
             syncAppearanceAndWallpaper: syncAppearanceAndWallpaper,
-            isExtractionActive: isExtractionActive
+            isExtractionActive: isExtractionActive,
+            transportMode: transportMode
         )
         let shotsDir = published.shotsDir
         let devicesDir = published.devicesDir
@@ -687,19 +709,21 @@ public actor CloudDriveSyncEngine {
                 try Self.validateSchemaVersion(doc.schemaVersion)
                 allSequencesDocs.append(doc)
             }
-            if let doc: SyncedJournalDeviceDocument = try await readDeviceJSON(
-                at: peerURL.appendingPathComponent(CloudDriveSyncSpec.journalFileName),
-                pendingCounter: &pendingCloudDownloads
-            ) {
-                try Self.validateSchemaVersion(doc.schemaVersion)
-                allJournalDocs.append(doc)
-            }
-            if let doc: SyncedShotReviewsDeviceDocument = try await readDeviceJSON(
-                at: peerURL.appendingPathComponent(CloudDriveSyncSpec.shotReviewsFileName),
-                pendingCounter: &pendingCloudDownloads
-            ) {
-                try Self.validateSchemaVersion(doc.schemaVersion)
-                allShotReviewDocs.append(doc)
+            if !excludeCoffeeHubDomains {
+                if let doc: SyncedJournalDeviceDocument = try await readDeviceJSON(
+                    at: peerURL.appendingPathComponent(CloudDriveSyncSpec.journalFileName),
+                    pendingCounter: &pendingCloudDownloads
+                ) {
+                    try Self.validateSchemaVersion(doc.schemaVersion)
+                    allJournalDocs.append(doc)
+                }
+                if let doc: SyncedShotReviewsDeviceDocument = try await readDeviceJSON(
+                    at: peerURL.appendingPathComponent(CloudDriveSyncSpec.shotReviewsFileName),
+                    pendingCounter: &pendingCloudDownloads
+                ) {
+                    try Self.validateSchemaVersion(doc.schemaVersion)
+                    allShotReviewDocs.append(doc)
+                }
             }
             if let doc: SyncedPrefsDeviceDocument = try await readDeviceJSON(
                 at: peerURL.appendingPathComponent(CloudDriveSyncSpec.prefsFileName),
@@ -708,12 +732,14 @@ public actor CloudDriveSyncEngine {
                 try Self.validateSchemaVersion(doc.schemaVersion)
                 allPrefsDocs.append(doc)
             }
-            if let doc: SyncedBeansDeviceDocument = try await readDeviceJSON(
-                at: peerURL.appendingPathComponent(CloudDriveSyncSpec.beansFileName),
-                pendingCounter: &pendingCloudDownloads
-            ) {
-                try Self.validateSchemaVersion(doc.schemaVersion)
-                allBeansDocs.append(doc)
+            if !excludeCoffeeHubDomains {
+                if let doc: SyncedBeansDeviceDocument = try await readDeviceJSON(
+                    at: peerURL.appendingPathComponent(CloudDriveSyncSpec.beansFileName),
+                    pendingCounter: &pendingCloudDownloads
+                ) {
+                    try Self.validateSchemaVersion(doc.schemaVersion)
+                    allBeansDocs.append(doc)
+                }
             }
             if let doc: SyncedAiReportsDeviceDocument = try await readDeviceJSON(
                 at: peerURL.appendingPathComponent(CloudDriveSyncSpec.aiReportsFileName),
@@ -766,16 +792,29 @@ public actor CloudDriveSyncEngine {
         }
 
         // 4. Deterministic pure merges.
-        let allShotTombstones = allJournalDocs.flatMap(\.shotTombstones)
+        var cachedCoffeeHubTombstones: [SyncTombstone] = []
+        if excludeCoffeeHubDomains,
+           let cacheStore = try? CoffeeHubLabRoastCacheStore(sandbox: sandbox) {
+            cachedCoffeeHubTombstones = await cacheStore.deletedBrewTombstones(deviceId: deviceId)
+        }
+        let allShotTombstones = (excludeCoffeeHubDomains ? Array(localState.shotTombstones.values) : allJournalDocs.flatMap(\.shotTombstones))
+            + externalShotTombstones
+            + cachedCoffeeHubTombstones
         let mergedShots = CloudDriveSyncMerge.mergeShots(shards: allShotShards, shotTombstones: allShotTombstones)
         let mergedCurves = CloudDriveSyncMerge.mergeCurves(allCurvesDocs)
         let mergedSequences = CloudDriveSyncMerge.mergeSequences(allSequencesDocs)
-        let mergedJournal = CloudDriveSyncMerge.mergeJournal(allJournalDocs)
-        let mergedReviews = CloudDriveSyncMerge.mergeShotReviews(allShotReviewDocs, shotTombstones: allShotTombstones)
+        let mergedJournal = excludeCoffeeHubDomains
+            ? MergedLWWResult<SyncedJournalRecord>(records: [:], tombstones: [:])
+            : CloudDriveSyncMerge.mergeJournal(allJournalDocs)
+        let mergedReviews = excludeCoffeeHubDomains
+            ? MergedLWWResult<SyncedShotReviewRecord>(records: [:], tombstones: [:])
+            : CloudDriveSyncMerge.mergeShotReviews(allShotReviewDocs, shotTombstones: allShotTombstones)
         let mergedAiReports = CloudDriveSyncMerge.mergeAiReports(allAiReportDocs)
-        let mergedBeanLedger = CloudDriveSyncMerge.mergeBeanInventory(allBeansDocs.map(\.events))
-        let mergedBeanMeta = CloudDriveSyncMerge.mergeBeanMetadata(allBeansDocs)
-        let mergedBatchMeta = CloudDriveSyncMerge.mergeBatchMetadata(allBeansDocs)
+        let mergedBeanLedger = excludeCoffeeHubDomains
+            ? MergedBeanInventoryResult(deduplicatedRawEvents: [], replayableEvents: [], finalBalancesMg: [:], clampedEventIds: [])
+            : CloudDriveSyncMerge.mergeBeanInventory(allBeansDocs.map(\.events))
+        let mergedBeanMeta = excludeCoffeeHubDomains ? [:] : CloudDriveSyncMerge.mergeBeanMetadata(allBeansDocs)
+        let mergedBatchMeta = excludeCoffeeHubDomains ? [:] : CloudDriveSyncMerge.mergeBatchMetadata(allBeansDocs)
         let mergedPrefs = CloudDriveSyncMerge.mergePreferences(
             allPrefsDocs,
             syncAppearanceAndWallpaper: syncAppearanceAndWallpaper
@@ -799,22 +838,24 @@ public actor CloudDriveSyncEngine {
             localChangesApplied = true
         }
 
-        // 5b. Apply curves, sequences, journal, shot reviews, beans, preferences & wallpaper.
+        // 5b. Apply curves, sequences, preferences & wallpaper (plus journal/reviews/beans ONLY in `.folderBookmark` mode).
         if try await applyMergedCurves(mergedCurves, localCurves: localSnapshot.localCurvesById) {
             localChangesApplied = true
         }
         if try await applyMergedSequences(mergedSequences, localSequences: localSnapshot.localSequencesById) {
             localChangesApplied = true
         }
-        if try await applyMergedJournal(mergedJournal, localJournal: localSnapshot.localJournalById) {
-            localChangesApplied = true
-        }
-        if try await applyMergedShotReviews(
-            mergedReviews,
-            retainedShotIds: Set(mergedShots.shards.keys).union(mergedJournal.records.keys),
-            localReviews: localSnapshot.localReviewsById
-        ) {
-            localChangesApplied = true
+        if !excludeCoffeeHubDomains {
+            if try await applyMergedJournal(mergedJournal, localJournal: localSnapshot.localJournalById) {
+                localChangesApplied = true
+            }
+            if try await applyMergedShotReviews(
+                mergedReviews,
+                retainedShotIds: Set(mergedShots.shards.keys).union(mergedJournal.records.keys),
+                localReviews: localSnapshot.localReviewsById
+            ) {
+                localChangesApplied = true
+            }
         }
         if try await applyMergedAiReports(
             mergedAiReports,
@@ -823,15 +864,17 @@ public actor CloudDriveSyncEngine {
         ) {
             localChangesApplied = true
         }
-        if try await applyMergedBeans(
-            mergedLedger: mergedBeanLedger,
-            mergedBeanMeta: mergedBeanMeta,
-            mergedBatchMeta: mergedBatchMeta,
-            localBeanEvents: localSnapshot.localBeanEvents,
-            localBeanMeta: localSnapshot.localBeanMeta,
-            localBatchMeta: localSnapshot.localBatchMeta
-        ) {
-            localChangesApplied = true
+        if !excludeCoffeeHubDomains {
+            if try await applyMergedBeans(
+                mergedLedger: mergedBeanLedger,
+                mergedBeanMeta: mergedBeanMeta,
+                mergedBatchMeta: mergedBatchMeta,
+                localBeanEvents: localSnapshot.localBeanEvents,
+                localBeanMeta: localSnapshot.localBeanMeta,
+                localBatchMeta: localSnapshot.localBatchMeta
+            ) {
+                localChangesApplied = true
+            }
         }
         let prefApply = try await applyMergedPreferencesAndWallpaper(
             mergedPrefs,
@@ -847,13 +890,14 @@ public actor CloudDriveSyncEngine {
             wallpaperSynced = true
         }
 
-        // 5c. Apply AI portable sessions & non-sensitive provider profiles via bridge.
+        // 5c. Apply AI portable sessions (and provider profiles ONLY in `.folderBookmark` mode).
         var aiResult = CloudDriveAiSyncImportResult()
         if let aiBridge, !allAiPayloads.isEmpty {
             aiResult = try await aiBridge.importMergedPortablePayloads(
                 allAiPayloads,
                 localDeviceId: deviceId,
-                nowMs: syncTimestampMs
+                nowMs: syncTimestampMs,
+                excludeProviderProfiles: excludeCoffeeHubDomains
             )
             if aiResult.localChangesApplied {
                 localChangesApplied = true
@@ -874,6 +918,7 @@ public actor CloudDriveSyncEngine {
             mergedBatchMeta: mergedBatchMeta,
             previousState: localState,
             syncAppearanceAndWallpaper: syncAppearanceAndWallpaper,
+            excludeCoffeeHubDomains: excludeCoffeeHubDomains,
             nowMs: syncTimestampMs
         )
         try saveLocalState(updatedState)
@@ -884,14 +929,14 @@ public actor CloudDriveSyncEngine {
             shotsDeleted: shotApply.deleted,
             curvesMerged: mergedCurves.records.count,
             sequencesMerged: mergedSequences.records.count,
-            journalMerged: mergedJournal.records.count,
-            shotReviewsMerged: mergedReviews.records.count,
-            beanEventsMerged: mergedBeanLedger.deduplicatedRawEvents.count,
-            beanMetadataMerged: mergedBeanMeta.count + mergedBatchMeta.count,
+            journalMerged: excludeCoffeeHubDomains ? 0 : mergedJournal.records.count,
+            shotReviewsMerged: excludeCoffeeHubDomains ? 0 : mergedReviews.records.count,
+            beanEventsMerged: excludeCoffeeHubDomains ? 0 : mergedBeanLedger.deduplicatedRawEvents.count,
+            beanMetadataMerged: excludeCoffeeHubDomains ? 0 : (mergedBeanMeta.count + mergedBatchMeta.count),
             preferenceGroupsMerged: mergedPrefs.groups.count,
             wallpaperSynced: wallpaperSynced,
             aiSessionsMerged: aiResult.sessionsMerged,
-            aiProfilesMerged: aiResult.profilesMerged,
+            aiProfilesMerged: excludeCoffeeHubDomains ? 0 : aiResult.profilesMerged,
             aiReportsMerged: mergedAiReports.records.count,
             peerDeviceCount: peerDeviceCount,
             pendingCloudDownloads: pendingCloudDownloads,
@@ -934,6 +979,7 @@ public actor CloudDriveSyncEngine {
     private func captureLocalSnapshot(
         localState: inout CloudDriveSyncLocalState,
         syncAppearanceAndWallpaper: Bool,
+        excludeCoffeeHubDomains: Bool,
         nowMs: Int64
     ) async throws -> LocalSnapshot {
         // Shots
@@ -1064,73 +1110,92 @@ public actor CloudDriveSyncEngine {
             tombstones: Array(localState.sequenceTombstones.values).sorted { $0.id < $1.id }
         )
 
-        // Brew Journal
-        let journalStore = try BrewJournalStore(sandbox: sandbox)
-        let localJournalEntries = await journalStore.entries()
-        let localJournalById = Dictionary(uniqueKeysWithValues: localJournalEntries.map { ($0.observation.id, $0) })
-        var journalRecords: [SyncedJournalRecord] = []
-        for entry in localJournalEntries {
-            let hash = try Self.hashCodable(SyncedJournalRecord(entry: entry, updatedAtMs: 0, updatedByDeviceId: ""))
-            let meta = trackLocalItem(
-                id: entry.observation.id,
-                contentHash: hash,
-                tracked: &localState.journal,
-                tombstones: &localState.journalTombstones,
-                nowMs: max(nowMs, entry.notes.notesUpdatedAtMs ?? 0)
-            )
-            journalRecords.append(SyncedJournalRecord(
-                entry: entry,
-                updatedAtMs: max(meta.updatedAtMs, entry.notes.notesUpdatedAtMs ?? 0),
-                updatedByDeviceId: meta.updatedByDeviceId
-            ))
-        }
-        emitLocalTombstones(
-            activeIds: Set(localJournalById.keys),
-            tracked: &localState.journal,
-            tombstones: &localState.journalTombstones,
-            nowMs: nowMs
-        )
-        let journalDoc = SyncedJournalDeviceDocument(
+        // Brew Journal (skipped in `.nativePrivateUbiquity`; owned by `coffee-hub/v1/`).
+        var localJournalById: [String: BrewJournalEntry] = [:]
+        var journalDoc = SyncedJournalDeviceDocument(
             deviceId: deviceId,
             updatedAtMs: nowMs,
-            records: journalRecords.sorted { $0.shotId < $1.shotId },
-            tombstones: Array(localState.journalTombstones.values).sorted { $0.id < $1.id },
-            shotTombstones: Array(localState.shotTombstones.values).sorted { $0.id < $1.id }
+            records: [],
+            tombstones: [],
+            shotTombstones: []
         )
+        if !excludeCoffeeHubDomains {
+            let journalStore = try BrewJournalStore(sandbox: sandbox)
+            let localJournalEntries = await journalStore.entries()
+            localJournalById = Dictionary(uniqueKeysWithValues: localJournalEntries.map { ($0.observation.id, $0) })
+            var journalRecords: [SyncedJournalRecord] = []
+            for entry in localJournalEntries {
+                let hash = try Self.hashCodable(SyncedJournalRecord(entry: entry, updatedAtMs: 0, updatedByDeviceId: ""))
+                let meta = trackLocalItem(
+                    id: entry.observation.id,
+                    contentHash: hash,
+                    tracked: &localState.journal,
+                    tombstones: &localState.journalTombstones,
+                    nowMs: max(nowMs, entry.notes.notesUpdatedAtMs ?? 0)
+                )
+                journalRecords.append(SyncedJournalRecord(
+                    entry: entry,
+                    updatedAtMs: max(meta.updatedAtMs, entry.notes.notesUpdatedAtMs ?? 0),
+                    updatedByDeviceId: meta.updatedByDeviceId
+                ))
+            }
+            emitLocalTombstones(
+                activeIds: Set(localJournalById.keys),
+                tracked: &localState.journal,
+                tombstones: &localState.journalTombstones,
+                nowMs: nowMs
+            )
+            journalDoc = SyncedJournalDeviceDocument(
+                deviceId: deviceId,
+                updatedAtMs: nowMs,
+                records: journalRecords.sorted { $0.shotId < $1.shotId },
+                tombstones: Array(localState.journalTombstones.values).sorted { $0.id < $1.id },
+                shotTombstones: Array(localState.shotTombstones.values).sorted { $0.id < $1.id }
+            )
+        }
 
-        // Automatic Shot Reviews
-        let reviewStore = ShotReviewAttemptsStore(sandbox: sandbox)
-        let localReviewsById = (try? await reviewStore.allEntries()) ?? [:]
-        var reviewRecords: [SyncedShotReviewRecord] = []
-        for (shotId, result) in localReviewsById {
-            let hash = CloudDriveSyncSpec.sha256Hex(Data("\(result.status.rawValue)|\(result.text ?? "")".utf8))
-            let meta = trackLocalItem(
-                id: shotId,
-                contentHash: hash,
+        // Automatic Shot Reviews (skipped in `.nativePrivateUbiquity`; owned by `coffee-hub/v1/`).
+        var localReviewsById: [String: ShotReviewResult] = [:]
+        var shotReviewsDoc = SyncedShotReviewsDeviceDocument(
+            deviceId: deviceId,
+            updatedAtMs: nowMs,
+            records: [],
+            tombstones: []
+        )
+        if !excludeCoffeeHubDomains {
+            let reviewStore = ShotReviewAttemptsStore(sandbox: sandbox)
+            localReviewsById = (try? await reviewStore.allEntries()) ?? [:]
+            var reviewRecords: [SyncedShotReviewRecord] = []
+            for (shotId, result) in localReviewsById {
+                let hash = CloudDriveSyncSpec.sha256Hex(Data("\(result.status.rawValue)|\(result.text ?? "")".utf8))
+                let meta = trackLocalItem(
+                    id: shotId,
+                    contentHash: hash,
+                    tracked: &localState.shotReviews,
+                    tombstones: &localState.shotReviewTombstones,
+                    nowMs: nowMs
+                )
+                reviewRecords.append(SyncedShotReviewRecord(
+                    shotId: shotId,
+                    status: result.status,
+                    text: result.text,
+                    updatedAtMs: meta.updatedAtMs,
+                    updatedByDeviceId: meta.updatedByDeviceId
+                ))
+            }
+            emitLocalTombstones(
+                activeIds: Set(localReviewsById.keys),
                 tracked: &localState.shotReviews,
                 tombstones: &localState.shotReviewTombstones,
                 nowMs: nowMs
             )
-            reviewRecords.append(SyncedShotReviewRecord(
-                shotId: shotId,
-                status: result.status,
-                text: result.text,
-                updatedAtMs: meta.updatedAtMs,
-                updatedByDeviceId: meta.updatedByDeviceId
-            ))
+            shotReviewsDoc = SyncedShotReviewsDeviceDocument(
+                deviceId: deviceId,
+                updatedAtMs: nowMs,
+                records: reviewRecords.sorted { $0.shotId < $1.shotId },
+                tombstones: Array(localState.shotReviewTombstones.values).sorted { $0.id < $1.id }
+            )
         }
-        emitLocalTombstones(
-            activeIds: Set(localReviewsById.keys),
-            tracked: &localState.shotReviews,
-            tombstones: &localState.shotReviewTombstones,
-            nowMs: nowMs
-        )
-        let shotReviewsDoc = SyncedShotReviewsDeviceDocument(
-            deviceId: deviceId,
-            updatedAtMs: nowMs,
-            records: reviewRecords.sorted { $0.shotId < $1.shotId },
-            tombstones: Array(localState.shotReviewTombstones.values).sorted { $0.id < $1.id }
-        )
 
         // Standalone AI Analysis Reports (`files/ai_analysis_reports_v1.json` <-> `devices/<deviceId>/ai_reports.json`)
         let aiReportStore = AiAnalysisReportStore(sandbox: sandbox, clock: self.nowMs)
@@ -1256,79 +1321,92 @@ public actor CloudDriveSyncEngine {
             wallpaperRef: localWallpaperRef
         )
 
-        // Beans Inventory Ledger + Bean/Batch Metadata
-        let beanInventory = try BeanInventoryStore(sandbox: sandbox)
-        let localBatches = await beanInventory.batches()
-        let batchesById = Dictionary(uniqueKeysWithValues: localBatches.map { ($0.batch.id, $0.batch) })
-        let localBeanEvents = await beanInventory.events()
-        for ev in localBeanEvents {
-            if localState.rawBeanEventsById[ev.eventId] == nil {
-                let batchPayload = (ev.kind == .add) ? batchesById[ev.batchId].map(SyncedBeanBatchPayload.init(from:)) : nil
-                localState.rawBeanEventsById[ev.eventId] = SyncedBeanEventRecord(
-                    eventId: ev.eventId,
-                    batchId: ev.batchId,
-                    kind: SyncedBeanEventKind(domain: ev.kind),
-                    deltaMg: ev.deltaMg,
-                    reason: ev.reason,
-                    occurredAtEpochMs: ev.occurredAtEpochMs,
-                    batch: batchPayload,
-                    recordedByDeviceId: deviceId
-                )
-            }
-        }
-
-        let beanMetaStore = try BeanMetadataStore(sandbox: sandbox)
-        let localBeanMeta = await beanMetaStore.all()
-        let localBatchMeta = await beanMetaStore.allBatches()
-
-        var beanMetaRecords: [SyncedBeanMetadataRecord] = []
-        for (beanId, meta) in localBeanMeta {
-            let payload = SyncedBeanMetadataPayload(from: meta)
-            let hash = try Self.hashCodable(payload)
-            var emptyTombstones: [String: SyncTombstone] = [:]
-            let tracked = trackLocalItem(
-                id: beanId,
-                contentHash: hash,
-                tracked: &localState.beanMetadata,
-                tombstones: &emptyTombstones,
-                nowMs: max(nowMs, meta.updatedAt.values.max() ?? 0)
-            )
-            beanMetaRecords.append(SyncedBeanMetadataRecord(
-                beanId: beanId,
-                metadata: payload,
-                updatedAtMs: max(tracked.updatedAtMs, meta.updatedAt.values.max() ?? 0),
-                updatedByDeviceId: tracked.updatedByDeviceId
-            ))
-        }
-
-        var batchMetaRecords: [SyncedBatchMetadataRecord] = []
-        for (batchId, meta) in localBatchMeta {
-            let payload = SyncedBatchMetadataPayload(from: meta)
-            let hash = try Self.hashCodable(payload)
-            var emptyTombstones: [String: SyncTombstone] = [:]
-            let tracked = trackLocalItem(
-                id: batchId,
-                contentHash: hash,
-                tracked: &localState.batchMetadata,
-                tombstones: &emptyTombstones,
-                nowMs: max(nowMs, meta.updatedAt.values.max() ?? 0)
-            )
-            batchMetaRecords.append(SyncedBatchMetadataRecord(
-                batchId: batchId,
-                metadata: payload,
-                updatedAtMs: max(tracked.updatedAtMs, meta.updatedAt.values.max() ?? 0),
-                updatedByDeviceId: tracked.updatedByDeviceId
-            ))
-        }
-
-        let beansDoc = SyncedBeansDeviceDocument(
+        // Beans Inventory Ledger + Bean/Batch Metadata (skipped in `.nativePrivateUbiquity`; owned by `coffee-hub/v1/`).
+        var localBeanEvents: [InventoryEvent] = []
+        var localBeanMeta: [String: BeanMetadata] = [:]
+        var localBatchMeta: [String: BatchMetadata] = [:]
+        var beansDoc = SyncedBeansDeviceDocument(
             deviceId: deviceId,
             updatedAtMs: nowMs,
-            events: Array(localState.rawBeanEventsById.values).sorted { $0.eventId < $1.eventId },
-            beanMetadata: beanMetaRecords.sorted { $0.beanId < $1.beanId },
-            batchMetadata: batchMetaRecords.sorted { $0.batchId < $1.batchId },
+            events: [],
+            beanMetadata: [],
+            batchMetadata: [],
             tombstones: []
         )
+        if !excludeCoffeeHubDomains {
+            let beanInventory = try BeanInventoryStore(sandbox: sandbox)
+            let localBatches = await beanInventory.batches()
+            let batchesById = Dictionary(uniqueKeysWithValues: localBatches.map { ($0.batch.id, $0.batch) })
+            localBeanEvents = await beanInventory.events()
+            for ev in localBeanEvents {
+                if localState.rawBeanEventsById[ev.eventId] == nil {
+                    let batchPayload = (ev.kind == .add) ? batchesById[ev.batchId].map(SyncedBeanBatchPayload.init(from:)) : nil
+                    localState.rawBeanEventsById[ev.eventId] = SyncedBeanEventRecord(
+                        eventId: ev.eventId,
+                        batchId: ev.batchId,
+                        kind: SyncedBeanEventKind(domain: ev.kind),
+                        deltaMg: ev.deltaMg,
+                        reason: ev.reason,
+                        occurredAtEpochMs: ev.occurredAtEpochMs,
+                        batch: batchPayload,
+                        recordedByDeviceId: deviceId
+                    )
+                }
+            }
+
+            let beanMetaStore = try BeanMetadataStore(sandbox: sandbox)
+            localBeanMeta = await beanMetaStore.all()
+            localBatchMeta = await beanMetaStore.allBatches()
+
+            var beanMetaRecords: [SyncedBeanMetadataRecord] = []
+            for (beanId, meta) in localBeanMeta {
+                let payload = SyncedBeanMetadataPayload(from: meta)
+                let hash = try Self.hashCodable(payload)
+                var emptyTombstones: [String: SyncTombstone] = [:]
+                let tracked = trackLocalItem(
+                    id: beanId,
+                    contentHash: hash,
+                    tracked: &localState.beanMetadata,
+                    tombstones: &emptyTombstones,
+                    nowMs: max(nowMs, meta.updatedAt.values.max() ?? 0)
+                )
+                beanMetaRecords.append(SyncedBeanMetadataRecord(
+                    beanId: beanId,
+                    metadata: payload,
+                    updatedAtMs: max(tracked.updatedAtMs, meta.updatedAt.values.max() ?? 0),
+                    updatedByDeviceId: tracked.updatedByDeviceId
+                ))
+            }
+
+            var batchMetaRecords: [SyncedBatchMetadataRecord] = []
+            for (batchId, meta) in localBatchMeta {
+                let payload = SyncedBatchMetadataPayload(from: meta)
+                let hash = try Self.hashCodable(payload)
+                var emptyTombstones: [String: SyncTombstone] = [:]
+                let tracked = trackLocalItem(
+                    id: batchId,
+                    contentHash: hash,
+                    tracked: &localState.batchMetadata,
+                    tombstones: &emptyTombstones,
+                    nowMs: max(nowMs, meta.updatedAt.values.max() ?? 0)
+                )
+                batchMetaRecords.append(SyncedBatchMetadataRecord(
+                    batchId: batchId,
+                    metadata: payload,
+                    updatedAtMs: max(tracked.updatedAtMs, meta.updatedAt.values.max() ?? 0),
+                    updatedByDeviceId: tracked.updatedByDeviceId
+                ))
+            }
+
+            beansDoc = SyncedBeansDeviceDocument(
+                deviceId: deviceId,
+                updatedAtMs: nowMs,
+                events: Array(localState.rawBeanEventsById.values).sorted { $0.eventId < $1.eventId },
+                beanMetadata: beanMetaRecords.sorted { $0.beanId < $1.beanId },
+                batchMetadata: batchMetaRecords.sorted { $0.batchId < $1.batchId },
+                tombstones: []
+            )
+        }
 
         return LocalSnapshot(
             settledShots: settledShots,
@@ -1921,6 +1999,7 @@ public actor CloudDriveSyncEngine {
         mergedBatchMeta: [String: BatchMetadata],
         previousState: CloudDriveSyncLocalState,
         syncAppearanceAndWallpaper: Bool,
+        excludeCoffeeHubDomains: Bool,
         nowMs: Int64
     ) -> CloudDriveSyncLocalState {
         var next = CloudDriveSyncLocalState()
@@ -1945,26 +2024,33 @@ public actor CloudDriveSyncEngine {
         }
         next.sequenceTombstones = mergedSequences.tombstones
 
-        for (id, rec) in mergedJournal.records {
-            let entry = BrewJournalEntry(observation: rec.observation.toDomain(), notes: rec.notes.toDomain())
-            let hash = (try? Self.hashCodable(SyncedJournalRecord(entry: entry, updatedAtMs: 0, updatedByDeviceId: ""))) ?? ""
-            next.journal[id] = CloudDriveSyncLocalState.TrackedItem(
-                contentHash: hash,
-                updatedAtMs: rec.updatedAtMs,
-                updatedByDeviceId: rec.updatedByDeviceId
-            )
-        }
-        next.journalTombstones = mergedJournal.tombstones
+        if excludeCoffeeHubDomains {
+            next.journal = previousState.journal
+            next.journalTombstones = previousState.journalTombstones
+            next.shotReviews = previousState.shotReviews
+            next.shotReviewTombstones = previousState.shotReviewTombstones
+        } else {
+            for (id, rec) in mergedJournal.records {
+                let entry = BrewJournalEntry(observation: rec.observation.toDomain(), notes: rec.notes.toDomain())
+                let hash = (try? Self.hashCodable(SyncedJournalRecord(entry: entry, updatedAtMs: 0, updatedByDeviceId: ""))) ?? ""
+                next.journal[id] = CloudDriveSyncLocalState.TrackedItem(
+                    contentHash: hash,
+                    updatedAtMs: rec.updatedAtMs,
+                    updatedByDeviceId: rec.updatedByDeviceId
+                )
+            }
+            next.journalTombstones = mergedJournal.tombstones
 
-        for (id, rec) in mergedReviews.records {
-            let hash = CloudDriveSyncSpec.sha256Hex(Data("\(rec.status.rawValue)|\(rec.text ?? "")".utf8))
-            next.shotReviews[id] = CloudDriveSyncLocalState.TrackedItem(
-                contentHash: hash,
-                updatedAtMs: rec.updatedAtMs,
-                updatedByDeviceId: rec.updatedByDeviceId
-            )
+            for (id, rec) in mergedReviews.records {
+                let hash = CloudDriveSyncSpec.sha256Hex(Data("\(rec.status.rawValue)|\(rec.text ?? "")".utf8))
+                next.shotReviews[id] = CloudDriveSyncLocalState.TrackedItem(
+                    contentHash: hash,
+                    updatedAtMs: rec.updatedAtMs,
+                    updatedByDeviceId: rec.updatedByDeviceId
+                )
+            }
+            next.shotReviewTombstones = mergedReviews.tombstones
         }
-        next.shotReviewTombstones = mergedReviews.tombstones
 
         for (id, rec) in mergedAiReports.records {
             let hash = (try? Self.hashCodable(rec.report)) ?? rec.id
@@ -1994,24 +2080,30 @@ public actor CloudDriveSyncEngine {
             )
         }
 
-        for ev in mergedBeanLedger.deduplicatedRawEvents {
-            next.rawBeanEventsById[ev.eventId] = ev
-        }
-        for (beanId, meta) in mergedBeanMeta {
-            let hash = (try? Self.hashCodable(SyncedBeanMetadataPayload(from: meta))) ?? ""
-            next.beanMetadata[beanId] = CloudDriveSyncLocalState.TrackedItem(
-                contentHash: hash,
-                updatedAtMs: max(previousState.beanMetadata[beanId]?.updatedAtMs ?? nowMs, meta.updatedAt.values.max() ?? 0),
-                updatedByDeviceId: previousState.beanMetadata[beanId]?.updatedByDeviceId ?? deviceId
-            )
-        }
-        for (batchId, meta) in mergedBatchMeta {
-            let hash = (try? Self.hashCodable(SyncedBatchMetadataPayload(from: meta))) ?? ""
-            next.batchMetadata[batchId] = CloudDriveSyncLocalState.TrackedItem(
-                contentHash: hash,
-                updatedAtMs: max(previousState.batchMetadata[batchId]?.updatedAtMs ?? nowMs, meta.updatedAt.values.max() ?? 0),
-                updatedByDeviceId: previousState.batchMetadata[batchId]?.updatedByDeviceId ?? deviceId
-            )
+        if excludeCoffeeHubDomains {
+            next.rawBeanEventsById = previousState.rawBeanEventsById
+            next.beanMetadata = previousState.beanMetadata
+            next.batchMetadata = previousState.batchMetadata
+        } else {
+            for ev in mergedBeanLedger.deduplicatedRawEvents {
+                next.rawBeanEventsById[ev.eventId] = ev
+            }
+            for (beanId, meta) in mergedBeanMeta {
+                let hash = (try? Self.hashCodable(SyncedBeanMetadataPayload(from: meta))) ?? ""
+                next.beanMetadata[beanId] = CloudDriveSyncLocalState.TrackedItem(
+                    contentHash: hash,
+                    updatedAtMs: max(previousState.beanMetadata[beanId]?.updatedAtMs ?? nowMs, meta.updatedAt.values.max() ?? 0),
+                    updatedByDeviceId: previousState.beanMetadata[beanId]?.updatedByDeviceId ?? deviceId
+                )
+            }
+            for (batchId, meta) in mergedBatchMeta {
+                let hash = (try? Self.hashCodable(SyncedBatchMetadataPayload(from: meta))) ?? ""
+                next.batchMetadata[batchId] = CloudDriveSyncLocalState.TrackedItem(
+                    contentHash: hash,
+                    updatedAtMs: max(previousState.batchMetadata[batchId]?.updatedAtMs ?? nowMs, meta.updatedAt.values.max() ?? 0),
+                    updatedByDeviceId: previousState.batchMetadata[batchId]?.updatedByDeviceId ?? deviceId
+                )
+            }
         }
 
         return next

@@ -496,10 +496,12 @@ final class AppAiCoordinator {
         }
         self.credentialVault = resolvedVault
 
+        let resolvedSharedBackend = SharedAiKeychainRuntimeFactory.makeBackendIfAvailable(mode: sandbox.mode)
         let resolvedKeyStore = AiKeyStore(
             vault: resolvedVault,
             preferencesDirectory: sandbox.preferencesDirectory,
-            diagnostics: recorder
+            diagnostics: recorder,
+            sharedKeychainBackend: resolvedSharedBackend
         )
         self.keyStore = resolvedKeyStore
         self.sessionStore = AiSessionStore(sandbox: sandbox, keyStore: resolvedKeyStore, diagnostics: recorder)
@@ -2880,6 +2882,11 @@ final class AppAiCoordinator {
         if isMockMode, let engine = mockDemoEngine {
             await engine.setReasoningEffort(reasoningEffort)
         }
+    }
+
+    func refreshAfterSharedKeychainChange() async {
+        await refreshKeyPresenceAndConsent()
+        await refreshShotReviewAuthorization()
     }
 
     private func refreshKeyPresenceAndConsent() async {

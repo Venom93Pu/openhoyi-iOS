@@ -204,6 +204,7 @@ public actor OpenMcpToolRegistry {
     private var beanMetadata: BeanMetadataStore
     private var beanPreparation: BeanPreparationStore
     private var defaultBeanPreference: DefaultBeanPreferenceStore?
+    private var coffeeHubLabRoastCache: CoffeeHubLabRoastCacheStore?
     private var shotHistory: ShotHistoryStore
     private var brewJournal: BrewJournalStore
     private var shotReviews: ShotReviewAttemptsStore
@@ -241,6 +242,7 @@ public actor OpenMcpToolRegistry {
         proposalInbox: OpenMcpProposalInbox,
         auditLog: OpenMcpAuditLog,
         defaultBeanPreference: DefaultBeanPreferenceStore? = nil,
+        coffeeHubLabRoastCache: CoffeeHubLabRoastCacheStore? = nil,
         clock: @escaping @Sendable () -> Int64 = BeanClock.defaultEpochMs,
         onBusinessEvent: BusinessEventEmitter? = nil,
         onInboxOrAuditChanged: ChangeCallback? = nil,
@@ -251,6 +253,7 @@ public actor OpenMcpToolRegistry {
         self.beanMetadata = beanMetadata
         self.beanPreparation = beanPreparation
         self.defaultBeanPreference = defaultBeanPreference
+        self.coffeeHubLabRoastCache = coffeeHubLabRoastCache
         self.shotHistory = shotHistory
         self.brewJournal = brewJournal
         self.shotReviews = shotReviews
@@ -288,6 +291,10 @@ public actor OpenMcpToolRegistry {
         self.bridge = bridge
     }
 
+    public func setCoffeeHubLabRoastCache(_ store: CoffeeHubLabRoastCacheStore?) {
+        self.coffeeHubLabRoastCache = store
+    }
+
     /// Rebinds domain store actors cleanly after a backup restore or sandbox reload.
     public func rebindStores(
         beanInventory: BeanInventoryStore,
@@ -298,7 +305,8 @@ public actor OpenMcpToolRegistry {
         shotReviews: ShotReviewAttemptsStore,
         customCurves: CustomCurveStore,
         curveSequences: CurveSequenceStore,
-        defaultBeanPreference: DefaultBeanPreferenceStore? = nil
+        defaultBeanPreference: DefaultBeanPreferenceStore? = nil,
+        coffeeHubLabRoastCache: CoffeeHubLabRoastCacheStore? = nil
     ) {
         self.beanInventory = beanInventory
         self.beanMetadata = beanMetadata
@@ -310,6 +318,9 @@ public actor OpenMcpToolRegistry {
         self.curveSequences = curveSequences
         if let defaultBeanPreference {
             self.defaultBeanPreference = defaultBeanPreference
+        }
+        if let coffeeHubLabRoastCache {
+            self.coffeeHubLabRoastCache = coffeeHubLabRoastCache
         }
     }
 
@@ -749,6 +760,7 @@ public actor OpenMcpToolRegistry {
             let prep = await beanPreparation.current()
             let defaultBean = try? await defaultBeanPreference?.current()
             let curveNames = await allCurveNameMap()
+            let coffeeHubCache = await coffeeHubLabRoastCache?.snapshot()
             let json = DomainReadOnlyQuery.beans(
                 batches: batches,
                 beanMetadata: beanMeta,
@@ -761,7 +773,8 @@ public actor OpenMcpToolRegistry {
                 limit: limit,
                 curveNames: curveNames,
                 defaultBean: defaultBean,
-                capturedAtEpochMs: clock()
+                capturedAtEpochMs: clock(),
+                coffeeHubCache: coffeeHubCache
             )
             return McpToolResult(contentText: json)
 
@@ -776,6 +789,7 @@ public actor OpenMcpToolRegistry {
             let prep = await beanPreparation.current()
             let defaultBean = try? await defaultBeanPreference?.current()
             let curveNames = await allCurveNameMap()
+            let coffeeHubCache = await coffeeHubLabRoastCache?.snapshot()
             let json = DomainReadOnlyQuery.beanDetail(
                 batchId: batchId,
                 batches: batches,
@@ -784,7 +798,8 @@ public actor OpenMcpToolRegistry {
                 preparation: prep,
                 curveNames: curveNames,
                 defaultBean: defaultBean,
-                capturedAtEpochMs: clock()
+                capturedAtEpochMs: clock(),
+                coffeeHubCache: coffeeHubCache
             )
             return McpToolResult(contentText: json)
 

@@ -36,6 +36,7 @@ struct BeansWorkbenchView: View {
 
     @Environment(\.hoyiTheme) private var theme
     @Environment(\.hoyiStrings) private var strings
+    @Environment(\.openURL) private var openURL
 
     private var isPhotoWallpaper: Bool {
         store.pageBackgroundConfig.isPhoto
@@ -1502,6 +1503,34 @@ struct BeansWorkbenchView: View {
                         defaultCurveName: detailDefaultCurveName
                     )
                     .hoyiTypeBoundary()
+
+                    // Bento Card 2.5 (CoffeeHub v1): Synced RoastSee Fusion lab measurement,
+                    // Kaffelogic Nano 7 home-roast summary, and same-device BeanHub deep link.
+                    let syncedLab = store.latestCoffeeHubMeasurement(
+                        forBatchId: balance.batch.id,
+                        beanId: balance.batch.bean.id
+                    )
+                    let syncedRoast = store.latestCoffeeHubRoast(
+                        forBatchId: balance.batch.id,
+                        beanId: balance.batch.bean.id
+                    )
+                    if syncedLab != nil
+                        || syncedRoast != nil
+                        || store.hasCoffeeHubLotMetadata(forBatchId: balance.batch.id)
+                        || store.canOpenBeanHubApp {
+                        BeanCoffeeHubLabRoastCard(
+                            batchId: balance.batch.id,
+                            measurement: syncedLab,
+                            roast: syncedRoast,
+                            photoWallpaper: isPhotoWallpaper,
+                            onOpenInBeanHub: {
+                                actionHapticTrigger &+= 1
+                                if let deepLink = store.beanHubDeepLinkURL(forBatchId: balance.batch.id) {
+                                    openURL(deepLink)
+                                }
+                            }
+                        )
+                    }
 
                     // Bento Card 3: Studio monochrome default bean control + tail-preserving ledger (`VStack`)
                     BeanDefaultAndLedgerCard(

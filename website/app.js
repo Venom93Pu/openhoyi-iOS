@@ -211,7 +211,7 @@
     hero_badge: 'Native iPad Bar Console + iPhone Companion · GPL-2.0 Open Source · Zero Tracking',
     hero_h1_line1: 'HOYI espresso craft,',
     hero_h1_line2: 'crafted natively for iPad & iPhone',
-    hero_lede: 'An independent native Apple app for HOYI espresso machines. Designed in Studio warm white and OLED pure black, now featuring the Extraction Lab (one-tap lever-to-auto Schema 4 curve cloning, anti-spoiler Blind A/B/C Cupping Lab, and video-synced P–Q phase portrait with consistency scoring) alongside silent bottomless capture, 5-category Settings, Silent-Mode-safe acoustic radar, 1–20 stage curves, and Local Wi-Fi sync. One app for both iPad and iPhone—all data stays yours.',
+    hero_lede: 'An independent native Apple app for HOYI espresso machines. Designed in Studio warm white and OLED pure black, v0.14.0 adds an opt-in native private iCloud container and coffee-hub/v1/ ecosystem bridge (freeze-paused bean aging, RoastSee & Kaffelogic read-only context, opt-in shared iCloud Keychain AI sync, and idle-gated deep links—with zero regression for free Apple ID self-signing), alongside the Extraction Lab, silent bottomless capture, 5-category Settings, acoustic radar, 1–20 stage curves, and Local Wi-Fi sync. One app for both iPad and iPhone—all data stays yours.',
     rel_spec: 'Universal iPad & iPhone Package (Unsigned IPA) · iOS 17+',
     rel_sha_label: 'SHA-256',
     copy_btn: 'Copy',
@@ -237,8 +237,8 @@
     scene_home_t: GALLERY_SCENES.home.en.title,
     scene_home_d: GALLERY_SCENES.home.en.desc,
     gallery_fullscreen: 'Fullscreen ↗',
-    hl1_t: 'Direct Local Wi-Fi Sync',
-    hl1_d: 'Pair iPad and iPhone over local Wi-Fi with a 6-digit PIN—no folder picker or paid account needed, plus iCloud Drive option.',
+    hl1_t: 'Local Wi-Fi + Native Private iCloud Bridge',
+    hl1_d: 'Free self-signing keeps 6-PIN LAN sync & iCloud folder sync; paid signing unlocks a hidden private iCloud container & CoffeeHub bridge.',
     hl2_t: '1–20 Stage Advanced Curves',
     hl2_d: 'Mix constant pressure, flow control, and pump-off bloom by weight, time, or water—with 4 built-in templates and Share v3 previews.',
     hl3_t: 'Shot Video & AI Visual Review',
@@ -246,10 +246,21 @@
     hl4_t: 'Preheat ETA, Acoustic Radar & Cup Wake',
     hl4_d: 'Self-learning preheat alerts, music-friendly audio espresso cues, and 5×7 OLED dim standby with cup-drop wake.',
     feat_title: 'Thoughtful tools for every cup at your bar',
-    feat_lede: 'Clean, legible, and free of clutter—from lever-to-auto curve cloning, anti-spoiler blind cupping, and video-synced P–Q phase portraits to the 5-category Settings hub, bottomless capture, 1–20 stage curves, and multi-device sync.',
-    f0_tag: 'v0.13.0 · Extraction Lab · Lever-to-Auto Clone · Blind Cupping · P–Q Phase Portrait',
+    feat_lede: 'Clean, legible, and free of clutter—from native private iCloud and CoffeeHub ecosystem sync, freeze-paused bean aging, and opt-in shared Keychain AI credentials to the Extraction Lab, bottomless capture, 1–20 stage curves, and Local Wi-Fi sync.',
+    fv14_tag: 'v0.14.0 · Native Private iCloud · CoffeeHub Bridge · Shared AI Keychain',
+    fv14_title: 'Hidden Private iCloud Container, coffee-hub/v1/ Ecosystem Bridge, Freeze-Paused Aging & Opt-In Shared AI Keychain',
+    fv14_desc: 'v0.14.0 establishes the shared coffee-ecosystem sync layer while keeping free Apple ID self-signing 100% intact: default builds carry zero paid entitlements and keep Local Wi-Fi + folder-picker sync working out of the box; paid Apple Developer builds unlock a hidden private Ubiquity Container for bidirectional bean/brew sync, freeze-paused degassing clocks, RoastSee & Kaffelogic read-only context, opt-in shared iCloud Keychain AI sync, and idle-gated deep links.',
+    fv14_g1_t: 'Hidden Private iCloud Container (Zero Free-Sign Regression)',
+    fv14_g1: 'Uses a private data scope that stays hidden from the iOS Files app; free self-signed and third-party re-signed builds cleanly fall back to folder-picker + LAN sync with zero errors.',
+    fv14_g2_t: 'coffee-hub/v1/ Bridge & Freeze-Paused Bean Aging',
+    fv14_g2: 'Bidirectionally syncs bean lots, atomic freeze-paused rest clocks (subtracting accumulated frozen days), and deduplicated brew ledgers with compatible bean-hub apps.',
+    fv14_g3_t: 'RoastSee / Kaffelogic Cards & HOYI.AI / MCP Context',
+    fv14_g3: 'Surfaces read-only RoastSee Fusion moisture/density/Agtron readings and Kaffelogic Nano 7 roast summaries in bean details and injects them 1:1 into HOYI.AI and Open MCP.',
+    fv14_g4_t: 'Opt-In Shared AI Keychain & Idle-Gated Deep Links',
+    fv14_g4: 'Optionally shares AI keys across same-Apple-ID iPad/iPhone (off by default, auto-rotates visual Grant v2 epochs on key updates, machine passwords stay local) with safe openhoyi://brew ⇄ beanhub://bean handoff.',
+    f0_tag: 'Extraction Lab · Lever-to-Auto Clone · Blind Cupping · P–Q Phase Portrait',
     f0_title: 'Clone Great Lever Shots into Advanced Curves, Run Anti-Spoiler Blind Tests, and Sync P–Q Phase Loops With Video',
-    f0_desc: 'v0.13.0 introduces the Extraction Lab while keeping the 5-category Settings hub and single-track AI review clean: deterministically fit any recorded shot into a valid Schema 4 advanced profile across Simple / Balanced / Detailed tiers; run 2–3 cup single-variable blind tastings (live brew or history pick) with masked recipes until reveal and snapshot-backed bean writeback; and switch Shot History or Dual-Shot Comparison into a video-synced P–Q phase portrait with honest 0–100 consistency scoring.',
+    f0_desc: 'Built-in Extraction Lab keeps the 5-category Settings hub and single-track AI review clean: deterministically fit any recorded shot into a valid Schema 4 advanced profile across Simple / Balanced / Detailed tiers; run 2–3 cup single-variable blind tastings (live brew or history pick) with masked recipes until reveal and snapshot-backed bean writeback; and switch Shot History or Dual-Shot Comparison into a video-synced P–Q phase portrait with honest 0–100 consistency scoring.',
     f0_g1_t: 'Lever-to-Auto 3-Tier Curve Clone',
     f0_g1: 'Compare Simple (3–4), Balanced (5–8), and Detailed (up to 16) fits with live measured-vs-fitted overlays & RMSE summaries; auto-maps low-flow soaks to bloom, degrades unscaled shots honestly to water/time exits, and prefills the Advanced Curve Editor.',
     f0_g2_t: 'Anti-Spoiler Blind Cupping Lab (2–3 Cups)',
@@ -268,7 +279,7 @@
     f1_g3_t: 'Never Double-Deducts Beans',
     f1_g3: 'Deduplicates every shot across devices so your remaining bean weight always stays accurate.',
     f1_g4_t: 'Pauses While Brewing, Keys Stay Local',
-    f1_g4: 'Automatically pauses during active shots; machine passwords, API keys, and demo data never leave your device.',
+    f1_g4: 'Automatically pauses during active shots; machine passwords and demo data never leave your device, and AI keys stay local by default.',
     f2_tag: 'Bar Presence · Preheat & Dim Standby',
     f2_title: 'Self-Learning Preheat Countdown, 5×7 OLED Dim Standby & Cup Wake',
     f2_desc: 'Learns your boiler heating pace to show a steady warmup countdown with an optional grouphead soak timer, playing a foreground chime or sending a lock-screen alert when ready (quiet on ±1°C tweaks), alongside Home\'s frameless bean menu and grind guidance.',
@@ -332,7 +343,7 @@
     tool_sidestore: 'SideStore (Recommended)',
     tool_xcode: 'Xcode Source Build',
     ss_1_t: 'Download the Unsigned IPA & Check SHA-256',
-    ss_1_d: 'Download OpenHOYI-v0.13.0-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
+    ss_1_d: 'Download OpenHOYI-v0.14.0-unsigned.ipa from GitHub Releases into the iOS Files app and check its SHA-256.',
     ss_2_t: 'Tap "+" in SideStore to Install',
     ss_2_d: 'Open SideStore (with its local loopback VPN enabled) and pick the IPA. It uses only 1 free slot and installs in seconds.',
     ss_3_t: 'Trust Your Certificate & Enable Developer Mode',
@@ -340,11 +351,11 @@
     as_1_t: 'Run AltServer on Your Computer (Same Wi-Fi)',
     as_1_d: 'Start AltServer on macOS or Windows and keep your iPad/iPhone on the same Wi-Fi network (or connected via USB).',
     as_2_t: 'Import the IPA into AltStore',
-    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.13.0-unsigned.ipa.',
+    as_2_d: 'Share the file to AltStore or tap "+" in My Apps to sign and install OpenHOYI-v0.14.0-unsigned.ipa.',
     as_3_t: 'Refresh Every 7 Days Without Losing Data',
     as_3_d: 'Tap Refresh over Wi-Fi before the 7-day certificate expires—no uninstall needed.',
     sl_1_t: 'Connect via USB & Drop the IPA',
-    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.13.0-unsigned.ipa.',
+    sl_1_d: 'Open Sideloadly on macOS or Windows, connect your iPad/iPhone, and drag in OpenHOYI-v0.14.0-unsigned.ipa.',
     sl_2_t: 'Sign with Your Personal Apple ID',
     sl_2_d: 'Keep standard install mode with no extra injections and click Start.',
     sl_3_t: 'Always Renew In-Place—Never Uninstall First',
@@ -361,14 +372,14 @@
     renew_3: 'Try offline before pairing: explore the curve studio, beans, and AI advisor in built-in demo mode without touching real machine data.',
     compat_title: 'Device Support & Honest Testing Progress',
     compat_lede: 'We clearly separate what is thoroughly verified in software from what benefits from ongoing real-machine testing.',
-    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.13.0)',
-    bnd_ok_1: '757 unit tests and 17 Web Share v3 cross-codec tests pass across 3-tier Schema 4 curve fitting & honest unscaled degradation, sandbox-isolated anti-spoiler blind cupping & 30-day-trim-safe snapshots, P–Q phase portrait & 0–100 consistency scoring, 1:1 HOYI.AI bridge contracts, plus unified audio sessions, bottomless capture, 1–20 stage curves, 12 scales, LAN sync, and Open MCP.',
-    bnd_ok_2: 'v0.13.0 core & regression dual-simulator UI suites pass 10/10 tests (20/20 device runs) across iPad Pro 11" and iPhone 18 Pro Max (M9ExtractionLabUITests 3/3, M8ShotVideoCaptureUITests 3/3, M2SettingsAndBackupUITests 4/4) covering P–Q switching, consistency, 3-tier clone to editor, 4-step anti-spoiler blind cupping, iPad keyboard focus stability, and 5-category Settings parity.',
-    bnd_ok_3: 'Passed Release arm64 real-device stack-depth checks (146,233 symbols, 0 bailouts, max 10,903 < 12,000; highest new v0.13.0 view 4,914), strict OpenSpec validation (Active 35/35, Archived 29/29), and full open-source privacy audits (0 findings), with zero new permissions or entitlements.',
+    bnd_ok_t: '✓ Thoroughly Verified in Software & Simulators (v0.14.0)',
+    bnd_ok_1: '782 unit tests and 17 Web Share v3 cross-codec tests pass across coffee-hub/v1/ bidirectional sync & two-device merge golden fixtures, freeze-paused bean aging, opt-in shared iCloud Keychain with Grant v2 rotation, RoastSee/Kaffelogic read-only queries & HOYI.AI injection, plus the Extraction Lab, bottomless capture, 1–20 stage curves, 12 scales, LAN sync, and Open MCP.',
+    bnd_ok_2: 'v0.14.0 targeted core & regression dual-simulator UI suites pass 6/6 tests (12/12 device runs) across iPad Pro 11" and iPhone 18 Pro Max (M2BeansAndHistoryUITests 1/1, M2SettingsAndBackupUITests 4/4, M5bAiWorkbenchUITests 1/1) verifying bean hub, sync settings with free-signing fallback parity, and AI workbench.',
+    bnd_ok_3: 'Passed Release arm64 real-device stack-depth checks (152,951 symbols, 0 bailouts, max 10,903 < 12,000), strict OpenSpec validation (Active 36/36, Archived 30/30), and full open-source privacy audits (0 findings), with zero active paid entitlements in default free-signing builds.',
     bnd_ok_4: 'Want the full engineering test suite numbers and technical audit log? Expand the developer details at the bottom of the GitHub README.',
-    bnd_wait_t: '! Pending Physical Hardware & Live Network Acceptance',
+    bnd_wait_t: '! Pending Physical Hardware & Paid Developer Account Acceptance',
     bnd_wait_1: 'Physical machine (1.1.3–1.1.6) & Bluetooth scale runs: real-machine pressure/flow tracking accuracy on lever-cloned Schema 4 hot-switch curves and live multi-cup blind brewing, real cold-start heating slope convergence and soak cadence, live 1–20 stage hot-switching, physical scale disconnect stop, real scale cup-drop wake vs grinder/countertop vibration, after-drip learning, and ≤60°C descale checks.',
-    bnd_wait_2: 'Physical audio, cameras, device capabilities & live services: physical Silent-Mode audio previews, CoreAudio music mixing/ducking & Bluetooth speaker 35 ms DAC wake feel, physical iPhone/iPad bottomless capture (focus lock & torch), iPadOS 17+ external USB-C UVC webcams, physical iPad ↔ iPhone Wireless Companion, physical ESP32-CAM/Raspberry Pi cameras, live multimodal AI visual reviews, lock-screen alerts, brightness restoration, Local Wi-Fi / iCloud sync, and Visualizer uploads.',
+    bnd_wait_2: 'Paid-signed iCloud / Keychain, audio, cameras & live services: native private iCloud container (coffee-hub/v1/) cross-device sync, opt-in shared iCloud Keychain cross-app sync, and same-device beanhub:// ⇄ openhoyi:// deep links under a paid Apple Developer signature, plus physical Silent-Mode audio previews, CoreAudio mixing/ducking, physical & USB-C UVC / Wireless Companion bottomless capture, lock-screen alerts, brightness restoration, Local Wi-Fi / iCloud sync, and Visualizer uploads.',
     bnd_wait_3: 'Safety Notice: Never leave an active brew unattended. Stay beside the machine during initial runs, confirm live readings update normally, and keep the physical hardware stop within reach.',
     scale_summary: 'View All 12 Supported Bluetooth Scales (5 Brands)',
     th_brand: 'Brand & Models',
@@ -797,7 +808,7 @@
   });
 
   // =========================================================================
-  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.13.0)
+  // 8. GitHub Releases API Live Hydration (Graceful Fallback to v0.14.0)
   // =========================================================================
   function hydrateLatestRelease() {
     if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
@@ -824,7 +835,7 @@
           }
         }
         if (dlBtn) {
-          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.13.0');
+          dlBtn.href = ipa ? ipa.browser_download_url : (rel.html_url || 'https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.0');
         }
         if (ipa && Number.isFinite(ipa.size) && ipa.size > 0) {
           latestIpaSizeMb = (ipa.size / (1024 * 1024)).toFixed(1);
@@ -838,7 +849,7 @@
         }
       })
       .catch(() => {
-        // Repo may be private or network offline — static v0.13.0 fallback remains active and valid.
+        // Repo may be private or network offline — static v0.14.0 fallback remains active and valid.
       })
       .finally(() => clearTimeout(timer));
   }

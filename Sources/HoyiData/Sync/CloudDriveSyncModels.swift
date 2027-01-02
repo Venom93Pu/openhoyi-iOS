@@ -31,6 +31,15 @@ public enum CloudDriveSyncSpec {
     public static let aiSessionsFileName = "ai_sessions.json"
     public static let aiReportsFileName = "ai_reports.json"
 
+    /// Device snapshot files owned exclusively by `coffee-hub/v1/` when `.nativePrivateUbiquity` is active.
+    /// In addition, `providerProfiles` (`profiles`, `profileTombstones`, active profile pointers) are
+    /// stripped from `ai_sessions.json` so `coffee-hub/v1/devices/*/ai_profiles.json` is the sole authority.
+    public static let coffeeHubAuthorityExcludedDeviceFiles: Set<String> = [
+        beansFileName,
+        journalFileName,
+        shotReviewsFileName,
+    ]
+
     public static let localSyncStateDirectoryName = "sync-state"
     public static let localSyncStateFileName = "cloud_sync_local_state_v1.json"
 
@@ -161,7 +170,22 @@ public enum CloudDriveSyncSpec {
     }
 }
 
-// MARK: - Sync Configuration, Outcome, Summary & Errors
+// MARK: - Sync Transport Mode, Configuration, Outcome, Summary & Errors
+
+/// Selects how OpenHOYI syncs via iCloud:
+/// - `.folderBookmark` (default): zero-entitlement user-selected Security-Scoped folder syncing all domains.
+/// - `.nativePrivateUbiquity`: paid Apple Developer private-scope Ubiquity Container (`openhoyi/v1/` for
+///   OpenHOYI-exclusive domains + `coffee-hub/v1/` as single authority for the 4 shared CoffeeHub domains).
+public enum CloudSyncTransportMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case folderBookmark = "folder_bookmark"
+    case nativePrivateUbiquity = "native_private_ubiquity"
+
+    /// When `true`, `CloudDriveSyncEngine` skips the 4 overlapping CoffeeHub domains
+    /// (`beans.json`, `journal.json`, `shot_reviews.json`, and `providerProfiles` in `ai_sessions.json`).
+    public var defersSharedDomainsToCoffeeHub: Bool {
+        self == .nativePrivateUbiquity
+    }
+}
 
 public enum CloudDriveSyncOutcome: String, Codable, CaseIterable, Equatable, Sendable {
     case none = "none"
@@ -264,6 +288,7 @@ public struct CloudDriveSyncSummary: Codable, Equatable, Sendable {
 /// Security-Scoped `bookmarkData` lives in a separate local key and is NEVER serialized into sync files.
 public struct CloudDriveSyncSettings: Codable, Equatable, Sendable {
     public var enabled: Bool
+    public var transportMode: CloudSyncTransportMode
     public var folderLabel: String?
     public var deviceId: String
     public var lastSyncAtMs: Int64?
@@ -274,6 +299,7 @@ public struct CloudDriveSyncSettings: Codable, Equatable, Sendable {
 
     public init(
         enabled: Bool = false,
+        transportMode: CloudSyncTransportMode = .folderBookmark,
         folderLabel: String? = nil,
         deviceId: String = "dev-\(UUID().uuidString.lowercased())",
         lastSyncAtMs: Int64? = nil,
@@ -283,6 +309,7 @@ public struct CloudDriveSyncSettings: Codable, Equatable, Sendable {
         lastSummary: CloudDriveSyncSummary? = nil
     ) {
         self.enabled = enabled
+        self.transportMode = transportMode
         self.folderLabel = folderLabel
         self.deviceId = CloudDriveSyncSpec.isValidDeviceId(deviceId)
             ? deviceId
@@ -292,6 +319,21 @@ public struct CloudDriveSyncSettings: Codable, Equatable, Sendable {
         self.lastOutcome = lastOutcome
         self.lastError = lastError
         self.lastSummary = lastSummary
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            enabled: try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false,
+            transportMode: try c.decodeIfPresent(CloudSyncTransportMode.self, forKey: .transportMode) ?? .folderBookmark,
+            folderLabel: try c.decodeIfPresent(String.self, forKey: .folderLabel),
+            deviceId: try c.decodeIfPresent(String.self, forKey: .deviceId) ?? "dev-\(UUID().uuidString.lowercased())",
+            lastSyncAtMs: try c.decodeIfPresent(Int64.self, forKey: .lastSyncAtMs),
+            syncAppearanceAndWallpaper: try c.decodeIfPresent(Bool.self, forKey: .syncAppearanceAndWallpaper) ?? true,
+            lastOutcome: try c.decodeIfPresent(CloudDriveSyncOutcome.self, forKey: .lastOutcome) ?? .none,
+            lastError: try c.decodeIfPresent(String.self, forKey: .lastError),
+            lastSummary: try c.decodeIfPresent(CloudDriveSyncSummary.self, forKey: .lastSummary)
+        )
     }
 
     public mutating func markAuthorized(folderLabel: String?) {
@@ -1034,6 +1076,8 @@ public struct SyncedBatchMetadataPayload: Codable, Equatable, Sendable {
     public var updatedAt: [String: Int64]
     public var deleted: Bool
     public var deletedAtMs: Int64?
+    public var frozenSinceISO: String?
+    public var accumulatedFrozenDays: Int
 
     public init(from meta: BatchMetadata) {
         self.openedOn = meta.openedOn
@@ -1050,6 +1094,8 @@ public struct SyncedBatchMetadataPayload: Codable, Equatable, Sendable {
         self.updatedAt = meta.updatedAt
         self.deleted = meta.deleted
         self.deletedAtMs = meta.deleted ? meta.deletedAtMs : nil
+        self.frozenSinceISO = meta.frozenSinceISO
+        self.accumulatedFrozenDays = max(0, meta.accumulatedFrozenDays)
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1069,6 +1115,8 @@ public struct SyncedBatchMetadataPayload: Codable, Equatable, Sendable {
         let isDeleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
         self.deleted = isDeleted
         self.deletedAtMs = isDeleted ? try c.decodeIfPresent(Int64.self, forKey: .deletedAtMs) : nil
+        self.frozenSinceISO = try c.decodeIfPresent(String.self, forKey: .frozenSinceISO)
+        self.accumulatedFrozenDays = max(0, try c.decodeIfPresent(Int.self, forKey: .accumulatedFrozenDays) ?? 0)
     }
 
     public func toDomain() -> BatchMetadata {
@@ -1086,7 +1134,9 @@ public struct SyncedBatchMetadataPayload: Codable, Equatable, Sendable {
             coverHash: coverHash,
             updatedAt: updatedAt,
             deleted: deleted,
-            deletedAtMs: deleted ? deletedAtMs : nil
+            deletedAtMs: deleted ? deletedAtMs : nil,
+            frozenSinceISO: frozenSinceISO,
+            accumulatedFrozenDays: accumulatedFrozenDays
         )
     }
 }
@@ -1207,6 +1257,57 @@ public protocol CloudDriveAiSyncBridge: Sendable {
         localDeviceId: String,
         nowMs: Int64
     ) async throws -> CloudDriveAiSyncImportResult
+}
+
+/// Strips `providerProfiles` fields from `ai_sessions.json` payloads when `.nativePrivateUbiquity`
+/// delegates AI provider profiles exclusively to `coffee-hub/v1/devices/*/ai_profiles.json`.
+public enum CloudDriveAiPayloadFilter {
+    public static func strippingProviderProfiles(from data: Data) -> Data? {
+        guard let parsed = try? JSONSerialization.jsonObject(with: data, options: []),
+              var dict = parsed as? [String: Any] else {
+            return data
+        }
+        dict["profiles"] = []
+        dict["profileTombstones"] = []
+        dict.removeValue(forKey: "activeProfileId")
+        dict["activeProfileUpdatedAtMs"] = NSNumber(value: Int64(0))
+        dict.removeValue(forKey: "shotReviewProfileId")
+        dict["shotReviewProfileUpdatedAtMs"] = NSNumber(value: Int64(0))
+        return try? JSONSerialization.data(
+            withJSONObject: dict,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        )
+    }
+}
+
+public extension CloudDriveAiSyncBridge {
+    func exportLocalPortablePayload(
+        deviceId: String,
+        nowMs: Int64,
+        excludeProviderProfiles: Bool
+    ) async throws -> Data? {
+        guard let raw = try await exportLocalPortablePayload(deviceId: deviceId, nowMs: nowMs) else {
+            return nil
+        }
+        guard excludeProviderProfiles else { return raw }
+        return CloudDriveAiPayloadFilter.strippingProviderProfiles(from: raw)
+    }
+
+    func importMergedPortablePayloads(
+        _ devicePayloads: [Data],
+        localDeviceId: String,
+        nowMs: Int64,
+        excludeProviderProfiles: Bool
+    ) async throws -> CloudDriveAiSyncImportResult {
+        let filtered = excludeProviderProfiles
+            ? devicePayloads.compactMap(CloudDriveAiPayloadFilter.strippingProviderProfiles(from:))
+            : devicePayloads
+        return try await importMergedPortablePayloads(
+            filtered,
+            localDeviceId: localDeviceId,
+            nowMs: nowMs
+        )
+    }
 }
 
 // MARK: - Local Sync Baseline State (Device-Private, Outside Backup ZIP)

@@ -15,6 +15,7 @@ public struct AiBeansReadOnlySnapshot: Sendable {
     public let curveNames: [String: String]
     public let defaultBean: DefaultBeanConfig?
     public let events: [InventoryEvent]
+    public let coffeeHubCache: CoffeeHubLabRoastCacheSnapshot?
 
     public init(
         batches: [BatchBalance] = [],
@@ -26,7 +27,8 @@ public struct AiBeansReadOnlySnapshot: Sendable {
         preparationAvailable: Bool = true,
         curveNames: [String: String] = [:],
         defaultBean: DefaultBeanConfig? = nil,
-        events: [InventoryEvent] = []
+        events: [InventoryEvent] = [],
+        coffeeHubCache: CoffeeHubLabRoastCacheSnapshot? = nil
     ) {
         self.batches = batches
         self.beanMetadata = beanMetadata
@@ -38,6 +40,7 @@ public struct AiBeansReadOnlySnapshot: Sendable {
         self.curveNames = curveNames
         self.defaultBean = defaultBean
         self.events = events
+        self.coffeeHubCache = coffeeHubCache
     }
 }
 

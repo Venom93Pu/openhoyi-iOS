@@ -4,3 +4,17 @@
 DEVELOPMENT_TEAM = YOUR_PERSONAL_TEAM_ID
 PRODUCT_BUNDLE_IDENTIFIER = com.example.openhoyi.ipad
 CODE_SIGN_STYLE = Automatic
+
+// Optional paid Apple Developer overrides for native private iCloud container,
+// shared App Group, and opt-in shared iCloud Keychain (`coffee-hub/v1/`).
+// Free self-signed builds can leave all lines below commented out so the default
+// `com.example.*` placeholders in Config/App.xcconfig stay inert.
+//
+// To enable paid shared capabilities:
+// 1. Copy Config/OpenHOYI.entitlements.example to a local untracked Config/OpenHOYI.entitlements.
+// 2. Uncomment and customize the four lines below with your personal Apple Developer identifiers.
+//
+// CODE_SIGN_ENTITLEMENTS = Config/OpenHOYI.entitlements
+// OPENHOYI_SHARED_ICLOUD_CONTAINER = iCloud.com.yourteam.coffeehub
+// OPENHOYI_SHARED_APP_GROUP = group.com.yourteam.coffeehub
+// OPENHOYI_SHARED_KEYCHAIN_GROUP = com.yourteam.coffeehub.ai

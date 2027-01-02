@@ -5,6 +5,9 @@ import HoyiNetwork
 import HoyiPresentation
 import HoyiProtocol
 import HoyiSession
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Countdown banner displayed for 6s after archiving a custom curve or user sequence.
 struct PendingCurveDeletionBanner: Equatable, Sendable {
@@ -97,6 +100,8 @@ extension AppShellStore {
         shotReviewAttemptsStore = nil
         aiAnalysisReportStore = nil
         beanSyncLinkStore = nil
+        coffeeHubLabRoastCacheStore = nil
+        coffeeHubLabRoastSnapshot = CoffeeHubLabRoastCacheSnapshot()
         beanBalances = []
         beanInventoryEvents = []
         beanMetadataSnapshot = BeanMetadataSnapshot()
@@ -182,6 +187,8 @@ extension AppShellStore {
         shotReviewAttemptsStore = ShotReviewAttemptsStore(sandbox: targetSandbox)
         aiAnalysisReportStore = AiAnalysisReportStore(sandbox: targetSandbox)
         beanSyncLinkStore = try? BeanSyncLinkStore(sandbox: targetSandbox)
+        coffeeHubLabRoastCacheStore = try? CoffeeHubLabRoastCacheStore(sandbox: targetSandbox)
+        await lanCoordinator?.engine.openMcpToolRegistry.setCoffeeHubLabRoastCache(coffeeHubLabRoastCacheStore)
 
         let historyForTiming = shotHistoryStore
         brewJournalStore = try? BrewJournalStore(
@@ -583,9 +590,9 @@ extension AppShellStore {
         pendingIncomingCurveImport = nil
     }
 
-    /// Routes `openhoyi://curve...`, `https://boolean93.github.io/openhoyi/curve/#...`,
-    /// and official xBloom links into the Curves import confirmation flow (never auto-saves or auto-starts).
-    /// Explicitly ignores LAN pairing QR URIs (`openhoyi://sync-pair?...`, `openhoyi://mcp-pair?...`) so they
+    /// Routes `openhoyi://brew?beanId=<id>` (idle-only bean preselection, NEVER auto-starts pump),
+    /// `openhoyi://curve...`, `https://boolean93.github.io/openhoyi/curve/#...`, and official xBloom links.
+    /// Explicitly handles LAN pairing QR URIs (`openhoyi://sync-pair?...`, `openhoyi://mcp-pair?...`) so they
     /// never pollute `pendingIncomingCurveImport`.
     func handleIncomingURL(_ url: URL) {
         let raw = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -598,6 +605,20 @@ extension AppShellStore {
             }
             return
         }
+
+        // Same-device CoffeeHub deep link: `openhoyi://brew?beanId=<lotOrBeanId>`
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           components.scheme?.lowercased() == "openhoyi",
+           components.host?.lowercased() == "brew" {
+            let rawBeanId = components.queryItems?
+                .first(where: { $0.name.caseInsensitiveCompare("beanId") == .orderedSame })?
+                .value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let targetId = rawBeanId, !targetId.isEmpty else { return }
+            handleIncomingBrewBeanDeepLink(targetId: targetId)
+            return
+        }
+
         let lower = raw.lowercased()
         let isOpenHoyiDeepLink = lower.hasPrefix("openhoyi://curve")
             || lower.hasPrefix(CurveShareCodec.pagesBaseUrl.lowercased())
@@ -608,6 +629,76 @@ extension AppShellStore {
         if !isNavigationLocked {
             selectDestination(.curves)
         }
+    }
+
+    /// Safely preselects a synced bean/batch from `openhoyi://brew?beanId=<id>` and navigates to
+    /// the Home/Control screen ONLY when idle. Strictly refuses to interrupt active extraction,
+    /// unlock navigation, or trigger any hardware command (pump/preheat/BLE write).
+    private func handleIncomingBrewBeanDeepLink(targetId: String) {
+        guard !isNavigationLocked,
+              !isShotActiveOrUnsettled,
+              !isStartingOrStopping,
+              !manualShotActive,
+              !rightLeverAutoActive else {
+            statusBannerMessage = strings("extraction_nav_locked_toast")
+            return
+        }
+
+        let matchedBalance = resolveActiveBeanBalanceForDeepLink(targetId: targetId)
+        guard let balance = matchedBalance else {
+            statusBannerMessage = strings.bi(
+                "未找到对应的在库咖啡豆，请先同步豆仓。",
+                "Matching active bean not found. Please sync your bean inventory first."
+            )
+            return
+        }
+
+        let customName = beanMetadataSnapshot.beans[balance.batch.bean.id]?.displayName
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedName = customName.isEmpty ? balance.batch.bean.name : customName
+        let beanId = balance.batch.bean.id
+        let batchId = balance.batch.id
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard !self.isNavigationLocked,
+                  !self.isShotActiveOrUnsettled,
+                  !self.isStartingOrStopping,
+                  !self.manualShotActive,
+                  !self.rightLeverAutoActive else {
+                self.statusBannerMessage = self.strings("extraction_nav_locked_toast")
+                return
+            }
+            try? await self.setDefaultBean(beanId: beanId, preferredBatchId: batchId)
+            guard !self.isNavigationLocked, !self.isShotActiveOrUnsettled else { return }
+            self.selectDestination(.brew)
+            self.statusBannerMessage = self.strings.bi(
+                "已预选咖啡豆：\(resolvedName)",
+                "Preselected bean: \(resolvedName)"
+            )
+        }
+    }
+
+    private func resolveActiveBeanBalanceForDeepLink(targetId: String) -> BatchBalance? {
+        func isEligible(_ balance: BatchBalance) -> Bool {
+            let meta = beanMetadataSnapshot.batches[balance.batch.id]
+            if meta?.deleted == true || meta?.archived == true { return false }
+            let status = BeanMetadataStore.effectiveStorageStatus(meta)
+            return status.caseInsensitiveCompare(BeanMetadataStore.statusDone) != .orderedSame
+        }
+
+        if let exactBatch = beanBalances.first(where: { $0.batch.id == targetId && isEligible($0) }) {
+            return exactBatch
+        }
+        if let byBeanId = beanBalances.first(where: { $0.batch.bean.id == targetId && isEligible($0) }) {
+            return byBeanId
+        }
+        if let syncedBeanId = coffeeHubLabRoastSnapshot.lotsByBatchId[targetId]?.openHoyiBeanId,
+           !syncedBeanId.isEmpty,
+           let byLinkedBean = beanBalances.first(where: { $0.batch.bean.id == syncedBeanId && isEligible($0) }) {
+            return byLinkedBean
+        }
+        return nil
     }
 
     // MARK: - Authorization & Multi-Stage Sequence Pour (Mock + Live)
@@ -1203,6 +1294,12 @@ extension AppShellStore {
         } else {
             beanMetadataSnapshot = BeanMetadataSnapshot()
         }
+        if let labStore = coffeeHubLabRoastCacheStore {
+            try? await labStore.reloadFromDisk()
+            coffeeHubLabRoastSnapshot = await labStore.snapshot()
+        } else {
+            coffeeHubLabRoastSnapshot = CoffeeHubLabRoastCacheSnapshot()
+        }
         if let inventory = beanInventoryStore {
             let allBatches = await inventory.batches()
             beanBalances = allBatches.filter { beanMetadataSnapshot.batches[$0.batch.id]?.deleted != true }
@@ -1419,6 +1516,91 @@ extension AppShellStore {
         let restored = await pref.restoreAfterSkip()
         await refreshBeanAndJournalSnapshots()
         return restored
+    }
+
+    // MARK: - CoffeeHub v1 Readonly Lab / Roast Snapshot Lookups & BeanHub Deep Link
+
+    var canOpenBeanHubApp: Bool {
+        #if canImport(UIKit)
+        guard let probe = URL(string: "beanhub://") else { return false }
+        return UIApplication.shared.canOpenURL(probe)
+        #else
+        return false
+        #endif
+    }
+
+    func beanHubDeepLinkURL(forBatchId batchId: String) -> URL? {
+        let trimmed = batchId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty,
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: allowed) else {
+            return nil
+        }
+        return URL(string: "beanhub://bean/\(encoded)")
+    }
+
+    func hasCoffeeHubLotMetadata(forBatchId batchId: String) -> Bool {
+        coffeeHubLabRoastSnapshot.lotsByBatchId[batchId] != nil
+    }
+
+    func latestCoffeeHubMeasurement(
+        forBatchId batchId: String,
+        beanId: String
+    ) -> CoffeeHubBeanLabMeasurement? {
+        let snapshot = coffeeHubLabRoastSnapshot
+        var lotIds: Set<String> = [batchId]
+        if !beanId.isEmpty {
+            lotIds.insert(beanId)
+            for (lotId, meta) in snapshot.lotsByBatchId where meta.openHoyiBeanId == beanId {
+                lotIds.insert(lotId)
+            }
+        }
+        let exact = snapshot.measurementsById.values
+            .filter { $0.beanLotId == batchId && $0.deletedAtMs == nil }
+            .sorted { lhs, rhs in
+                if lhs.measuredAtMs != rhs.measuredAtMs { return lhs.measuredAtMs > rhs.measuredAtMs }
+                if lhs.updatedAtMs != rhs.updatedAtMs { return lhs.updatedAtMs > rhs.updatedAtMs }
+                return lhs.id < rhs.id
+            }
+        if let hit = exact.first { return hit }
+        return snapshot.measurementsById.values
+            .filter { lotIds.contains($0.beanLotId) && $0.deletedAtMs == nil }
+            .sorted { lhs, rhs in
+                if lhs.measuredAtMs != rhs.measuredAtMs { return lhs.measuredAtMs > rhs.measuredAtMs }
+                if lhs.updatedAtMs != rhs.updatedAtMs { return lhs.updatedAtMs > rhs.updatedAtMs }
+                return lhs.id < rhs.id
+            }
+            .first
+    }
+
+    func latestCoffeeHubRoast(
+        forBatchId batchId: String,
+        beanId: String
+    ) -> CoffeeHubRoastRecord? {
+        let snapshot = coffeeHubLabRoastSnapshot
+        var lotIds: Set<String> = [batchId]
+        if !beanId.isEmpty {
+            lotIds.insert(beanId)
+            for (lotId, meta) in snapshot.lotsByBatchId where meta.openHoyiBeanId == beanId {
+                lotIds.insert(lotId)
+            }
+        }
+        let exact = snapshot.roastsById.values
+            .filter { $0.beanLotId == batchId && $0.deletedAtMs == nil }
+            .sorted { lhs, rhs in
+                if lhs.roastedAtMs != rhs.roastedAtMs { return lhs.roastedAtMs > rhs.roastedAtMs }
+                if lhs.updatedAtMs != rhs.updatedAtMs { return lhs.updatedAtMs > rhs.updatedAtMs }
+                return lhs.id < rhs.id
+            }
+        if let hit = exact.first { return hit }
+        return snapshot.roastsById.values
+            .filter { lotIds.contains($0.beanLotId) && $0.deletedAtMs == nil }
+            .sorted { lhs, rhs in
+                if lhs.roastedAtMs != rhs.roastedAtMs { return lhs.roastedAtMs > rhs.roastedAtMs }
+                if lhs.updatedAtMs != rhs.updatedAtMs { return lhs.updatedAtMs > rhs.updatedAtMs }
+                return lhs.id < rhs.id
+            }
+            .first
     }
 
     func refreshShotReviewAttempts() async {

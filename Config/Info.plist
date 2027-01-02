@@ -33,6 +33,10 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>beanhub</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -56,6 +60,22 @@
 	<string>OpenHOYI uses the local network for BeanShelf sync and Open MCP client connections.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>OpenHOYI saves exported extraction receipts and share cards to your Photo Library.</string>
+	<key>NSUbiquitousContainers</key>
+	<dict>
+		<key>$(OPENHOYI_SHARED_ICLOUD_CONTAINER)</key>
+		<dict>
+			<key>NSUbiquitousContainerIsDocumentScopePublic</key>
+			<false/>
+			<key>NSUbiquitousContainerName</key>
+			<string>OpenHOYI</string>
+		</dict>
+	</dict>
+	<key>OpenHoyiSharedAppGroup</key>
+	<string>$(OPENHOYI_SHARED_APP_GROUP)</string>
+	<key>OpenHoyiSharedICloudContainer</key>
+	<string>$(OPENHOYI_SHARED_ICLOUD_CONTAINER)</string>
+	<key>OpenHoyiSharedKeychainGroup</key>
+	<string>$(OPENHOYI_SHARED_KEYCHAIN_GROUP)</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>noto_sans_sc_variable.ttf</string>
