@@ -4,13 +4,16 @@ import CoreVideo
 import Foundation
 import HoyiData
 
-/// Fast, strictly offline, single-pass `AVAssetReader` extractor computing low-resolution
-/// center-ROI motion energy, outer-border shake energy, and warm-darkening delta at ~10 Hz
-/// for `ShotVideoAutoAligner`. Zero temporary files, zero network calls.
+/// Fast, strictly offline, single-pass `AVAssetReader` extractor computing an anti-aliased
+/// `32×32` (`4×4` box-averaged) `(luma, warmChroma)` grid at ~10 Hz and delegating to
+/// `ShotVideoActivityGridReducer` for AE/AWB drift cancellation, orientation-agnostic
+/// Top-48 self-locking stream ROI, and quiet-background vibration floor estimation.
+/// Zero temporary files, zero network calls.
 enum ShotVideoActivityExtractor {
     static let targetSampleStepMs: Int64 = ShotVideoAutoAligner.gridStepMs // 100 ms (10 Hz)
-    private static let gridSize = 32
-    private static let baselineFrameCount = 5
+    static let gridSize = ShotVideoActivityGridReducer.defaultGridSize // 32
+    /// Caps buffered `32×32` frames at 3 minutes (`1,800` frames ≈ 14.7 MiB transient RAM).
+    private static let maxSampledFrames = 1_800
 
     static func extractActivity(from videoURL: URL) async throws -> (samples: [ShotVideoActivitySample], durationMs: Int64) {
         try await Task.detached(priority: .utility) {
@@ -52,46 +55,17 @@ enum ShotVideoActivityExtractor {
         }
 
         let cellCount = gridSize * gridSize
-        var prevLuma = [Double](repeating: 0, count: cellCount)
-        var hasPrev = false
-
-        var baselineLumaAccum = [Double](repeating: 0, count: cellCount)
-        var baselineWarmAccum = [Double](repeating: 0, count: cellCount)
-        var baselineFramesCollected = 0
-
-        var curLuma = [Double](repeating: 0, count: cellCount)
-        var curWarm = [Double](repeating: 0, count: cellCount)
-
-        // Precompute center ROI (`[0.22..0.78] x [0.18..0.88]`) vs outer border (`15%` perimeter).
-        var isCenterMask = [Bool](repeating: false, count: cellCount)
-        var isBorderMask = [Bool](repeating: false, count: cellCount)
-        var centerCellCount = 0
-        var borderCellCount = 0
-
-        for gy in 0..<gridSize {
-            let ny = (Double(gy) + 0.5) / Double(gridSize)
-            for gx in 0..<gridSize {
-                let nx = (Double(gx) + 0.5) / Double(gridSize)
-                let idx = gy * gridSize + gx
-                if nx >= 0.22 && nx <= 0.78 && ny >= 0.18 && ny <= 0.88 {
-                    isCenterMask[idx] = true
-                    centerCellCount += 1
-                } else if nx <= 0.15 || nx >= 0.85 || ny <= 0.15 || ny >= 0.85 {
-                    isBorderMask[idx] = true
-                    borderCellCount += 1
-                }
-            }
-        }
-
-        let invCenter = centerCellCount > 0 ? (1.0 / Double(centerCellCount)) : 0
-        let invBorder = borderCellCount > 0 ? (1.0 / Double(borderCellCount)) : 0
-
         var nextAllowedMs: Int64 = 0
-        var samples: [ShotVideoActivitySample] = []
-        samples.reserveCapacity(Int(min(2_400, max(60, durationMs / targetSampleStepMs + 4))))
+        var gridFrames: [ShotVideoActivityGridFrame] = []
+        gridFrames.reserveCapacity(Int(min(Int64(maxSampledFrames), max(60, durationMs / targetSampleStepMs + 4))))
+
+        let invBoxScale = 1.0 / (16.0 * 255.0)
 
         while let sampleBuffer = trackOutput.copyNextSampleBuffer() {
             try Task.checkCancellation()
+            if gridFrames.count >= maxSampledFrames {
+                break
+            }
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             guard pts.isValid else { continue }
             let timeSec = CMTimeGetSeconds(pts)
@@ -113,64 +87,61 @@ enum ShotVideoActivityExtractor {
             guard width >= 8, height >= 8, bytesPerRow >= width * 4 else { continue }
 
             let ptr = baseAddress.assumingMemoryBound(to: UInt8.self)
+            var luma = [Float](repeating: 0, count: cellCount)
+            var warm = [Float](repeating: 0, count: cellCount)
+
+            // 4×4 stratified box-average per cell eliminates high-frequency sensor grain and
+            // sub-pixel vibration aliasing on sharp chrome / window-blind edges.
             for gy in 0..<gridSize {
-                let py = min(height - 1, (gy * height) / gridSize + height / (gridSize * 2))
-                let rowOffset = py * bytesPerRow
+                let y0 = (gy * height) / gridSize
+                let y1 = max(y0 + 1, ((gy + 1) * height) / gridSize)
+                let cellH = y1 - y0
+                let py0 = min(height - 1, y0 + cellH / 8)
+                let py1 = min(height - 1, y0 + (cellH * 3) / 8)
+                let py2 = min(height - 1, y0 + (cellH * 5) / 8)
+                let py3 = min(height - 1, y0 + (cellH * 7) / 8)
+                let r0 = py0 * bytesPerRow
+                let r1 = py1 * bytesPerRow
+                let r2 = py2 * bytesPerRow
+                let r3 = py3 * bytesPerRow
+
                 for gx in 0..<gridSize {
-                    let px = min(width - 1, (gx * width) / gridSize + width / (gridSize * 2))
-                    let off = rowOffset + px * 4
-                    let b = Double(ptr[off])
-                    let g = Double(ptr[off + 1])
-                    let r = Double(ptr[off + 2])
-                    let idx = gy * gridSize + gx
-                    curLuma[idx] = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
-                    curWarm[idx] = (r - b) / 255.0
-                }
-            }
+                    let x0 = (gx * width) / gridSize
+                    let x1 = max(x0 + 1, ((gx + 1) * width) / gridSize)
+                    let cellW = x1 - x0
+                    let px0 = min(width - 1, x0 + cellW / 8) * 4
+                    let px1 = min(width - 1, x0 + (cellW * 3) / 8) * 4
+                    let px2 = min(width - 1, x0 + (cellW * 5) / 8) * 4
+                    let px3 = min(width - 1, x0 + (cellW * 7) / 8) * 4
 
-            if baselineFramesCollected < baselineFrameCount {
-                for i in 0..<cellCount {
-                    baselineLumaAccum[i] += curLuma[i]
-                    baselineWarmAccum[i] += curWarm[i]
-                }
-                baselineFramesCollected += 1
-            }
+                    var sumLuma = 0.0
+                    var sumWarm = 0.0
 
-            var centerMotion = 0.0
-            var borderMotion = 0.0
-            var warmDark = 0.0
-            let invBase = 1.0 / Double(max(1, baselineFramesCollected))
-
-            for i in 0..<cellCount {
-                if hasPrev {
-                    let diff = abs(curLuma[i] - prevLuma[i])
-                    if isCenterMask[i] {
-                        centerMotion += diff
-                    } else if isBorderMask[i] {
-                        borderMotion += diff
+                    @inline(__always)
+                    func accumulate(_ rowOff: Int, _ xOff: Int) {
+                        let off = rowOff + xOff
+                        let b = Double(ptr[off])
+                        let g = Double(ptr[off + 1])
+                        let r = Double(ptr[off + 2])
+                        sumLuma += 0.299 * r + 0.587 * g + 0.114 * b
+                        sumWarm += r - b
                     }
-                }
-                if isCenterMask[i] {
-                    let baseY = baselineLumaAccum[i] * invBase
-                    let baseW = baselineWarmAccum[i] * invBase
-                    let darkGain = max(0.0, baseY - curLuma[i])
-                    let warmGain = max(0.0, curWarm[i] - baseW)
-                    warmDark += darkGain + 0.5 * warmGain
-                }
-                prevLuma[i] = curLuma[i]
-            }
-            hasPrev = true
 
-            samples.append(
-                ShotVideoActivitySample(
-                    timeMs: timeMs,
-                    centerMotionEnergy: centerMotion * invCenter,
-                    borderMotionEnergy: borderMotion * invBorder,
-                    warmDarkDelta: warmDark * invCenter
-                )
-            )
+                    accumulate(r0, px0); accumulate(r0, px1); accumulate(r0, px2); accumulate(r0, px3)
+                    accumulate(r1, px0); accumulate(r1, px1); accumulate(r1, px2); accumulate(r1, px3)
+                    accumulate(r2, px0); accumulate(r2, px1); accumulate(r2, px2); accumulate(r2, px3)
+                    accumulate(r3, px0); accumulate(r3, px1); accumulate(r3, px2); accumulate(r3, px3)
+
+                    let idx = gy * gridSize + gx
+                    luma[idx] = Float(sumLuma * invBoxScale)
+                    warm[idx] = Float(sumWarm * invBoxScale)
+                }
+            }
+
+            gridFrames.append(ShotVideoActivityGridFrame(timeMs: timeMs, luma: luma, warm: warm))
         }
 
+        let samples = ShotVideoActivityGridReducer.reduce(frames: gridFrames, gridSize: gridSize)
         let resolvedDurationMs = max(durationMs, samples.last?.timeMs ?? 0)
         return (samples, resolvedDurationMs)
     }

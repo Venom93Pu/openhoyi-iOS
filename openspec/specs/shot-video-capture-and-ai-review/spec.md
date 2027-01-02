@@ -101,12 +101,17 @@
 - **THEN** `.camera` MUST 不再显示重复开关 `shot_camera_auto_attach_ai_toggle` 而展示指向「设置 → HOYI.AI 顾问」的引导；全部按钮满足 `>= 48×48pt`、灵动岛/安全区与急停按钮零遮挡、Release `arm64` 栈审（`DEMANGLE_BAILOUTS = 0`, `MAX_DEMANGLED < 12,000`）与 `audit_public_safety.py` 0 违规，真实相机/USB-C UVC/开源硬件明确标注为待真机验收
 
 ### Requirement: On-Device Visual Smart Auto-Alignment & Semantic Anchor Sync
-`ShotVideoAutoAligner` SHALL 纯本地离线计算无底手柄中心区域视觉活动包络（帧间运动能量 + 暖棕暗度增量）与遥测曲线活动包络（有秤优先出液流速并计入落杯滞后，无秤回退有效萃取压力与停泵沿）的一维归一化互相关（NCC），输出最佳时间偏移与诚实置信度分档（`high` / `medium` / `low` / `insufficientSignal`）。对高抖动、静态遮挡或过短录像 MUST 诚实拒改；新录片段落盘后仅在未手动调整、置信度为 `high` 且偏移落于安全窗内时非阻塞自动应用；`ShotVideoAlignmentAnchors` SHALL 支持按「当前视频帧 = 曲线首滴 / 停泵」精确反算毫秒偏移，并持久化向后兼容的 `alignmentMethod` 与 `autoAlignConfidence`。
+`ShotVideoAutoAligner` 与 `ShotVideoActivityExtractor` SHALL 以 4×4 抗混叠降采样提取低分辨率网格，扣除每帧全局自动曝光与白平衡漂移，按全片持续显著度自锁定液柱像素区（兼容横竖屏、偏心机位与旋转录像），扣除背景安静区微震底噪后，融合活动包络与启停跃变导数互相关（NCC）计算偏移与诚实置信度，并记录零 PII 的 `shot_video.auto_align` 诊断事件；对真正全画面无局部对比的剧烈晃动、静态遮挡或过短录像 MUST 诚实拒改；新录片段仅在未手动调整、高置信度且偏移落于安全窗内时自动应用；`ShotVideoAlignmentAnchors` SHALL 支持按首滴/停泵精确反算偏移并兼容持久化。
 
 #### Scenario: Visual auto-aligner recovers sub-second offset accurately and rejects camera shake honestly
-- **GIVEN** 一组含真实出液起始与停泵断流包络的遥测曲线，以及偏移 `+650ms` 的合成视觉活动序列和另一组全帧剧烈抖动干扰序列
+- **GIVEN** 一组带蓝牙秤流速遥测或无秤压力×流量遥测的 28 秒萃取曲线，以及真实偏移 `+650ms` / `-450ms` 的有效液柱视觉活动序列、外框等于中心运动的剧烈晃动序列与静态全黑序列
 - **WHEN** 调用 `ShotVideoAutoAligner.estimateAlignment`
-- **THEN** 有效视频序列 MUST 在 `±100ms` 误差内恢复 `+650ms` 偏移并输出 `high` 置信度；全帧剧烈抖动或静态无变化序列 MUST 诚实返回 `low` 或 `insufficientSignal` 且不得输出自动应用偏移
+- **THEN** 有效序列 MUST 在 `±100ms` 误差内恢复偏移并输出对应置信度；剧烈晃动与静态遮挡序列 MUST 诚实返回 `low` 或 `insufficientSignal` 且 `suggestedDeltaMs == 0`
+
+#### Scenario: Self-locking ROI and vibration-floor subtraction align off-center rotated steady-plateau shots
+- **GIVEN** 一组 32×32 低分辨率视频网格序列，其中偏心窄液柱仅占约 5% 画面且持续 20 秒平稳出液平台，同时叠加全局自动曝光/闪烁漂移、均匀震动泵微震底噪与 1 秒短时阴影干扰，且真实时间偏移为 `+650ms`
+- **WHEN** 经 `ShotVideoActivityGridReducer.reduce` 与 `ShotVideoAutoAligner.estimateAlignment` 计算对齐结果
+- **THEN** 算法 MUST 自动锁定偏心液柱区、扣除全局曝光与震动底噪并融合启停导数 NCC，在 `±100ms` 内恢复 `+650ms` 偏移且输出 `high` 置信度与正 `edgeCorrelation`
 
 #### Scenario: Semantic anchor alignment snaps current video frame to telemetry first-drip or pump-stop exactly
 - **GIVEN** 某杯历史记录检测到 `firstDripMs = 6400`、`pumpStopMs = 27600`，录像硬件 `videoStartOffsetMs = 400`，用户将视频停在首滴出现的 `6500ms` 画面

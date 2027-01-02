@@ -212,16 +212,31 @@ extension AppShellStore {
         }()
 
         guard let extracted = try? await ShotVideoActivityExtractor.extractActivity(from: videoURL) else {
+            traceStore?.record(kind: "shot_video.auto_align", fields: [
+                "source": "manual",
+                "shotId": shotId,
+                "conf": "extract_failed",
+                "sBins": String(samples.count),
+            ])
             return nil
         }
         let clipDurationMs = max(record.durationMs, extracted.durationMs)
-        return ShotVideoAutoAligner.estimateAlignment(
+        let estimate = ShotVideoAutoAligner.estimateAlignment(
             visualSamples: extracted.samples,
             telemetryPoints: samples,
             baselineOffsetMs: record.videoStartOffsetMs,
             clipDurationMs: clipDurationMs,
             shotDurationMs: resolvedShotDurationMs
         )
+        recordShotVideoAutoAlignTrace(
+            source: "manual",
+            shotId: shotId,
+            estimate: estimate,
+            visualBins: extracted.samples.count,
+            sampleCount: samples.count,
+            applied: false
+        )
+        return estimate
     }
 
     /// Non-blocking background post-capture auto-alignment: runs only for real `.live` clips
@@ -250,6 +265,12 @@ extension AppShellStore {
             let shotDurationMs = self.historyEntries.first(where: { $0.id == shotId })?.elapsedMs
                 ?? (samples.map(\.elapsedMs).max() ?? 0)
             guard let extracted = try? await ShotVideoActivityExtractor.extractActivity(from: videoURL) else {
+                self.traceStore?.record(kind: "shot_video.auto_align", fields: [
+                    "source": "post_capture",
+                    "shotId": shotId,
+                    "conf": "extract_failed",
+                    "sBins": String(samples.count),
+                ])
                 return
             }
             guard self.sandbox == expectedSandbox,
@@ -265,7 +286,16 @@ extension AppShellStore {
                 clipDurationMs: max(latest.durationMs, extracted.durationMs),
                 shotDurationMs: shotDurationMs
             )
-            guard estimate.isEligibleForAutomaticApply else { return }
+            let eligible = estimate.isEligibleForAutomaticApply
+            self.recordShotVideoAutoAlignTrace(
+                source: "post_capture",
+                shotId: shotId,
+                estimate: estimate,
+                visualBins: extracted.samples.count,
+                sampleCount: samples.count,
+                applied: eligible
+            )
+            guard eligible else { return }
             _ = try? await self.updateShotMediaManualOffset(
                 adjustMs: estimate.suggestedDeltaMs,
                 markCalibrated: true,
@@ -274,6 +304,31 @@ extension AppShellStore {
                 forShotId: shotId
             )
         }
+    }
+
+    private func recordShotVideoAutoAlignTrace(
+        source: String,
+        shotId: String,
+        estimate: ShotVideoAutoAlignEstimate,
+        visualBins: Int,
+        sampleCount: Int,
+        applied: Bool
+    ) {
+        let posix = Locale(identifier: "en_US_POSIX")
+        traceStore?.record(kind: "shot_video.auto_align", fields: [
+            "source": source,
+            "shotId": shotId,
+            "conf": estimate.confidence.rawValue,
+            "ncc": String(format: "%.3f", locale: posix, estimate.correlation),
+            "edgeNcc": String(format: "%.3f", locale: posix, estimate.edgeCorrelation),
+            "margin": String(format: "%.3f", locale: posix, estimate.peakMargin),
+            "deltaMs": String(estimate.suggestedDeltaMs),
+            "shake": String(format: "%.3f", locale: posix, estimate.shakeFraction),
+            "signal": estimate.signalSource.rawValue,
+            "vBins": String(visualBins),
+            "sBins": String(sampleCount),
+            "applied": applied ? "1" : "0",
+        ])
     }
 
     @discardableResult

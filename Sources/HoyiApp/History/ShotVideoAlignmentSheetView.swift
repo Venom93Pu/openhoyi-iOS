@@ -535,10 +535,17 @@ struct ShotVideoAlignmentSheetView: View {
             }
 
         case .low:
-            statusBanner = strings.bi(
-                "画面晃动或背景干扰较大（匹配度 \(pct)%），未自动改动；请将画面停在首滴并点「此帧=首滴」。",
-                "High motion noise or camera shake (\(pct)% match). Pause on first drip and tap Frame = Drip."
-            )
+            if estimate.shakeFraction > 0.78 && estimate.correlation < 0.05 {
+                statusBanner = strings.bi(
+                    "检测到整幅画面剧烈晃动，未自动改动；请将画面停在首滴并点「此帧=首滴」。",
+                    "Strong whole-frame camera shake detected. Pause on first drip and tap Frame = Drip."
+                )
+            } else {
+                statusBanner = strings.bi(
+                    "液柱与曲线匹配度偏低（\(pct)%），未自动改动；请将画面停在首滴并点「此帧=首滴」。",
+                    "Low visual match with curve (\(pct)%). Pause on first drip and tap Frame = Drip."
+                )
+            }
             statusIsWarning = true
 
         case .insufficientSignal:

@@ -729,6 +729,194 @@ struct ShotMediaStoreTests {
         #expect(estStatic.suggestedDeltaMs == 0)
     }
 
+    @Test("ShotVideoActivityGridReducer + ShotVideoAutoAligner lock off-center rotated stream on 20s flat plateau under pump vibration, AE flicker & 5Hz telemetry")
+    func testGridReducerAndAlignerLockOffCenterRotatedStreamUnderPumpVibrationAndAEFlicker() {
+        // 1. Realistic 27.6s shot sampled at 5 Hz (200 ms BLE cadence), stopping RIGHT at pump stop
+        //    with a completely flat 20-second steady flow plateau (no mid-shot modulation).
+        var sparsePoints: [ShotPoint] = []
+        var weightOnlyPoints: [ShotPoint] = []
+        var weightG = 0.0
+        for step in 0...138 { // 0.0s ... 27.6s @ 200 ms
+            let tMs = Int64(step * 200)
+            let tSec = Double(tMs) / 1_000.0
+            let scaleFlow: Double
+            if tSec < 5.8 {
+                scaleFlow = 0.0
+            } else if tSec < 7.0 {
+                scaleFlow = 1.50 * ((tSec - 5.8) / 1.2)
+            } else {
+                scaleFlow = 1.50 // Completely flat 20.6s plateau ending right at pump stop
+            }
+            weightG += scaleFlow * 0.2
+            sparsePoints.append(
+                ShotPoint(
+                    elapsedMs: tMs,
+                    pressureTenthsBar: tSec < 4.0 ? 20 : 90,
+                    machineFlowTenthsMlPerSecond: 18,
+                    waterTenthsMl: Int((tSec * 18.0).rounded()),
+                    temperatureHundredthsC: 9_300,
+                    weightHundredthsGram: Int((weightG * 100.0).rounded()),
+                    scaleFlowHundredths: Int((scaleFlow * 100.0).rounded()),
+                    brewing: true,
+                    beverageHundredthsGram: Int((weightG * 100.0).rounded())
+                )
+            )
+            // Weight-only scale where `scaleFlowHundredths == 0` everywhere while weight rises cleanly.
+            weightOnlyPoints.append(
+                ShotPoint(
+                    elapsedMs: tMs,
+                    pressureTenthsBar: tSec < 4.0 ? 20 : 90,
+                    machineFlowTenthsMlPerSecond: 18,
+                    waterTenthsMl: Int((tSec * 18.0).rounded()),
+                    temperatureHundredthsC: 9_300,
+                    weightHundredthsGram: Int((weightG * 100.0).rounded()),
+                    scaleFlowHundredths: 0,
+                    brewing: true,
+                    beverageHundredthsGram: Int((weightG * 100.0).rounded())
+                )
+            )
+        }
+
+        // 2. Build 300 full 32×32 frames (29.9s @ 10 Hz) simulating a rotated off-center bottomless
+        //    stream occupying ONLY 42 cells (~4.1% of frame, top-right corner outside old center box),
+        //    heavy uniform vibration-pump jitter across 500+ textured chrome/blind cells, strong
+        //    AE / 50Hz LED flicker + AWB drift across the entire frame, and a brief 1.2s hand shadow.
+        func makeSyntheticGridFrames(baselineOffsetMs: Int64, trueDeltaMs: Int64) -> [ShotVideoActivityGridFrame] {
+            let gridSize = 32
+            let cellCount = gridSize * gridSize
+            let effectiveTrueOffset = baselineOffsetMs + trueDeltaMs
+            var frames: [ShotVideoActivityGridFrame] = []
+            frames.reserveCapacity(300)
+
+            for k in 0..<300 {
+                let vMs = Int64(k * 100)
+                let vSec = Double(vMs) / 1_000.0
+                let shotMs = vMs + effectiveTrueOffset + ShotVideoAutoAligner.physicalDropFlightLeadMs
+                let shotSec = Double(shotMs) / 1_000.0
+
+                // Stream activity profile (laminar steady flow + pump-stop decay).
+                let streamStrength: Double
+                if shotSec >= 5.8 && shotSec < 7.0 {
+                    streamStrength = (shotSec - 5.8) / 1.2
+                } else if shotSec >= 7.0 && shotSec <= 27.6 {
+                    streamStrength = 1.0
+                } else if shotSec > 27.6 && shotSec <= 28.4 {
+                    streamStrength = max(0.0, 1.0 - (shotSec - 27.6) / 0.8)
+                } else {
+                    streamStrength = 0.0
+                }
+
+                // Whole-frame AE / 50Hz LED flicker + slow AWB color drift.
+                let aeFlicker = 0.055 * sin(Double(k) * 1.9) + 0.03 * min(1.0, vSec / 15.0)
+                let awbDrift = 0.025 * cos(Double(k) * 0.25)
+
+                // Uniform vibration pump runs throughout the entire shot (0..27.6s), including pre-infusion!
+                let pumpRunning = shotSec >= 0.0 && shotSec <= 27.6
+                let pumpJitterSign = (k % 2 == 0) ? 1.0 : -1.0
+
+                var luma = [Float](repeating: 0, count: cellCount)
+                var warm = [Float](repeating: 0, count: cellCount)
+
+                for gy in 0..<gridSize {
+                    for gx in 0..<gridSize {
+                        let idx = gy * gridSize + gx
+                        let isOffCenterStream = (gx >= 22 && gx < 28 && gy >= 4 && gy < 11) // 42 cells = 4.1%
+                        let isBriefHandShadow = (vSec >= 12.0 && vSec <= 13.2 && gx >= 3 && gx < 11 && gy >= 18 && gy < 28)
+                        let isTexturedBackground = ((gx + gy) % 2 == 0)
+
+                        var y = isTexturedBackground ? 0.72 : 0.22
+                        var w = 0.04
+
+                        // Apply whole-frame AE flicker & AWB drift.
+                        y += aeFlicker
+                        w += awbDrift
+
+                        // Apply uniform pump micro-vibration across all textured chrome/blind cells.
+                        if pumpRunning && isTexturedBackground {
+                            y += 0.008 * pumpJitterSign
+                        }
+
+                        // Brief 1.2s hand shadow in bottom-left must be ignored by p80 saliency.
+                        if isBriefHandShadow {
+                            y -= 0.35
+                        }
+
+                        // Narrow off-center rotated espresso stream: darkens + amber warm shift + shimmer.
+                        if isOffCenterStream && streamStrength > 0 {
+                            let shimmer = 0.032 * streamStrength * sin(Double(k) * 2.4 + Double(gx + gy))
+                            y -= 0.26 * streamStrength - shimmer
+                            w += 0.14 * streamStrength
+                        }
+
+                        luma[idx] = Float(min(1.0, max(0.0, y)))
+                        warm[idx] = Float(min(1.0, max(-1.0, w)))
+                    }
+                }
+                frames.append(ShotVideoActivityGridFrame(timeMs: vMs, luma: luma, warm: warm))
+            }
+            return frames
+        }
+
+        // Case A: +650 ms shift on 5 Hz flat-plateau scale telemetry -> recovers within ±100 ms & .high!
+        let gridFramesPos = makeSyntheticGridFrames(baselineOffsetMs: 300, trueDeltaMs: 650)
+        let extractedPos = ShotVideoActivityGridReducer.reduce(frames: gridFramesPos)
+        #expect(extractedPos.count == 300)
+
+        let estPos = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: extractedPos,
+            telemetryPoints: sparsePoints,
+            baselineOffsetMs: 300,
+            clipDurationMs: 29_900,
+            shotDurationMs: 27_600
+        )
+        #expect(estPos.signalSource == .beverageFlow)
+        #expect(estPos.confidence == .high)
+        #expect(estPos.edgeCorrelation > 0.30)
+        #expect(abs(estPos.suggestedDeltaMs - 650) <= 100)
+        #expect(estPos.isEligibleForAutomaticApply == true)
+
+        // Case B: Weight-only scale (scaleFlowHundredths == 0) with -550 ms shift -> falls back to weight derivative cleanly!
+        let gridFramesNeg = makeSyntheticGridFrames(baselineOffsetMs: 400, trueDeltaMs: -550)
+        let extractedNeg = ShotVideoActivityGridReducer.reduce(frames: gridFramesNeg)
+        let estWeightOnly = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: extractedNeg,
+            telemetryPoints: weightOnlyPoints,
+            baselineOffsetMs: 400,
+            clipDurationMs: 29_900,
+            shotDurationMs: 27_600
+        )
+        #expect(estWeightOnly.signalSource == .beverageFlow)
+        #expect(estWeightOnly.confidence == .high)
+        #expect(abs(estWeightOnly.suggestedDeltaMs - (-550)) <= 100)
+
+        // Case C: Violent whole-frame random handheld shake across the full 32×32 grid -> honest .low & 0 delta!
+        var shakeFrames: [ShotVideoActivityGridFrame] = []
+        shakeFrames.reserveCapacity(260)
+        for k in 0..<260 {
+            let vMs = Int64(k * 100)
+            var luma = [Float](repeating: 0, count: 1_024)
+            let warm = [Float](repeating: 0, count: 1_024)
+            for idx in 0..<1_024 {
+                // Every cell jumps violently with different phases so global median does NOT cancel it.
+                let phase = Double((idx * 17 + k * 31) % 97) / 97.0
+                let jitter = (k % 2 == 0) ? (0.18 * phase) : (-0.18 * phase)
+                luma[idx] = Float(min(1.0, max(0.0, 0.5 + jitter)))
+            }
+            shakeFrames.append(ShotVideoActivityGridFrame(timeMs: vMs, luma: luma, warm: warm))
+        }
+        let extractedShake = ShotVideoActivityGridReducer.reduce(frames: shakeFrames)
+        let estShake = ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: extractedShake,
+            telemetryPoints: sparsePoints,
+            baselineOffsetMs: 300,
+            clipDurationMs: 25_900,
+            shotDurationMs: 27_600
+        )
+        #expect(estShake.confidence == .low)
+        #expect(estShake.suggestedDeltaMs == 0)
+        #expect(estShake.isEligibleForAutomaticApply == false)
+    }
+
     @Test("ShotVideoAlignmentAnchors snaps frame to first-drip/pump-stop exactly and persists alignmentMethod backward-compatibly")
     func testSemanticAnchorDetectionAndAlignmentMetadataRoundTrip() async throws {
         let points: [ShotPoint] = [
