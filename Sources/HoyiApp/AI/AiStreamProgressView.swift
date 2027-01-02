@@ -113,11 +113,7 @@ struct AiStreamProgressView: View {
 
     @ViewBuilder
     private var leadingStatusIndicator: some View {
-        if preview.isCompacting || preview.phase == .compacting {
-            ProgressView()
-                .controlSize(.small)
-                .tint(theme.preheatAmber)
-        } else if preview.phase == .retrying {
+        if preview.phase == .retrying {
             Image(systemName: "arrow.triangle.2.circlepath")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(theme.preheatAmber)
@@ -140,7 +136,7 @@ struct AiStreamProgressView: View {
 
     private var expandedDetailsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if preview.isCompacting || preview.estimatedContextTokens > 0 {
+            if preview.estimatedContextTokens > 0 {
                 compactionBudgetBar
             }
 
@@ -196,11 +192,7 @@ struct AiStreamProgressView: View {
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(
-                    preview.isCompacting
-                        ? strings.bi("正在无损整理对话上下文…", "Compacting conversation context…")
-                        : strings.bi("上下文预算", "Context Budget")
-                )
+                Text(strings.bi("上下文预算", "Context Budget"))
                 .hoyiTypography(.caption, weightOverride: 500)
                 .foregroundStyle(theme.muted)
 
@@ -227,12 +219,6 @@ struct AiStreamProgressView: View {
     // MARK: - Natural-Language Copy Builders (Zero Internal Enum Jargon)
 
     private func primaryStatusCopy(now: Date) -> String {
-        if preview.isCompacting || preview.phase == .compacting {
-            return strings.bi(
-                "对话较长，正在自动整理上下文摘要（原记录完整保留）…",
-                "Compacting longer conversation context while preserving full history…"
-            )
-        }
         if preview.phase == .retrying {
             let attempt = max(1, min(AiChatPolicy.maxPreWriteRetries, preview.retryAttempt ?? 1))
             let remainingSec = retryCountdownSeconds(attempt: attempt, now: now)
@@ -244,9 +230,7 @@ struct AiStreamProgressView: View {
         switch preview.phase {
         case .idle:
             return strings.bi("准备响应…", "Preparing response…")
-        case .compacting:
-            return strings.bi("正在整理上下文摘要…", "Compacting context…")
-        case .thinking:
+        case .compacting, .thinking:
             return strings.bi("正在深度思考…", "Thinking…")
         case .runningTool:
             if let lastTool = preview.toolSteps.last {

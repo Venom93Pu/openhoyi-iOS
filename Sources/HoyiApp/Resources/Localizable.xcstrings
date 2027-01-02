@@ -417,22 +417,6 @@
         }
       }
     },
-    "ai_compact_failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Context summarization did not complete. Original history and draft are retained. The answer was not requested and no automatic retry was sent. The summary request may still incur charges."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上下文摘要未完成，原历史和草稿已保留，本次未继续回答、未自动重试。摘要请求仍可能产生费用。"
-          }
-        }
-      }
-    },
     "ai_compacted": {
       "localizations": {
         "en": {
@@ -445,38 +429,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已摘要前 %1$d 轮供模型使用；上方完整聊天仍保留。摘要可能遗漏细节，重要要求请再次说明。"
-          }
-        }
-      }
-    },
-    "ai_compaction_running": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compacting conversation. You can type, but sending is paused."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在压缩对话，可继续输入，暂不能发送"
-          }
-        }
-      }
-    },
-    "ai_compaction_saved": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Conversation compacted"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "对话压缩完成"
           }
         }
       }

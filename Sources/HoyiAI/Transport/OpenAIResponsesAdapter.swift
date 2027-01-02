@@ -88,6 +88,7 @@ public struct OpenAIResponsesAdapter: AiProviderWireAdapter {
             allowEmptyApiKey: request.profile.allowsEmptyApiKey,
             expectedRevision: expectedRevision,
             timeoutSeconds: request.timeoutSeconds,
+            readTimeoutSeconds: request.readTimeoutSeconds,
             allowPreWriteRetry: request.allowPreWriteRetry,
             usedResponsesAPI: true,
             replayedReasoningCount: replayedReasoning,

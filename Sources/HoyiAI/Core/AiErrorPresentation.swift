@@ -188,7 +188,7 @@ public struct AiFailure: Error, Equatable, Hashable, Sendable, CustomStringConve
                 return "请求参数不被当前服务接受（HTTP \(statusCode)），请检查模型与配置。"
             }
         case .compactFailed:
-            return "自动整理上下文未成功，原有对话记录已完整保留。"
+            return "网络连接失败或服务暂时不可用，原有对话记录已完整保留，请稍后重试。"
         case .storage:
             return "本地加密存储读写失败，已中止操作以保护数据。"
         case .sessionLocked:
@@ -284,7 +284,7 @@ public struct AiFailure: Error, Equatable, Hashable, Sendable, CustomStringConve
                 return "The provider rejected the request parameters (HTTP \(statusCode))."
             }
         case .compactFailed:
-            return "Context compaction did not complete. Your existing conversation history is preserved."
+            return "Network connection failed or the service is temporarily unavailable. Your conversation history is preserved; please try again."
         case .storage:
             return "Local encrypted storage operation failed."
         case .sessionLocked:

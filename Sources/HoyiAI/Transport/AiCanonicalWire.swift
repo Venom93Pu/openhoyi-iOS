@@ -190,6 +190,7 @@ public struct AiCanonicalTurnRequest: Equatable, Sendable, CustomStringConvertib
     public let reasoningEffort: AiReasoningEffort
     public let maxTokens: Int
     public let timeoutSeconds: TimeInterval
+    public let readTimeoutSeconds: TimeInterval?
     public let maxResponseBytes: Int
     public let allowPreWriteRetry: Bool
     public let expectJSONObject: Bool
@@ -204,6 +205,7 @@ public struct AiCanonicalTurnRequest: Equatable, Sendable, CustomStringConvertib
         reasoningEffort: AiReasoningEffort,
         maxTokens: Int = AiChatPolicy.defaultChatMaxTokens,
         timeoutSeconds: TimeInterval = AiChatPolicy.turnWallTimeoutSeconds,
+        readTimeoutSeconds: TimeInterval? = nil,
         maxResponseBytes: Int = AiChatPolicy.maxResponseBytes,
         allowPreWriteRetry: Bool = true,
         expectJSONObject: Bool = false
@@ -217,6 +219,7 @@ public struct AiCanonicalTurnRequest: Equatable, Sendable, CustomStringConvertib
         self.reasoningEffort = reasoningEffort
         self.maxTokens = max(1, maxTokens)
         self.timeoutSeconds = max(1, timeoutSeconds)
+        self.readTimeoutSeconds = readTimeoutSeconds.map { max(1, $0) }
         self.maxResponseBytes = max(1_024, maxResponseBytes)
         self.allowPreWriteRetry = allowPreWriteRetry
         self.expectJSONObject = expectJSONObject

@@ -56,6 +56,7 @@ public final class AiSafeTransport: Sendable {
         allowEmptyApiKey: Bool,
         expectedRevision: UInt64,
         timeoutSeconds: TimeInterval,
+        readTimeoutSeconds: TimeInterval? = nil,
         maxWireBytes: Int = AiChatPolicy.maxWireStreamBytes,
         allowPreWriteRetry: Bool,
         usedResponsesAPI: Bool? = nil,
@@ -101,6 +102,7 @@ public final class AiSafeTransport: Sendable {
                     protocolKind: protocolKind,
                     expectedRevision: expectedRevision,
                     timeoutSeconds: attemptTimeout,
+                    readTimeoutSeconds: readTimeoutSeconds,
                     maxWireBytes: maxWireBytes,
                     retryState: retryState,
                     sendPermit: sendPermit,
@@ -316,7 +318,10 @@ public final class AiSafeTransport: Sendable {
         return request
     }
 
-    private func makeEphemeralConfiguration(timeoutSeconds: TimeInterval) -> URLSessionConfiguration {
+    internal func makeEphemeralConfiguration(
+        timeoutSeconds: TimeInterval,
+        readTimeoutSeconds: TimeInterval? = nil
+    ) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
@@ -325,7 +330,9 @@ public final class AiSafeTransport: Sendable {
         config.httpAdditionalHeaders = nil
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
-        config.timeoutIntervalForRequest = min(AiChatPolicy.readTimeoutSeconds, timeoutSeconds)
+        let effectiveReadTimeout = readTimeoutSeconds.map { min(timeoutSeconds, max(1, $0)) }
+            ?? min(AiChatPolicy.readTimeoutSeconds, timeoutSeconds)
+        config.timeoutIntervalForRequest = effectiveReadTimeout
         config.timeoutIntervalForResource = timeoutSeconds
         if let protocolClasses {
             config.protocolClasses = protocolClasses
@@ -338,6 +345,7 @@ public final class AiSafeTransport: Sendable {
         protocolKind: AiProviderProtocol,
         expectedRevision: UInt64,
         timeoutSeconds: TimeInterval,
+        readTimeoutSeconds: TimeInterval?,
         maxWireBytes: Int,
         retryState: AiRetryState,
         sendPermit: @escaping @Sendable () -> Bool,
@@ -348,7 +356,10 @@ public final class AiSafeTransport: Sendable {
             diagnostics: diagnostics,
             protocolKind: protocolKind
         )
-        let config = makeEphemeralConfiguration(timeoutSeconds: timeoutSeconds)
+        let config = makeEphemeralConfiguration(
+            timeoutSeconds: timeoutSeconds,
+            readTimeoutSeconds: readTimeoutSeconds
+        )
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         queue.name = "io.openhoyi.ai.transport"

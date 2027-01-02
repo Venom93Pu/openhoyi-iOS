@@ -28,7 +28,8 @@ public enum AiChatPolicy {
     public static let connectTimeoutSeconds: TimeInterval = 15
     public static let readTimeoutSeconds: TimeInterval = 180
     public static let turnWallTimeoutSeconds: TimeInterval = 240
-    public static let compactionTimeoutSeconds: TimeInterval = 60
+    public static let compactionReadTimeoutSeconds: TimeInterval = 60
+    public static let compactionTimeoutSeconds: TimeInterval = 90
     public static let shotReviewTimeoutSeconds: TimeInterval = 45
     public static let testConnectionTimeoutSeconds: TimeInterval = 15
     public static let ocrRequestTimeoutSeconds: TimeInterval = 185
@@ -52,7 +53,8 @@ public enum AiChatPolicy {
     public static let maxSessionEncryptedBytes = 32 * 1024 * 1024 // 32 MiB
     public static let defaultTurnHeadroomBytes = 512 * 1024 // 512 KiB minimum write headroom
     public static let maxCompactionSummaryChars = 12_000
-    public static let compactionMaxTokens = 2_048
+    public static let compactionPromptTargetChars = 3_000
+    public static let compactionMaxTokens = 4_096
     public static let shotReviewMaxTokens = 350
     public static let defaultChatMaxTokens = 8_192
 
