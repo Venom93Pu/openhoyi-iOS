@@ -626,6 +626,7 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
             videoFileURL: finishedState.outputURL,
             durationMs: durationMs,
             videoStartOffsetMs: videoStartOffsetMs,
+            firstFrameCapturedAtMs: finishedState.firstFrameWallMs,
             calibrationState: .calibrated,
             calibrationRttMs: 0,
             width: finishedState.width,
@@ -1242,7 +1243,15 @@ final class LocalAVShotCameraSource: NSObject, ShotCameraSource, AVCaptureVideoD
             state.lastSamplePTS = pts
             state.frameCount += 1
             if state.firstFrameWallMs == nil {
-                let wallMs = Self.wallNowMs()
+                // Convert hardware capture PTS (anchored to `CMClockGetHostTimeClock()`) to wall-clock ms,
+                // subtracting ISP / queue / AVAssetWriter setup latency (typically 50–150 ms).
+                // Guarded to `< 2.0s` so external UVC cameras on non-host clocks fall back cleanly to 0 lag.
+                let hostNowSec = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+                let ptsSec = CMTimeGetSeconds(pts)
+                let captureLagMs: Int64 = (hostNowSec.isFinite && ptsSec.isFinite && hostNowSec >= ptsSec && (hostNowSec - ptsSec) < 2.0)
+                    ? Int64(((hostNowSec - ptsSec) * 1_000.0).rounded())
+                    : 0
+                let wallMs = Self.wallNowMs() - captureLagMs
                 state.firstFrameWallMs = wallMs
                 resumeFirstFrameWaiters(clipId: state.clipId, timestampMs: wallMs)
             }
@@ -1347,6 +1356,7 @@ actor LocalCompanionServerDelegate: ShotCameraServerDelegate {
         let fps: Double
         let codec: String
         let createdAtMs: Int64
+        let recordingFirstFrameAtMs: Int64?
     }
 
     private let source: LocalAVShotCameraSource
@@ -1452,7 +1462,8 @@ actor LocalCompanionServerDelegate: ShotCameraServerDelegate {
                 height: completed.height,
                 fps: completed.fps,
                 codec: completed.codec,
-                createdAtMs: Self.wallNowMs()
+                createdAtMs: Self.wallNowMs(),
+                recordingFirstFrameAtMs: completed.firstFrameCapturedAtMs
             )
             spooledClips[record.clipId] = record
             spooledOrder.removeAll { $0 == record.clipId }
@@ -1468,7 +1479,8 @@ actor LocalCompanionServerDelegate: ShotCameraServerDelegate {
                 width: record.width,
                 height: record.height,
                 fps: record.fps,
-                codec: record.codec
+                codec: record.codec,
+                recordingFirstFrameAtMs: record.recordingFirstFrameAtMs
             )
         } catch let err as ShotCameraServerDelegateError {
             activeClipId = nil
@@ -1496,7 +1508,8 @@ actor LocalCompanionServerDelegate: ShotCameraServerDelegate {
                 width: rec.width,
                 height: rec.height,
                 fps: rec.fps,
-                codec: rec.codec
+                codec: rec.codec,
+                recordingFirstFrameAtMs: rec.recordingFirstFrameAtMs
             )
         }
         if activeClipId == clipId {

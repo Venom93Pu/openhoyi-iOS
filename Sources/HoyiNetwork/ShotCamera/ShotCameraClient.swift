@@ -23,11 +23,98 @@ public struct ShotCameraCalibrationResult: Equatable, Hashable, Sendable {
     }
 }
 
+public struct ShotCameraClockSample: Equatable, Hashable, Sendable {
+    public let t0: Int64
+    public let t1: Int64
+    public let t2: Int64
+    public let t3: Int64
+
+    public init(t0: Int64, t1: Int64, t2: Int64, t3: Int64) {
+        self.t0 = t0
+        self.t1 = t1
+        self.t2 = t2
+        self.t3 = t3
+    }
+
+    public var effectiveRttMs: Int64? {
+        guard t3 >= t0 else { return nil }
+        let rawRtt = t3 - t0
+        let serverDwell = t2 >= t1 ? (t2 - t1) : 0
+        return serverDwell <= rawRtt ? (rawRtt - serverDwell) : rawRtt
+    }
+
+    public var clockOffsetMs: Int64 {
+        ((t1 - t0) + (t2 - t3)) / 2
+    }
+}
+
+public struct ShotCameraClockProbeResult: Equatable, Hashable, Sendable {
+    public let clockOffsetMs: Int64
+    public let rttMs: Int64
+    public let sampleCount: Int
+
+    public init(clockOffsetMs: Int64, rttMs: Int64, sampleCount: Int) {
+        self.clockOffsetMs = clockOffsetMs
+        self.rttMs = rttMs
+        self.sampleCount = sampleCount
+    }
+}
+
 /// Computes LAN clock offset and video start alignment using NTP-style RTT midpoint math:
 /// `clockOffsetMs = ((t1 - t0) + (t2 - t3)) / 2`
 /// `videoStartOffsetMs = (recordingFirstFrameAtMs - clockOffsetMs) - shotStartedAtMs`
 /// Marks `.calibrated` strictly when `recordingFirstFrameAtMs != nil` and `rttMs <= maxCalibratedRttMs` (default `250 ms`).
 public enum ShotCameraTimeCalibration {
+    /// Selects the valid clock probe sample with the lowest effective RTT to reject LAN Wi-Fi jitter spikes.
+    public static func selectBestClockSample(_ samples: [ShotCameraClockSample]) -> ShotCameraClockProbeResult? {
+        var best: (sample: ShotCameraClockSample, rtt: Int64)?
+        var validCount = 0
+        for sample in samples {
+            guard let rtt = sample.effectiveRttMs else { continue }
+            validCount += 1
+            if let current = best {
+                if rtt < current.rtt {
+                    best = (sample, rtt)
+                }
+            } else {
+                best = (sample, rtt)
+            }
+        }
+        guard let chosen = best else { return nil }
+        return ShotCameraClockProbeResult(
+            clockOffsetMs: chosen.sample.clockOffsetMs,
+            rttMs: chosen.rtt,
+            sampleCount: validCount
+        )
+    }
+
+    /// Computes video start offset from a previously probed min-RTT clock offset.
+    public static func computeOffsetWithKnownClock(
+        clockOffsetMs: Int64,
+        rttMs: Int64,
+        recordingFirstFrameAtMs: Int64?,
+        shotStartedAtMs: Int64,
+        maxCalibratedRttMs: Int64 = ShotCameraProtocol.calibratedMaxRttMs
+    ) -> ShotCameraCalibrationResult {
+        guard let firstFrameAtMs = recordingFirstFrameAtMs else {
+            return ShotCameraCalibrationResult(
+                clockOffsetMs: clockOffsetMs,
+                videoStartOffsetMs: 0,
+                rttMs: max(0, rttMs),
+                calibrationState: .uncalibrated
+            )
+        }
+        let videoStartOffsetMs = (firstFrameAtMs - clockOffsetMs) - shotStartedAtMs
+        let clampedRtt = max(0, rttMs)
+        let state: ShotCameraCalibrationState = clampedRtt <= maxCalibratedRttMs ? .calibrated : .uncalibrated
+        return ShotCameraCalibrationResult(
+            clockOffsetMs: clockOffsetMs,
+            videoStartOffsetMs: videoStartOffsetMs,
+            rttMs: clampedRtt,
+            calibrationState: state
+        )
+    }
+
     public static func computeOffset(
         t0: Int64,
         t1: Int64,
@@ -195,6 +282,7 @@ public struct ShotCameraDownloadedClip: Equatable, Hashable, Sendable {
     public let codec: String
     public let chunkCount: Int
     public let deletedFromServer: Bool
+    public let recordingFirstFrameAtMs: Int64?
 
     public init(
         clipId: String,
@@ -208,7 +296,8 @@ public struct ShotCameraDownloadedClip: Equatable, Hashable, Sendable {
         fps: Double,
         codec: String,
         chunkCount: Int,
-        deletedFromServer: Bool
+        deletedFromServer: Bool,
+        recordingFirstFrameAtMs: Int64? = nil
     ) {
         self.clipId = clipId
         self.shotId = shotId
@@ -222,6 +311,7 @@ public struct ShotCameraDownloadedClip: Equatable, Hashable, Sendable {
         self.codec = codec
         self.chunkCount = chunkCount
         self.deletedFromServer = deletedFromServer
+        self.recordingFirstFrameAtMs = recordingFirstFrameAtMs
     }
 }
 
@@ -491,12 +581,62 @@ public actor ShotCameraClient {
         return (jpegData: data, receivedAtMs: nowMs())
     }
 
-    /// Starts remote recording and computes RTT midpoint time alignment.
+    /// Probes lightweight `GET /v1/camera/time` multiple times and selects the minimum-RTT sample
+    /// to eliminate Wi-Fi jitter spikes and heavy `/start` camera-initialization asymmetry.
+    /// Returns `nil` cleanly on `404`/`501` or network errors so legacy peers / open cameras keep working.
+    public func probeClockOffset(
+        endpoint: ShotCameraEndpoint,
+        sampleCount: Int = 3
+    ) async -> ShotCameraClockProbeResult? {
+        let count = max(1, min(5, sampleCount))
+        var samples: [ShotCameraClockSample] = []
+        samples.reserveCapacity(count)
+
+        for _ in 0..<count {
+            guard let req = try? buildRequest(
+                endpoint: endpoint,
+                method: "GET",
+                path: ShotCameraProtocol.pathTime,
+                queryItems: [],
+                body: Data(),
+                authenticated: false
+            ) else {
+                break
+            }
+            let t0 = nowMs()
+            guard let (data, response) = try? await perform(req) else {
+                continue
+            }
+            let t3 = nowMs()
+            if response.statusCode == 404 || response.statusCode == 501 {
+                return nil
+            }
+            guard response.statusCode == 200,
+                  let decoded = try? decodeDTO(ShotCameraTimeResponse.self, from: data) else {
+                continue
+            }
+            samples.append(
+                ShotCameraClockSample(
+                    t0: t0,
+                    t1: decoded.serverReceivedAtMs,
+                    t2: decoded.serverRepliedAtMs,
+                    t3: t3
+                )
+            )
+        }
+        return ShotCameraTimeCalibration.selectBestClockSample(samples)
+    }
+
+    /// Starts remote recording and computes multi-sample min-RTT (or `/start` midpoint fallback) time alignment.
     /// In `.snapshotBridge` mode, HTTP `404`/`501` is treated as a non-fatal no-op.
     public func startRecording(
         endpoint: ShotCameraEndpoint,
         request: ShotCameraStartRequest
     ) async throws -> ShotCameraCalibratedStartResult {
+        let preProbe: ShotCameraClockProbeResult? = endpoint.mode == .clip
+            ? await probeClockOffset(endpoint: endpoint, sampleCount: 3)
+            : nil
+
         let body = try ShotCameraDTOCodec.encode(request)
         let req = try buildRequest(
             endpoint: endpoint,
@@ -528,7 +668,7 @@ public actor ShotCameraClient {
         }
 
         let startResp = try decodeDTO(ShotCameraStartResponse.self, from: data)
-        let calibration = ShotCameraTimeCalibration.computeOffset(
+        let startCalibration = ShotCameraTimeCalibration.computeOffset(
             t0: t0,
             t1: startResp.serverReceivedAtMs,
             t2: startResp.serverRepliedAtMs,
@@ -536,6 +676,17 @@ public actor ShotCameraClient {
             recordingFirstFrameAtMs: startResp.recordingFirstFrameAtMs,
             shotStartedAtMs: request.shotStartedAtMs
         )
+        let calibration: ShotCameraCalibrationResult
+        if let preProbe, preProbe.rttMs <= startCalibration.rttMs || startCalibration.rttMs == 0 {
+            calibration = ShotCameraTimeCalibration.computeOffsetWithKnownClock(
+                clockOffsetMs: preProbe.clockOffsetMs,
+                rttMs: preProbe.rttMs,
+                recordingFirstFrameAtMs: startResp.recordingFirstFrameAtMs,
+                shotStartedAtMs: request.shotStartedAtMs
+            )
+        } else {
+            calibration = startCalibration
+        }
         return ShotCameraCalibratedStartResult(
             clipId: startResp.clipId,
             shotId: startResp.shotId.isEmpty ? request.shotId : startResp.shotId,
@@ -621,6 +772,7 @@ public actor ShotCameraClient {
         var height = stopResp.height
         var fps = stopResp.fps
         var codec = stopResp.codec
+        var recordingFirstFrameAtMs = stopResp.recordingFirstFrameAtMs
 
         if stopResp.status == .finalizing {
             let ready = try await waitForClipReady(endpoint: endpoint, clipId: clipId)
@@ -631,6 +783,9 @@ public actor ShotCameraClient {
             height = ready.height
             fps = ready.fps
             codec = ready.codec
+            if recordingFirstFrameAtMs == nil {
+                recordingFirstFrameAtMs = ready.recordingFirstFrameAtMs
+            }
         } else if stopResp.status == .failed || stopResp.status == .notFound {
             throw ShotCameraClientError.clipFailed("Remote clip ended in status \(stopResp.status.rawValue)")
         }
@@ -646,6 +801,7 @@ public actor ShotCameraClient {
             height: height,
             fps: fps,
             codec: codec,
+            recordingFirstFrameAtMs: recordingFirstFrameAtMs,
             destinationURL: destinationURL,
             onProgress: onProgress
         )
@@ -665,6 +821,7 @@ public actor ShotCameraClient {
         height: Int = 0,
         fps: Double = 0,
         codec: String = "",
+        recordingFirstFrameAtMs: Int64? = nil,
         destinationURL: URL,
         onProgress: (@Sendable (ShotCameraDownloadProgress) async -> Void)? = nil
     ) async throws -> ShotCameraDownloadedClip {
@@ -803,7 +960,8 @@ public actor ShotCameraClient {
             fps: fps,
             codec: codec,
             chunkCount: chunkCount,
-            deletedFromServer: deleted
+            deletedFromServer: deleted,
+            recordingFirstFrameAtMs: recordingFirstFrameAtMs
         )
     }
 

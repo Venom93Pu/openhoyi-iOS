@@ -35,6 +35,8 @@ struct ShotVideoPlaybackPanelView: View {
     let shotId: String
     let record: ShotMediaRecord
     let videoURL: URL?
+    let samples: [ShotPoint]
+    let shotDurationMs: Int64
     let compactLandscape: Bool
     let photoWallpaper: Bool
     let scrubSeekRequest: ShotVideoScrubSeekRequest?
@@ -43,6 +45,8 @@ struct ShotVideoPlaybackPanelView: View {
     @State private var controller = ShotVideoPlaybackController()
     @State private var isExpanded: Bool = true
     @State private var isWorking: Bool = false
+    @State private var isAutoAligning: Bool = false
+    @State private var showAlignmentStudio: Bool = false
     @State private var isRetryingDownload: Bool = false
     @State private var isExportingToPhotos: Bool = false
     @State private var confirmDeleteVideo: Bool = false
@@ -116,6 +120,30 @@ struct ShotVideoPlaybackPanelView: View {
         .onDisappear {
             controller.teardown()
         }
+        .sheet(isPresented: $showAlignmentStudio) {
+            if let videoURL {
+                ShotVideoAlignmentSheetView(
+                    store: store,
+                    shotId: shotId,
+                    record: store.mediaRecord(forShotId: shotId) ?? record,
+                    videoURL: videoURL,
+                    samples: samples,
+                    shotDurationMs: shotDurationMs,
+                    initialVideoTimeMs: controller.currentVideoTimeMs,
+                    photoWallpaper: photoWallpaper,
+                    onCommitted: { updated, lastVideoMs in
+                        controller.seekFromExternalScrub(videoTimeMs: lastVideoMs)
+                        onPlaybackElapsedMsChanged(lastVideoMs + updated.effectiveVideoStartOffsetMs)
+                        feedbackMessage = strings.bi(
+                            "已保存同屏校准（微调 \(Self.formatOffsetSeconds(updated.manualOffsetAdjustMs))）。",
+                            "Saved timeline alignment (\(Self.formatOffsetSeconds(updated.manualOffsetAdjustMs)))."
+                        )
+                        feedbackIsError = false
+                    }
+                )
+                .presentationDetents([.large])
+            }
+        }
         .confirmationDialog(
             strings.bi("仅删除萃取录像？", "Delete Extraction Video Only?"),
             isPresented: $confirmDeleteVideo,
@@ -164,6 +192,17 @@ struct ShotVideoPlaybackPanelView: View {
                                     .fill(theme.preheatAmber.opacity(theme.isDark ? 0.22 : 0.14))
                             )
                             .accessibilityIdentifier("history_video_uncalibrated_badge")
+                    } else if record.transferState == .ready && record.alignmentMethod == .visualAuto {
+                        Text(strings.bi("已智能对齐", "Auto-Aligned"))
+                            .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+                            .foregroundStyle(theme.success)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(theme.success.opacity(theme.isDark ? 0.22 : 0.14))
+                            )
+                            .accessibilityIdentifier("history_video_auto_aligned_badge")
                     }
                 }
 
@@ -420,6 +459,54 @@ struct ShotVideoPlaybackPanelView: View {
             }
 
             HStack(spacing: 8) {
+                Button {
+                    Task { await performSmartAutoAlign() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isAutoAligning {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        Text(
+                            isAutoAligning
+                                ? strings.bi("对齐中…", "Aligning…")
+                                : strings.bi("智能对齐", "Auto-Align")
+                        )
+                        .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiTinted(shape: .rounded(theme.innerCellRadius)))
+                .disabled(isWorking || isAutoAligning || samples.isEmpty)
+                .accessibilityIdentifier("history_video_auto_align_button")
+
+                Button {
+                    hapticSelectionTick &+= 1
+                    controller.pause()
+                    showAlignmentStudio = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "slider.horizontal.below.rectangle")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(strings.bi("同屏校准", "Align Studio"))
+                            .hoyiTypography(.caption, weightOverride: 700, singleLine: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+                .disabled(isWorking || isAutoAligning || videoURL == nil)
+                .accessibilityIdentifier("history_video_open_calibrator_button")
+            }
+
+            HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(strings.bi("时间微调", "Sync Offset"))
                         .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
@@ -439,7 +526,7 @@ struct ShotVideoPlaybackPanelView: View {
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }
                 .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
-                .disabled(isWorking)
+                .disabled(isWorking || isAutoAligning)
                 .accessibilityIdentifier("history_video_offset_minus")
 
                 Button {
@@ -451,7 +538,7 @@ struct ShotVideoPlaybackPanelView: View {
                         .hoyiTouchTarget(minWidth: 48, minHeight: 48)
                 }
                 .buttonStyle(.hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
-                .disabled(isWorking)
+                .disabled(isWorking || isAutoAligning)
                 .accessibilityIdentifier("history_video_offset_plus")
 
                 Spacer(minLength: 4)
@@ -475,7 +562,7 @@ struct ShotVideoPlaybackPanelView: View {
                         ? .hoyiTinted(shape: .rounded(theme.innerCellRadius))
                         : .hoyiSubtle(shape: .rounded(theme.innerCellRadius))
                 )
-                .disabled(isWorking)
+                .disabled(isWorking || isAutoAligning)
                 .accessibilityIdentifier("history_video_offset_confirm")
             }
         }
@@ -668,6 +755,57 @@ struct ShotVideoPlaybackPanelView: View {
 
     // MARK: - Actions
 
+    private func performSmartAutoAlign() async {
+        guard !isAutoAligning, !isWorking else { return }
+        isAutoAligning = true
+        defer { isAutoAligning = false }
+        controller.pause()
+        hapticSelectionTick &+= 1
+
+        guard let estimate = await store.estimateShotVideoAutoAlignment(
+            forShotId: shotId,
+            samples: samples,
+            shotDurationMs: shotDurationMs
+        ) else {
+            feedbackMessage = strings.bi(
+                "当前曲线或视频帧不足，请点「同屏校准」手动对准首滴。",
+                "Not enough telemetry or frames. Open Align Studio to snap to first drip."
+            )
+            feedbackIsError = true
+            return
+        }
+
+        let pct = Int((estimate.correlation * 100.0).rounded())
+        guard estimate.isApplicableByUserAction else {
+            feedbackMessage = strings.bi(
+                "画面动态干扰较大（匹配度 \(pct)%），未自动修改；请点「同屏校准」直接对准首滴或停泵。",
+                "Stream signal was noisy (\(pct)% match); offset left unchanged. Open Align Studio to snap to First Drip."
+            )
+            feedbackIsError = true
+            return
+        }
+
+        do {
+            let updated = try await store.updateShotMediaManualOffset(
+                adjustMs: estimate.suggestedDeltaMs,
+                markCalibrated: true,
+                alignmentMethod: .visualAuto,
+                autoAlignConfidence: estimate.correlation,
+                forShotId: shotId
+            )
+            hapticSuccessTick &+= 1
+            onPlaybackElapsedMsChanged(controller.currentVideoTimeMs + updated.effectiveVideoStartOffsetMs)
+            feedbackMessage = strings.bi(
+                "已智能对齐（调整 \(Self.formatOffsetSeconds(updated.manualOffsetAdjustMs))，匹配度 \(pct)%），可点「同屏校准」复核。",
+                "Auto-aligned (\(Self.formatOffsetSeconds(updated.manualOffsetAdjustMs)), \(pct)% match). Open Align Studio to inspect."
+            )
+            feedbackIsError = false
+        } catch {
+            feedbackMessage = strings.bi("保存智能对齐失败，请重试。", "Could not save auto-alignment. Please try again.")
+            feedbackIsError = true
+        }
+    }
+
     private func nudgeManualOffset(deltaMs: Int64) async {
         guard !isWorking else { return }
         isWorking = true
@@ -679,6 +817,8 @@ struct ShotVideoPlaybackPanelView: View {
             let updated = try await store.updateShotMediaManualOffset(
                 adjustMs: nextAdjustMs,
                 markCalibrated: false,
+                alignmentMethod: .manual,
+                autoAlignConfidence: nil,
                 forShotId: shotId
             )
             onPlaybackElapsedMsChanged(controller.currentVideoTimeMs + updated.effectiveVideoStartOffsetMs)
@@ -875,7 +1015,7 @@ struct ShotVideoPlaybackPanelView: View {
 
 @MainActor
 @Observable
-private final class ShotVideoPlaybackController {
+final class ShotVideoPlaybackController {
     private final class ObserverCleanupBox: @unchecked Sendable {
         private let lock = NSLock()
         private let player: AVPlayer
@@ -1031,6 +1171,21 @@ private final class ShotVideoPlaybackController {
         scheduleNextPendingSeek()
     }
 
+    func seekPrecise(videoTimeMs: Int64) {
+        guard loadedURL != nil else { return }
+        if isPlaying {
+            pause()
+        }
+        cancelPendingSeeks()
+        let upper = max(durationMs, videoTimeMs)
+        let clamped = max(Int64(0), min(upper, videoTimeMs))
+        currentVideoTimeMs = clamped
+        onPlaybackVideoTimeMs?(clamped)
+        let cmTime = CMTime(value: clamped, timescale: 1_000)
+        let tol = CMTime(value: 30, timescale: 1_000)
+        player.seek(to: cmTime, toleranceBefore: tol, toleranceAfter: tol)
+    }
+
     func teardown() {
         cancelPendingSeeks()
         player.pause()
@@ -1126,7 +1281,7 @@ private final class ShotVideoPlaybackController {
 // MARK: - Lightweight UIKit AVPlayerLayer Surface
 
 #if canImport(UIKit)
-private struct ShotVideoPlayerLayerView: UIViewRepresentable {
+struct ShotVideoPlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
     let rotationDegrees: Int
 
@@ -1190,7 +1345,7 @@ private struct ShotVideoPlayerLayerView: UIViewRepresentable {
     }
 }
 #else
-private struct ShotVideoPlayerLayerView: View {
+struct ShotVideoPlayerLayerView: View {
     let player: AVPlayer
     let rotationDegrees: Int
 

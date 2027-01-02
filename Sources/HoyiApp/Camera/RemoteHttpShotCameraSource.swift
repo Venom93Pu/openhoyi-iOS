@@ -24,6 +24,7 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
         let endpoint: ShotCameraEndpoint
         let sourceKind: ShotCameraSourceKind
         let sourceDisplayName: String
+        let clockOffsetMs: Int64
         let videoStartOffsetMs: Int64
         let calibrationState: ShotMediaCalibrationState
         let calibrationRttMs: Int?
@@ -150,6 +151,7 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
                 endpoint: endpoint,
                 sourceKind: .openCameraSnapshotBridge,
                 sourceDisplayName: displayName,
+                clockOffsetMs: 0,
                 videoStartOffsetMs: 0,
                 calibrationState: .calibrated,
                 calibrationRttMs: startResult.map { Int($0.rttMs) },
@@ -188,6 +190,7 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
             endpoint: endpoint,
             sourceKind: sourceKind,
             sourceDisplayName: displayName,
+            clockOffsetMs: startResult.clockOffsetMs,
             videoStartOffsetMs: startResult.videoStartOffsetMs,
             calibrationState: calibrationState,
             calibrationRttMs: rttInt,
@@ -260,6 +263,7 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
             height: status?.height ?? previousRecord?.height ?? 0,
             fps: status?.fps ?? previousRecord?.fps ?? 0,
             codec: status?.codec ?? "",
+            recordingFirstFrameAtMs: status?.recordingFirstFrameAtMs,
             destinationURL: destURL,
             onProgress: onDownloadProgress
         )
@@ -277,6 +281,7 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
             videoFileURL: downloaded.destinationURL,
             durationMs: downloaded.durationMs,
             videoStartOffsetMs: previousRecord?.videoStartOffsetMs ?? 0,
+            firstFrameCapturedAtMs: downloaded.recordingFirstFrameAtMs,
             calibrationState: previousRecord?.calibrationState ?? .uncalibrated,
             calibrationRttMs: previousRecord?.calibrationRttMs,
             width: downloaded.width,
@@ -310,6 +315,10 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
                 destinationURL: destURL,
                 onProgress: onDownloadProgress
             )
+            let resolvedTiming = Self.reconcileFinalTiming(
+                session: session,
+                authoritativeFirstFrameAtMs: downloaded.recordingFirstFrameAtMs
+            )
             return ShotCameraCompletedClip(
                 clipId: session.clipId,
                 shotId: session.shotId,
@@ -317,8 +326,9 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
                 sourceDisplayName: session.sourceDisplayName,
                 videoFileURL: downloaded.destinationURL,
                 durationMs: downloaded.durationMs,
-                videoStartOffsetMs: session.videoStartOffsetMs,
-                calibrationState: session.calibrationState,
+                videoStartOffsetMs: resolvedTiming.videoStartOffsetMs,
+                firstFrameCapturedAtMs: downloaded.recordingFirstFrameAtMs,
+                calibrationState: resolvedTiming.calibrationState,
                 calibrationRttMs: session.calibrationRttMs,
                 width: downloaded.width,
                 height: downloaded.height,
@@ -340,6 +350,10 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
                 endpoint: session.endpoint,
                 previousRecord: nil
             ) {
+                let resolvedTiming = Self.reconcileFinalTiming(
+                    session: session,
+                    authoritativeFirstFrameAtMs: recovered.firstFrameCapturedAtMs
+                )
                 return ShotCameraCompletedClip(
                     clipId: session.clipId,
                     shotId: session.shotId,
@@ -347,8 +361,9 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
                     sourceDisplayName: session.sourceDisplayName,
                     videoFileURL: recovered.videoFileURL,
                     durationMs: recovered.durationMs,
-                    videoStartOffsetMs: session.videoStartOffsetMs,
-                    calibrationState: session.calibrationState,
+                    videoStartOffsetMs: resolvedTiming.videoStartOffsetMs,
+                    firstFrameCapturedAtMs: recovered.firstFrameCapturedAtMs,
+                    calibrationState: resolvedTiming.calibrationState,
                     calibrationRttMs: session.calibrationRttMs,
                     width: recovered.width,
                     height: recovered.height,
@@ -436,6 +451,23 @@ actor RemoteHttpShotCameraSource: ShotCameraSource {
             remoteClipId: session.clipId,
             lastError: errorMessage
         )
+    }
+
+    private static func reconcileFinalTiming(
+        session: ActiveRemoteSession,
+        authoritativeFirstFrameAtMs: Int64?
+    ) -> (videoStartOffsetMs: Int64, calibrationState: ShotMediaCalibrationState) {
+        guard let firstFrameAtMs = authoritativeFirstFrameAtMs else {
+            return (session.videoStartOffsetMs, session.calibrationState)
+        }
+        let rtt = Int64(session.calibrationRttMs ?? Int(ShotCameraProtocol.calibratedMaxRttMs + 1))
+        let recalibrated = ShotCameraTimeCalibration.computeOffsetWithKnownClock(
+            clockOffsetMs: session.clockOffsetMs,
+            rttMs: rtt,
+            recordingFirstFrameAtMs: firstFrameAtMs,
+            shotStartedAtMs: session.shotStartedAtMs
+        )
+        return (recalibrated.videoStartOffsetMs, recalibrated.calibrationState.mediaCalibrationState)
     }
 
     private static func sourceKind(for endpoint: ShotCameraEndpoint) -> ShotCameraSourceKind {

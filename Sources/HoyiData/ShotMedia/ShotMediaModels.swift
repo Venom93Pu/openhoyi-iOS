@@ -16,6 +16,14 @@ public enum ShotMediaCalibrationState: String, Codable, CaseIterable, Equatable,
     case uncalibrated
 }
 
+/// Records how the current timeline alignment offset was established (backward-compatible optional metadata).
+public enum ShotMediaAlignmentMethod: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+    case hardware
+    case visualAuto = "visual_auto"
+    case anchor
+    case manual
+}
+
 /// Local readiness / remote transfer lifecycle for a shot's video clip.
 public enum ShotMediaTransferState: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case ready
@@ -73,6 +81,10 @@ public struct ShotMediaRecord: Codable, Equatable, Hashable, Sendable {
     /// Non-destructive clockwise display rotation in degrees (`0`, `90`, `180`, or `270`).
     /// Legacy `.media.json` files omitting this key decode cleanly to `0`.
     public var displayRotationDegrees: Int
+    /// How the current timeline alignment was derived (`nil` for legacy records).
+    public var alignmentMethod: ShotMediaAlignmentMethod?
+    /// Normalized cross-correlation score (`0...1`) when aligned via `ShotVideoAutoAligner`.
+    public var autoAlignConfidence: Double?
 
     public var effectiveVideoStartOffsetMs: Int64 {
         videoStartOffsetMs + manualOffsetAdjustMs
@@ -115,6 +127,8 @@ public struct ShotMediaRecord: Codable, Equatable, Hashable, Sendable {
         case remoteClipId
         case lastError
         case displayRotationDegrees
+        case alignmentMethod
+        case autoAlignConfidence
     }
 
     public init(
@@ -139,7 +153,9 @@ public struct ShotMediaRecord: Codable, Equatable, Hashable, Sendable {
         remotePeerId: String? = nil,
         remoteClipId: String? = nil,
         lastError: String? = nil,
-        displayRotationDegrees: Int = 0
+        displayRotationDegrees: Int = 0,
+        alignmentMethod: ShotMediaAlignmentMethod? = nil,
+        autoAlignConfidence: Double? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.shotId = shotId
@@ -163,6 +179,8 @@ public struct ShotMediaRecord: Codable, Equatable, Hashable, Sendable {
         self.remoteClipId = remoteClipId
         self.lastError = lastError
         self.displayRotationDegrees = Self.normalizedDisplayRotationDegrees(displayRotationDegrees)
+        self.alignmentMethod = alignmentMethod
+        self.autoAlignConfidence = autoAlignConfidence.map { min(1.0, max(0.0, $0)) }
     }
 
     public init(from decoder: any Decoder) throws {
@@ -190,6 +208,9 @@ public struct ShotMediaRecord: Codable, Equatable, Hashable, Sendable {
         self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         let rawRotation = try c.decodeIfPresent(Int.self, forKey: .displayRotationDegrees) ?? 0
         self.displayRotationDegrees = Self.normalizedDisplayRotationDegrees(rawRotation)
+        self.alignmentMethod = try c.decodeIfPresent(ShotMediaAlignmentMethod.self, forKey: .alignmentMethod)
+        self.autoAlignConfidence = try c.decodeIfPresent(Double.self, forKey: .autoAlignConfidence)
+            .map { min(1.0, max(0.0, $0)) }
     }
 }
 

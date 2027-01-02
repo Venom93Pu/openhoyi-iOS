@@ -64,6 +64,9 @@ final class ShotCaptureCoordinator {
     @ObservationIgnored private var recordingStartedMonoDate: Date?
     @ObservationIgnored private var activeCaptureGeneration: UInt64 = 0
     @ObservationIgnored private var isShutdown: Bool = false
+    /// Invoked non-blockingly when a newly captured clip finishes saving on disk so `AppShellStore`
+    /// can attempt high-confidence visual auto-alignment against saved shot telemetry.
+    @ObservationIgnored var onClipReadyForAutoAlign: (@MainActor (ShotMediaRecord, URL) -> Void)?
 
     // MARK: - Observable UI State (Flat, Zero Secrets)
 
@@ -725,11 +728,15 @@ final class ShotCaptureCoordinator {
     func updateManualOffset(
         adjustMs: Int64,
         markCalibrated: Bool,
+        alignmentMethod: ShotMediaAlignmentMethod? = nil,
+        autoAlignConfidence: Double? = nil,
         forShotId shotId: String
     ) async throws -> ShotMediaRecord {
         let updated = try await mediaStore.updateManualOffset(
             adjustMs: adjustMs,
             markCalibrated: markCalibrated,
+            alignmentMethod: alignmentMethod,
+            autoAlignConfidence: autoAlignConfidence,
             forShotId: shotId
         )
         await refreshMediaSnapshots()
@@ -1131,7 +1138,8 @@ final class ShotCaptureCoordinator {
             transferState: completed.transferState,
             remotePeerId: completed.remotePeerId,
             remoteClipId: completed.remoteClipId,
-            lastError: completed.lastError
+            lastError: completed.lastError,
+            alignmentMethod: completed.calibrationState == .calibrated ? .hardware : nil
         )
 
         var savedRecord: ShotMediaRecord?
@@ -1159,6 +1167,10 @@ final class ShotCaptureCoordinator {
         await refreshMediaSnapshots()
         let readyRecord = savedRecord?.transferState == .ready ? savedRecord : nil
         resumeClipReadyWaiters(forShotId: completed.shotId, result: readyRecord)
+        if let readyRecord,
+           let fileURL = mediaStore.videoFileURL(forShotId: completed.shotId) {
+            onClipReadyForAutoAlign?(readyRecord, fileURL)
+        }
     }
 
     // MARK: - Tail Deadline & Recording Elapsed Timers

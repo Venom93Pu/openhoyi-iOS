@@ -164,6 +164,8 @@ extension AppShellStore {
     func updateShotMediaManualOffset(
         adjustMs: Int64,
         markCalibrated: Bool,
+        alignmentMethod: ShotMediaAlignmentMethod? = nil,
+        autoAlignConfidence: Double? = nil,
         forShotId shotId: String
     ) async throws -> ShotMediaRecord {
         guard let coordinator = shotCaptureCoordinator else {
@@ -172,8 +174,106 @@ extension AppShellStore {
         return try await coordinator.updateManualOffset(
             adjustMs: adjustMs,
             markCalibrated: markCalibrated,
+            alignmentMethod: alignmentMethod,
+            autoAlignConfidence: autoAlignConfidence,
             forShotId: shotId
         )
+    }
+
+    /// Runs strictly offline on-device visual↔telemetry auto-alignment (`ShotVideoActivityExtractor`
+    /// + `ShotVideoAutoAligner`) for a ready shot video clip without mutating persisted state.
+    func estimateShotVideoAutoAlignment(
+        forShotId shotId: String,
+        samples providedSamples: [ShotPoint]? = nil,
+        shotDurationMs providedShotDurationMs: Int64 = 0
+    ) async -> ShotVideoAutoAlignEstimate? {
+        guard let record = mediaRecord(forShotId: shotId),
+              record.transferState == .ready,
+              let videoURL = shotVideoFileURL(forShotId: shotId) else {
+            return nil
+        }
+
+        let samples: [ShotPoint]
+        if let providedSamples, !providedSamples.isEmpty {
+            samples = providedSamples
+        } else if let history = shotHistoryStore {
+            samples = (try? await history.loadSamples(id: shotId)) ?? []
+        } else {
+            samples = []
+        }
+        guard !samples.isEmpty else { return nil }
+
+        let resolvedShotDurationMs: Int64 = {
+            if providedShotDurationMs > 0 { return providedShotDurationMs }
+            if let entry = historyEntries.first(where: { $0.id == shotId }), let el = entry.elapsedMs, el > 0 {
+                return el
+            }
+            return samples.map(\.elapsedMs).max() ?? 0
+        }()
+
+        guard let extracted = try? await ShotVideoActivityExtractor.extractActivity(from: videoURL) else {
+            return nil
+        }
+        let clipDurationMs = max(record.durationMs, extracted.durationMs)
+        return ShotVideoAutoAligner.estimateAlignment(
+            visualSamples: extracted.samples,
+            telemetryPoints: samples,
+            baselineOffsetMs: record.videoStartOffsetMs,
+            clipDurationMs: clipDurationMs,
+            shotDurationMs: resolvedShotDurationMs
+        )
+    }
+
+    /// Non-blocking background post-capture auto-alignment: runs only for real `.live` clips
+    /// that haven't been manually edited, applying strictly on `.high` confidence within bounds.
+    private func scheduleAutomaticPostCaptureVisualAlignment(
+        record: ShotMediaRecord,
+        videoURL: URL,
+        expectedSandbox: StorageSandbox
+    ) {
+        guard runtimeMode == .live,
+              record.sourceKind != .mock,
+              record.manualOffsetAdjustMs == 0 else {
+            return
+        }
+        let shotId = record.shotId
+        let initialSha = record.sha256
+        Task { @MainActor [weak self] in
+            guard let self, self.sandbox == expectedSandbox else { return }
+            let samples: [ShotPoint]
+            if let history = self.shotHistoryStore {
+                samples = (try? await history.loadSamples(id: shotId)) ?? []
+            } else {
+                samples = []
+            }
+            guard self.sandbox == expectedSandbox, !samples.isEmpty else { return }
+            let shotDurationMs = self.historyEntries.first(where: { $0.id == shotId })?.elapsedMs
+                ?? (samples.map(\.elapsedMs).max() ?? 0)
+            guard let extracted = try? await ShotVideoActivityExtractor.extractActivity(from: videoURL) else {
+                return
+            }
+            guard self.sandbox == expectedSandbox,
+                  let latest = self.mediaRecord(forShotId: shotId),
+                  latest.sha256 == initialSha,
+                  latest.manualOffsetAdjustMs == 0 else {
+                return
+            }
+            let estimate = ShotVideoAutoAligner.estimateAlignment(
+                visualSamples: extracted.samples,
+                telemetryPoints: samples,
+                baselineOffsetMs: latest.videoStartOffsetMs,
+                clipDurationMs: max(latest.durationMs, extracted.durationMs),
+                shotDurationMs: shotDurationMs
+            )
+            guard estimate.isEligibleForAutomaticApply else { return }
+            _ = try? await self.updateShotMediaManualOffset(
+                adjustMs: estimate.suggestedDeltaMs,
+                markCalibrated: true,
+                alignmentMethod: .visualAuto,
+                autoAlignConfidence: estimate.correlation,
+                forShotId: shotId
+            )
+        }
     }
 
     @discardableResult
@@ -293,6 +393,13 @@ extension AppShellStore {
                 credentialVault: credentialVault,
                 traceStore: traceStore
             )
+            coordinator.onClipReadyForAutoAlign = { [weak self] readyRecord, fileURL in
+                self?.scheduleAutomaticPostCaptureVisualAlignment(
+                    record: readyRecord,
+                    videoURL: fileURL,
+                    expectedSandbox: targetSandbox
+                )
+            }
             setShotCaptureCoordinatorInternal(coordinator)
             await coordinator.bootstrap(excludeServerId: lanCoordinator?.shotCameraServerId)
             guard runtimeMode == targetMode, sandbox == targetSandbox else {

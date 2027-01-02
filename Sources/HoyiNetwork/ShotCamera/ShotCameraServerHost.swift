@@ -496,6 +496,9 @@ public actor ShotCameraServerHost {
             if request.method == "GET" && request.path == ShotCameraProtocol.pathInfo {
                 return try await handleInfo(request)
             }
+            if request.method == "GET" && request.path == ShotCameraProtocol.pathTime {
+                return try handleTime()
+            }
             if request.method == "POST" && request.path == ShotCameraProtocol.pathPairComplete {
                 return try await handlePairComplete(request)
             }
@@ -559,6 +562,16 @@ public actor ShotCameraServerHost {
             serverTimeMs: clock(),
             requiresPairing: capabilities.kind == .iphoneCompanion,
             pairedWithClient: paired
+        )
+        return .json(statusCode: 200, data: try ShotCameraDTOCodec.encode(payload))
+    }
+
+    private func handleTime() throws -> HTTPResponse {
+        let receivedAt = clock()
+        let repliedAt = max(receivedAt, clock())
+        let payload = ShotCameraTimeResponse(
+            serverReceivedAtMs: receivedAt,
+            serverRepliedAtMs: repliedAt
         )
         return .json(statusCode: 200, data: try ShotCameraDTOCodec.encode(payload))
     }
@@ -874,26 +887,34 @@ public actor ShotCameraServerHost {
 
         let receivedAt = clock()
         let delegateResp = try await delegate.startLocalClip(request: normalizedReq)
-        let repliedAt = max(receivedAt, clock())
+        let resolvedClipId = delegateResp.clipId
+        let resolvedShotId = delegateResp.shotId.isEmpty ? shotId : delegateResp.shotId
 
-        let finalResp = ShotCameraStartResponse(
-            clipId: delegateResp.clipId,
-            shotId: delegateResp.shotId.isEmpty ? shotId : delegateResp.shotId,
-            serverReceivedAtMs: delegateResp.serverReceivedAtMs > 0 ? delegateResp.serverReceivedAtMs : receivedAt,
-            recordingFirstFrameAtMs: delegateResp.recordingFirstFrameAtMs,
-            serverRepliedAtMs: delegateResp.serverRepliedAtMs > 0 ? delegateResp.serverRepliedAtMs : repliedAt
-        )
-
-        let deadlineMs = repliedAt + Int64(clampedDuration) * 1_000
         let running = ActiveRecording(
-            clipId: finalResp.clipId,
-            shotId: finalResp.shotId,
+            clipId: resolvedClipId,
+            shotId: resolvedShotId,
             startedAtMs: receivedAt,
-            deadlineMs: deadlineMs
+            deadlineMs: max(receivedAt, clock()) + Int64(clampedDuration) * 1_000
         )
         activeRecording = running
         armFailsafeTimer(clipId: running.clipId, durationSeconds: clampedDuration)
         await onStateChanged?()
+
+        // Stamp `serverRepliedAtMs` at the actual response-emission boundary (after state hooks)
+        // so single-request RTT midpoint calibration sees symmetric receive/send timestamps.
+        let repliedAt = max(receivedAt, clock())
+        let effectiveReceivedAt = delegateResp.serverReceivedAtMs > 0
+            ? min(receivedAt, delegateResp.serverReceivedAtMs)
+            : receivedAt
+        let effectiveRepliedAt = max(repliedAt, delegateResp.serverRepliedAtMs)
+
+        let finalResp = ShotCameraStartResponse(
+            clipId: resolvedClipId,
+            shotId: resolvedShotId,
+            serverReceivedAtMs: effectiveReceivedAt,
+            recordingFirstFrameAtMs: delegateResp.recordingFirstFrameAtMs,
+            serverRepliedAtMs: effectiveRepliedAt
+        )
 
         return .json(statusCode: 200, data: try ShotCameraDTOCodec.encode(finalResp))
     }

@@ -229,6 +229,29 @@ final class M8ShotVideoCaptureUITests: HoyiAppUITestBase {
         tapFixedButton(offsetMinus)
         XCTAssertTrue(waitUntil(timeout: 4.0) { offsetMinus.isEnabled }, "Expected -0.5s offset save to complete")
 
+        // 4b-2. Open Zero-Scroll Alignment Studio sheet, verify mini curve + ±0.1s fine nudge + Save without scrolling.
+        let openCalibratorBtn = button("history_video_open_calibrator_button")
+        XCTAssertTrue(
+            scrollInRightPaneUpFirstToElement(openCalibratorBtn, maxSwipes: 6) || waitForElement(openCalibratorBtn, timeout: 4),
+            "Expected history_video_open_calibrator_button"
+        )
+        XCTAssertGreaterThanOrEqual(openCalibratorBtn.frame.height, 47.5)
+        tapFixedButton(openCalibratorBtn)
+
+        let alignSheet = anyEl("shot_video_alignment_sheet_root")
+        XCTAssertTrue(waitForElement(alignSheet, timeout: 6), "Expected shot_video_alignment_sheet_root")
+        XCTAssertTrue(waitForElement(anyEl("video_align_sheet_mini_curve"), timeout: 4), "Expected synchronized mini curve in Alignment Studio")
+        let finePlus = button("video_align_sheet_nudge_p100")
+        XCTAssertTrue(waitForElement(finePlus, timeout: 4), "Expected ±0.1s fine nudge visible without scrolling")
+        XCTAssertGreaterThanOrEqual(finePlus.frame.height, 47.5)
+        tapFixedButton(finePlus)
+        attachQAScreenshot("\(deviceLandscapePrefix)_m8_03b_alignment_studio")
+
+        let alignDoneBtn = button("video_align_sheet_done_button")
+        XCTAssertTrue(waitForElement(alignDoneBtn, timeout: 4), "Expected video_align_sheet_done_button")
+        tapFixedButton(alignDoneBtn)
+        XCTAssertTrue(waitUntilElementGone(alignSheet, timeout: 5), "Alignment Studio sheet must dismiss cleanly after Save")
+
         // 4c. Pin clip and verify pinned state.
         let pinBtn = button("history_video_pin_button")
         XCTAssertTrue(
