@@ -777,10 +777,22 @@ struct ShotVideoPlaybackPanelView: View {
 
         let pct = Int((estimate.correlation * 100.0).rounded())
         guard estimate.isApplicableByUserAction else {
-            feedbackMessage = strings.bi(
-                "画面动态干扰较大（匹配度 \(pct)%），未自动修改；请点「同屏校准」直接对准首滴或停泵。",
-                "Stream signal was noisy (\(pct)% match); offset left unchanged. Open Align Studio to snap to First Drip."
-            )
+            if estimate.confidence == .insufficientSignal {
+                feedbackMessage = strings.bi(
+                    "有效液柱动态变化较弱，未自动修改；请点「同屏校准」用「此帧=首滴 / 停泵」一键对齐。",
+                    "Weak stream contrast detected; offset left unchanged. Open Align Studio to snap to First Drip or Stop."
+                )
+            } else if estimate.shakeFraction > 0.78 && estimate.correlation < 0.05 {
+                feedbackMessage = strings.bi(
+                    "检测到整幅画面剧烈晃动，未自动修改；请点「同屏校准」对准首滴或停泵。",
+                    "Strong whole-frame camera shake detected; offset left unchanged. Open Align Studio to snap to First Drip."
+                )
+            } else {
+                feedbackMessage = strings.bi(
+                    "液柱画面与曲线匹配度偏低（\(pct)%），未自动修改；请点「同屏校准」直接对准首滴或停泵。",
+                    "Low visual match with curve (\(pct)%); offset left unchanged. Open Align Studio to snap to First Drip."
+                )
+            }
             feedbackIsError = true
             return
         }

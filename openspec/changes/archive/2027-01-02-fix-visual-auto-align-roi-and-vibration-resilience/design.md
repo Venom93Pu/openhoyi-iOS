@@ -1,0 +1,17 @@
+# Design: Self-Locking Stream ROI, Anti-Aliased AE Cancellation & Dual-Domain NCC Auto-Alignment
+
+## 1. Anti-Aliased Grid Extraction & Self-Locking ROI (`ShotVideoActivityExtractor` + `ShotVideoActivityGridReducer`)
+- Single-pass `AVAssetReader` (`32BGRA`, `10 Hz`, capped at `1,800` frames / 3 min ≈ `<= 14.7 MiB` ephemeral RAM) downsamples each frame into a `32×32` `(luma, warmChroma)` grid using a **`4×4` stratified box average** per cell (`16` taps/cell), eliminating single-pixel sensor noise and sub-pixel pump-vibration aliasing across sharp chrome or window-blind edges.
+- **Global Auto-Exposure, 50/60 Hz Flicker & AWB Drift Cancellation**:
+  - For consecutive frames `t-1 -> t`, subtract `globalStep = median(Y[t][c] - Y[t-1][c])` across interior cells before computing `motion[t][c] = abs((Y[t][c] - Y[t-1][c]) - globalStep)`.
+  - Against the per-cell median quiet opening baseline (`first min(10, max(3, T/10))` frames), subtract both per-frame median luma drift and median warm-chroma `(R-B)` AWB drift before computing `appearance[t][c] = abs(correctedLumaDelta) + 0.65 * max(0, correctedWarmDelta)` (works identically on bright white blinds and dark black machine backdrops).
+- **Orientation- & Position-Agnostic Top-48 Self-Locking ROI**:
+  - For each interior cell (`gx, gy in 1..<31`), compute sustained temporal saliency `S[c] = (p80(motion[:, c]) - p15(motion[:, c])) + 0.55 * (p80(appearance[:, c]) - p15(appearance[:, c]))`. Using `p80` ignores brief 1-second hand waves while locking onto the persistent espresso stream, dripping basket, and crema impact zone regardless of portrait/landscape orientation, 90° rotation, or off-center framing.
+  - Select the **Top 48** cells (~5.3% of interior) for `centerMotionEnergy` and `warmDarkDelta`, and compute `borderMotionEnergy` as the mean of the `[50%..90%]` quantile of non-ROI interior cells (excluding top-10% localized reflections/steam while faithfully tracking uniform vibration or camera shake even with textureless dark walls).
+
+## 2. Vibration-Subtracted Dual-Domain NCC (`ShotVideoAutoAligner`)
+- Subtract uniform pump/mount micro-vibration floor: `netMotion[i] = max(0, center[i] - border[i])`, canceling vibration-pump noise during both pre-infusion and steady flow.
+- Reject upfront as violent whole-frame shake ONLY when `centerSpan >= minVisualEnergySpan && shakeFraction > 0.78 && netSpan < max(minVisualEnergySpan, centerSpan * 0.12)`.
+- Resample sparse BLE scale flow (`scaleFlowHundredths`) and net beverage weight (`beverageHundredthsGram` / `weightHundredthsGram`) with **linear interpolation** (eliminating 4–5 Hz comb artifacts and falling back cleanly when `scaleFlowHundredths == 0`), apply `200 ms` droplet-flight lead, and append `2.5 s` (`25` bins) of smooth residual-drip post-stop taper so trailing post-stop clip silence locks tightly onto the pump-stop falling edge.
+- Correlate BOTH the smoothed activity envelope (`envNCC`) and the 5-tap Savitzky-Golay transition derivative (`edgeNCC`, `(-2, -1, 0, +1, +2) / 10`), combining `0.65 * envNCC + 0.35 * edgeNCC`, and measure `peakMargin` against distinct local peaks `>= 2.0s` away (fallback `>= 2.5s`) so wide 20s steady plateaus achieve sharp `±50–100 ms` lock.
+- Emit strictly zero-PII `shot_video.auto_align` events (`source`, `shotId`, `conf`, `ncc`, `edgeNcc`, `margin`, `deltaMs`, `shake`, `signal`, `vBins`, `sBins`, `applied`) via `TraceStore`.
