@@ -74,7 +74,7 @@ rm -f "$REPO_ROOT/build/OpenHOYI-<Tag>-unsigned.ipa"
 
 ## 5. Mandatory Release Metadata Check, Public Safety Audit & GitHub Release
 
-Before committing and pushing to `origin` (`Venom93Pu/openhoyi-iOS`), sync the new version tag, IPA filename, SHA-256, and verified audit numbers in `README.md`, `README_EN.md`, `website/index.html`, and `website/app.js`, then run config checks plus the **full** (non-`--fast`) safety audit:
+Once all verification gates pass, default to merging `--no-ff` into `main`, pushing `origin main`, and publishing a GitHub Release (`Venom93Pu/openhoyi-iOS` only). Before committing and pushing, sync the new version tag, IPA filename, exact measured `arm64` stack-depth numbers (`symbols` / `MAX_DEMANGLED`), IPA size, and SHA-256 in `README.md`, `README_EN.md`, `website/index.html` (`#rel-sha-short`, `#copy-sha-btn[data-sha]`, `bnd_ok_3`), and `website/app.js` (`bnd_ok_3`). Keep `website/` copy human and restrained (zero AI clichés, zero em-dash spam, zero internal jargon stuffed into Hero/feature headlines). Then run config checks plus the **full** (non-`--fast`) safety audit:
 
 ```bash
 plutil -lint Config/Info.plist && plutil -lint Config/OpenHOYI.entitlements.example \

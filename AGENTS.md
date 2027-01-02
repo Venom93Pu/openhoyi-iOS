@@ -5,7 +5,7 @@
 ## 1. OpenSpec（SDD）强规范
 
 - **先规格后代码**：新增功能、改协议/BLE/状态机/存储或备份 Schema/权限/端口/打包签名或大改 UI，必先在 `openspec/changes/<change-name>/` 建/更 `proposal.md`、`design.md`、`specs/*/spec.md`、`tasks.md`（事后补录标注 `as-built`）。
-- **门禁与归档**：提交/合并前必跑 `openspec validate --all --strict --no-interactive`（0 错 0 警，Requirement `<= 500` 字、含 `SHALL`/`MUST` 与 `#### Scenario:`）；里程碑完成后 `openspec archive <name>` 并过 `--archived --strict`，同步 `docs/` 与 `README*.md`。
+- **门禁、归档与默认发布节奏**：提交/合并前必跑 `openspec validate --all --strict --no-interactive`（0 错 0 警，Requirement `<= 500` 字、含 `SHALL`/`MUST` 与 `#### Scenario:`）；里程碑通过全套校验（单测、双模拟器、Release `arm64` 栈深、全历史安全审计）后，默认归档 OpenSpec（过 `--archived --strict`）、同步文档/官网、`--no-ff` 并入 `main` 并以无签名通用 IPA 发布 GitHub Release（仅推 `Venom93Pu/openhoyi-iOS`）。
 
 ## 2. 安全、上游与许可证红线
 
@@ -23,7 +23,7 @@
   - 持久 `ZStack` Tab 内 `LazyVStack` 绑主题/模式 `.id(...)`（小列表用 `VStack`）；440pt 横屏禁 `LazyVGrid`；`UITextView` 包装覆写 `intrinsicContentSize.width = UIView.noIntrinsicMetric` + `sizeThatFits`；`ScrollView` 横滑图表复用 `HorizontalChartScrubOverlay`（禁 SwiftUI `DragGesture`）。
   - 横屏顶栏控胶囊数防截断；Rail 底卡同轴 `0pt`；端口/ID 用 `Text(verbatim:)`；AI 表格/键值卡复用 `AiMarkdownInlineTextView`；改 UI 先核真视图基元（`BoilerTemperatureDialView` 5×7 `±0.5pt`、`BoilerStabilityBadgeView`）。
   - 可滚动编辑 Sheet 加 `.interactiveDismissDisabled(true)`；含 `TextField` 模态用 `@Environment(\.verticalSizeClass) != .compact` + 宽度切栏（禁 `GeometryReader` 高度翻转丢焦点）。
-- **同步与文案底线**：免费自签以 LAN 6-PIN/QR（`NWListener` + Bonjour）为主、iCloud 目录与 ZIP 兜底，原始数据优先于截图；咖啡机密码与配对令牌永不出本机，AI 密钥默认本机（付费签名可按需开共享钥匙串）。用户文案自然去噪，禁用内部协议词（`OBSERVE`/`TARGET`）、占位词（`待验证`）、设备推荐标语与拗口工程直译（优先对齐上游 `values/*.xml`）；第 5 Tab 统一「设备 / Devices」，底栏独立「电子秤 / Scale」。
+- **同步与文案底线**：免费自签以 LAN 6-PIN/QR（`NWListener` + Bonjour）为主、付费签名原生私有 iCloud 自动双向拉平，原始数据优先于截图；咖啡机密码、配对令牌与原始 `.mp4` 录像不进 JSON 同步包，AI 密钥默认本机（付费签名可按需开共享钥匙串），但每杯独立 AI 会话与去 EXIF 有界预览图纳入全量跨端同步。应用与官网（`website/`）文案必须自然去 AI 味（禁营销套话、破折号排比与首屏堆砌内部实现词），禁用内部协议词（`OBSERVE`/`TARGET`）、占位词（`待验证`）、设备推荐标语与拗口工程直译（优先对齐上游 `values/*.xml`）；第 5 Tab 统一「设备 / Devices」，底栏独立「电子秤 / Scale」。
 
 ## 4. 硬件安全与领域不变量（细则见 `openspec/specs/`）
 
@@ -34,6 +34,7 @@
 - **吧台活体、无底录拍、音效与 5 分组设置**：`PreheatEtaEstimator` 冷重连（`deficit >= 5°C`）清浸润、断档暂停、`!inBand` 禁就绪、通知懒授权且 Mock 静默；`BrewAcousticSynthPlayer` 共享锁单调序号防丢音；`ChannelingDetector` 切段/降压后 2.5s 抑制并重置基线；`BaristaOledCurtainView` 无告警+实时遥测才压暗且全路径幂等恢复。`ShotMediaStore` 默认 30 段 / 1 GiB + 收藏配额 + 随 30 天裁剪清孤儿；`Shot Camera v1` 复用 `SyncSigner` + `bt`/`app` 隔离、退全屏 `409 COMPANION_INACTIVE`（放行 `/clip/{clipId}`）、伴侣态停本机 BLE（协调器零 BLE 写句柄）；关键帧越界跳过不 `clamp`、视觉判定按 `request.modelId`、Grant v2 绑 `(profileId, normalizedBaseURL, credentialEpoch)`；前台音效统一 `HoyiAudioSessionCoordinator`（`.playback` + 混音/闪避，禁 `.ambient`）；`AppSettingsM1View` 5 分组（宽 `268pt` 边栏 / 窄 `NavigationStack`），导入导出/恢复弹窗挂根层。
 - **萃取实验台（v0.13.0）**：`LeverToAutoCurveFitter` 仅真液重生成递增 `.weight` 切段，无秤标 `degradedWithoutScale` 降级 `.water`/`.time` 并过校验；盲测未揭晓仅消费 `BlindCuppingPresentationModel.visibleCups`，揭晓固化 `BlindCupShotSnapshot` + `[盲测/Blind <shortId>]` 幂等回写；`ShotPhasePortraitCanvasView` 外部游标禁反向触发拖动回调；`ShotConsistencyScorer` 排除自身、Ghost 优先近 5 杯中位、`< 1` 杯返 `.insufficientBaseline`（`score == nil`）且键名与 AI 1:1 对齐。
 - **原生私有 iCloud、`coffee-hub/v1/` 与共享 AI 钥匙串（v0.14.0）**：默认免费自签严禁激活付费 `.entitlements`（付费由 gitignored `Config/LocalSigning.xcconfig` + `Config/OpenHOYI.entitlements.example` 启用）；私有容器固定 `NSUbiquitousContainerIsDocumentScopePublic = false` 且落容器根（非 `Documents/`）；豆仓同步保原子 `"freezeState"` 与墓碑不覆写对端，AI 桥接比对收敛基线保原时钟与 `preferredForBeanCapture`；共享 iCloud 钥匙串默认关闭（关时回写本机槽且不删共享组），共享密钥合并/轮换必递增 `keyRevision` 联动失效 Grant v2；`openhoyi://brew` 仅闲置态切豆（萃取/预热硬拦截）。
+- **无底复盘工作室、跨端单杯会话与 AI Harness 2.0（v0.15.0）**：无底视觉对齐用 `48×48` Top-16 紧凑液柱 + 延时静默基线 + 可点击框选液柱 ROI（按 `preferredTransform • displayRotationDegrees` 精确逆映射，按来源持久化至 `shot_camera_v1`）+ 硬件校准因果窗口（`±2.0s` / `edgeCorrelation >= 0.30/0.22`），纯称重秤（如 DiFluid/Felicita/Acaia）校准迷你曲线经 `outflowSeries` 绘出液流速；`ShotReviewMomentExtractor` 仅在已校准视频上提取有效萃取秒数（越界跳过不 `clamp`），历史已保存 AI 报告默认原位原生 Markdown 阅读（与「继续本杯对话」「导出长图（含可选 4 帧关键帧）」三键分离）；`AiToolRegistry` 保留全部 23 个旧工具并增 `shot_review_dossier`（24 本地 / 25 DeepSeek）、`extraction_history` 将 `<= 0` 时间戳归一化为 `nil`、无冲突只读批次并发执行；每杯独立加密会话（`shot-<shotIdSlug>-<slotSlug>.v1` + `:shot:<shotId>` AAD，删杯清理）与去 EXIF 有界预览图（`ai/synced_previews/`，受 `maxJsonFileBytes` 约束）经 `PortableAiSessionSync` 全量跨端同步，iPhone 440pt 横屏顶栏单杯条与滚动区聚焦卡片去重且空会话禁自动滚底。
 
 ## 5. 真机栈深度与举一反三红线
 
