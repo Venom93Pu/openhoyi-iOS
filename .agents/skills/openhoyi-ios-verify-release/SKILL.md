@@ -77,7 +77,9 @@ rm -f "$REPO_ROOT/build/OpenHOYI-<Tag>-unsigned.ipa"
 Before committing and pushing to `origin` (`Venom93Pu/openhoyi-iOS`), sync the new version tag, IPA filename, SHA-256, and verified audit numbers in `README.md`, `README_EN.md`, `website/index.html`, and `website/app.js`, then run config checks plus the **full** (non-`--fast`) safety audit:
 
 ```bash
-plutil -lint Config/Info.plist && node --check website/app.js && node scripts/test_web_curve_v3.mjs
+plutil -lint Config/Info.plist && plutil -lint Config/OpenHOYI.entitlements.example \
+  && node --check website/app.js && node scripts/test_web_curve_v3.mjs
+node -e 'const fs=require("fs"),h=fs.readFileSync("website/index.html","utf8"),j=fs.readFileSync("website/app.js","utf8"),m=[...new Set([...h.matchAll(/data-i18n="([^"]+)"/g)].map(x=>x[1]))].filter(k=>!new RegExp("\\b"+k+"\\s*:").test(j));if(m.length){console.error("MISSING_I18N_EN:",m);process.exit(1)}console.log("I18N_PARITY_OK")'
 python3 scripts/audit_public_safety.py   # Must exit 0 with 0 findings
 git remote -v                            # Confirm push target is Venom93Pu/openhoyi-iOS only
 git push origin main
@@ -87,4 +89,4 @@ gh release view <tag> --repo Venom93Pu/openhoyi-iOS --json url,tagName,assets \
   --jq '{url, tagName, assets: [.assets[] | {name, size, digest}]}'
 ```
 
-Always separate `单测 / Mock / 模拟器已验` from `待真机验收` in release notes and user summaries.
+Always separate `单测 / Mock / 模拟器已验` from `待真机 / 待付费 Apple Developer 账号验收` in release notes and user summaries, and never reference private companion repo URLs in public `openhoyi-iOS` files.
