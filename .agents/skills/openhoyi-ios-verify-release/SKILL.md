@@ -59,6 +59,8 @@ xcodebuild -project OpenHOYI.xcodeproj -scheme HoyiApp -configuration Release \
   CODE_SIGNING_ALLOWED=NO build
 
 APP_PATH="build/DerivedDataShared/Build/Products/Release-iphoneos/OpenHOYI.app"
+test -f "$APP_PATH/Assets.car" && plutil -extract CFBundleIcons json -o - "$APP_PATH/Info.plist" >/dev/null
+plutil -extract 'CFBundleIcons~ipad' json -o - "$APP_PATH/Info.plist" >/dev/null
 python3 scripts/audit_release_stack_depth.py "$APP_PATH/OpenHOYI"
 # Gate: DEMANGLE_BAILOUTS == 0 and MAX_DEMANGLED < 12000
 
