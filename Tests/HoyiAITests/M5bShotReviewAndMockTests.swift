@@ -661,11 +661,12 @@ struct M5bShotReviewAndMockTests {
         let profiles = await engine.allProfiles()
         #expect(profiles.count == 4)
 
-        // Verify all 4 demo protocols and exact 24 vs 23 tool matrix
+        // Verify all 4 demo protocols and exact 25 vs 24 tool matrix (including shot_review_dossier)
         let deepSeek = try await engine.selectProfile(id: AiMockDemoEngine.deepSeekDemoProfileId)
         #expect(deepSeek.protocolKind == .deepseekOfficial)
-        #expect(AiMockDemoEngine.availableToolNames(for: deepSeek).count == 24)
+        #expect(AiMockDemoEngine.availableToolNames(for: deepSeek).count == 25)
         #expect(AiMockDemoEngine.availableToolNames(for: deepSeek).contains("web_search"))
+        #expect(AiMockDemoEngine.availableToolNames(for: deepSeek).contains("shot_review_dossier"))
 
         for otherId in [
             AiMockDemoEngine.openAIDemoProfileId,
@@ -674,8 +675,9 @@ struct M5bShotReviewAndMockTests {
         ] {
             let other = try await engine.selectProfile(id: otherId)
             let tools = AiMockDemoEngine.availableToolNames(for: other)
-            #expect(tools.count == 23)
+            #expect(tools.count == 24)
             #expect(!tools.contains("web_search"))
+            #expect(tools.contains("shot_review_dossier"))
         }
 
         // Vision blocking: switch DeepSeek demo to `deepseek-v4-pro` -> blocks image attachments

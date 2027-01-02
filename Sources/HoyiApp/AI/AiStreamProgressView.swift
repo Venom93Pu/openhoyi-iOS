@@ -432,6 +432,8 @@ enum AiToolDisplayNames {
             return zh ? "查阅历史萃取记录" : "Review extraction history"
         case AiToolName.extractionSamples.rawValue:
             return zh ? "分析单杯采样曲线数据" : "Analyze shot sample curve"
+        case AiToolName.shotReviewDossier.rawValue:
+            return zh ? "读取单杯完整档案" : "Loading shot review dossier"
         case AiToolName.proposeCustomCurve.rawValue:
             return zh ? "起草自定义曲线方案（待手动确认）" : "Draft custom curve proposal"
         case AiToolName.proposeBeanEntry.rawValue:

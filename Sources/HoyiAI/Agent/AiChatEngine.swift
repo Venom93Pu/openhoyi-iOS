@@ -1,5 +1,8 @@
 import Foundation
 import HoyiData
+#if canImport(CoreFoundation)
+import CoreFoundation
+#endif
 
 /// Input bundle for a single user chat turn submitted to `AiChatEngine`.
 public struct AiTurnInput: Equatable, Sendable, CustomStringConvertible {
@@ -12,6 +15,7 @@ public struct AiTurnInput: Equatable, Sendable, CustomStringConvertible {
     public let thinkingEnabled: Bool
     public let reasoningEffort: AiReasoningEffort
     public let localeIsZh: Bool
+    public let attachmentPreviews: [AiTranscriptAttachmentRef]
 
     public init(
         text: String,
@@ -22,7 +26,8 @@ public struct AiTurnInput: Equatable, Sendable, CustomStringConvertible {
         authorizedShotId: String? = nil,
         thinkingEnabled: Bool = true,
         reasoningEffort: AiReasoningEffort = .defaultEffort,
-        localeIsZh: Bool = true
+        localeIsZh: Bool = true,
+        attachmentPreviews: [AiTranscriptAttachmentRef] = []
     ) {
         self.text = text
         self.images = images
@@ -33,10 +38,11 @@ public struct AiTurnInput: Equatable, Sendable, CustomStringConvertible {
         self.thinkingEnabled = thinkingEnabled
         self.reasoningEffort = reasoningEffort
         self.localeIsZh = localeIsZh
+        self.attachmentPreviews = attachmentPreviews
     }
 
     public var description: String {
-        "AiTurnInput(textChars=\(text.count), images=\(images.count), textAttachments=\(textAttachmentContents.count), thinking=\(thinkingEnabled))"
+        "AiTurnInput(textChars=\(text.count), images=\(images.count), textAttachments=\(textAttachmentContents.count), previews=\(attachmentPreviews.count), thinking=\(thinkingEnabled))"
     }
 }
 
@@ -150,6 +156,8 @@ public actor AiChatEngine {
     private let nowMs: @Sendable () -> Int64
     private let compactionTimeoutSeconds: TimeInterval
 
+    public private(set) var activeSessionScopeShotId: String? = nil
+
     private var activeSession: AiChatSessionSnapshot?
     private var preview: AiStreamPreview = AiStreamPreview()
     private var activeCancelGate: TurnCancelGate?
@@ -189,6 +197,10 @@ public actor AiChatEngine {
 
     // MARK: - Session & Selection Lifecycle
 
+    public func currentSessionScopeShotId() -> String? {
+        activeSessionScopeShotId
+    }
+
     public func currentPreview() -> AiStreamPreview {
         preview
     }
@@ -197,23 +209,26 @@ public actor AiChatEngine {
         activeSession
     }
 
-    /// Loads the encrypted session slot for the currently active `(profileId, modelId)`.
-    public func loadActiveSession() async throws -> AiSessionState {
+    /// Loads the encrypted session slot for the currently active `(profileId, modelId)` and
+    /// optional per-shot scope (`shotScopeId == nil` loads the global slot).
+    public func loadActiveSession(shotScopeId: String? = nil) async throws -> AiSessionState {
         let profile = await profileStore.activeProfile()
-        return try await loadSlot(for: profile)
+        return try await loadSlot(for: profile, shotScopeId: shotScopeId)
     }
 
     /// Durably archives and verifies an unreadable encrypted session slot so a fresh session can open.
     @discardableResult
-    public func preserveUnreadableSession() async throws -> URL {
+    public func preserveUnreadableSession(shotScopeId: String? = nil) async throws -> URL {
         cancelActiveTurn()
         await proposalCoordinators.cancelAll()
         let profile = await profileStore.activeProfile()
         let preservedURL = try await sessionStore.preserveUnreadable(
             forProfileId: profile.id,
             modelId: profile.modelId,
+            shotScopeId: shotScopeId,
             atMs: nowMs()
         )
+        activeSessionScopeShotId = shotScopeId
         activeSession = AiChatSessionSnapshot(
             profileId: profile.id,
             modelId: profile.modelId,
@@ -224,11 +239,16 @@ public actor AiChatEngine {
     }
 
     /// Clears the active readable session slot ("New Chat") after cancelling any active turn and proposals.
-    public func startNewSession() async throws {
+    public func startNewSession(shotScopeId: String? = nil) async throws {
         cancelActiveTurn()
         await proposalCoordinators.cancelAll()
         let profile = await profileStore.activeProfile()
-        try await sessionStore.clearReadableSlot(forProfileId: profile.id, modelId: profile.modelId)
+        try await sessionStore.clearReadableSlot(
+            forProfileId: profile.id,
+            modelId: profile.modelId,
+            shotScopeId: shotScopeId
+        )
+        activeSessionScopeShotId = shotScopeId
         activeSession = AiChatSessionSnapshot(
             profileId: profile.id,
             modelId: profile.modelId,
@@ -241,12 +261,12 @@ public actor AiChatEngine {
     /// 1. Cancels any in-flight turn immediately.
     /// 2. Cancels all pending unconfirmed proposals.
     /// 3. Commits active profile change (increments ONLY `revision`, NEVER rotates `credentialEpoch`).
-    /// 4. Loads the target profile's intact encrypted session slot.
+    /// 4. Loads the target profile's intact encrypted session slot for the current scope.
     public func switchActiveProfile(id: String) async throws -> (profile: AiProviderProfile, sessionState: AiSessionState) {
         cancelActiveTurn()
         await proposalCoordinators.cancelAll()
         let target = try await profileStore.setActiveProfile(id: id)
-        let state = try await loadSlot(for: target)
+        let state = try await loadSlot(for: target, shotScopeId: activeSessionScopeShotId)
         return (target, state)
     }
 
@@ -254,7 +274,7 @@ public actor AiChatEngine {
     /// 1. Cancels any in-flight turn immediately.
     /// 2. Cancels all pending unconfirmed proposals.
     /// 3. Commits active model change (increments ONLY `revision`, NEVER rotates `credentialEpoch`).
-    /// 4. Loads the target `(profileId, modelId)` intact encrypted session slot.
+    /// 4. Loads the target `(profileId, modelId)` intact encrypted session slot for the current scope.
     public func switchActiveModel(
         profileId: String,
         modelId: String
@@ -262,7 +282,7 @@ public actor AiChatEngine {
         cancelActiveTurn()
         await proposalCoordinators.cancelAll()
         let updated = try await profileStore.setActiveModel(profileId: profileId, modelId: modelId)
-        let state = try await loadSlot(for: updated)
+        let state = try await loadSlot(for: updated, shotScopeId: activeSessionScopeShotId)
         return (updated, state)
     }
 
@@ -338,11 +358,16 @@ public actor AiChatEngine {
             throw AiFailure(kind: .inputTooLarge)
         }
 
-        // 2. Load active session slot (fail-closed if unreadable) & verify write headroom.
-        var workingSession = try await loadOrInitializeMutableSession(for: profile)
+        // 2. Load active session slot for the current scope (fail-closed if unreadable) & verify write headroom.
+        let targetShotScopeId = activeSessionScopeShotId
+        var workingSession = try await loadOrInitializeMutableSession(
+            for: profile,
+            shotScopeId: targetShotScopeId
+        )
         let hasHeadroom = await sessionStore.hasTurnHeadroom(
             forProfileId: profile.id,
-            modelId: profile.modelId
+            modelId: profile.modelId,
+            shotScopeId: targetShotScopeId
         )
         guard hasHeadroom else {
             throw AiFailure(kind: .storage)
@@ -419,7 +444,8 @@ public actor AiChatEngine {
                     try await sessionStoreRef.save(
                         payload: encoded,
                         forProfileId: profile.id,
-                        modelId: profile.modelId
+                        modelId: profile.modelId,
+                        shotScopeId: targetShotScopeId
                     )
                 }
             }
@@ -427,7 +453,9 @@ public actor AiChatEngine {
             // Compaction checkpoint is now durably persisted; mirror into workingSession.
             workingSession.protocolHistory = compactionResult.history
             workingSession.updatedAtMs = nowMs()
-            activeSession = workingSession
+            if activeSessionScopeShotId == targetShotScopeId {
+                activeSession = workingSession
+            }
             didCompact = true
             totalRequestsLogged += 1
             if let compUsage = compactionResult.usage {
@@ -593,140 +621,409 @@ public actor AiChatEngine {
                 results.reserveCapacity(completion.toolCalls.count)
                 var hitToolBudgetInBatch = false
 
-                for call in completion.toolCalls {
+                let toolContext = AiToolExecutionContext(
+                    profile: profile,
+                    capabilities: capabilities,
+                    expectedRevision: expectedRevision,
+                    scope: toolScope,
+                    sendPermit: sendPermit,
+                    tryConsumeWebSearch: {
+                        await budget.tryConsumeWebSearch()
+                    }
+                )
+                let toolExecutorRef = self.toolExecutor
+
+                var callIndex = 0
+                while callIndex < completion.toolCalls.count {
                     try checkNotCancelled()
-                    let allowed = try await budget.tryConsumeToolCall()
-                    guard allowed else {
-                        hitToolBudgetInBatch = true
-                        let overflowResult = AiToolResult(
-                            toolCallId: call.id,
-                            providerCallId: call.providerCallId,
-                            name: call.name,
-                            contentJSON: Self.toolBudgetReachedJSON,
-                            isError: false
-                        )
-                        try await budget.recordToolOutputBytes(overflowResult.contentJSON.utf8.count)
-                        results.append(overflowResult)
-                        continue
+                    let firstCall = completion.toolCalls[callIndex]
+
+                    // Partition maximal consecutive parallelizable read-only runs while keeping
+                    // mutating/proposal calls, intra-batch duplicate reads, secondary unfiltered
+                    // extraction_history calls, and error-accumulating tools strictly sequential.
+                    var runEnd = callIndex + 1
+                    if Self.isParallelizableReadOnlyTool(firstCall.name),
+                       (consecutiveErrorCountsByTool[firstCall.name] ?? 0) == 0 {
+                        var runSignatures = Set<String>()
+                        var runHasUnfilteredHistory = false
+                        let firstParsed = AiWireJSON.parseJSONObjectString(firstCall.argumentsJSON)
+                        if Self.deduplicableStoredReadOnlyTools.contains(firstCall.name) {
+                            runSignatures.insert(Self.canonicalReadCallSignature(
+                                name: firstCall.name,
+                                argumentsJSON: firstCall.argumentsJSON
+                            ))
+                        }
+                        if firstCall.name == AiToolName.extractionHistory.rawValue,
+                           Self.parseHistoryCallMeta(args: firstParsed).isUnfiltered {
+                            runHasUnfilteredHistory = true
+                        }
+
+                        while runEnd < completion.toolCalls.count {
+                            let nextCall = completion.toolCalls[runEnd]
+                            guard Self.isParallelizableReadOnlyTool(nextCall.name),
+                                  (consecutiveErrorCountsByTool[nextCall.name] ?? 0) == 0 else {
+                                break
+                            }
+                            let nextParsed = AiWireJSON.parseJSONObjectString(nextCall.argumentsJSON)
+                            if Self.deduplicableStoredReadOnlyTools.contains(nextCall.name) {
+                                let nextSig = Self.canonicalReadCallSignature(
+                                    name: nextCall.name,
+                                    argumentsJSON: nextCall.argumentsJSON
+                                )
+                                if runSignatures.contains(nextSig) {
+                                    break
+                                }
+                                runSignatures.insert(nextSig)
+                            }
+                            if nextCall.name == AiToolName.extractionHistory.rawValue,
+                               Self.parseHistoryCallMeta(args: nextParsed).isUnfiltered {
+                                if runHasUnfilteredHistory {
+                                    break
+                                }
+                                runHasUnfilteredHistory = true
+                            }
+                            runEnd += 1
+                        }
                     }
 
-                    let stepIndex = currentPreview.toolSteps.count + 1
-                    currentPreview.phase = .runningTool
-                    currentPreview.toolCallsUsed = (await budget.snapshot()).toolCallsUsed
-                    currentPreview.toolSteps.append(
-                        AiToolStepPreview(id: call.id, toolName: call.name, stepIndex: stepIndex)
-                    )
-                    preview = currentPreview
-                    onPreview?(currentPreview)
+                    let batchCalls = Array(completion.toolCalls[callIndex..<runEnd])
+                    callIndex = runEnd
 
-                    let toolContext = AiToolExecutionContext(
-                        profile: profile,
-                        capabilities: capabilities,
-                        expectedRevision: expectedRevision,
-                        scope: toolScope,
-                        sendPermit: sendPermit,
-                        tryConsumeWebSearch: {
-                            await budget.tryConsumeWebSearch()
+                    if batchCalls.count == 1 {
+                        let call = batchCalls[0]
+                        try checkNotCancelled()
+                        let allowed = try await budget.tryConsumeToolCall()
+                        guard allowed else {
+                            hitToolBudgetInBatch = true
+                            let overflowResult = AiToolResult(
+                                toolCallId: call.id,
+                                providerCallId: call.providerCallId,
+                                name: call.name,
+                                contentJSON: Self.toolBudgetReachedJSON,
+                                isError: false
+                            )
+                            try await budget.recordToolOutputBytes(overflowResult.contentJSON.utf8.count)
+                            results.append(overflowResult)
+                            continue
                         }
-                    )
 
-                    let toolExecutorRef = self.toolExecutor
-                    let parsedArgs = AiWireJSON.parseJSONObjectString(call.argumentsJSON)
-                    let argKeys = parsedArgs.map { Array($0.keys) } ?? []
-                    let isStoredReadOnly = Self.deduplicableStoredReadOnlyTools.contains(call.name)
-                    let callSignature = isStoredReadOnly ? Self.canonicalReadCallSignature(name: call.name, argumentsJSON: call.argumentsJSON) : nil
-                    let historyCallMeta = call.name == AiToolName.extractionHistory.rawValue
-                        ? Self.parseHistoryCallMeta(args: parsedArgs)
-                        : nil
+                        let stepIndex = currentPreview.toolSteps.count + 1
+                        let previewArrayIndex = currentPreview.toolSteps.count
+                        currentPreview.phase = .runningTool
+                        currentPreview.toolCallsUsed = (await budget.snapshot()).toolCallsUsed
+                        currentPreview.toolSteps.append(
+                            AiToolStepPreview(id: call.id, toolName: call.name, stepIndex: stepIndex)
+                        )
+                        preview = currentPreview
+                        onPreview?(currentPreview)
 
-                    let result: AiToolResult
-                    let executionOutcome: AiToolExecutionOutcome
-                    var reportedItemCount: Int? = nil
-                    var reportedTotalCount: Int? = nil
-                    var stepWasGuarded = false
+                        let parsedArgs = AiWireJSON.parseJSONObjectString(call.argumentsJSON)
+                        let argKeys = parsedArgs.map { Array($0.keys) } ?? []
+                        let isStoredReadOnly = Self.deduplicableStoredReadOnlyTools.contains(call.name)
+                        let callSignature = isStoredReadOnly
+                            ? Self.canonicalReadCallSignature(name: call.name, argumentsJSON: call.argumentsJSON)
+                            : nil
+                        let historyCallMeta = call.name == AiToolName.extractionHistory.rawValue
+                            ? Self.parseHistoryCallMeta(args: parsedArgs)
+                            : nil
 
-                    if let callSignature, succeededStoredReadSignatures.contains(callSignature) {
-                        result = AiToolResult(
-                            toolCallId: call.id,
-                            providerCallId: call.providerCallId,
-                            name: call.name,
-                            contentJSON: Self.duplicateReadGuardJSON(toolName: call.name),
-                            isError: false
-                        )
-                        executionOutcome = .alreadyFetched
-                        stepWasGuarded = true
-                    } else if let historyCallMeta,
-                              historyCallMeta.isUnfiltered,
-                              let totalAll = fullExtractionHistoryTotal {
-                        result = AiToolResult(
-                            toolCallId: call.id,
-                            providerCallId: call.providerCallId,
-                            name: call.name,
-                            contentJSON: Self.allHistoryAlreadyFetchedGuardJSON(total: totalAll),
-                            isError: false
-                        )
-                        executionOutcome = .allHistoryFetched
-                        reportedTotalCount = totalAll
-                        stepWasGuarded = true
-                    } else if (consecutiveErrorCountsByTool[call.name] ?? 0) >= Self.maxConsecutiveToolErrorsBeforeGuard {
-                        result = AiToolResult(
-                            toolCallId: call.id,
-                            providerCallId: call.providerCallId,
-                            name: call.name,
-                            contentJSON: Self.repeatedToolErrorGuardJSON(toolName: call.name),
-                            isError: false
-                        )
-                        executionOutcome = .repeatedErrorGuard
-                        stepWasGuarded = true
-                    } else {
-                        let executed = try await Self.runCancellable(gate: cancelGate) {
-                            await toolExecutorRef.execute(call: call, context: toolContext)
-                        }
-                        result = executed
-                        let inspected = Self.inspectToolResult(executed)
-                        executionOutcome = inspected.outcome
-                        reportedItemCount = inspected.itemCount
-                        reportedTotalCount = inspected.totalCount
-                        if executed.isError || inspected.outcome == .invalidArguments {
-                            consecutiveErrorCountsByTool[call.name, default: 0] += 1
+                        let result: AiToolResult
+                        let executionOutcome: AiToolExecutionOutcome
+                        var reportedItemCount: Int? = nil
+                        var reportedTotalCount: Int? = nil
+                        var stepWasGuarded = false
+
+                        if let callSignature, succeededStoredReadSignatures.contains(callSignature) {
+                            result = AiToolResult(
+                                toolCallId: call.id,
+                                providerCallId: call.providerCallId,
+                                name: call.name,
+                                contentJSON: Self.duplicateReadGuardJSON(toolName: call.name),
+                                isError: false
+                            )
+                            executionOutcome = .alreadyFetched
+                            stepWasGuarded = true
+                        } else if let historyCallMeta,
+                                  historyCallMeta.isUnfiltered,
+                                  let totalAll = fullExtractionHistoryTotal {
+                            result = AiToolResult(
+                                toolCallId: call.id,
+                                providerCallId: call.providerCallId,
+                                name: call.name,
+                                contentJSON: Self.allHistoryAlreadyFetchedGuardJSON(total: totalAll),
+                                isError: false
+                            )
+                            executionOutcome = .allHistoryFetched
+                            reportedTotalCount = totalAll
+                            stepWasGuarded = true
+                        } else if (consecutiveErrorCountsByTool[call.name] ?? 0) >= Self.maxConsecutiveToolErrorsBeforeGuard {
+                            result = AiToolResult(
+                                toolCallId: call.id,
+                                providerCallId: call.providerCallId,
+                                name: call.name,
+                                contentJSON: Self.repeatedToolErrorGuardJSON(toolName: call.name),
+                                isError: false
+                            )
+                            executionOutcome = .repeatedErrorGuard
+                            stepWasGuarded = true
                         } else {
-                            consecutiveErrorCountsByTool[call.name] = 0
-                            if let callSignature {
-                                succeededStoredReadSignatures.insert(callSignature)
+                            let executed = try await Self.runCancellable(gate: cancelGate) {
+                                await toolExecutorRef.execute(call: call, context: toolContext)
                             }
-                            if let historyCallMeta,
-                               (inspected.allRecordsReturned == true
-                                || (historyCallMeta.isUnfiltered && historyCallMeta.offset == 0 && inspected.truncated == false)) {
-                                fullExtractionHistoryTotal = inspected.totalCount ?? inspected.itemCount ?? 0
+                            result = executed
+                            let inspected = Self.inspectToolResult(executed)
+                            executionOutcome = inspected.outcome
+                            reportedItemCount = inspected.itemCount
+                            reportedTotalCount = inspected.totalCount
+                            if executed.isError || inspected.outcome == .invalidArguments {
+                                consecutiveErrorCountsByTool[call.name, default: 0] += 1
+                            } else {
+                                consecutiveErrorCountsByTool[call.name] = 0
+                                if let callSignature {
+                                    succeededStoredReadSignatures.insert(callSignature)
+                                }
+                                if let historyCallMeta,
+                                   (inspected.allRecordsReturned == true
+                                    || (historyCallMeta.isUnfiltered && historyCallMeta.offset == 0 && inspected.truncated == false)) {
+                                    fullExtractionHistoryTotal = inspected.totalCount ?? inspected.itemCount ?? 0
+                                }
                             }
                         }
-                    }
 
-                    try checkNotCancelled()
-                    diagnostics.record(
-                        .toolExecuted,
-                        protocolKind: profile.protocolKind,
-                        attempt: stepIndex,
-                        toolName: AiToolName(rawValue: call.name),
-                        isError: result.isError,
-                        outcome: executionOutcome,
-                        argKeys: argKeys,
-                        itemCount: reportedItemCount,
-                        totalCount: reportedTotalCount
-                    )
-                    try await budget.recordToolOutputBytes(result.contentJSON.utf8.count)
-                    results.append(result)
+                        try checkNotCancelled()
+                        diagnostics.record(
+                            .toolExecuted,
+                            protocolKind: profile.protocolKind,
+                            attempt: stepIndex,
+                            toolName: AiToolName(rawValue: call.name),
+                            isError: result.isError,
+                            outcome: executionOutcome,
+                            argKeys: argKeys,
+                            itemCount: reportedItemCount,
+                            totalCount: reportedTotalCount
+                        )
+                        try await budget.recordToolOutputBytes(result.contentJSON.utf8.count)
+                        results.append(result)
 
-                    let snapAfterTool = await budget.snapshot()
-                    turnWebSearchesUsed = Int64(snapAfterTool.webSearchesUsed)
-                    currentPreview.webSearchesUsed = snapAfterTool.webSearchesUsed
-                    if let idx = currentPreview.toolSteps.lastIndex(where: { $0.id == call.id }) {
-                        currentPreview.toolSteps[idx].isFinished = true
-                        currentPreview.toolSteps[idx].isError = result.isError
-                        currentPreview.toolSteps[idx].isGuarded = stepWasGuarded
+                        let snapAfterTool = await budget.snapshot()
+                        turnWebSearchesUsed = Int64(snapAfterTool.webSearchesUsed)
+                        currentPreview.webSearchesUsed = snapAfterTool.webSearchesUsed
+                        currentPreview.toolSteps[previewArrayIndex].isFinished = true
+                        currentPreview.toolSteps[previewArrayIndex].isError = result.isError
+                        currentPreview.toolSteps[previewArrayIndex].isGuarded = stepWasGuarded
+                        preview = currentPreview
+                        onPreview?(currentPreview)
+                    } else {
+                        // Phase 1: Pre-flight budget, dedup guards, and preview slots in exact original order.
+                        var batchEntries: [ParallelBatchEntry] = []
+                        batchEntries.reserveCapacity(batchCalls.count)
+                        var pendingExecutions: [PendingParallelToolCall] = []
+                        pendingExecutions.reserveCapacity(batchCalls.count)
+                        var addedAnyPreviewStep = false
+
+                        for (batchOffset, call) in batchCalls.enumerated() {
+                            try checkNotCancelled()
+                            let allowed = try await budget.tryConsumeToolCall()
+                            guard allowed else {
+                                hitToolBudgetInBatch = true
+                                let overflowResult = AiToolResult(
+                                    toolCallId: call.id,
+                                    providerCallId: call.providerCallId,
+                                    name: call.name,
+                                    contentJSON: Self.toolBudgetReachedJSON,
+                                    isError: false
+                                )
+                                batchEntries.append(.budgetOverflow(overflowResult))
+                                continue
+                            }
+
+                            let stepIndex = currentPreview.toolSteps.count + 1
+                            let previewArrayIndex = currentPreview.toolSteps.count
+                            currentPreview.phase = .runningTool
+                            currentPreview.toolCallsUsed = (await budget.snapshot()).toolCallsUsed
+                            currentPreview.toolSteps.append(
+                                AiToolStepPreview(id: call.id, toolName: call.name, stepIndex: stepIndex)
+                            )
+                            addedAnyPreviewStep = true
+
+                            let parsedArgs = AiWireJSON.parseJSONObjectString(call.argumentsJSON)
+                            let argKeys = parsedArgs.map { Array($0.keys) } ?? []
+                            let isStoredReadOnly = Self.deduplicableStoredReadOnlyTools.contains(call.name)
+                            let callSignature = isStoredReadOnly
+                                ? Self.canonicalReadCallSignature(name: call.name, argumentsJSON: call.argumentsJSON)
+                                : nil
+                            let historyCallMeta = call.name == AiToolName.extractionHistory.rawValue
+                                ? Self.parseHistoryCallMeta(args: parsedArgs)
+                                : nil
+
+                            if let callSignature, succeededStoredReadSignatures.contains(callSignature) {
+                                let guarded = AiToolResult(
+                                    toolCallId: call.id,
+                                    providerCallId: call.providerCallId,
+                                    name: call.name,
+                                    contentJSON: Self.duplicateReadGuardJSON(toolName: call.name),
+                                    isError: false
+                                )
+                                batchEntries.append(.guarded(
+                                    result: guarded,
+                                    stepIndex: stepIndex,
+                                    previewArrayIndex: previewArrayIndex,
+                                    argKeys: argKeys,
+                                    outcome: .alreadyFetched,
+                                    reportedTotalCount: nil
+                                ))
+                            } else if let historyCallMeta,
+                                      historyCallMeta.isUnfiltered,
+                                      let totalAll = fullExtractionHistoryTotal {
+                                let guarded = AiToolResult(
+                                    toolCallId: call.id,
+                                    providerCallId: call.providerCallId,
+                                    name: call.name,
+                                    contentJSON: Self.allHistoryAlreadyFetchedGuardJSON(total: totalAll),
+                                    isError: false
+                                )
+                                batchEntries.append(.guarded(
+                                    result: guarded,
+                                    stepIndex: stepIndex,
+                                    previewArrayIndex: previewArrayIndex,
+                                    argKeys: argKeys,
+                                    outcome: .allHistoryFetched,
+                                    reportedTotalCount: totalAll
+                                ))
+                            } else if (consecutiveErrorCountsByTool[call.name] ?? 0) >= Self.maxConsecutiveToolErrorsBeforeGuard {
+                                let guarded = AiToolResult(
+                                    toolCallId: call.id,
+                                    providerCallId: call.providerCallId,
+                                    name: call.name,
+                                    contentJSON: Self.repeatedToolErrorGuardJSON(toolName: call.name),
+                                    isError: false
+                                )
+                                batchEntries.append(.guarded(
+                                    result: guarded,
+                                    stepIndex: stepIndex,
+                                    previewArrayIndex: previewArrayIndex,
+                                    argKeys: argKeys,
+                                    outcome: .repeatedErrorGuard,
+                                    reportedTotalCount: nil
+                                ))
+                            } else {
+                                let pending = PendingParallelToolCall(
+                                    batchIndex: batchOffset,
+                                    call: call,
+                                    stepIndex: stepIndex,
+                                    previewArrayIndex: previewArrayIndex,
+                                    argKeys: argKeys,
+                                    callSignature: callSignature,
+                                    historyCallMeta: historyCallMeta
+                                )
+                                batchEntries.append(.pending(pending))
+                                pendingExecutions.append(pending)
+                            }
+                        }
+
+                        if addedAnyPreviewStep {
+                            preview = currentPreview
+                            onPreview?(currentPreview)
+                        }
+
+                        // Phase 2: Execute all eligible read-only calls concurrently via withThrowingTaskGroup.
+                        let executedByBatchIndex: [Int: AiToolResult]
+                        if pendingExecutions.isEmpty {
+                            executedByBatchIndex = [:]
+                        } else {
+                            let executions = pendingExecutions
+                            executedByBatchIndex = try await Self.runCancellable(gate: cancelGate) {
+                                try await withThrowingTaskGroup(of: (Int, AiToolResult).self) { group in
+                                    for item in executions {
+                                        group.addTask {
+                                            try Task.checkCancellation()
+                                            let res = await toolExecutorRef.execute(call: item.call, context: toolContext)
+                                            return (item.batchIndex, res)
+                                        }
+                                    }
+                                    var collected: [Int: AiToolResult] = [:]
+                                    collected.reserveCapacity(executions.count)
+                                    for try await (idx, res) in group {
+                                        collected[idx] = res
+                                    }
+                                    return collected
+                                }
+                            }
+                        }
+
+                        // Phase 3: Commit results, guards, diagnostics, budget bytes, and previews in exact original order.
+                        try checkNotCancelled()
+                        for entry in batchEntries {
+                            switch entry {
+                            case .budgetOverflow(let overflowResult):
+                                try await budget.recordToolOutputBytes(overflowResult.contentJSON.utf8.count)
+                                results.append(overflowResult)
+
+                            case .guarded(let result, let stepIndex, let previewArrayIndex, let argKeys, let outcome, let reportedTotalCount):
+                                diagnostics.record(
+                                    .toolExecuted,
+                                    protocolKind: profile.protocolKind,
+                                    attempt: stepIndex,
+                                    toolName: AiToolName(rawValue: result.name),
+                                    isError: result.isError,
+                                    outcome: outcome,
+                                    argKeys: argKeys,
+                                    itemCount: nil,
+                                    totalCount: reportedTotalCount
+                                )
+                                try await budget.recordToolOutputBytes(result.contentJSON.utf8.count)
+                                results.append(result)
+                                currentPreview.toolSteps[previewArrayIndex].isFinished = true
+                                currentPreview.toolSteps[previewArrayIndex].isError = result.isError
+                                currentPreview.toolSteps[previewArrayIndex].isGuarded = true
+
+                            case .pending(let item):
+                                let result = executedByBatchIndex[item.batchIndex] ?? AiToolResult(
+                                    toolCallId: item.call.id,
+                                    providerCallId: item.call.providerCallId,
+                                    name: item.call.name,
+                                    contentJSON: #"{"status":"unavailable","dataOnly":true}"#,
+                                    isError: true
+                                )
+                                let inspected = Self.inspectToolResult(result)
+                                if result.isError || inspected.outcome == .invalidArguments {
+                                    consecutiveErrorCountsByTool[item.call.name, default: 0] += 1
+                                } else {
+                                    consecutiveErrorCountsByTool[item.call.name] = 0
+                                    if let callSignature = item.callSignature {
+                                        succeededStoredReadSignatures.insert(callSignature)
+                                    }
+                                    if let historyCallMeta = item.historyCallMeta,
+                                       (inspected.allRecordsReturned == true
+                                        || (historyCallMeta.isUnfiltered && historyCallMeta.offset == 0 && inspected.truncated == false)) {
+                                        fullExtractionHistoryTotal = inspected.totalCount ?? inspected.itemCount ?? 0
+                                    }
+                                }
+                                diagnostics.record(
+                                    .toolExecuted,
+                                    protocolKind: profile.protocolKind,
+                                    attempt: item.stepIndex,
+                                    toolName: AiToolName(rawValue: item.call.name),
+                                    isError: result.isError,
+                                    outcome: inspected.outcome,
+                                    argKeys: item.argKeys,
+                                    itemCount: inspected.itemCount,
+                                    totalCount: inspected.totalCount
+                                )
+                                try await budget.recordToolOutputBytes(result.contentJSON.utf8.count)
+                                results.append(result)
+                                currentPreview.toolSteps[item.previewArrayIndex].isFinished = true
+                                currentPreview.toolSteps[item.previewArrayIndex].isError = result.isError
+                                currentPreview.toolSteps[item.previewArrayIndex].isGuarded = false
+                            }
+                        }
+
+                        let snapAfterBatch = await budget.snapshot()
+                        turnWebSearchesUsed = Int64(snapAfterBatch.webSearchesUsed)
+                        currentPreview.webSearchesUsed = snapAfterBatch.webSearchesUsed
+                        preview = currentPreview
+                        onPreview?(currentPreview)
                     }
-                    preview = currentPreview
-                    onPreview?(currentPreview)
                 }
 
                 let toolMsg = AiCanonicalMessage(
@@ -764,7 +1061,8 @@ public actor AiChatEngine {
             role: .user,
             text: input.text,
             createdAtMs: commitTs,
-            attachmentCount: input.images.count + input.textAttachmentContents.count
+            attachmentCount: input.images.count + input.textAttachmentContents.count,
+            attachmentPreviews: input.attachmentPreviews
         )
         let assistantRow = AiTranscriptMessage(
             role: .assistant,
@@ -787,7 +1085,8 @@ public actor AiChatEngine {
             try await sessionStore.save(
                 payload: encodedSession,
                 forProfileId: profile.id,
-                modelId: profile.modelId
+                modelId: profile.modelId,
+                shotScopeId: targetShotScopeId
             )
         } catch let storeError as AiSessionStoreError {
             switch storeError {
@@ -802,7 +1101,9 @@ public actor AiChatEngine {
             throw AiFailure(kind: .storage)
         }
 
-        activeSession = workingSession
+        if activeSessionScopeShotId == targetShotScopeId {
+            activeSession = workingSession
+        }
 
         // Best-effort local non-sensitive usage counter update.
         try? await usageStore.record(
@@ -835,13 +1136,21 @@ public actor AiChatEngine {
 
     // MARK: - Internal Helpers
 
-    private func loadSlot(for profile: AiProviderProfile) async throws -> AiSessionState {
+    private func loadSlot(
+        for profile: AiProviderProfile,
+        shotScopeId: String?
+    ) async throws -> AiSessionState {
         let result: AiSessionLoadResult
         do {
-            result = try await sessionStore.load(forProfileId: profile.id, modelId: profile.modelId)
+            result = try await sessionStore.load(
+                forProfileId: profile.id,
+                modelId: profile.modelId,
+                shotScopeId: shotScopeId
+            )
         } catch {
             throw AiFailure(kind: .storage)
         }
+        activeSessionScopeShotId = shotScopeId
         switch result {
         case .empty:
             let empty = AiChatSessionSnapshot(
@@ -866,8 +1175,11 @@ public actor AiChatEngine {
         }
     }
 
-    private func loadOrInitializeMutableSession(for profile: AiProviderProfile) async throws -> AiChatSessionSnapshot {
-        let state = try await loadSlot(for: profile)
+    private func loadOrInitializeMutableSession(
+        for profile: AiProviderProfile,
+        shotScopeId: String?
+    ) async throws -> AiChatSessionSnapshot {
+        let state = try await loadSlot(for: profile, shotScopeId: shotScopeId)
         switch state {
         case .empty:
             return AiChatSessionSnapshot(
@@ -929,6 +1241,46 @@ public actor AiChatEngine {
 
     private static let maxConsecutiveToolErrorsBeforeGuard = 3
 
+    /// Returns `true` for pure read-only query tools that can safely execute concurrently within a
+    /// single turn batch, and `false` for mutating proposal tools or display-state mutators.
+    private static func isParallelizableReadOnlyTool(_ name: String) -> Bool {
+        if name.hasPrefix("propose_") {
+            return false
+        }
+        switch name {
+        case AiToolName.presentCurveCards.rawValue,
+             "propose_curve_changes",
+             "propose_bean_changes",
+             "propose_history_metadata_changes":
+            return false
+        default:
+            return true
+        }
+    }
+
+    private struct PendingParallelToolCall: Sendable {
+        let batchIndex: Int
+        let call: AiToolCall
+        let stepIndex: Int
+        let previewArrayIndex: Int
+        let argKeys: [String]
+        let callSignature: String?
+        let historyCallMeta: HistoryCallMeta?
+    }
+
+    private enum ParallelBatchEntry: Sendable {
+        case budgetOverflow(AiToolResult)
+        case guarded(
+            result: AiToolResult,
+            stepIndex: Int,
+            previewArrayIndex: Int,
+            argKeys: [String],
+            outcome: AiToolExecutionOutcome,
+            reportedTotalCount: Int?
+        )
+        case pending(PendingParallelToolCall)
+    }
+
     /// Stored read-only query tools whose backing snapshots do not change mid-turn (excludes live
     /// `current_status`, `web_search`, and proposal tools).
     private static let deduplicableStoredReadOnlyTools: Set<String> = [
@@ -942,14 +1294,15 @@ public actor AiChatEngine {
         AiToolName.curveSequenceDocument.rawValue,
         AiToolName.extractionHistory.rawValue,
         AiToolName.extractionSamples.rawValue,
+        "shot_review_dossier",
     ]
 
-    private struct HistoryCallMeta {
+    private struct HistoryCallMeta: Sendable {
         let offset: Int
         let isUnfiltered: Bool
     }
 
-    private struct InspectedToolResult {
+    private struct InspectedToolResult: Sendable {
         let outcome: AiToolExecutionOutcome
         let itemCount: Int?
         let totalCount: Int?
@@ -967,6 +1320,17 @@ public actor AiChatEngine {
             if value is NSNull { continue }
             if let str = value as? String, str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 continue
+            }
+            if (key == "sinceMs" || key == "untilMs" || key == "updatedSinceMs"),
+               let num = value as? NSNumber {
+                #if canImport(CoreFoundation)
+                let isBoolean = CFGetTypeID(num) == CFBooleanGetTypeID()
+                #else
+                let isBoolean = value is Bool
+                #endif
+                if !isBoolean && num.doubleValue <= 0 {
+                    continue
+                }
             }
             hasFilter = true
             break

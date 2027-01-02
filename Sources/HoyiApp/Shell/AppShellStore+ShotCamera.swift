@@ -180,12 +180,34 @@ extension AppShellStore {
         )
     }
 
+    func rememberedStreamAlignmentRoi(forSourceKind sourceKind: ShotCameraSourceKind) -> ShotVideoStreamRoi? {
+        shotCaptureCoordinator?.streamAlignmentRoi(forSourceKind: sourceKind)
+    }
+
+    func saveRememberedStreamAlignmentRoi(
+        _ roi: ShotVideoStreamRoi?,
+        forSourceKind sourceKind: ShotCameraSourceKind
+    ) async {
+        await shotCaptureCoordinator?.setStreamAlignmentRoi(roi, forSourceKind: sourceKind)
+    }
+
+    private static func isRecordHardwareClockCalibrated(_ record: ShotMediaRecord) -> Bool {
+        if record.sourceKind == .localCamera { return true }
+        if record.calibrationRttMs != nil { return true }
+        return record.calibrationState == .calibrated && record.videoStartOffsetMs != 0
+    }
+
     /// Runs strictly offline on-device visual↔telemetry auto-alignment (`ShotVideoActivityExtractor`
     /// + `ShotVideoAutoAligner`) for a ready shot video clip without mutating persisted state.
+    /// When `pinnedDisplayRoi` (or a remembered per-source ROI) is present, evaluates the high-res
+    /// `16×16` cropped ROI first and gracefully falls back to full-frame `48×48` auto mode if the
+    /// pinned region fails to yield an applicable match (e.g. tripod moved).
     func estimateShotVideoAutoAlignment(
         forShotId shotId: String,
         samples providedSamples: [ShotPoint]? = nil,
-        shotDurationMs providedShotDurationMs: Int64 = 0
+        shotDurationMs providedShotDurationMs: Int64 = 0,
+        pinnedDisplayRoi explicitRoi: ShotVideoStreamRoi? = nil,
+        allowFallbackToAuto: Bool = true
     ) async -> ShotVideoAutoAlignEstimate? {
         guard let record = mediaRecord(forShotId: shotId),
               record.transferState == .ready,
@@ -211,7 +233,46 @@ extension AppShellStore {
             return samples.map(\.elapsedMs).max() ?? 0
         }()
 
-        guard let extracted = try? await ShotVideoActivityExtractor.extractActivity(from: videoURL) else {
+        let isHardwareCal = Self.isRecordHardwareClockCalibrated(record)
+        let activeRoi = explicitRoi ?? rememberedStreamAlignmentRoi(forSourceKind: record.sourceKind)
+
+        if let activeRoi {
+            if let extracted = try? await ShotVideoActivityExtractor.extractActivity(
+                from: videoURL,
+                pinnedDisplayRoi: activeRoi,
+                displayRotationDegrees: record.displayRotationDegrees
+            ) {
+                let clipDurationMs = max(record.durationMs, extracted.durationMs)
+                let pinnedEstimate = ShotVideoAutoAligner.estimateAlignment(
+                    visualSamples: extracted.samples,
+                    telemetryPoints: samples,
+                    baselineOffsetMs: record.videoStartOffsetMs,
+                    clipDurationMs: clipDurationMs,
+                    shotDurationMs: resolvedShotDurationMs,
+                    isHardwareCalibrated: isHardwareCal
+                )
+                if pinnedEstimate.isApplicableByUserAction || !allowFallbackToAuto {
+                    recordShotVideoAutoAlignTrace(
+                        source: "manual",
+                        shotId: shotId,
+                        baselineOffsetMs: record.videoStartOffsetMs,
+                        isHardwareCalibrated: isHardwareCal,
+                        roiMode: "pinned",
+                        estimate: pinnedEstimate,
+                        visualBins: extracted.samples.count,
+                        sampleCount: samples.count,
+                        applied: false
+                    )
+                    return pinnedEstimate
+                }
+            }
+        }
+
+        guard let extracted = try? await ShotVideoActivityExtractor.extractActivity(
+            from: videoURL,
+            pinnedDisplayRoi: nil,
+            displayRotationDegrees: record.displayRotationDegrees
+        ) else {
             traceStore?.record(kind: "shot_video.auto_align", fields: [
                 "source": "manual",
                 "shotId": shotId,
@@ -226,11 +287,15 @@ extension AppShellStore {
             telemetryPoints: samples,
             baselineOffsetMs: record.videoStartOffsetMs,
             clipDurationMs: clipDurationMs,
-            shotDurationMs: resolvedShotDurationMs
+            shotDurationMs: resolvedShotDurationMs,
+            isHardwareCalibrated: isHardwareCal
         )
         recordShotVideoAutoAlignTrace(
             source: "manual",
             shotId: shotId,
+            baselineOffsetMs: record.videoStartOffsetMs,
+            isHardwareCalibrated: isHardwareCal,
+            roiMode: activeRoi != nil ? "pinned_fallback_auto" : "auto",
             estimate: estimate,
             visualBins: extracted.samples.count,
             sampleCount: samples.count,
@@ -253,6 +318,7 @@ extension AppShellStore {
         }
         let shotId = record.shotId
         let initialSha = record.sha256
+        let rememberedRoi = rememberedStreamAlignmentRoi(forSourceKind: record.sourceKind)
         Task { @MainActor [weak self] in
             guard let self, self.sandbox == expectedSandbox else { return }
             let samples: [ShotPoint]
@@ -264,34 +330,75 @@ extension AppShellStore {
             guard self.sandbox == expectedSandbox, !samples.isEmpty else { return }
             let shotDurationMs = self.historyEntries.first(where: { $0.id == shotId })?.elapsedMs
                 ?? (samples.map(\.elapsedMs).max() ?? 0)
-            guard let extracted = try? await ShotVideoActivityExtractor.extractActivity(from: videoURL) else {
-                self.traceStore?.record(kind: "shot_video.auto_align", fields: [
-                    "source": "post_capture",
-                    "shotId": shotId,
-                    "conf": "extract_failed",
-                    "sBins": String(samples.count),
-                ])
-                return
+
+            var chosenEstimate: ShotVideoAutoAlignEstimate?
+            var chosenVisualBins = 0
+            var roiMode = "auto"
+            let isHardwareCal = Self.isRecordHardwareClockCalibrated(record)
+
+            if let rememberedRoi,
+               let extracted = try? await ShotVideoActivityExtractor.extractActivity(
+                   from: videoURL,
+                   pinnedDisplayRoi: rememberedRoi,
+                   displayRotationDegrees: record.displayRotationDegrees
+               ) {
+                let est = ShotVideoAutoAligner.estimateAlignment(
+                    visualSamples: extracted.samples,
+                    telemetryPoints: samples,
+                    baselineOffsetMs: record.videoStartOffsetMs,
+                    clipDurationMs: max(record.durationMs, extracted.durationMs),
+                    shotDurationMs: shotDurationMs,
+                    isHardwareCalibrated: isHardwareCal
+                )
+                if est.isEligibleForAutomaticApply {
+                    chosenEstimate = est
+                    chosenVisualBins = extracted.samples.count
+                    roiMode = "pinned"
+                }
             }
+
+            if chosenEstimate == nil {
+                guard let extracted = try? await ShotVideoActivityExtractor.extractActivity(
+                    from: videoURL,
+                    pinnedDisplayRoi: nil,
+                    displayRotationDegrees: record.displayRotationDegrees
+                ) else {
+                    self.traceStore?.record(kind: "shot_video.auto_align", fields: [
+                        "source": "post_capture",
+                        "shotId": shotId,
+                        "conf": "extract_failed",
+                        "sBins": String(samples.count),
+                    ])
+                    return
+                }
+                chosenVisualBins = extracted.samples.count
+                roiMode = rememberedRoi != nil ? "pinned_fallback_auto" : "auto"
+                chosenEstimate = ShotVideoAutoAligner.estimateAlignment(
+                    visualSamples: extracted.samples,
+                    telemetryPoints: samples,
+                    baselineOffsetMs: record.videoStartOffsetMs,
+                    clipDurationMs: max(record.durationMs, extracted.durationMs),
+                    shotDurationMs: shotDurationMs,
+                    isHardwareCalibrated: isHardwareCal
+                )
+            }
+
             guard self.sandbox == expectedSandbox,
                   let latest = self.mediaRecord(forShotId: shotId),
                   latest.sha256 == initialSha,
-                  latest.manualOffsetAdjustMs == 0 else {
+                  latest.manualOffsetAdjustMs == 0,
+                  let estimate = chosenEstimate else {
                 return
             }
-            let estimate = ShotVideoAutoAligner.estimateAlignment(
-                visualSamples: extracted.samples,
-                telemetryPoints: samples,
-                baselineOffsetMs: latest.videoStartOffsetMs,
-                clipDurationMs: max(latest.durationMs, extracted.durationMs),
-                shotDurationMs: shotDurationMs
-            )
             let eligible = estimate.isEligibleForAutomaticApply
             self.recordShotVideoAutoAlignTrace(
                 source: "post_capture",
                 shotId: shotId,
+                baselineOffsetMs: latest.videoStartOffsetMs,
+                isHardwareCalibrated: isHardwareCal,
+                roiMode: roiMode,
                 estimate: estimate,
-                visualBins: extracted.samples.count,
+                visualBins: chosenVisualBins,
                 sampleCount: samples.count,
                 applied: eligible
             )
@@ -309,6 +416,9 @@ extension AppShellStore {
     private func recordShotVideoAutoAlignTrace(
         source: String,
         shotId: String,
+        baselineOffsetMs: Int64,
+        isHardwareCalibrated: Bool,
+        roiMode: String,
         estimate: ShotVideoAutoAlignEstimate,
         visualBins: Int,
         sampleCount: Int,
@@ -318,8 +428,12 @@ extension AppShellStore {
         traceStore?.record(kind: "shot_video.auto_align", fields: [
             "source": source,
             "shotId": shotId,
+            "baseOff": String(baselineOffsetMs),
+            "cal": isHardwareCalibrated ? "1" : "0",
+            "roi": roiMode,
             "conf": estimate.confidence.rawValue,
             "ncc": String(format: "%.3f", locale: posix, estimate.correlation),
+            "envNcc": String(format: "%.3f", locale: posix, estimate.envCorrelation),
             "edgeNcc": String(format: "%.3f", locale: posix, estimate.edgeCorrelation),
             "margin": String(format: "%.3f", locale: posix, estimate.peakMargin),
             "deltaMs": String(estimate.suggestedDeltaMs),

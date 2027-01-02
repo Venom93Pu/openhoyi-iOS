@@ -1296,7 +1296,7 @@ struct AiAdvancedCurvesSyncTests {
             #expect(prompt.contains("propose_curve_sequence"))
         }
 
-        // Tool declarations remain 23 local / 24 DeepSeek Official and document Schema 4 + adv-preset-*
+        // Tool declarations expose 24 local / 25 DeepSeek Official (incl. shot_review_dossier) and document Schema 4 + adv-preset-*
         let deepSeekDecls = AiToolRegistry.toolDeclarations(for: caps)
         let localDecls = AiToolRegistry.toolDeclarations(
             for: AiProviderCapabilities(
@@ -1307,8 +1307,9 @@ struct AiAdvancedCurvesSyncTests {
                 contextWindowTokens: 128_000
             )
         )
-        #expect(deepSeekDecls.count == 24)
-        #expect(localDecls.count == 23)
+        #expect(deepSeekDecls.count == 25)
+        #expect(localDecls.count == 24)
+        #expect(localDecls.contains(where: { $0.name == AiToolName.shotReviewDossier.rawValue }))
 
         let byName = Dictionary(uniqueKeysWithValues: localDecls.map { ($0.name, $0) })
         #expect(byName["curves"]?.description.contains("adv-preset-*") == true)

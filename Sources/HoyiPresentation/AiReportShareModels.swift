@@ -10,19 +10,166 @@ public struct AiReportShareOptions: Equatable, Hashable, Sendable {
     public var includeBeanAndTasting: Bool
     public var includePhysicsSummary: Bool
     public var includeSignature: Bool
+    public var includeShotVideoKeyframes: Bool
 
     public init(
         theme: ShareCardTheme = .porcelain,
         includeShotCurve: Bool = true,
         includeBeanAndTasting: Bool = true,
         includePhysicsSummary: Bool = true,
-        includeSignature: Bool = true
+        includeSignature: Bool = true,
+        includeShotVideoKeyframes: Bool = true
     ) {
         self.theme = theme
         self.includeShotCurve = includeShotCurve
         self.includeBeanAndTasting = includeBeanAndTasting
         self.includePhysicsSummary = includePhysicsSummary
         self.includeSignature = includeSignature
+        self.includeShotVideoKeyframes = includeShotVideoKeyframes
+    }
+}
+
+/// Lightweight pure-Swift descriptor of a calibrated bottomless video keyframe selected for
+/// embedding into the 1080px AI report long poster.
+public struct AiReportPosterKeyframeSpec: Equatable, Hashable, Sendable {
+    public let shotElapsedMs: Int64
+    public let videoTimeMs: Int64
+    /// Compact badge caption rendered over the thumbnail, e.g. `"7.4s · 首滴落杯"`.
+    public let badgeText: String
+    /// `true` when the moment marks a deviation/anomaly (highlighted in warning accent).
+    public let isAnomaly: Bool
+
+    public init(
+        shotElapsedMs: Int64,
+        videoTimeMs: Int64,
+        badgeText: String,
+        isAnomaly: Bool
+    ) {
+        self.shotElapsedMs = max(0, shotElapsedMs)
+        self.videoTimeMs = max(0, videoTimeMs)
+        self.badgeText = badgeText
+        self.isAnomaly = isAnomaly
+    }
+
+    /// Selects up to `maxCount` (default 4) calibrated moments for the report poster, prioritizing
+    /// `.deviation` anomalies first, then `.highlight` milestones, then `.neutral` phases while
+    /// maximizing chronological spread across the extraction timeline.
+    public static func selectPosterKeyframes(
+        from moments: [ShotReviewVideoMoment],
+        maxCount: Int = 4
+    ) -> [AiReportPosterKeyframeSpec] {
+        guard maxCount > 0, !moments.isEmpty else { return [] }
+
+        let chronological = moments.sorted { lhs, rhs in
+            if lhs.shotElapsedMs != rhs.shotElapsedMs {
+                return lhs.shotElapsedMs < rhs.shotElapsedMs
+            }
+            return tonePriority(lhs.tone) > tonePriority(rhs.tone)
+        }
+
+        let picked: [ShotReviewVideoMoment]
+        if chronological.count <= maxCount {
+            picked = chronological
+        } else {
+            var chosen: [ShotReviewVideoMoment] = []
+            chosen.reserveCapacity(maxCount)
+
+            let tiers: [[ShotReviewVideoMoment]] = [
+                chronological.filter { $0.tone == .deviation },
+                chronological.filter { $0.tone == .highlight },
+                chronological.filter { $0.tone == .neutral },
+            ]
+
+            for tier in tiers {
+                let remainingSlots = maxCount - chosen.count
+                guard remainingSlots > 0 else { break }
+                if tier.count <= remainingSlots {
+                    chosen.append(contentsOf: tier)
+                } else {
+                    chosen.append(contentsOf: selectChronologicallySpread(from: tier, existing: chosen, count: remainingSlots))
+                }
+            }
+
+            picked = chosen.sorted { $0.shotElapsedMs < $1.shotElapsedMs }
+        }
+
+        return picked.map { moment in
+            let timeLabel = formatElapsedSeconds(moment.shotElapsedMs)
+            let cleanedTitle = moment.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let badge: String
+            if cleanedTitle.isEmpty || cleanedTitle == timeLabel {
+                badge = timeLabel
+            } else {
+                badge = "\(timeLabel) · \(cleanedTitle)"
+            }
+            return AiReportPosterKeyframeSpec(
+                shotElapsedMs: moment.shotElapsedMs,
+                videoTimeMs: moment.videoTimeMs,
+                badgeText: badge,
+                isAnomaly: moment.tone == .deviation
+            )
+        }
+    }
+
+    private static func tonePriority(_ tone: ShotReviewMomentTone) -> Int {
+        switch tone {
+        case .deviation: return 3
+        case .highlight: return 2
+        case .neutral: return 1
+        }
+    }
+
+    private static func selectChronologicallySpread(
+        from pool: [ShotReviewVideoMoment],
+        existing: [ShotReviewVideoMoment],
+        count: Int
+    ) -> [ShotReviewVideoMoment] {
+        guard count > 0, !pool.isEmpty else { return [] }
+        guard pool.count > count else { return pool }
+
+        var remaining = pool.sorted { $0.shotElapsedMs < $1.shotElapsedMs }
+        var anchors = existing
+        var selected: [ShotReviewVideoMoment] = []
+        selected.reserveCapacity(count)
+
+        // When no anchors exist yet, seed with the earliest and (if count >= 2) latest endpoints
+        // so the selected keyframes naturally span the full shot timeline.
+        if anchors.isEmpty {
+            let first = remaining.removeFirst()
+            selected.append(first)
+            anchors.append(first)
+            if selected.count < count, !remaining.isEmpty {
+                let last = remaining.removeLast()
+                selected.append(last)
+                anchors.append(last)
+            }
+        }
+
+        while selected.count < count, !remaining.isEmpty {
+            var bestIdx = 0
+            var bestMinDist: Int64 = -1
+            for (idx, cand) in remaining.enumerated() {
+                let minDist = anchors.map { abs($0.shotElapsedMs - cand.shotElapsedMs) }.min() ?? Int64.max
+                if minDist > bestMinDist {
+                    bestMinDist = minDist
+                    bestIdx = idx
+                } else if minDist == bestMinDist {
+                    if cand.isFromAiText && !remaining[bestIdx].isFromAiText {
+                        bestIdx = idx
+                    }
+                }
+            }
+            let next = remaining.remove(at: bestIdx)
+            selected.append(next)
+            anchors.append(next)
+        }
+
+        return selected
+    }
+
+    private static func formatElapsedSeconds(_ elapsedMs: Int64) -> String {
+        let secs = Double(max(0, elapsedMs)) / 1_000.0
+        return String(format: "%.1fs", locale: Locale(identifier: "en_US_POSIX"), secs)
     }
 }
 

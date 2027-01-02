@@ -339,13 +339,15 @@ struct M5bToolsAndProposalsTests {
         )
 
         let dsTools = AiToolRegistry.toolDeclarations(for: deepSeek)
-        #expect(dsTools.count == 24)
+        #expect(dsTools.count == 25)
         #expect(dsTools.contains(where: { $0.name == "web_search" }))
+        #expect(dsTools.contains(where: { $0.name == "shot_review_dossier" }))
 
         for nonDS in [openAI, claude, gemini] {
             let decls = AiToolRegistry.toolDeclarations(for: nonDS)
-            #expect(decls.count == 23)
+            #expect(decls.count == 24)
             #expect(!decls.contains(where: { $0.name == "web_search" }))
+            #expect(decls.contains(where: { $0.name == "shot_review_dossier" }))
             // Verify every JSON schema is valid JSON object and zero direct-write/BLE control tools exist.
             for tool in decls {
                 #expect(AiWireJSON.parseJSONObjectString(tool.parametersJSONSchema) != nil)

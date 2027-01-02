@@ -5,17 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#F2F2EF" id="meta-theme-color">
-  <title>OpenHOYI for iOS &amp; iPadOS — 原生 iPad 与 iPhone 咖啡机工作台</title>
-  <meta name="description" content="为 HOYI 咖啡机独立打造的开源 iPad 与 iPhone 原生客户端（GPL-2.0）。一个安装包同时支持双端，用免费 Apple ID 即可跨设备 iCloud 自动同步，包含向导式曲线创作、实时参考曲线、预测提前停泵、粉饼阻力诊断、12 款蓝牙秤、Visualizer.coffee 分享与 HOYI.AI 调豆助手，零广告零追踪。">
+  <title>OpenHOYI for iOS &amp; iPadOS | 原生 iPad / iPhone 咖啡机控制端</title>
+  <meta name="description" content="给 HOYI 咖啡机写的开源原生 iPad / iPhone 客户端（GPL-2.0）。蓝牙直连控机和 12 款电子秤，支持多段压流曲线、手机拍无底萃取自动对齐曲线，填自己的 AI Key 就能做复盘；零广告零追踪，数据只留在你自己的设备和 iCloud。">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="OpenHOYI for iOS &amp; iPadOS">
-  <meta property="og:title" content="OpenHOYI for iOS &amp; iPadOS — 原生 iPad 与 iPhone 咖啡机工作台">
-  <meta property="og:description" content="把 HOYI 的冲煮手感原生地带到 iPad 与 iPhone：免费账号 iCloud 自动同步、向导式调曲线、实时参考轨、预测提前停泵、粉饼诊断与 HOYI.AI 调豆助手，GPL-2.0 开源、零追踪。">
+  <meta property="og:title" content="OpenHOYI for iOS &amp; iPadOS | 原生 iPad / iPhone 咖啡机控制端">
+  <meta property="og:description" content="给 HOYI 咖啡机写的开源原生 iPad / iPhone 客户端：蓝牙控机与电子秤、自定义压流曲线、无底录像自动对齐曲线、自带 Key 做 AI 复盘，GPL-2.0 开源、零追踪。">
   <meta property="og:image" content="./assets/brand/social-preview.png">
   <meta property="og:image:alt" content="OpenHOYI for iOS &amp; iPadOS Studio Preview">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="OpenHOYI for iOS &amp; iPadOS — 原生 iPad 与 iPhone 咖啡机工作台">
-  <meta name="twitter:description" content="OpenHOYI：原生 iPad / iPhone 咖啡机工作台，v0.14.4 升级无底萃取视频抗震动自锁定 ROI 智能对齐与免滚屏「同屏校准」工作台，延续 OpenAI Responses 加密推理链、原生私有 iCloud 与 1–20 段高级曲线。">
+  <meta name="twitter:title" content="OpenHOYI for iOS &amp; iPadOS | 原生 iPad / iPhone 咖啡机控制端">
+  <meta name="twitter:description" content="给 HOYI 咖啡机写的开源原生 iPad / iPhone 客户端：蓝牙控机和电子秤、多段自定义曲线、无底录像自动对齐曲线、自带 Key 做复盘与跨设备同步，GPL-2.0 开源。">
   <meta name="twitter:image" content="./assets/brand/social-preview.png">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/brand/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/brand/apple-touch-icon-180.png">
@@ -34,10 +34,10 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary">
-        <a href="#preview" data-i18n="nav_preview">真机界面</a>
-        <a href="#features" data-i18n="nav_features">核心特性</a>
-        <a href="#install" data-i18n="nav_install">安装指南</a>
-        <a href="#compatibility" data-i18n="nav_compat">兼容与说明</a>
+        <a href="#preview" data-i18n="nav_preview">界面预览</a>
+        <a href="#features" data-i18n="nav_features">主要功能</a>
+        <a href="#install" data-i18n="nav_install">安装方法</a>
+        <a href="#compatibility" data-i18n="nav_compat">兼容与边界</a>
         <a href="./curve/" data-i18n="nav_curve">配方解析 ↗</a>
       </nav>
 
@@ -64,38 +64,38 @@
         <div class="hero-top">
           <p class="hero-badge">
             <span class="badge-dot" aria-hidden="true"></span>
-            <span data-i18n="hero_badge">原生 iPad 横屏中控 + iPhone 随身端 · GPL-2.0 开源 · 零广告零追踪</span>
+            <span data-i18n="hero_badge">iPad 横屏中控 + iPhone 随身端 · GPL-2.0 开源 · 零广告零追踪</span>
           </p>
           <h1>
-            <span data-i18n="hero_h1_line1">把 HOYI 的冲煮手感，</span><br>
-            <span class="hero-accent-line" data-i18n="hero_h1_line2">原生地带到 iPad 与 iPhone</span>
+            <span data-i18n="hero_h1_line1">给 HOYI 咖啡机写的</span><br>
+            <span class="hero-accent-line" data-i18n="hero_h1_line2">原生 iPad 与 iPhone 客户端</span>
           </h1>
           <p class="hero-lede" data-i18n="hero_lede">
-            为 HOYI 咖啡机独立打造的原生苹果客户端。延续暖白与 OLED 纯黑的仪器质感，v0.14.4 升级无底萃取视频与曲线的纯本地抗震动视觉自动对齐引擎（4×4 抗混叠降采样 + AE/AWB 去闪烁 + 偏心/旋转自适应 Top-48 液柱 ROI + 震动泵底噪减除 + 启停导数双域 NCC）与免上下滚动「同屏校准」工作台，同时延续 OpenAI Responses API 加密推理链连续性、关窗后台分析、原生私有 iCloud 与 coffee-hub/v1/ 生态桥接、硬核萃取实验台、5 分组设置中心、听音辨萃雷达与局域网 Wi-Fi 同步。一个安装包同时支持 iPad 和 iPhone，数据全归你自己。
+            蓝牙直连机器和电子秤，把 iPad 摆在吧台边就能控温、跑自定义压流曲线、看实时萃取。架一台 iPhone 拍无底粉碗，录像会自动传回 iPad 并对齐曲线；填上自己的 AI Key，每杯还能单独开页复盘、出长图。一个安装包同时装在 iPad 和 iPhone 上，不收订阅，也没有统计埋点。
           </p>
 
           <!-- Live GitHub Releases Hydration Bar -->
           <div class="release-bar" aria-label="Latest Release Download">
             <div class="release-meta">
               <div class="release-row">
-                <a class="release-tag" id="rel-tag" href="https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.14.4" rel="noopener" style="text-decoration:none">v0.14.4</a>
-                <span class="release-spec" id="rel-spec" data-i18n="rel_spec">iPad &amp; iPhone 通用安装包（未签名 IPA）· iOS 17+</span>
+                <a class="release-tag" id="rel-tag" href="https://github.com/Venom93Pu/openhoyi-iOS/releases/tag/v0.15.0" rel="noopener" style="text-decoration:none">v0.15.0</a>
+                <span class="release-spec" id="rel-spec" data-i18n="rel_spec">iPad / iPhone 通用安装包（未签名 IPA）· iOS 17+</span>
               </div>
               <div class="release-hash-row">
                 <span data-i18n="rel_sha_label">SHA-256</span>
                 <span class="hash-chip">
-                  <code id="rel-sha-short">bdc737f2…e1b5af</code>
-                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="bdc737f268244b396699ffdb92586ead3b7691cfd7613700fbd29c39a3e1b5af" data-i18n="copy_btn">复制</button>
+                  <code id="rel-sha-short">82af7266…2ac91f</code>
+                  <button type="button" class="hash-copy" id="copy-sha-btn" data-sha="82af726686089e51f36205d392a310d4aaebf8f5cbf7b5d4c6ab5df4ab2ac91f" data-i18n="copy_btn">复制</button>
                 </span>
-                <span id="rel-status" data-i18n="rel_status_fallback">当前最新发行版 · 免费个人 Apple ID 即可自签安装</span>
+                <span id="rel-status" data-i18n="rel_status_fallback">最新版本 · 免费个人 Apple ID 即可自签</span>
               </div>
             </div>
             <div class="release-actions">
-              <a class="button button-primary" id="rel-download-btn" href="https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.14.4/OpenHOYI-v0.14.4-unsigned.ipa" rel="noopener">
+              <a class="button button-primary" id="rel-download-btn" href="https://github.com/Venom93Pu/openhoyi-iOS/releases/download/v0.15.0/OpenHOYI-v0.15.0-unsigned.ipa" rel="noopener">
                 <span data-i18n="hero_cta_download">下载未签名 IPA</span>
                 <span aria-hidden="true">↓</span>
               </a>
-              <a class="button button-secondary" href="#install" data-i18n="hero_cta_install">安装与续签指南</a>
+              <a class="button button-secondary" href="#install" data-i18n="hero_cta_install">自签安装步骤</a>
             </div>
           </div>
         </div>
@@ -106,12 +106,12 @@
             <div class="seg-switch seg-switch-gallery" role="tablist" aria-label="OpenHOYI App Interface Gallery">
               <button type="button" class="seg-btn" id="tab-btn-home" role="tab" aria-selected="true" aria-controls="panel-home" data-gallery-tab="home" data-i18n="tab_home">首页中控</button>
               <button type="button" class="seg-btn" id="tab-btn-extraction" role="tab" aria-selected="false" aria-controls="panel-extraction" data-gallery-tab="extraction" data-i18n="tab_extract">实时萃取</button>
-              <button type="button" class="seg-btn" id="tab-btn-curves" role="tab" aria-selected="false" aria-controls="panel-curves" data-gallery-tab="curves" data-i18n="tab_curves">曲线向导</button>
-              <button type="button" class="seg-btn" id="tab-btn-history" role="tab" aria-selected="false" aria-controls="panel-history" data-gallery-tab="history" data-i18n="tab_history">粉饼复盘</button>
+              <button type="button" class="seg-btn" id="tab-btn-curves" role="tab" aria-selected="false" aria-controls="panel-curves" data-gallery-tab="curves" data-i18n="tab_curves">曲线编辑</button>
+              <button type="button" class="seg-btn" id="tab-btn-history" role="tab" aria-selected="false" aria-controls="panel-history" data-gallery-tab="history" data-i18n="tab_history">历史复盘</button>
               <button type="button" class="seg-btn" id="tab-btn-ai" role="tab" aria-selected="false" aria-controls="panel-ai" data-gallery-tab="ai" data-i18n="tab_ai">HOYI.AI</button>
               <button type="button" class="seg-btn" id="tab-btn-hub" role="tab" aria-selected="false" aria-controls="panel-hub" data-gallery-tab="hub" data-i18n="tab_hub">豆仓与同步</button>
             </div>
-            <span class="preview-hint" data-i18n="preview_hint">点右上角 ◐ 可实时切换暖白 / 纯黑界面 · 点画面看大图</span>
+            <span class="preview-hint" data-i18n="preview_hint">点右上角 ◐ 切换暖白 / 深黑界面 · 点图放大</span>
           </div>
 
           <div class="gallery-stage">
@@ -137,7 +137,7 @@
                 </button>
                 <figcaption class="device-label">
                   <span class="device-tag">iPadOS</span>
-                  <span data-i18n="cap_ipad_home">横屏中控 · 双锅炉控温与原地微调</span>
+                  <span data-i18n="cap_ipad_home">iPad 横屏 · 双锅炉读数与单杯微调</span>
                 </figcaption>
               </figure>
 
@@ -161,7 +161,7 @@
                 </button>
                 <figcaption class="device-label">
                   <span class="device-tag">iOS</span>
-                  <span data-i18n="cap_iphone_home">单手竖屏 · 粉液比与常用配方</span>
+                  <span data-i18n="cap_iphone_home">iPhone 竖屏 · 单手选豆与粉液比</span>
                 </figcaption>
               </figure>
             </div>
@@ -188,7 +188,7 @@
                 </button>
                 <figcaption class="device-label">
                   <span class="device-tag">iPadOS</span>
-                  <span data-i18n="cap_ipad_ext">实时萃取 · 叠加高分参考曲线对照</span>
+                  <span data-i18n="cap_ipad_ext">实时萃取 · 叠一条好喝的旧杯作参考</span>
                 </figcaption>
               </figure>
 
@@ -212,7 +212,7 @@
                 </button>
                 <figcaption class="device-label">
                   <span class="device-tag">iOS</span>
-                  <span data-i18n="cap_iphone_ext">随身看曲线 · 预测提前停泵</span>
+                  <span data-i18n="cap_iphone_ext">随身看曲线 · 到重提前停泵</span>
                 </figcaption>
               </figure>
             </div>
@@ -239,7 +239,7 @@
                 </button>
                 <figcaption class="device-label">
                   <span class="device-tag">iPadOS</span>
-                  <span data-i18n="cap_ipad_curves">风味向导 ⇄ 专业分段 · 点图直达对应参数与 AI 起草</span>
+                  <span data-i18n="cap_ipad_curves">风味向导 / 逐段编辑 · 点图直接跳到那一段</span>
                 </figcaption>
               </figure>
             </div>
@@ -266,7 +266,7 @@
                 </button>
                 <figcaption class="device-label">
                   <span class="device-tag">iPadOS</span>
-                  <span data-i18n="cap_ipad_history">单杯复盘 · 粉饼阻力走势、导流度与通道提醒</span>
+                  <span data-i18n="cap_ipad_history">历史复盘 · 阻力走势与通道位置</span>
                 </figcaption>
               </figure>
             </div>
@@ -293,7 +293,7 @@
                 </button>
                 <figcaption class="device-label">
                   <span class="device-tag">iPadOS</span>
-                  <span data-i18n="cap_ipad_ai">HOYI.AI 调豆助手 · 看懂单杯曲线并给出可编辑配方草稿</span>
+                  <span data-i18n="cap_ipad_ai">HOYI.AI · 结合曲线和粉饼给调整建议</span>
                 </figcaption>
               </figure>
             </div>
@@ -320,7 +320,7 @@
                 </button>
                 <figcaption class="device-label">
                   <span class="device-tag">iPadOS</span>
-                  <span data-i18n="cap_ipad_hub">豆仓余量卡片与免费 Apple ID iCloud 云盘自动同步</span>
+                  <span data-i18n="cap_ipad_hub">豆仓余量与多设备同步</span>
                 </figcaption>
               </figure>
             </div>
@@ -330,8 +330,8 @@
               <div class="gallery-caption-copy">
                 <span class="gallery-step-chip mono" id="gallery-step-index">01 / 06</span>
                 <div>
-                  <strong id="gallery-caption-title" data-i18n="scene_home_t">首页中控：双锅炉控温、粉液比算重与随手微调</strong>
-                  <p id="gallery-caption-desc" data-i18n="scene_home_d">换豆想临时改 1°C 或调整粉液比，直接在首页改完就冲，不会改坏原来的配方模板；锅炉真正站稳与蓝牙秤电量一目了然。</p>
+                  <strong id="gallery-caption-title" data-i18n="scene_home_t">首页中控：双锅炉控温、粉液比算重与单杯微调</strong>
+                  <p id="gallery-caption-desc" data-i18n="scene_home_d">换豆想临时改 1°C 或调整粉液比，直接在首页改完就冲，不会改坏原来的配方模板；锅炉温稳和蓝牙秤电量也能一眼看清。</p>
                 </div>
               </div>
               <div class="gallery-caption-actions">
@@ -346,24 +346,24 @@
         <!-- 4 Highlights Strip -->
         <ul class="hero-highlights">
           <li>
-            <span class="hl-kicker">WI-FI &amp; NATIVE iCLOUD</span>
-            <strong data-i18n="hl1_t">局域网直连 + 原生私有 iCloud 桥接</strong>
-            <span data-i18n="hl1_d">免费自签继续支持 6 位配对码直连与云盘目录同步；付费签名可解锁原生私有容器与 CoffeeHub 双向联动。</span>
+            <span class="hl-kicker">WI-FI &amp; iCLOUD</span>
+            <strong data-i18n="hl1_t">Wi-Fi 直连与 iCloud 同步</strong>
+            <span data-i18n="hl1_d">免费 Apple ID 就能用 6 位配对码在同一 Wi-Fi 同步，也支持云盘目录；付费签名额外支持原生私有 iCloud。</span>
           </li>
           <li>
-            <span class="hl-kicker">ADVANCED CURVES</span>
-            <strong data-i18n="hl2_t">1–20 段液重优先高级曲线</strong>
-            <span data-i18n="hl2_d">恒压、控流与停泵闷蒸自由混搭，按液重/时间/水量自动切段，内置 4 套模板并支持 Share v3 预览。</span>
+            <span class="hl-kicker">CUSTOM CURVES</span>
+            <strong data-i18n="hl2_t">最多 20 段自定义压流曲线</strong>
+            <span data-i18n="hl2_d">恒压、跟随、控流、停泵闷蒸随便组合，按杯重、时间或水量自动换段，发个链接就能分享给朋友。</span>
           </li>
           <li>
-            <span class="hl-kicker">SHOT VIDEO &amp; AI VISION</span>
-            <strong data-i18n="hl3_t">无底录拍、无线伴侣与 AI 视觉复盘</strong>
-            <span data-i18n="hl3_d">水平自适应录拍与无线伴侣横竖屏校准，历史自适应回放并支持一键 90° 无损旋转，联动 3×3 AI 关键帧拼图与相册导出。</span>
+            <span class="hl-kicker">BOTTOMLESS VIDEO</span>
+            <strong data-i18n="hl3_t">无底录像自动对齐曲线</strong>
+            <span data-i18n="hl3_d">另一台 iPhone 当无线镜头拍粉碗，录像自动传回 iPad 对齐曲线；点一下 AI 提到的秒数就能 0.5× 慢放回看。</span>
           </li>
           <li>
-            <span class="hl-kicker">BAR PRESENCE</span>
-            <strong data-i18n="hl4_t">预热倒计时、听音辨萃与放杯唤醒</strong>
-            <span data-i18n="hl4_d">自学习预热就绪通知、不打断音乐的萃取声学提示、5×7 点阵护眼暗屏与放杯即醒，吧台挂机更安心。</span>
+            <span class="hl-kicker">BAR COUNTERTOP</span>
+            <strong data-i18n="hl4_t">预热提醒、听音辨萃与放杯唤醒</strong>
+            <span data-i18n="hl4_d">冷机开机估算剩余预热时间，冲煮时听提示音不用一直盯屏，闲置进纯黑暗屏，放上杯子直接醒。</span>
           </li>
         </ul>
       </div>
@@ -373,153 +373,153 @@
     <section class="section section-alt" id="features">
       <div class="wrap">
         <header class="section-head">
-          <p class="section-eyebrow">WHAT'S NEW · v0.14.4</p>
-          <h2 data-i18n="feat_title">把每天做咖啡的每一步，打磨得更顺手</h2>
-          <p class="section-lede" data-i18n="feat_lede">没有多余装饰，也不堆砌难懂的参数表。从 v0.14.4 抗震动自适应 ROI 视频智能对齐与免滚屏同屏校准、OpenAI Responses 推理链连续性、原生私有 iCloud 与 CoffeeHub 生态桥接，到硬核萃取实验台、1–20 段高级曲线与局域网同步，都做成打开就能上手的样子。</p>
+          <p class="section-eyebrow">WHAT IT DOES · v0.15.0</p>
+          <h2 data-i18n="feat_title">日常做咖啡用得上的东西，都在手边</h2>
+          <p class="section-lede" data-i18n="feat_lede">没有弹窗推销，也不把简单的事写复杂。从连机控温、画曲线、拍无底粉碗，到用自己的 Key 做复盘和跨设备同步，只保留实际做咖啡用得到的。</p>
         </header>
 
         <div class="bento">
-          <!-- Feature v0.14.0: Native Private iCloud + CoffeeHub Bridge + Shared Keychain -->
+          <!-- Feature Card 1: Bottomless Video, Auto-Alignment & Review Linkage -->
           <article class="card span-12">
-            <span class="card-tag card-tag-blue" data-i18n="fv14_tag">v0.14.0 · 原生私有 iCloud · CoffeeHub 生态桥接 · 共享 AI 钥匙串</span>
-            <h3 data-i18n="fv14_title">原生私有 iCloud 容器与 coffee-hub/v1/ 双向互通，冻结暂停养豆，AI 配置可跨设备共享</h3>
+            <span class="card-tag card-tag-blue" data-i18n="fv14_tag">无底录像 · 自动对齐 · 慢放复盘</span>
+            <h3 data-i18n="fv14_title">架一台 iPhone 拍粉碗，录像自动传回 iPad 并对齐曲线</h3>
             <p data-i18n="fv14_desc">
-              v0.14.0 为多设备咖啡生态打通底层同步契约，同时严守免费 Apple ID 自签零回归：默认安装包不附带任何付费 Entitlements，继续开箱即用局域网直连与云盘目录同步；使用付费 Apple Developer 账号按仓内模板签名后，自动解锁原生私有隐藏 iCloud 容器，实现豆仓批次、冻结暂停养豆、RoastSee / Kaffelogic 烘焙数据、可选共享 AI 钥匙串与安全双向深链联动。
+              在 iPad 上控机，把另一台 iPhone 放到粉碗前开「镜头伴侣」模式。按下萃取自动开始无声录拍，停泵后留一段余滴尾拍再自动回传。录像会自己跟压力和出液曲线对齐，也能点一下画面里的粉碗位置帮它认准液柱。
             </p>
             <div class="gate-grid">
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="fv14_g1_t">原生私有隐藏 iCloud 容器（免费自签零回归）</strong>
-                <span data-i18n="fv14_g1">采用隐藏私有数据域，不在系统「文件」App 暴露杂乱目录；免费自签与第三方重签构建自动优雅降级为云盘目录选择 + 局域网同步，零报错零崩溃</span>
+                <strong class="gate-title" data-i18n="fv14_g1_t">点一下粉碗就能认准液柱</strong>
+                <span data-i18n="fv14_g1">远距机位或不锈钢机身反光容易干扰自动对齐时，在同屏校准里点一下液柱位置，App 会记住这个机位；手机挪动了就自动回退全画面重新找。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="fv14_g2_t">coffee-hub/v1/ 双向互通与冻结暂停养豆</strong>
-                <span data-i18n="fv14_g2">与兼容豆仓应用双向同步豆单、原子冻结暂停养豆计时（扣除累计冻结天数）与去重冲煮扣豆账本，跨端换着冲也不重复扣豆</span>
+                <strong class="gate-title" data-i18n="fv14_g2_t">时间轴直接标出 AI 提到的秒数</strong>
+                <span data-i18n="fv14_g2">做完 AI 复盘后，时间轴上会自动钉出关键秒数；滑过或播放到附近时底部浮出一行简短提示，点一下直接 0.5× 慢放看当时有没有通道或喷射。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="fv14_g3_t">RoastSee / Kaffelogic 联动与 HOYI.AI 注入</strong>
-                <span data-i18n="fv14_g3">豆子详情只读展示 RoastSee Fusion 水分/密度/Agtron 色值与 Kaffelogic Nano 7 烘焙摘要，并 1:1 注入 HOYI.AI 与 Open MCP 辅助调磨</span>
+                <strong class="gate-title" data-i18n="fv14_g3_t">不关聊天框，原地看 0.5× 慢放和 3×3 拼图</strong>
+                <span data-i18n="fv14_g3">在 HOYI.AI 里点任何一条时间戳，会直接在当前页面弹出前后 2 秒循环慢放；发给 AI 的 3×3 关键帧拼图和照片也能直接点开双指放大。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="fv14_g4_t">可选共享 AI 钥匙串与闲置安全深链</strong>
-                <span data-i18n="fv14_g4">按需同步同账号 iPad / iPhone AI 密钥（默认关闭、更新自动轮换视觉授权 Grant v2、机器密码永不出本机），并支持闲置态安全跳转 openhoyi://brew ⇄ beanhub://bean</span>
+                <strong class="gate-title" data-i18n="fv14_g4_t">支持多种机位，绝不拖慢控机</strong>
+                <span data-i18n="fv14_g4">本机镜头、iPad 外接 USB-C 摄像头、无线 iPhone 伴侣和开源局域网摄像头都能接；录像模块拿不到控机权限，断网或权限被拒也不会耽误停泵和急停。</span>
               </div>
             </div>
           </article>
 
-          <!-- Feature 0: Hardcore Extraction Lab -->
+          <!-- Feature Card 2: Lever Clone, Blind Cupping & Consistency -->
           <article class="card span-12">
-            <span class="card-tag card-tag-gold" data-i18n="f0_tag">硬核萃取实验台 · 神杯克隆 · 控变量盲测 · P–Q 相平面</span>
-            <h3 data-i18n="f0_title">手拉神杯一键克隆为高级曲线，控变量防剧透盲测，P–Q 相平面与无底录像双向联动</h3>
+            <span class="card-tag card-tag-gold" data-i18n="f0_tag">手拉转曲线 · 控变量盲测 · 复现度</span>
+            <h3 data-i18n="f0_title">好喝的手拉杯直接转成自动曲线，还能做防剧透盲测</h3>
             <p data-i18n="f0_desc">
-              内置「硬核萃取实验台」并严守 5 分组设置零膨胀与单轨 AI 收口：任意好喝单杯（尤其左拨杆手拉杯）可按精简 / 均衡 / 精细三档拟合为合法的 Schema 4 高级曲线并进编辑器微调；4 步盲测实验台支持现场顺序盲测与历史挑杯盲评，揭晓前严格遮蔽差异参数，揭晓后自动落盘指标快照并回写豆单；历史主图与双杯对比内置 P–Q 压力–流速相平面（与无底视频游标双向联动）及 0–100 复现度评分与 4 项漂移归因。
+              偶尔用物理左拨杆拉出一杯特别甜的浓缩，不用凭记忆重新手写参数。历史记录里点「克隆为高级曲线」就能按简、中、细三档自动拟合成可运行的曲线；想比两款研磨度或水温的差别，也可以开盲测模式隐藏参数喝完再揭晓。
             </p>
             <div class="gate-grid">
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f0_g1_t">左拨杆神杯 → 高级曲线三档拟合克隆</strong>
-                <span data-i18n="f0_g1">精简（3–4 段）/ 均衡（5–8 段）/ 精细（最多 16 段）实时叠加对比与 RMSE 误差摘要；低流静置自动映射闷蒸，无秤源杯诚实降级水量/时长切段，一键预填进高级编辑器</span>
+                <strong class="gate-title" data-i18n="f0_g1_t">左拨杆手拉杯转成自动曲线</strong>
+                <span data-i18n="f0_g1">提供 3–4 段、5–8 段、最多 16 段三档拟合，同屏叠着看实测线和拟合线差多少；低流静置会自动转成停泵闷蒸，点保存就能直接带进编辑器微调。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f0_g2_t">控变量防剧透盲测实验台（2–3 杯）</strong>
-                <span data-i18n="f0_g2">历史顶栏直开，支持研磨度 / 水温 / 曲线 / 粉水比单变量对比与随机杯序；揭晓前严禁泄露参数，揭晓后独立落盘快照（抗 30 天裁剪）、幂等回写豆单并支持 HOYI.AI 深度解读</span>
+                <strong class="gate-title" data-i18n="f0_g2_t">2–3 杯单变量防剧透盲测</strong>
+                <span data-i18n="f0_g2">从历史页顶栏进入，选定研磨度、水温、曲线或粉水比其中一个变量，打乱杯序隐藏真实参数；喝完打分记笔记再揭晓，结果可顺手写回豆单。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f0_g3_t">P–Q 相平面图（双向联动无底视频）</strong>
-                <span data-i18n="f0_g3">单杯主图一键切「时间轴 / P–Q 相平面」，标注等阻力参考线与通道尖峰并复用双向视频游标；双杯对比提供全宽 A/B 相平面叠加对照</span>
+                <strong class="gate-title" data-i18n="f0_g3_t">压力–流速相图，和无底视频联动</strong>
+                <span data-i18n="f0_g3">单杯复盘图可以切换看压力与流速的关系曲线，双杯对比也能直接叠在一起看，拖动游标时无底视频会同步跳帧。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f0_g4_t">0–100 复现度评分与 4 项漂移归因</strong>
-                <span data-i18n="f0_g4">优先对齐同曲线已钉选 Ghost 标杆，其次近 5 杯中位基线，冷启动诚实显示「待建立基准」绝不编分；输出预浸泡、峰值压力、阻力稳定度与收液耗时归因并 1:1 透传 HOYI.AI</span>
+                <strong class="gate-title" data-i18n="f0_g4_t">和自己以前的好杯比复现度</strong>
+                <span data-i18n="f0_g4">优先对照同曲线钉选的标杆杯，其次取最近 5 杯的中位数；样本不够时如实显示「待建立基准」不硬凑分数，只拆出预浸、峰压、阻力和收尾哪里漂了。</span>
               </div>
             </div>
           </article>
-          <!-- Feature 1: Local Wi-Fi Direct Full Sync + iCloud Drive -->
+          <!-- Feature Card 3: Cross-Device Sync (Wi-Fi + iCloud) -->
           <article class="card span-7">
-            <span class="card-tag card-tag-blue" data-i18n="f1_tag">跨端同步 · 局域网直连优先</span>
-            <h3 data-i18n="f1_title">同一 Wi-Fi 自动全量同步，不用付费账号也不挑自签工具</h3>
+            <span class="card-tag card-tag-blue" data-i18n="f1_tag">多设备同步 · Wi-Fi 与 iCloud</span>
+            <h3 data-i18n="f1_title">iPad 和 iPhone 数据自动拉平，免费和付费账号都有顺手的方案</h3>
             <p data-i18n="f1_desc">
-              在任意一台设备开启同步主机，另一台设备在同一 Wi-Fi 下自动发现并输入 6 位配对码（或扫码 / 主机一键放行）即可自动增量同步豆仓（含软删除状态）、传统与 1–20 段高级曲线、切段标记、历史记录、壁纸与 AI 分析报告——彻底告别系统文件夹选择器限制，同时也保留 iCloud 云盘同步选项。
+              免费 Apple ID 自签也能在同一个 Wi-Fi 下输 6 位配对码直连同步，或选同一个 iCloud 云盘目录；如果用付费开发者账号签名，还可以开启原生私有 iCloud，连冻结养豆计时和兼容豆仓 App 也能双向互通。
             </p>
             <div class="gate-grid">
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f1_g1_t">6 位配对码直连，不依赖云盘</strong>
-                <span data-i18n="f1_g1">同一 Wi-Fi 下按文件差异双向增量同步，自动处理冲突并支持大壁纸分片传输</span>
+                <strong class="gate-title" data-i18n="f1_g1_t">同 Wi-Fi 输 6 位码直连</strong>
+                <span data-i18n="f1_g1">只传有变化的数据，豆仓、曲线、历史记录、壁纸和报告都能增量拉平，不依赖系统文件选择器。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f1_g2_t">AI 对话与分析报告同步</strong>
-                <span data-i18n="f1_g2">对话与独立保存的 AI 分析报告均自动同步，另一台设备即使没配 API 密钥也能直接看与分享</span>
+                <strong class="gate-title" data-i18n="f1_g2_t">单杯 AI 对话和图证也一起同步</strong>
+                <span data-i18n="f1_g2">全局与每杯独立的 AI 对话、发给 AI 的预览图和保存的报告都会同步过去；另一台设备哪怕没填 API Key，也能直接看图、读全文、导长图。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f1_g3_t">多端冲煮不重复扣豆</strong>
-                <span data-i18n="f1_g3">同一杯冲煮的用豆记录自动去重，iPad 和 iPhone 换着用，豆仓余量照样精准</span>
+                <strong class="gate-title" data-i18n="f1_g3_t">多端换着冲不重复扣豆，支持冷冻暂停养豆</strong>
+                <span data-i18n="f1_g3">每杯冲煮自动去重不重复扣克重；豆子放进冷冻库时养豆天数暂停计算，还能只读显示烘焙色值和烘焙曲线摘要。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f1_g4_t">冲煮时静音，密钥不入云</strong>
-                <span data-i18n="f1_g4">萃取进行中自动暂停同步；咖啡机密码、离线模拟数据永不出本机，AI 密钥默认仅留本机</span>
+                <strong class="gate-title" data-i18n="f1_g4_t">萃取中自动暂停，机器密码不出本机</strong>
+                <span data-i18n="f1_g4">开始萃取就暂停后台同步；咖啡机密码、原始 MP4 视频和离线模拟数据留在本地，付费签名可按需开启共享 iCloud 钥匙串同步 AI Key（默认关闭）。</span>
               </div>
             </div>
           </article>
 
-          <!-- Feature 2: Barista Presence, Preheat ETA, OLED Dim & Cup Wake -->
+          <!-- Feature Card 4: Countertop Preheat, Dim Standby & Auto-Stop -->
           <article class="card span-5">
-            <span class="card-tag card-tag-gold" data-i18n="f2_tag">吧台活体中控 · 预热与暗屏唤醒</span>
-            <h3 data-i18n="f2_title">自学习预热倒计时、5×7 点阵暗屏与放杯即醒</h3>
+            <span class="card-tag card-tag-gold" data-i18n="f2_tag">吧台挂机 · 预热与停泵</span>
+            <h3 data-i18n="f2_title">开机算预热，闲置进黑屏，放杯自动醒</h3>
             <p data-i18n="f2_desc">
-              冷机升温自动学习机器升温速率并估算剩余时间，支持可选冲煮头热透计时；就绪时前台轻音播报、锁屏或后台收到本地通知（微调水温不反复打扰）。首页顶部继续保留无框「豆单」与智能研磨推荐。
+              冷机打开后会记住你这台机器的升温速度，算出大概还要热几分钟，也能顺带倒数冲煮头热透时间。热好了轻响一声，锁屏也会发一条通知，平时微调 1°C 不会反复弹。
             </p>
             <ul class="mini-spec-list">
               <li>
                 <span class="spec-dot" style="background: var(--c-weight);"></span>
-                <span data-i18n="f2_s1"><strong>5×7 点阵护眼暗屏与分层唤醒</strong>：纯黑无底点加定时微移防烧屏，退出自动还原原亮度；轻点回明亮看板，蓝牙秤稳稳放杯直接进入备萃，告警 0ms 全亮退出。</span>
+                <span data-i18n="f2_s1"><strong>纯黑点阵暗屏与放杯唤醒</strong>：闲置一会儿自动降暗并微移防烧屏，退出恢复原亮度；点屏幕回看板，把杯子放到蓝牙秤上直接进备萃。</span>
               </li>
               <li>
                 <span class="spec-dot" style="background: var(--c-water-flow);"></span>
-                <span data-i18n="f2_s2"><strong>连秤预测停泵与真实成杯终重</strong>：结合实时流速提前截流并校准余滴，把真实成杯净重写回历史与 AI 复盘，断秤立刻急停。</span>
+                <span data-i18n="f2_s2"><strong>连秤提前停泵与余滴校准</strong>：按实时出液流速算提前量，停泵后静等几秒把真实落定液重写回历史；秤要是中途断连立刻停泵。</span>
               </li>
               <li>
                 <span class="spec-dot" style="background: var(--c-temp);"></span>
-                <span data-i18n="f2_s3"><strong>单杯随手微调与起始研磨度</strong>：首页原地改水温或覆写高级曲线目标重不改原模板，新豆自动回退起始参考研磨度。</span>
+                <span data-i18n="f2_s3"><strong>首页单杯微调与豆单研磨度</strong>：换豆时在首页直接改本次水温或目标液重，不改乱原曲线；首页「豆单」按你最近几杯的高分记录推算参考研磨度。</span>
               </li>
             </ul>
           </article>
 
-          <!-- Feature 3: 1-20 Stage Advanced Curves + Clearer Copy & Quick Templates -->
+          <!-- Feature Card 5: 1-20 Stage Curves & Guided Wizard -->
           <article class="card span-6">
-            <span class="card-tag card-tag-blue" data-i18n="f3_tag">高级曲线 · 清晰措辞与一键模板</span>
-            <h3 data-i18n="f3_title">1–20 段液重优先高级曲线 + 一键套用模板与风味向导</h3>
+            <span class="card-tag card-tag-blue" data-i18n="f3_tag">变压曲线 · 向导与分享</span>
+            <h3 data-i18n="f3_title">最多 20 段自定义曲线，用大白话调，也能逐段细改</h3>
             <p data-i18n="f3_desc">
-              自由编排 1–20 段恒压、跟随、控流与停泵闷蒸，按杯重、时间或水量自动切段；顶栏统一「传统 | 高级」胶囊，编辑器内即可一键套用 4 套内置模板、看清每段动作自然释义与单行折叠「安全兜底」，底部支持「保存并使用 →」一步启用。
+              自由混搭恒压、跟随、控流和停泵闷蒸，按杯重、时间或水量自动换段。不想从零写参数，可以直接套内置的 4 套高级模板，或用风味向导挑好风格再微调。
             </p>
             <div class="loop-steps">
               <div class="loop-step">
                 <span class="loop-num">01</span>
                 <div>
-                  <strong data-i18n="f3_l1_t">轻点预览图直达段落，横屏滚动不误关</strong>
-                  <span data-i18n="f3_l1_d">统一平滑绘制工厂、传统与 1–20 段高级曲线；点图定位参数，编辑器禁用下拉误关，草稿更安心。</span>
+                  <strong data-i18n="f3_l1_t">点上面的曲线图，直接跳到那一段</strong>
+                  <span data-i18n="f3_l1_d">工厂曲线、传统 4 段和高级多段统一用平滑线条显示；点哪段就滚到哪段，横屏编辑禁用了下拉误关，不怕手滑丢草稿。</span>
                 </div>
               </div>
               <div class="loop-step">
                 <span class="loop-num">02</span>
                 <div>
-                  <strong data-i18n="f3_l2_t">按手里的豆子，请 AI 帮起草与解读</strong>
-                  <span data-i18n="f3_l2_d">HOYI.AI 与 Open MCP 完整读懂 1–20 段高级曲线与闷蒸段，并拦截意外降级覆写。</span>
+                  <strong data-i18n="f3_l2_t">按手里的豆子，让 AI 先出个草稿</strong>
+                  <span data-i18n="f3_l2_d">编辑器里可以直接带当前豆的信息请 AI 起草曲线，也能把写到一半的草稿发给 AI 看看哪里不合理。</span>
                 </div>
               </div>
               <div class="loop-step">
                 <span class="loop-num">03</span>
                 <div>
-                  <strong data-i18n="f3_l3_t">Share v3 链接与海报一键分享</strong>
-                  <span data-i18n="f3_l3_d">生成二维码海报或 v3 链接，好友在浏览器本地就能预览 1–20 段曲线并一键导入 App。</span>
+                  <strong data-i18n="f3_l3_t">发一条链接就能分享给朋友</strong>
+                  <span data-i18n="f3_l3_d">导出二维码海报或链接，对方在浏览器本地就能看完整 1–20 段曲线（不经过服务器），点一下直接导进 App。</span>
                 </div>
               </div>
             </div>
           </article>
 
-          <!-- Feature 4: Acoustic Espresso Radar + Live Ghost Overlay + Puck Physics -->
+          <!-- Feature Card 6: Audio Cues, Reference Curve & Puck Check -->
           <article class="card span-6">
-            <span class="card-tag" data-i18n="f4_tag">听音辨萃 · 实时参考轨 · 粉饼诊断</span>
-            <h3 data-i18n="f4_title">不盯屏也能听音辨萃，开冲叠加参考曲线、复盘看懂粉饼</h3>
+            <span class="card-tag" data-i18n="f4_tag">听音辨萃 · 参考线 · 粉饼诊断</span>
+            <h3 data-i18n="f4_title">拉萃时把眼睛留给粉碗，声音替你报节点</h3>
             <p data-i18n="f4_desc">
-              萃取页顶栏一键切换三档纯内存声学雷达（与背景音乐自然混播，手冲自动静音），播报首滴、切段、最后 3/2/1g 倒数与稳压通道提醒；同时叠加高分虚线参考轨与切段竖线，冲完横滑直看粉饼阻力与扩展 CSV。
+              萃取页顶栏可以开提示音，首滴、换段、最后 3/2/1g 倒数和通道波动都会轻声提醒，放背景音乐时正常混播不会卡掉（手冲自动静音）。屏幕上顺手叠一条以前好喝的虚线参考，快慢一眼看出来。
             </p>
             <div class="filter-demo">
               <div class="filter-head">
@@ -541,70 +541,70 @@
                   <text x="348" y="16" text-anchor="end">Puck Check</text>
                 </g>
               </svg>
-              <p class="filter-note" data-i18n="f4_note">平滑只用于让屏幕线条更好读，绝不改动原始记录、到重停泵或扣豆逻辑；没连蓝牙秤时绝不伪造液重。</p>
+              <p class="filter-note" data-i18n="f4_note">曲线平滑只影响屏幕显示，不改动原始采样、到重停泵和扣豆记录；没连蓝牙秤时绝不伪造液重。</p>
             </div>
           </article>
 
-          <!-- Feature 5: HOYI.AI 4-Protocol Advisor -->
+          <!-- Feature Card 7: BYOK HOYI.AI -->
           <article class="card span-6">
-            <span class="card-tag card-tag-ok" data-i18n="f5_tag">HOYI.AI · 只给建议，不乱控机</span>
-            <h3 data-i18n="f5_title">四大主流 AI 深度分析 + 全模块操作卡片，一点生效、随时撤销</h3>
+            <span class="card-tag card-tag-ok" data-i18n="f5_tag">HOYI.AI · 自带 Key · 绝不控机</span>
+            <h3 data-i18n="f5_title">填自己的 API Key 复盘，每杯独立对话，历史页直接展开读全文</h3>
             <p data-i18n="f5_desc">
-              自带 DeepSeek、OpenAI（原生支持 Responses API 加密推理链同轮回传及本地 Ollama）、Claude 与 Gemini 四大接口，深度复盘支持同豆/同曲线只读对比、实时复现度评分、空过滤归一化与全库完整提示，不再因推理失忆反复查历史；执行时可直接点 × 关闭小窗在后台继续跑（各模块入口显示状态点并支持短时切后台保活），还能起草全模块操作确认卡片（最多 6 张、常规一点生效并支持原位撤销）与导出高清长图。AI 绝不静默改数据，也没有控机权限。
+              支持 DeepSeek、OpenAI（含家里局域网跑的本地 Ollama）、Claude 和 Gemini。每杯萃取单独留一页对话，点开历史里保存的报告可以直接展开读完整 Markdown 文字和表格、继续追问，或者顺手出一张带 4 格无底关键帧的高清长图。分析慢时关掉小窗也能在后台继续跑；AI 给的豆仓和曲线改动都要你点确认，绝不会偷偷改数据，更没有控机权限。
             </p>
             <div class="proto-grid">
               <div class="proto-box">
                 <strong>DeepSeek Official</strong>
-                <span data-i18n="f5_p1">直连官方接口、支持联网查资料，使用云端识图前会先弹窗请你确认</span>
+                <span data-i18n="f5_p1">直连官方接口，可选联网搜索，用云端识图前会先弹窗确认</span>
               </div>
               <div class="proto-box">
                 <strong>OpenAI / Ollama</strong>
-                <span data-i18n="f5_p2">自动兼容新一代推理模型，也能连家里电脑上跑的免费本地 Ollama</span>
+                <span data-i18n="f5_p2">支持最新推理模型，也能连家里电脑的免费本地 Ollama</span>
               </div>
               <div class="proto-box">
                 <strong>Anthropic Claude</strong>
-                <span data-i18n="f5_p3">原生流式对话，复盘表格和风味调整建议清晰耐读</span>
+                <span data-i18n="f5_p3">流式输出稳定，长复盘和对比表格看着很清楚</span>
               </div>
               <div class="proto-box">
                 <strong>Google Gemini</strong>
-                <span data-i18n="f5_p4">密钥安全存于系统钥匙串，支持按需调节推理深度</span>
+                <span data-i18n="f5_p4">Key 只放系统钥匙串和请求头，可按需调推理强度</span>
               </div>
             </div>
           </article>
 
-          <!-- Feature 6: Community Ecosystem & Daily Machine Care -->
+          <!-- Feature Card 8: Community & Care -->
           <article class="card span-6">
-            <span class="card-tag card-tag-gold" data-i18n="f6_tag">社区分享 · 保养与日常打磨</span>
-            <h3 data-i18n="f6_title">上传 Visualizer、导入主流机器曲线与安全除垢向导</h3>
+            <span class="card-tag card-tag-gold" data-i18n="f6_tag">社区互通 · 日常保养</span>
+            <h3 data-i18n="f6_title">上传 Visualizer、导入别的机器曲线，以及带温检的除垢向导</h3>
             <p data-i18n="f6_desc">
-              把咖啡社区玩法和机器日常保养都照顾周全：冲完一键分享到 Visualizer.coffee，直接把其他机器上的热门配方导进来尝鲜，还有一步步带降温确认的除垢和反冲洗向导，养机更省心。
+              冲完可以导出记录或直接传到 Visualizer.coffee；看到 Decent、GaggiMate、Meticulous 的好配方也能近似转换进来试冲。机器除垢和反冲洗前会先检查蒸汽关闭且锅炉降到 60°C 以下，顺便帮你记下保养周期。
             </p>
             <div class="gate-grid">
               <div class="gate-item">
                 <strong class="gate-title" data-i18n="f6_g1_t">Visualizer.coffee 直传</strong>
-                <span data-i18n="f6_g1">支持导出标准记录或绑定账号一键上传，离线体验模式绝不向外发请求</span>
+                <span data-i18n="f6_g1">导出标准文件或绑账号一键上传；离线模拟模式下绝不发任何网络请求。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f6_g2_t">多品牌曲线近似导入</strong>
-                <span data-i18n="f6_g2">支持 Decent、GaggiMate、Meticulous 曲线转换，转换差异清楚标明再保存</span>
+                <strong class="gate-title" data-i18n="f6_g2_t">导入常见开源咖啡机曲线</strong>
+                <span data-i18n="f6_g2">支持 Decent、GaggiMate、Meticulous 曲线转换，有差异的地方会标清楚再让你保存。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f6_g3_t">安全除垢与保养周期</strong>
-                <span data-i18n="f6_g3">先确认蒸汽已关且锅炉降到 60°C 以下再引导除垢或反冲洗，周期自动记账</span>
+                <strong class="gate-title" data-i18n="f6_g3_t">带降温检查的除垢向导</strong>
+                <span data-i18n="f6_g3">先确认关了蒸汽、锅炉温度不高于 60°C 再开始步骤，自动记录上次保养时间。</span>
               </div>
               <div class="gate-item">
-                <strong class="gate-title" data-i18n="f6_g4_t">个人冲后速记与贴心豆仓</strong>
-                <span data-i18n="f6_g4">萃取结束随手打分记风味；余豆不足一杯暖金提醒，冲煮头冲洗自动免扣豆</span>
+                <strong class="gate-title" data-i18n="f6_g4_t">冲后速记与豆仓余量提醒</strong>
+                <span data-i18n="f6_g4">冲完顺手打星记两句风味；豆子不够冲一杯时变色提醒，冲煮头冲洗自动不扣豆。</span>
               </div>
             </div>
           </article>
 
-          <!-- Feature 7: Hardware Safety, 12 Scales & LAN Ecosystem -->
+          <!-- Feature Card 9: Hardware Safety, 12 Scales & Local Tools -->
           <article class="card span-7">
-            <span class="card-tag card-tag-ok" data-i18n="f7_tag">安全控机 · 12 款秤 · 桌面生态</span>
-            <h3 data-i18n="f7_title">踏实的硬件保护、12 款蓝牙秤，还支持 BeanShelf 与 Open MCP</h3>
+            <span class="card-tag card-tag-ok" data-i18n="f7_tag">硬件安全 · 12 款秤 · 桌面工具</span>
+            <h3 data-i18n="f7_title">只对已验证固件开放控机，支持 12 款蓝牙秤与安卓备份互通</h3>
             <p data-i18n="f7_desc">
-              只在经过验证的 HOYI 固件（1.1.3–1.1.6）上开放控机，机器出现异常告警立即拦截启动，萃取途中蓝牙闪断也能自动接回曲线；同时内置局域网 BeanShelf 豆仓同步、Open MCP、吧台大字待机屏与 Siri 快捷指令。
+              只在核验过的 HOYI 1.1.3–1.1.6 固件上开放控机，其它版本自动锁定只读观察；机器报阻断告警立刻拦停，拉物理左拨杆冲煮自动切旁观不误弹停机。内置局域网 BeanShelf 豆仓同步、Open MCP、吧台大字待机屏和 Siri 快捷指令。
             </p>
             <div class="lan-bridge" aria-hidden="true">
               <div class="lan-node">
@@ -623,7 +623,7 @@
             </div>
             <div class="backup-diagram">
               <div class="backup-box">
-                <strong data-i18n="f7_inc_title">✓ 兼容安卓版的完整备份包</strong>
+                <strong data-i18n="f7_inc_title">✓ 兼容安卓版 OpenHOYI 的 ZIP 备份</strong>
                 <div class="backup-chips">
                   <span data-i18n="f7_chip_curves">自定义曲线</span>
                   <span data-i18n="f7_chip_seq">手冲序列</span>
@@ -633,7 +633,7 @@
                 </div>
               </div>
               <div class="backup-box">
-                <strong data-i18n="f7_exc_title">✕ 始终留在本机的隐私</strong>
+                <strong data-i18n="f7_exc_title">✕ 始终留在本机、不进备份包的数据</strong>
                 <div class="backup-chips">
                   <span class="chip-excluded" data-i18n="f7_ex_ble">蓝牙记忆与机器密码</span>
                   <span class="chip-excluded" data-i18n="f7_ex_keys">AI 与同步密钥</span>
@@ -643,26 +643,26 @@
             </div>
           </article>
 
-          <!-- Feature 8: Pure Boundaries & Commitments -->
+          <!-- Feature Card 10: Scope & Trade-offs -->
           <article class="card span-5">
-            <span class="card-tag" data-i18n="f8_tag">设计坚持与克制边界</span>
-            <h3 data-i18n="f8_title">零追踪 · 省自签名额 · 真机挂机更踏实</h3>
+            <span class="card-tag" data-i18n="f8_tag">一些取舍</span>
+            <h3 data-i18n="f8_title">不埋点、省名额、开源、不做多余功能</h3>
             <ul class="commit-list">
               <li>
                 <span class="commit-badge">0 SDK</span>
-                <span data-i18n="f8_c1"><strong>不埋点、不打扰</strong>：没有任何统计或广告追踪，所有冲煮记录与风味笔记只留在你的设备和个人云盘。</span>
+                <span data-i18n="f8_c1"><strong>零追踪零广告</strong>：没接任何统计、崩溃上报或广告 SDK，记录和笔记只存在你自己的设备和个人云盘。</span>
               </li>
               <li>
                 <span class="commit-badge">1 SLOT</span>
-                <span data-i18n="f8_c2"><strong>一个安装包支持双端</strong>：iPad 和 iPhone 共用免费 Apple ID 的 1 个自签名额，不浪费额外配额。</span>
+                <span data-i18n="f8_c2"><strong>一个安装包兼顾双端</strong>：iPad 和 iPhone 装同一个包，免费 Apple ID 自签只占 1 个名额，不建扩展目标抢配额。</span>
               </li>
               <li>
                 <span class="commit-badge">STABLE</span>
-                <span data-i18n="f8_c3"><strong>吧台长时间挂机更踏实</strong>：针对真机做了防闪退与防误触保护，底部急停热区永远清晰可点。</span>
+                <span data-i18n="f8_c3"><strong>真机长时间挂机防闪退</strong>：每次发版都跑真机栈深度检查，急停按钮永远固定在底部，不被弹窗或安全区挡住。</span>
               </li>
               <li>
                 <span class="commit-badge">GPL-2.0</span>
-                <span data-i18n="f8_c4"><strong>聚焦冲煮本身</strong>：刻意不塞热敏打印机等无关功能，保持轻量耐看，并与上游安卓版保持备份互通。</span>
+                <span data-i18n="f8_c4"><strong>GPL-2.0 开源</strong>：不做小票打印机这类用不上的外设支持，代码全开源，并保持与上游安卓版备份互通。</span>
               </li>
             </ul>
           </article>
@@ -675,8 +675,8 @@
       <div class="wrap">
         <header class="section-head">
           <p class="section-eyebrow">FREE PERSONAL INSTALL</p>
-          <h2 data-i18n="inst_title">免费个人 Apple ID 安装与 7 天续签指南</h2>
-          <p class="section-lede" data-i18n="inst_lede">一个安装包同时支持 iPad 和 iPhone，只占 1 个免费自签名额。不需要付费开发者账号，装好就能直接开启 iCloud 云盘跨端同步。</p>
+          <h2 data-i18n="inst_title">免费个人 Apple ID 安装与 7 天续签</h2>
+          <p class="section-lede" data-i18n="inst_lede">不用付费开发者账号，也不用越狱。iPad 和 iPhone 用同一个未签名 IPA，只占 1 个免费名额。</p>
         </header>
 
         <div class="install-shell">
@@ -695,7 +695,7 @@
                   <span class="step-num">1</span>
                   <div>
                     <h4 data-i18n="ss_1_t">下载未签名安装包并核对校验码</h4>
-                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-v0.14.4-unsigned.ipa 到 iPad / iPhone 的「文件」App，核对同页 SHA-256 校验值。</p>
+                    <p data-i18n="ss_1_d">从 GitHub Releases 下载 OpenHOYI-v0.15.0-unsigned.ipa 到 iPad / iPhone 的「文件」App，核对同页 SHA-256 校验值。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -727,7 +727,7 @@
                   <span class="step-num">2</span>
                   <div>
                     <h4 data-i18n="as_2_t">把安装包导入 AltStore</h4>
-                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 左上角点「+」导入 OpenHOYI-v0.14.4-unsigned.ipa。</p>
+                    <p data-i18n="as_2_d">在设备上通过「分享 → 用 AltStore 打开」或在 My Apps 左上角点「+」导入 OpenHOYI-v0.15.0-unsigned.ipa。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -745,7 +745,7 @@
                   <span class="step-num">1</span>
                   <div>
                     <h4 data-i18n="sl_1_t">连接数据线并拖入安装包</h4>
-                    <p data-i18n="sl_1_d">在电脑上打开 Sideloadly，插上 iPad / iPhone，将 OpenHOYI-v0.14.4-unsigned.ipa 拖进窗口。</p>
+                    <p data-i18n="sl_1_d">在电脑上打开 Sideloadly，插上 iPad / iPhone，将 OpenHOYI-v0.15.0-unsigned.ipa 拖进窗口。</p>
                   </div>
                 </li>
                 <li class="step-item">
@@ -813,27 +813,27 @@
       <div class="wrap">
         <header class="section-head">
           <p class="section-eyebrow">COMPATIBILITY &amp; HONESTY</p>
-          <h2 data-i18n="compat_title">支持哪些设备，以及目前的测试进度</h2>
-          <p class="section-lede" data-i18n="compat_lede">我们把「软件内已充分验证」和「仍需实机继续留意」坦诚分开写清楚，方便你放心上手。</p>
+          <h2 data-i18n="compat_title">支持哪些硬件，哪些测过、哪些还要真机验证</h2>
+          <p class="section-lede" data-i18n="compat_lede">单测和模拟器跑得再全，也代替不了接上真机冲咖啡。下面把软件内已经验证过的和留待真机实测的分开写清楚。</p>
         </header>
 
         <div class="boundary-grid">
           <article class="boundary-card is-verified">
-            <h3 data-i18n="bnd_ok_t">✓ 软件逻辑与双端界面已完整验证（v0.14.4）</h3>
+            <h3 data-i18n="bnd_ok_t">✓ 软件逻辑与双端模拟器已验（v0.15.0）</h3>
             <ul>
-              <li data-i18n="bnd_ok_1">794 项单元测试与 17 项 Web Share v3 交叉解码测试全部通过：覆盖 v0.14.4 4×4 抗混叠网格与偏心/旋转自适应 Top-48 液柱 ROI、全帧 AE/AWB 去闪烁、震动泵底噪减除、启停导数双域 NCC 与稀疏蓝牙秤线性重采样，以及 OpenAI Responses 加密推理链回传、coffee-hub/v1/ 双向桥接、硬核萃取实验台、1–20 段高级曲线、12 款蓝牙秤、局域网同步与 Open MCP。</li>
-              <li data-i18n="bnd_ok_2">在 iPad Pro 11" 与 iPhone 18 Pro Max 双端模拟环境下通过 v0.14.4 定向回归 UI 套件（M8ShotVideoCaptureUITests 1/1，共 2/2 设备运行全绿），验证视频回放卡片、免滚屏「同屏时间校准」工作台、同步迷你曲线与 ±0.1s 精确微调双端布局。</li>
-              <li data-i18n="bnd_ok_3">已完成 Release arm64 真机防闪退栈深度体检（154,912 符号、0 失败、最大深度 10,903，低于 12,000 红线）、OpenSpec 严格校验（Active 37/37、Archived 34/34）与全仓公开隐私安全审计（0 违规）；默认构建零激活付费 Entitlements，免费 Apple ID 即可顺利签名运行。</li>
-              <li data-i18n="bnd_ok_4">如果你想查看详细的自动化测试清单与面向开发者的底层审计记录，可在 <a href="https://github.com/Venom93Pu/openhoyi-iOS#readme" rel="noopener">GitHub 仓库 README 底部技术折叠区</a> 查阅。</li>
+              <li data-i18n="bnd_ok_1">812 项单元测试和 17 项网页曲线解码测试全部通过，覆盖无底录像自动对齐与点选液柱记忆、仅克重秤出液求导、复盘时刻提取、AI 单杯汇总与并行只读查询、单杯独立会话与预览图跨端同步、4 格长图关键帧，以及 1–20 段高级曲线、12 款蓝牙秤、局域网同步与 Open MCP。</li>
+              <li data-i18n="bnd_ok_2">在 iPad Pro 11" 和 iPhone 18 Pro Max 双端模拟器上跑通 3 套定向 UI 测试（共 10/10 用例通过），确认同屏校准工作台、单杯 AI 会话横幅在 iPhone 横屏下的安全区布局，以及历史页内报告展开阅读均无回归。</li>
+              <li data-i18n="bnd_ok_3">已通过 OpenSpec 严格校验（Active 37/37、Archived 36/36）、全仓隐私安全检查（0 违规）及 Release arm64 真机栈深度检查（159,306 符号、0 失败、最大深度 10,903 &lt; 12,000）；默认构建不含任何付费签名权限，免费 Apple ID 可直接安装。</li>
+              <li data-i18n="bnd_ok_4">想看完整测试明细和审计日志，可以到 <a href="https://github.com/Venom93Pu/openhoyi-iOS#readme" rel="noopener">GitHub README 底部折叠区</a> 查看。</li>
             </ul>
           </article>
 
           <article class="boundary-card is-pending">
-            <h3 data-i18n="bnd_wait_t">! 待真机与付费开发者账号验收事项</h3>
+            <h3 data-i18n="bnd_wait_t">! 仍需在真实机器与实网环境下验证</h3>
             <ul>
-              <li data-i18n="bnd_wait_1"><strong>真实咖啡机（1.1.3–1.1.6）与蓝牙秤实萃</strong>：包含左拨杆克隆曲线在实体机上的多段实时热切压力跟踪精度与现场连续盲测出杯体验、冷机三温区升温斜率收敛与热透节奏、1–20 段高级曲线物理实时切段、物理蓝牙秤中途断连急停、真实秤放杯唤醒抗磨豆机/桌震、预测停泵余滴自学习及除垢低温安全确认。</li>
-              <li data-i18n="bnd_wait_2"><strong>实拍自动对齐、OpenAI Responses 实网推理与付费签名 iCloud / 钥匙串</strong>：包含真机 iPhone / 无线伴侣实拍无底液柱验证多样本最小 RTT 时钟校准、硬件 PTS 与本地视觉自动对齐精度、同屏校准首滴/停泵手感、OpenAI `/v1/responses` 高推理深度复盘、系统切后台保活，以及付费 Apple Developer 签名后的原生私有 iCloud 容器（coffee-hub/v1/）、共享 AI 钥匙串、同设备 beanhub:// ⇄ openhoyi:// 深链、真机静音键试听与局域网同步。</li>
-              <li data-i18n="bnd_wait_3"><strong>安全提醒：请勿在无人看守时萃取</strong>；初次连接真机请留在机器旁，确认温度与压力读数正常刷新，并保持机身物理停水开关随时可按。</li>
+              <li data-i18n="bnd_wait_1"><strong>真实 HOYI 咖啡机（1.1.3–1.1.6）与蓝牙秤</strong>：手拉克隆曲线与多段高级曲线的实机实时切段压力跟踪、冷机升温预热准度、真机断秤急停、放杯唤醒抗磨豆机震动、停泵余滴自学习，以及 60°C 以下除垢实操。</li>
+              <li data-i18n="bnd_wait_2"><strong>实拍无底录像、实网 AI 调用与真机跨端同步</strong>：实体手机与无线伴侣实拍远距窄液柱时的点选液柱对齐精度、真实 API Key 联网复盘延迟、含关键帧长图写入相册权限、实体 iPad 与 iPhone 间同步单杯会话与预览图，以及付费签名下的原生私有 iCloud、共享 AI 钥匙串和真机静音键音效试听。</li>
+              <li data-i18n="bnd_wait_3"><strong>安全提醒</strong>：意式机高温高压，请不要在无人看守时萃取。初次连接真机请站在机器旁，确认温度和压力实时刷新，随时准备按机身物理停水开关。</li>
             </ul>
           </article>
         </div>
@@ -877,9 +877,9 @@
         <!-- Curve Share Deep-Link Relay Banner -->
         <div class="curve-banner">
           <div>
-            <h3 data-i18n="cb_title">Share v3 曲线配方分享页（点一下直接拉起 iPad / iPhone App）</h3>
+            <h3 data-i18n="cb_title">Share v3 曲线分享页（直接拉起 iPad / iPhone App）</h3>
             <p data-i18n="cb_desc">
-              全面支持 Share v3（含 1–20 段液重优先高级曲线）并向下兼容安卓版 OpenHOYI 配方链接。在浏览器本地即可预览高清曲线和手冲步骤，不用上传任何服务器，点一下即可拉起你的 iPad 或 iPhone 导入编辑。
+              支持 1–20 段高级曲线并兼容安卓版 OpenHOYI 链接。在浏览器本地就能看清曲线和手冲步骤，不上传任何服务器，点一下即可拉起你的 iPad 或 iPhone 导入编辑。
             </p>
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:10px;">
@@ -898,7 +898,7 @@
         <div>
           <strong>OpenHOYI for iOS &amp; iPadOS</strong>
           <p data-i18n="footer_ack">
-            独立开发的个人开源客户端，采用 <a href="https://github.com/Venom93Pu/openhoyi-iOS/blob/main/LICENSE" rel="noopener">GPL-2.0</a> 协议；非 HOYI 官方应用且未获厂商认证，按「现状」提供，零第三方追踪。衷心致谢上游 Android 开源项目 <a href="https://github.com/boolean93/openhoyi" rel="noopener">boolean93/openhoyi</a>（GPL-2.0）与社区在协议解析和产品设计上的开创性贡献。
+            个人独立维护的开源客户端，遵循 <a href="https://github.com/Venom93Pu/openhoyi-iOS/blob/main/LICENSE" rel="noopener">GPL-2.0</a> 协议。非 HOYI 官方应用且未获厂商认证，按「现状」提供，零第三方追踪。感谢上游 Android 开源项目 <a href="https://github.com/boolean93/openhoyi" rel="noopener">boolean93/openhoyi</a>（GPL-2.0）和社区的早期协议探索。
           </p>
         </div>
       </div>

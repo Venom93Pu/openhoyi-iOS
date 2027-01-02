@@ -6,10 +6,10 @@ import CoreFoundation
 #endif
 
 /// Exhaustive closed-set tool names exposed by `HoyiAI`.
-/// - 23 strictly local zero-write / zero-control tools shared across ALL four native protocols.
+/// - 24 strictly local zero-write / zero-control tools shared across ALL four native protocols.
 /// - 1 conditional `web_search` tool declared and callable ONLY on `.deepseekOfficial`.
 public enum AiToolName: String, CaseIterable, Equatable, Hashable, Sendable {
-    // 11 local read-only query tools
+    // 12 local read-only query tools
     case currentStatus = "current_status"
     case machineContext = "machine_context"
     case curves = "curves"
@@ -21,6 +21,7 @@ public enum AiToolName: String, CaseIterable, Equatable, Hashable, Sendable {
     case curveSequenceDocument = "curve_sequence_document"
     case extractionHistory = "extraction_history"
     case extractionSamples = "extraction_samples"
+    case shotReviewDossier = "shot_review_dossier"
 
     // 1 local display-only recommendation card selector (writes: false)
     case presentCurveCards = "present_curve_cards"
@@ -41,7 +42,7 @@ public enum AiToolName: String, CaseIterable, Equatable, Hashable, Sendable {
     // 1 DeepSeek Official-only web search tool
     case webSearch = "web_search"
 
-    /// Exact 23 local tools shared across all four native wire protocols.
+    /// Exact 24 local tools shared across all four native wire protocols.
     public static let localToolNames: [AiToolName] = [
         .currentStatus,
         .machineContext,
@@ -55,6 +56,7 @@ public enum AiToolName: String, CaseIterable, Equatable, Hashable, Sendable {
         .curveSequenceDocument,
         .extractionHistory,
         .extractionSamples,
+        .shotReviewDossier,
         .proposeCustomCurve,
         .proposeBeanEntry,
         .proposeBeanStockAdjust,
@@ -68,7 +70,7 @@ public enum AiToolName: String, CaseIterable, Equatable, Hashable, Sendable {
         .proposePresetSlot,
     ]
 
-    /// Exact 24 tools available on `deepseekOfficial` (23 local + `web_search`).
+    /// Exact 25 tools available on `deepseekOfficial` (24 local + `web_search`).
     public static let deepSeekOfficialToolNames: [AiToolName] = localToolNames + [.webSearch]
 }
 
@@ -124,12 +126,12 @@ public extension AiToolExecutor {
     func presentedCurveCardIds() async -> [String] { [] }
 }
 
-/// Capability-gated registry and zero-write dispatcher for the 23 local tools and DeepSeek-only
-/// `web_search` tool (24 total).
+/// Capability-gated registry and zero-write dispatcher for the 24 local tools and DeepSeek-only
+/// `web_search` tool (25 total).
 ///
 /// Hard guarantees:
-/// - `deepseekOfficial` declares exact **24** tools (`supportsWebSearch == true`).
-/// - `openAICompatible`, `anthropicNative`, and `geminiNative` declare exact **23** local tools
+/// - `deepseekOfficial` declares exact **25** tools (`supportsWebSearch == true`).
+/// - `openAICompatible`, `anthropicNative`, and `geminiNative` declare exact **24** local tools
 ///   (omitting `web_search`), and direct invocation of `web_search` returns `unavailable`.
 /// - Zero BLE control tools, zero direct disk-write tools.
 /// - Same-turn Read-Before-Mutate anti-hallucination allowlist enforces that every target ID
@@ -366,6 +368,9 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .extractionSamples:
             return await executeExtractionSamples(call: call, scope: context.scope)
 
+        case .shotReviewDossier:
+            return await executeShotReviewDossier(call: call, scope: context.scope, capturedAtMs: capturedAtMs)
+
         case .proposeCustomCurve:
             return await executeProposeCustomCurve(call: call, context: context)
 
@@ -559,9 +564,9 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
               let rawBeanQuery = parseNullableString(args["beanQuery"]),
               let offset = parseOptionalInt(args["offset"], default: 0),
               let limit = parseOptionalInt(args["limit"], default: DomainReadOnlyQuery.extractionHistoryDefaultLimit),
-              let sinceMs = parseNullableInt64(args["sinceMs"]),
-              let untilMs = parseNullableInt64(args["untilMs"]),
-              let updatedSinceMs = parseNullableInt64(args["updatedSinceMs"]) else {
+              let rawSinceMs = parseNullableInt64(args["sinceMs"]),
+              let rawUntilMs = parseNullableInt64(args["untilMs"]),
+              let rawUpdatedSinceMs = parseNullableInt64(args["updatedSinceMs"]) else {
             return makeResult(
                 call: call,
                 json: DomainReadOnlyQuery.invalidArgumentsJSON(
@@ -570,6 +575,11 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                 isError: true
             )
         }
+        // P0-1: OpenAI Responses strict schemas can fill omitted optional integers with 0 (or <= 0);
+        // normalize any non-positive timestamp bound to nil so unfiltered lookups never return 0 shots.
+        let sinceMs = rawSinceMs.flatMap { $0 > 0 ? $0 : nil }
+        let untilMs = rawUntilMs.flatMap { $0 > 0 ? $0 : nil }
+        let updatedSinceMs = rawUpdatedSinceMs.flatMap { $0 > 0 ? $0 : nil }
         let shotId = rawShotId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let curveId = rawCurveId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let beanId = rawBeanId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -696,6 +706,313 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         return makeResult(call: call, json: json, isError: isErrorPayload)
     }
 
+    private func executeShotReviewDossier(
+        call: AiToolCall,
+        scope: AiReadOnlyToolScope,
+        capturedAtMs: Int64
+    ) async -> AiToolResult {
+        let allowed: Set<String> = ["shotId", "includeTelemetry", "maxTelemetryPoints"]
+        guard let args = parseObject(call.argumentsJSON),
+              Set(args.keys).isSubset(of: allowed),
+              let rawShotId = args["shotId"] as? String,
+              let includeTelemetry = parseOptionalBool(args["includeTelemetry"], default: true),
+              let rawMaxTelemetry = parseOptionalInt(args["maxTelemetryPoints"], default: 180) else {
+            return makeResult(
+                call: call,
+                json: DomainReadOnlyQuery.invalidArgumentsJSON(
+                    detail: "Expected required string shotId and optional boolean includeTelemetry / integer maxTelemetryPoints (30..300)."
+                ),
+                isError: true
+            )
+        }
+
+        let shotId = rawShotId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !shotId.isEmpty, ExtractionSamplesProjection.isValidShotId(shotId) else {
+            return makeResult(
+                call: call,
+                json: DomainReadOnlyQuery.invalidArgumentsJSON(detail: "Invalid shotId format."),
+                isError: true
+            )
+        }
+
+        if let scopedId = scope.selectedHistoryId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !scopedId.isEmpty,
+           scopedId != shotId {
+            let scopedOut = Self.serializeObject([
+                "status": "not_found",
+                "dataOnly": true,
+                "shotId": shotId,
+                "focusedShotId": scopedId,
+                "message": "shot_review_dossier is scoped to focused shot '\(scopedId)'. Use extraction_history summaries to compare other shots.",
+            ])
+            return makeResult(call: call, json: scopedOut)
+        }
+
+        let entries = await dataSource.extractionHistoryEntries()
+        guard let entry = entries.first(where: { $0.observation.id == shotId }) else {
+            let missing = Self.serializeObject([
+                "status": "not_found",
+                "dataOnly": true,
+                "shotId": shotId,
+            ])
+            return makeResult(call: call, json: missing)
+        }
+
+        // Strict-schema guard: treat <= 0 as omitted default (180), else clamp 30...300.
+        let maxTelemetryPoints = rawMaxTelemetry <= 0 ? 180 : min(max(rawMaxTelemetry, 30), 300)
+
+        let displayNames = await dataSource.beanDisplayNames()
+        let curveNames = await dataSource.curveDisplayNames()
+        let pinnedGhostId = await dataSource.pinnedGhostShotId()
+        let cache = turnExtractionCache
+        let ds = dataSource
+
+        let enrichment = await DomainReadOnlyQuery.enrichExtractionHistoryPage(
+            entries: entries,
+            shotId: shotId,
+            beanDisplayNames: displayNames,
+            selectedHistoryId: nil,
+            offset: 0,
+            limit: 1,
+            pinnedGhostShotId: pinnedGhostId,
+            loadSamples: { id in
+                (try? await cache.samples(for: id) { try await ds.loadExtractionSamples(shotId: id) }) ?? []
+            },
+            resolveCurveRef: { cId in
+                await cache.curveRef(for: cId) { await self.resolvePhysicsCurveReference(curveId: cId) }
+            },
+            analyzePhysics: { points, curveRef, id in
+                let cId = entries.first(where: { $0.observation.id == id })?.observation.curveId ?? ""
+                return await cache.analysis(for: id, curveId: cId, points: points, curveRef: curveRef)
+            }
+        )
+
+        // 1. Authoritative shot metadata + stageMarkers (reuses extraction_history projection 1:1).
+        let singleHistoryJSON = DomainReadOnlyQuery.extractionHistory(
+            entries: [entry],
+            shotId: shotId,
+            offset: 0,
+            limit: 1,
+            beanDisplayNames: displayNames,
+            curveDisplayNames: curveNames,
+            physicsDiagnosticsByShotId: [:],
+            consistencyByShotId: [:],
+            selectedHistoryId: nil,
+            focusedShotId: scope.selectedHistoryId,
+            capturedAtEpochMs: capturedAtMs
+        )
+        var shotObj: [String: Any]
+        if let parsedHist = parseObject(singleHistoryJSON),
+           let items = parsedHist["items"] as? [[String: Any]],
+           var firstItem = items.first {
+            firstItem.removeValue(forKey: ShotPhysicsSummary.JSONKey.physicsDiagnostics)
+            firstItem.removeValue(forKey: ShotConsistencyReport.JSONKey.consistencyReport)
+            shotObj = firstItem
+        } else {
+            shotObj = [
+                "shotId": entry.observation.id,
+                "curveId": entry.observation.curveId,
+                "status": entry.observation.status.rawValue,
+            ]
+        }
+        let stageMarkers = await dataSource.loadStageMarkers(shotId: shotId)
+        shotObj["stageMarkers"] = stageMarkers.map { marker -> [String: Any] in
+            [
+                "stageNumber": marker.stageNumber,
+                "elapsedMs": marker.elapsedMs,
+                "elapsedSeconds": Self.decimalNumber(Double(marker.elapsedMs) / 1_000.0, decimals: 2),
+                "summary": marker.summary,
+            ]
+        }
+
+        // 2. Smoothed physicsDiagnostics & single-source consistencyReport.
+        let physicsObj: Any = enrichment.physicsDiagnosticsByShotId[shotId]
+            .map(DomainReadOnlyQuery.physicsDiagnosticsObject) ?? NSNull()
+        let consistencyObj: Any = enrichment.consistencyByShotId[shotId]
+            .map(DomainReadOnlyQuery.consistencyReportObject) ?? NSNull()
+
+        // 3. Linked curve recipe (custom `draft-*`, built-in `adv-preset-*`, factory `factory-v3-*`, or sequence).
+        let trimmedCurveId = entry.observation.curveId.trimmingCharacters(in: .whitespacesAndNewlines)
+        var curveRecipeObj: Any = NSNull()
+        if !trimmedCurveId.isEmpty {
+            if DomainProposalTextPolicy.isValidDraftCurveId(trimmedCurveId)
+                || DomainProposalTextPolicy.isValidAdvancedPresetCurveId(trimmedCurveId)
+                || DomainProposalTextPolicy.isValidFactoryCurveId(trimmedCurveId) {
+                let rawCurveJSON = await AiCurveDetail.read(id: trimmedCurveId, dataSource: dataSource)
+                if var parsedCurve = parseObject(rawCurveJSON),
+                   (parsedCurve["status"] as? String) == "available" {
+                    parsedCurve.removeValue(forKey: "dataOnly")
+                    curveRecipeObj = parsedCurve
+                }
+                await proposals.recordSeenCurveIds([trimmedCurveId])
+            } else if CurveSequenceDocument.isSequenceId(trimmedCurveId) {
+                let seqDoc = await dataSource.curveSequenceDocument(id: trimmedCurveId)
+                let rawSeqJSON = DomainReadOnlyQuery.sequenceDocument(id: trimmedCurveId, document: seqDoc)
+                if var parsedSeq = parseObject(rawSeqJSON),
+                   (parsedSeq["status"] as? String) == "available" {
+                    parsedSeq.removeValue(forKey: "dataOnly")
+                    curveRecipeObj = parsedSeq
+                }
+                await proposals.recordSeenSequenceIds([trimmedCurveId])
+            } else {
+                await proposals.recordSeenCurveIds([trimmedCurveId])
+            }
+        }
+
+        // 4. Linked bean detail (resolve exact batch from shot-dose ledger event or active batch for beanId).
+        var beanDetailObj: Any = NSNull()
+        if let rawBeanId = entry.notes.beanId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawBeanId.isEmpty {
+            await proposals.recordSeenBeanIds([rawBeanId])
+            let beanSnap = await dataSource.beansSnapshot()
+            let nonDeleted = beanSnap.batches.filter { beanSnap.batchMetadata[$0.batch.id]?.deleted != true }
+            let consumeEventId = BeanPreparationStore.consumeEventId(shotId: shotId)
+            let consumedBatchId = beanSnap.events.first(where: { $0.eventId == consumeEventId })?.batchId
+
+            let matchedBatch: BatchBalance?
+            if let consumedBatchId,
+               let exact = nonDeleted.first(where: { $0.batch.id == consumedBatchId }) {
+                matchedBatch = exact
+            } else {
+                let beanBatches = nonDeleted.filter { $0.batch.bean.id == rawBeanId }
+                if let preferredId = beanSnap.defaultBean?.beanId == rawBeanId ? beanSnap.defaultBean?.preferredBatchId : nil,
+                   let preferred = beanBatches.first(where: { $0.batch.id == preferredId }) {
+                    matchedBatch = preferred
+                } else if let nonEmpty = beanBatches.first(where: { $0.balanceMg > 0 }) {
+                    matchedBatch = nonEmpty
+                } else if let firstForBean = beanBatches.first {
+                    matchedBatch = firstForBean
+                } else {
+                    matchedBatch = nonDeleted.first(where: { $0.batch.id == rawBeanId })
+                }
+            }
+
+            if let matchedBatch {
+                let detailJSON = DomainReadOnlyQuery.beanDetail(
+                    batchId: matchedBatch.batch.id,
+                    batches: beanSnap.batches,
+                    beanMetadata: beanSnap.beanMetadata,
+                    batchMetadata: beanSnap.batchMetadata,
+                    preparation: beanSnap.preparation,
+                    todayEpochDay: beanSnap.todayEpochDay,
+                    metadataAvailable: beanSnap.metadataAvailable,
+                    preparationAvailable: beanSnap.preparationAvailable,
+                    curveNames: beanSnap.curveNames,
+                    defaultBean: beanSnap.defaultBean,
+                    capturedAtEpochMs: capturedAtMs,
+                    coffeeHubCache: beanSnap.coffeeHubCache
+                )
+                if let parsedBean = parseObject(detailJSON),
+                   (parsedBean["status"] as? String) == "available",
+                   let beanPayload = parsedBean["bean"] as? [String: Any] {
+                    beanDetailObj = beanPayload
+                    if let defaultCurveId = beanPayload["defaultCurveId"] as? String, !defaultCurveId.isEmpty {
+                        if CurveSequenceDocument.isSequenceId(defaultCurveId) {
+                            await proposals.recordSeenSequenceIds([defaultCurveId])
+                        } else {
+                            await proposals.recordSeenCurveIds([defaultCurveId])
+                        }
+                    }
+                }
+                await proposals.recordSeenBatchIds([matchedBatch.batch.id])
+                await proposals.recordSeenBeanIds([matchedBatch.batch.bean.id])
+            }
+        }
+
+        // 5. Compact milestone-preserving columnar telemetry (reuses cached samples & physics analysis).
+        let points = (try? await cache.samples(for: shotId) { try await ds.loadExtractionSamples(shotId: shotId) }) ?? []
+        let telemetryObj: [String: Any]
+        if !includeTelemetry {
+            telemetryObj = [
+                "status": "omitted",
+                "rawPointCount": points.count,
+                "returnedPoints": 0,
+                "hint": "Telemetry omitted (includeTelemetry=false). Call extraction_samples(shotId) if raw 10Hz 12-column inspection is needed.",
+            ]
+        } else if points.isEmpty {
+            telemetryObj = [
+                "status": "samples_unavailable",
+                "rawPointCount": 0,
+                "returnedPoints": 0,
+                "columns": ExtractionSamplesProjection.compactTelemetryColumns,
+                "rows": [] as [[Any]],
+            ]
+        } else {
+            let curveRef = await cache.curveRef(for: entry.observation.curveId) {
+                await self.resolvePhysicsCurveReference(curveId: entry.observation.curveId)
+            }
+            let cachedAnalysis = await cache.analysis(
+                for: shotId,
+                curveId: entry.observation.curveId,
+                points: points,
+                curveRef: curveRef
+            )
+            var compact = ExtractionSamplesProjection.compactColumnarTelemetry(
+                points: points,
+                maxSamples: maxTelemetryPoints,
+                physicsAnalysis: cachedAnalysis
+            )
+            compact["status"] = "available"
+            compact["rawPointCount"] = points.count
+            compact["legend"] = "tMs=elapsedMs, p=pressureBar, mf=machineFlowMlPerSec, w=waterMl, temp=temperatureC, sw=rawScaleWeightG, sf=scaleFlowGPerSec, bw=netBeverageWeightG"
+            compact["hint"] = "Compact milestone-preserving telemetry. Call extraction_samples(shotId, offset, limit) only if raw 10Hz 12-column inspection of a specific window is needed."
+            telemetryObj = compact
+        }
+
+        // 6. Machine context (boiler targets, compensation, preset slots).
+        let machineSnap = await dataSource.machineContextSnapshot()
+        await recordSeenFromMachineContext(machineSnap)
+        var machineContextObj: [String: Any] = [:]
+        if var parsedMC = parseObject(DomainReadOnlyQuery.machineContext(machineSnap, capturedAtEpochMs: capturedAtMs)) {
+            parsedMC.removeValue(forKey: "status")
+            parsedMC.removeValue(forKey: "dataOnly")
+            parsedMC.removeValue(forKey: "capturedAtEpochMs")
+            machineContextObj = parsedMC
+        }
+
+        // 7. Bottomless shot video alignment & #1..#9 calibrated keyframe timestamps.
+        let videoMeta = await dataSource.shotVideoReviewMetadata(shotId: shotId)
+        let shotVideoObj: [String: Any]
+        if let videoMeta {
+            let isCalibrated = videoMeta.hasVideo && videoMeta.timelineCalibrated
+            shotVideoObj = [
+                "hasVideo": videoMeta.hasVideo,
+                "timelineCalibrated": isCalibrated,
+                "clipDurationSeconds": videoMeta.clipDurationSeconds.map { Self.decimalNumber($0, decimals: 2) } ?? NSNull(),
+                "effectiveOffsetSeconds": videoMeta.effectiveOffsetSeconds.map { Self.decimalNumber($0, decimals: 2) } ?? NSNull(),
+                "keyframeTimestampsSeconds": isCalibrated
+                    ? videoMeta.keyframeTimestampsSeconds.map { Self.decimalNumber($0, decimals: 2) }
+                    : [NSDecimalNumber](),
+            ]
+        } else {
+            shotVideoObj = [
+                "hasVideo": false,
+                "timelineCalibrated": false,
+                "clipDurationSeconds": NSNull(),
+                "effectiveOffsetSeconds": NSNull(),
+                "keyframeTimestampsSeconds": [NSDecimalNumber](),
+            ]
+        }
+
+        await proposals.recordSeenShotIds([shotId])
+
+        let payload = Self.serializeObject([
+            "status": "available",
+            "dataOnly": true,
+            "capturedAtEpochMs": capturedAtMs,
+            "shotId": shotId,
+            "shot": shotObj,
+            ShotPhysicsSummary.JSONKey.physicsDiagnostics: physicsObj,
+            ShotConsistencyReport.JSONKey.consistencyReport: consistencyObj,
+            "curveRecipe": curveRecipeObj,
+            "beanDetail": beanDetailObj,
+            "telemetry": telemetryObj,
+            "machineContext": machineContextObj,
+            "shotVideo": shotVideoObj,
+        ])
+        return makeResult(call: call, json: payload)
+    }
+
     private func resolvePhysicsCurveReference(curveId: String?) async -> ShotPhysicsCurveReference? {
         guard let curveId, !curveId.isEmpty else { return nil }
         if let factory = await dataSource.factoryCurve(id: curveId) {
@@ -752,13 +1069,14 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
     private func recordSeenFromBeanDetail(_ json: String) async {
         guard let parsed = parseObject(json),
               (parsed["status"] as? String) == "available" else { return }
-        if let batchId = parsed["batchId"] as? String {
+        let source = (parsed["bean"] as? [String: Any]) ?? parsed
+        if let batchId = source["batchId"] as? String {
             await proposals.recordSeenBatchIds([batchId])
         }
-        if let beanId = parsed["beanId"] as? String {
+        if let beanId = source["beanId"] as? String {
             await proposals.recordSeenBeanIds([beanId])
         }
-        if let defaultCurveId = parsed["defaultCurveId"] as? String, !defaultCurveId.isEmpty {
+        if let defaultCurveId = source["defaultCurveId"] as? String, !defaultCurveId.isEmpty {
             if CurveSequenceDocument.isSequenceId(defaultCurveId) {
                 await proposals.recordSeenSequenceIds([defaultCurveId])
             } else {
@@ -1425,37 +1743,48 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         return num.int64Value
     }
 
+    private static func decimalNumber(_ value: Double, decimals: Int) -> NSDecimalNumber {
+        guard value.isFinite else { return NSDecimalNumber.zero }
+        let scale = pow(10.0, Double(decimals))
+        let scaled = Int64((value * scale).rounded())
+        return NSDecimalNumber(
+            mantissa: UInt64(scaled.magnitude),
+            exponent: Int16(-decimals),
+            isNegative: scaled < 0
+        )
+    }
+
     private static func serializeObject(_ obj: [String: Any]) -> String {
         AiWireJSON.encodeCanonicalArgumentsObject(obj) ?? DomainReadOnlyQuery.unavailableJSON()
     }
 
-    // MARK: - Canonical JSON Schemas for All 16 Tools
+    // MARK: - Canonical JSON Schemas for All 25 Tools (24 Local + 1 DeepSeek Web Search)
 
     private static func declaration(for name: AiToolName) -> AiCanonicalToolDeclaration {
         switch name {
         case .currentStatus:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Read-only snapshot of live coffee machine and Bluetooth scale status, telemetry freshness, and active alarms. Never controls hardware.",
+                description: "Read-only live coffee machine & scale status, freshness, and alarms. Never controls hardware.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"{"type":"object","properties":{}}"#)
             )
 
         case .machineContext:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Read-only snapshot of coffee machine settings, firmware version, weekly sleep schedule, and preset curve slots (kind: factory / local / advanced_preset / sequence / empty).",
+                description: "Read-only machine settings, firmware, weekly sleep schedule, and preset slots (factory / local / advanced_preset / sequence / empty).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"{"type":"object","properties":{}}"#)
             )
 
         case .curves:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Search and list local custom curves (schema 1-4), built-in advanced preset curves (`adv-preset-*`, origin=`advanced_preset`), and bundled factory curves (`factory-v3-*`), ordered `custom + advancedPresets + factory` (read-only, paged up to 10 items). Schema 4 curves emit `isAdvanced: true`, `mode: \"advanced\"`, `stageCount`, and nested `recipe` (`schema: 4`, `controlMode: \"mixed\"|\"flow\"|\"pressure\"|\"bloom\"`, `requiresScale`, `weightCompensationGrams`, `totalSafetyWaterBudgetMl`, full 1..20 `stages`; bloom stages omit `targetBar` and `targetMlPerSecond`).",
+                description: "Search/list custom (schema 1-4), built-in advanced preset (`adv-preset-*`, origin=`advanced_preset`), and factory (`factory-v3-*`) curves in `custom + advancedPresets + factory` order (read-only, <=10/page). Schema 4 emits `isAdvanced: true`, `mode: \"advanced\"`, `stageCount`, and `recipe` (1..20 `stages`; bloom omits `targetBar`/`targetMlPerSecond`).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
-                    "query": {"type": "string", "description": "Optional name or ID search filter (<= 100 chars)."},
+                    "query": {"type": "string", "description": "Optional name or ID filter (<= 100 chars)."},
                     "offset": {"type": "integer", "description": "Pagination offset (0..500)."},
                     "limit": {"type": "integer", "description": "Page size (1..10)."}
                   }
@@ -1466,12 +1795,12 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .customCurveDocument:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Primary read-only tool to inspect full recipe parameters—including target brew temperature, target beverage weight/yield, and per-stage pressure/flow/bloom/water profile—for local custom curves (`draft-*`, schema 1-4 with `isAdvanced: true` on schema 4), built-in advanced presets (`adv-preset-*`, returning `origin: \"advanced_preset\"`, `readOnly: true`, `isAdvanced: true`, `sourceId`, `sourceFingerprint`, and Schema 4 `copyTemplate` without `id`), AND bundled factory curves (`factory-v3-001`..`factory-v3-100`, returning read-only `copyTemplate` + `sourceFingerprint`).",
+                description: "Read full curve recipe (target brew temperature, target yield/weight, per-stage pressure/flow/bloom/water) for custom (`draft-*`, schema 1-4), built-in advanced presets (`adv-preset-*`, read-only Schema 4 `copyTemplate` + `sourceFingerprint`), and factory curves (`factory-v3-001`..`factory-v3-100`).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
-                    "id": {"type": "string", "description": "Curve ID (`draft-<uuid>` for custom curves, `adv-preset-*` for built-in advanced presets, or `factory-v3-001`..`factory-v3-100` for factory curves)."}
+                    "id": {"type": "string", "description": "Curve ID (`draft-<uuid>`, `adv-preset-*`, or `factory-v3-001`..`factory-v3-100`)."}
                   },
                   "required": ["id"]
                 }
@@ -1481,14 +1810,14 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .presentCurveCards:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Display up to 10 read-only curve recommendation cards from candidates returned by `curves` in this turn (`writes: false`). Pass an empty `cards` array to clear.",
+                description: "Display up to 10 read-only curve recommendation cards from prior `curves` results in this turn (`writes: false`). Pass empty `cards` to clear.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
                     "cards": {
                       "type": "array",
-                      "description": "Up to 10 curve cards verified from prior `curves` results.",
+                      "description": "Up to 10 curve cards from prior `curves` results.",
                       "items": {
                         "type": "object",
                         "properties": {
@@ -1507,7 +1836,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .beanInventory:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Search and list coffee bean batches, balances, specialty v3 metadata, freshness phase, cost, and current preparation dose (read-only).",
+                description: "Search/list coffee bean batches, balances, v3/v4 metadata, freshness phase, cost, and current preparation dose (read-only).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1525,7 +1854,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .beanDetail:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Read full untruncated specialty v3 archive details for a specific coffee bean batch by `batchId`.",
+                description: "Read full untruncated specialty v3/v4 archive details for a bean batch by `batchId`.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1540,7 +1869,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .beanLedger:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Read append-only coffee bean inventory ledger events (INITIAL, BREW, ADJUST, REVERT) newest first, optionally filtered by batchId, beanId, or shotId.",
+                description: "Read append-only bean inventory ledger events (INITIAL, BREW, ADJUST, REVERT) newest first, optionally filtered by batchId/beanId/shotId.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1558,7 +1887,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .curveSequences:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Search and list preset and user multi-stage curve sequences (auto-pour / custom-group), including channeling risk indicators.",
+                description: "Search/list preset and user multi-stage curve sequences (auto-pour / custom-group) with channeling risk indicators.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1590,17 +1919,17 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .extractionHistory:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "List saved extraction observations, tasting notes, smoothed `physicsDiagnostics` summaries, and same-curve `consistencyReport` baselines (authoritative status, stopReason, curveId, curveName, slot, slotLabel, duration, finalWeightGrams, bean/grind/taste notes, plus `firstDripSeconds`, `meanPuckResistance`, `resistanceSlopePerSec`, `transientChannelSpikeCount`, `machinePlusPuckRetentionMl`, `steadyStateTempDriftC`, and `consistencyReport`), optionally filtered by exact `shotId`, curve, bean, or timestamps. Pass `shotId` to fetch one specific shot directly; omit `limit` or pass 10..200 for comparison lookups (default 50, max 200) and avoid repeating identical calls.",
+                description: "List saved shots with authoritative status, stopReason, curveId, curveName, slotLabel, duration, finalWeightGrams, bean/tasting notes, `physicsDiagnostics`, and `consistencyReport`. Filter by exact `shotId`, curve, bean, or timestamps (default limit=50, max 200; omit or pass 50..200 and avoid repeating calls).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
-                    "shotId": {"type": "string", "description": "Optional exact shotId filter to fetch one specific extraction directly."},
+                    "shotId": {"type": "string", "description": "Optional exact shotId filter."},
                     "curveId": {"type": "string"},
                     "beanId": {"type": "string"},
                     "beanQuery": {"type": "string"},
                     "offset": {"type": "integer", "description": "Pagination offset (default 0)."},
-                    "limit": {"type": "integer", "description": "Page size (1..200, default 50; omit or pass 50..200 to fetch broad history in fewer calls)."},
+                    "limit": {"type": "integer", "description": "Page size (1..200, default 50)."},
                     "sinceMs": {"type": "integer"},
                     "untilMs": {"type": "integer"},
                     "updatedSinceMs": {"type": "integer"}
@@ -1612,14 +1941,31 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .extractionSamples:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Read stored 12-column in-shot (0x80) time-series telemetry samples and smoothed `physicsDiagnostics` summary for a saved extraction shot (`shotId`). Returns up to 500 rows per call (default limit=500; omit limit or pass 500 to read a full shot in one call instead of small pages). Check `extraction_history` for authoritative completion `status`, `stopReason`, `curveId`, and `slotLabel`.",
+                description: "Read raw 12-column in-shot (0x80) telemetry samples and `physicsDiagnostics` for `shotId` (default limit=500, 1..500). Prefer `shot_review_dossier` first for single-shot review; check `extraction_history` for authoritative completion status/stopReason.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
                     "shotId": {"type": "string", "description": "Saved extraction shot ID."},
-                    "offset": {"type": "integer", "description": "Row offset into stored telemetry samples (default 0)."},
-                    "limit": {"type": "integer", "description": "Rows per page (1..500, default 500; omit or pass 500 to fetch a full shot in 1 call)."}
+                    "offset": {"type": "integer", "description": "Row offset (default 0)."},
+                    "limit": {"type": "integer", "description": "Rows per page (1..500, default 500)."}
+                  },
+                  "required": ["shotId"]
+                }
+                """#)
+            )
+
+        case .shotReviewDossier:
+            return AiCanonicalToolDeclaration(
+                name: name.rawValue,
+                description: "Primary single-call bundle for deep single-shot review (`shotId`). Returns authoritative `shot` metadata (status, stopReason, curveId, curveName, slotLabel, duration, finalWeightGrams, notes, stageMarkers), `physicsDiagnostics`, `consistencyReport`, linked `curveRecipe`, linked `beanDetail`, compact milestone-preserving `telemetry` (30..300 points, default 180), `machineContext`, and `shotVideo` (`hasVideo`, `timelineCalibrated`, `#1..#9` `keyframeTimestampsSeconds`). Call FIRST for single-shot review.",
+                parametersJSONSchema: normalizeParametersJSONSchema(#"""
+                {
+                  "type": "object",
+                  "properties": {
+                    "shotId": {"type": "string", "description": "Saved extraction shot ID."},
+                    "includeTelemetry": {"type": "boolean", "description": "Include compact milestone-preserving telemetry (default true)."},
+                    "maxTelemetryPoints": {"type": "integer", "description": "Compact telemetry sample budget (30..300, default 180)."}
                   },
                   "required": ["shotId"]
                 }
@@ -1629,15 +1975,15 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeCustomCurve:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Stage a validated custom curve draft (`create`, `replace`, `copy_from_factory`, or `transcribe_screenshot`; optional `curve.category` in 深烘/中烘/浅烘/超萃) for user confirmation in the native editor. Supports legacy schema 1-3 AND advanced schema 4 (`schema: 4`, omit `configuration`, provide `advancedProfile` with `compensationHundredthsGram` and 1..20 `stages` using `action` in `pressure_constant`/`pressure_follow`/`flow`/`bloom` and `exitType` in `weight`/`time`/`water`). `copy_from_factory` accepts both `factory-v3-*` and `adv-preset-*` `sourceId`. ANTI-DEGRADATION: never replace an existing schema 4 advanced curve with a legacy schema 1-3 payload—keep schema 4 with `advancedProfile`, or use `propose_curve_meta` to rename/recategorize. Never saves directly.",
+                description: "Stage a custom curve draft (`create`, `replace`, `copy_from_factory`, `transcribe_screenshot`; optional category 深烘/中烘/浅烘/超萃) for editor confirmation. Supports schema 1-3 and schema 4 (`advancedProfile`, 1..20 stages). `copy_from_factory` accepts `factory-v3-*` and `adv-preset-*`. Never downgrade an existing schema 4 curve on `replace` (use `propose_curve_meta` to rename/recategorize). Never saves directly.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
                     "operation": {"type": "string", "enum": ["create", "replace", "copy_from_factory", "transcribe_screenshot"]},
-                    "targetId": {"type": "string", "description": "Existing custom `draft-<uuid>` ID for `replace`."},
+                    "targetId": {"type": "string", "description": "Existing `draft-<uuid>` ID for `replace`."},
                     "sourceId": {"type": "string", "description": "Source ID (`factory-v3-001`..`factory-v3-100` or `adv-preset-*`) for `copy_from_factory`."},
-                    "curve": {"type": "object", "description": "Curve JSON object without `id` (schema 1-3 or schema 4 with `advancedProfile`)."},
+                    "curve": {"type": "object", "description": "Curve JSON without `id` (schema 1-3 or schema 4 with `advancedProfile`)."},
                     "transcription": {"type": "object"}
                   },
                   "required": ["operation"]
@@ -1648,7 +1994,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeBeanEntry:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Stage a validated bean batch or v3 metadata draft (`create_bean_batch`, `add_batch_to_bean`, `edit_bean_batch`, `update_bean_flavor`) for user confirmation in the native editor. `defaultCurveId` accepts `draft-*`, `adv-preset-*`, `factory-v3-*`, `seq-*`, `seq-preset-*`, or `null` to unbind. In `edit_bean_batch`, pass `null` to clear an optional field. Never saves directly.",
+                description: "Stage a bean batch or metadata draft (`create_bean_batch`, `add_batch_to_bean`, `edit_bean_batch`, `update_bean_flavor`) for editor confirmation. `defaultCurveId` accepts `draft-*`, `adv-preset-*`, `factory-v3-*`, `seq-*`, `seq-preset-*`, or `null`. Pass `null` in `edit_bean_batch` to clear optional fields. Never saves directly.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1684,7 +2030,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
                     "currency": {"type": "string"},
                     "storageStatus": {"type": "string"},
                     "remark": {"type": "string"},
-                    "defaultCurveId": {"type": "string", "description": "Bindable curve/sequence ID (`draft-*`, `adv-preset-*`, `factory-v3-*`, `seq-*`, `seq-preset-*`), or `null` to unbind."}
+                    "defaultCurveId": {"type": "string", "description": "Bindable curve/sequence ID (`draft-*`, `adv-preset-*`, `factory-v3-*`, `seq-*`, `seq-preset-*`), or `null`."}
                   },
                   "required": ["operation"]
                 }
@@ -1694,7 +2040,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeBeanStockAdjust:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Propose stock correction (`set_remaining` or `delta` grams) for 1..10 bean batches seen in this turn. User confirms directly on the card with inline Undo.",
+                description: "Propose stock correction (`set_remaining` or `delta` grams) for 1..10 bean batches seen in this turn (card confirmation with inline Undo).",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1728,7 +2074,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeBeanLifecycle:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Propose bean batch lifecycle updates (`mark_done`, `restore`, `delete` with explicit `batchIds` 1..20) or default bean changes (`set_default_bean`, `clear_default_bean`). Requires explicit user confirmation with inline Undo.",
+                description: "Propose bean lifecycle (`mark_done`, `restore`, `delete` for 1..20 `batchIds`) or default bean updates (`set_default_bean`, `clear_default_bean`) with user confirmation and Undo.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1749,7 +2095,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeBeanPreparation:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Propose setting (`prepare`) or clearing (`clear`) the next-cup prepared bean dose (does not deduct stock until brew). Requires user confirmation with inline Undo.",
+                description: "Propose setting (`prepare`) or clearing (`clear`) next-cup prepared bean dose (deducts on brew). Card confirmation with Undo.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1766,7 +2112,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeCurveSequence:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Stage a validated multi-stage curve sequence draft (`create`, `replace`, `copy_from_preset`) for user confirmation in the native editor. Advanced curves (schema 4 / `adv-preset-*`) cannot be used inside curve sequences. Never saves directly.",
+                description: "Stage a multi-stage curve sequence draft (`create`, `replace`, `copy_from_preset`) for editor confirmation. Schema 4 / `adv-preset-*` curves cannot be used in sequences. Never saves directly.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1784,7 +2130,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeBrewReview:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Stage a validated tasting review draft for an existing extraction shot (`shotId`, `rating` 1/3/5, `grind` <= 160 single-line chars; pass `null` to clear a field) for user confirmation in the native editor. Never saves directly.",
+                description: "Stage a tasting review draft for a shot (`shotId`, `rating` 1/3/5, `grind` <= 160 single-line chars; `null` clears a field) for editor confirmation. Never saves directly.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1806,7 +2152,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeShotCleanup:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Propose deleting 1..10 non-active historical extraction shots (`shotIds` or `shotId`) with optional bean stock refund (`revertBeans`, default true). Requires destructive user confirmation with lossless inline Undo.",
+                description: "Propose deleting 1..10 non-active historical shots (`shotIds` or `shotId`) with optional bean refund (`revertBeans`, default true). Destructive confirmation with Undo.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1822,7 +2168,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeCurveMeta:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Propose renaming or changing category (`深烘`/`中烘`/`浅烘`/`超萃`, or `null` to clear) of an editable custom `draft-*` curve (schema 1-4; preserves `advancedProfile` on schema 4 curves). Built-in `adv-preset-*` and `factory-v3-*` curves cannot be renamed directly. User confirms directly on the card with inline Undo.",
+                description: "Propose renaming or changing category (深烘/中烘/浅烘/超萃, or `null`) of a custom `draft-*` curve (schema 1-4; preserves `advancedProfile`). Built-in `adv-preset-*` and `factory-v3-*` cannot be renamed. Card confirmation with Undo.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1839,7 +2185,7 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposeDeleteCurveOrSequence:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Propose soft-deleting a user custom curve (`draft-*`) or user sequence (`seq-*`). Built-in factory curves (`factory-v3-*`), built-in advanced presets (`adv-preset-*`), and preset sequences (`seq-preset-*`) cannot be deleted. Requires destructive user confirmation with inline Undo.",
+                description: "Propose soft-deleting a user custom curve (`draft-*`) or sequence (`seq-*`). Built-in `factory-v3-*`, `adv-preset-*`, and `seq-preset-*` cannot be deleted. Destructive confirmation with Undo.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
@@ -1854,13 +2200,13 @@ public struct AiToolRegistry: AiToolExecutor, Sendable {
         case .proposePresetSlot:
             return AiCanonicalToolDeclaration(
                 name: name.rawValue,
-                description: "Propose binding or clearing a Home quick-start preset slot (`A`..`D` or `1`..`4`; pass `curveId: null` to clear). Accepts `draft-*`, `adv-preset-*`, `factory-v3-*`, `seq-*`, or `seq-preset-*` seen in this turn. User confirms directly on the card with inline Undo.",
+                description: "Propose binding/clearing Home preset slot (`A`..`D` or `1`..`4`; `curveId: null` clears). Accepts seen `draft-*`, `adv-preset-*`, `factory-v3-*`, `seq-*`, or `seq-preset-*`. Card confirmation with Undo.",
                 parametersJSONSchema: normalizeParametersJSONSchema(#"""
                 {
                   "type": "object",
                   "properties": {
                     "slot": {"type": "string", "description": "Home preset slot A, B, C, or D (or 1..4)."},
-                    "curveId": {"type": "string", "description": "Exact curve (`draft-*`, `adv-preset-*`, `factory-v3-*`) or sequence (`seq-*`, `seq-preset-*`) ID seen in this turn, or null to clear."}
+                    "curveId": {"type": "string", "description": "Seen curve (`draft-*`, `adv-preset-*`, `factory-v3-*`) or sequence (`seq-*`, `seq-preset-*`) ID, or null to clear."}
                   },
                   "required": ["slot", "curveId"]
                 }

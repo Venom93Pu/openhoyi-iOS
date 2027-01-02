@@ -63,10 +63,70 @@ struct AiTopControlBarView: View {
             .padding(.vertical, 6)
             .frame(minHeight: 56)
 
+            if let scopedShotId = viewModel.activeSessionScopeShotId {
+                HoyiHairlineDivider()
+                perShotSessionScopeBar(shotId: scopedShotId)
+            }
+
             HoyiHairlineDivider()
         }
         .hoyiChromeMaterial(photoWallpaper: false, edges: .top)
         .hoyiHaptic(.selection, trigger: selectionHapticTick)
+        .hoyiTypeBoundary()
+    }
+
+    // MARK: - Per-Shot Session Scope Bar
+
+    private func perShotSessionScopeBar(shotId: String) -> some View {
+        let shotLabel = viewModel.activeSessionScopeLabel(zh: strings.language == .chinese)
+            ?? strings.bi("指定单杯记录", "Selected Shot")
+
+        return HStack(spacing: isNarrow ? 6 : 10) {
+            HStack(spacing: 5) {
+                Image(systemName: "cup.and.saucer.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(strings.bi("本杯独立复盘", "Shot Session"))
+                    .hoyiTypography(.navBottomLabel, weightOverride: 700, singleLine: true)
+            }
+            .foregroundStyle(theme.pressure)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(theme.pressure.opacity(theme.isDark ? 0.18 : 0.10))
+            )
+            .fixedSize(horizontal: true, vertical: false)
+
+            Text(verbatim: shotLabel)
+                .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                .foregroundStyle(theme.ink)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 4)
+
+            Button {
+                selectionHapticTick &+= 1
+                Task { await viewModel.switchToGlobalSession() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(strings.bi("切回通用对话", "General Chat"))
+                        .hoyiTypography(.caption, weightOverride: 550, singleLine: true)
+                }
+                .padding(.horizontal, 10)
+                .hoyiTouchTarget()
+            }
+            .buttonStyle(.hoyiSubtle(shape: .capsule))
+            .accessibilityIdentifier("ai_switch_to_global_session_button")
+        }
+        .padding(.horizontal, isNarrow ? 10 : 16)
+        .padding(.vertical, 2)
+        .frame(minHeight: CGFloat(HoyiFontPolicy.minTouchTargetPt))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ai_scoped_shot_context_banner")
+        .accessibilityValue(shotId)
         .hoyiTypeBoundary()
     }
 
@@ -309,7 +369,9 @@ struct AiTopControlBarView: View {
                 onStartNewSession()
             } label: {
                 Label(
-                    strings.bi("新建对话", "New Conversation"),
+                    viewModel.activeSessionScopeShotId != nil
+                        ? strings.bi("清空本杯对话", "Clear Shot Session")
+                        : strings.bi("新建对话", "New Conversation"),
                     systemImage: "square.and.pencil"
                 )
             }

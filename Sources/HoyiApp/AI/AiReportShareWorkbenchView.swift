@@ -63,6 +63,8 @@ struct AiReportShareWorkbenchView: View {
     @State private var selectedReportId: String?
     @State private var selectedShotId: String?
     @State private var loadedSamplesByShotId: [String: [ShotPoint]] = [:]
+    @State private var loadedKeyframesByCacheKey: [String: [AiReportPosterKeyframeImage]] = [:]
+    @State private var isExtractingKeyframes: Bool = false
     @State private var shopSignature: String
     @State private var lastSavedShopSignature: String
     @State private var didEditShopSignature: Bool = false
@@ -108,17 +110,20 @@ struct AiReportShareWorkbenchView: View {
             return nil
         }()
 
+        let initialHasReadyVideo = resolvedShotId.map { store.hasReadyShotVideo(forShotId: $0) } ?? false
         var defaultOptions = AiReportShareOptions(
             theme: store.shotShareOptions.theme,
             includeShotCurve: resolvedShotId != nil,
             includeBeanAndTasting: resolvedShotId != nil,
             includePhysicsSummary: resolvedShotId != nil,
-            includeSignature: store.shotShareOptions.showSignature
+            includeSignature: store.shotShareOptions.showSignature,
+            includeShotVideoKeyframes: initialHasReadyVideo
         )
         if resolvedShotId == nil {
             defaultOptions.includeShotCurve = false
             defaultOptions.includeBeanAndTasting = false
             defaultOptions.includePhysicsSummary = false
+            defaultOptions.includeShotVideoKeyframes = false
         }
         _options = State(initialValue: defaultOptions)
         _selectedShotId = State(initialValue: resolvedShotId)
@@ -207,6 +212,29 @@ struct AiReportShareWorkbenchView: View {
         return loadedSamplesByShotId[id] ?? []
     }
 
+    private var selectedShotVideoSignature: String? {
+        guard let id = selectedShotId else { return nil }
+        return store.readyShotVideoSignature(forShotId: id)
+    }
+
+    private var selectedShotHasReadyVideo: Bool {
+        selectedShotVideoSignature != nil
+    }
+
+    private var keyframeExtractionKey: String? {
+        guard let shotId = selectedShotId,
+              let videoSig = selectedShotVideoSignature else {
+            return nil
+        }
+        let reportToken = activeReportItem?.id ?? "primary"
+        return "\(shotId)|\(videoSig)|\(reportToken)|\(store.language.rawValue)"
+    }
+
+    private var selectedShotVideoKeyframes: [AiReportPosterKeyframeImage] {
+        guard let key = keyframeExtractionKey else { return [] }
+        return loadedKeyframesByCacheKey[key] ?? []
+    }
+
     private var recentSelectableShots: [ShotHistoryEntry] {
         let nonEmpty = store.baseVisibleHistoryEntries.filter {
             $0.status == .ended && !store.emptySampleHistoryIds.contains($0.id)
@@ -231,11 +259,13 @@ struct AiReportShareWorkbenchView: View {
         return formatter.string(from: Date(timeIntervalSince1970: Double(effectiveCreatedAtMs) / 1_000.0))
     }
 
-    private var renderKey: String {
+    private var renderRequestKey: String {
         let shotToken = selectedShotId ?? "none"
         let sampleCount = selectedShotSamples.count
         let reportToken = activeReportItem?.id ?? "primary"
-        return "\(reportToken)|\(shotToken)|\(sampleCount)|\(options.theme.rawValue)|\(options.includeShotCurve)|\(options.includeBeanAndTasting)|\(options.includePhysicsSummary)|\(options.includeSignature)|\(shopSignature)|\(store.chartAdaptiveSmoothingEnabled)|\(store.language.rawValue)"
+        let videoSig = selectedShotVideoSignature ?? "novideo"
+        let keyframeCount = selectedShotVideoKeyframes.count
+        return "\(reportToken)|\(shotToken)|\(sampleCount)|\(videoSig)|\(options.theme.rawValue)|\(options.includeShotCurve)|\(options.includeBeanAndTasting)|\(options.includePhysicsSummary)|\(options.includeShotVideoKeyframes)|\(keyframeCount)|\(options.includeSignature)|\(shopSignature)|\(store.chartAdaptiveSmoothingEnabled)|\(store.language.rawValue)"
     }
 
     var body: some View {
@@ -278,13 +308,66 @@ struct AiReportShareWorkbenchView: View {
                     .accessibilityIdentifier("ai_report_share_close_button")
                 }
             }
+            .onChange(of: selectedShotId) { _, newShotId in
+                if let newShotId {
+                    options.includeShotVideoKeyframes = store.hasReadyShotVideo(forShotId: newShotId)
+                } else {
+                    options.includeShotVideoKeyframes = false
+                }
+            }
+            .onChange(of: selectedShotHasReadyVideo) { _, hasVideo in
+                if !hasVideo {
+                    options.includeShotVideoKeyframes = false
+                }
+            }
             .task(id: selectedShotId) {
                 guard let shotId = selectedShotId, loadedSamplesByShotId[shotId] == nil else { return }
                 let fetched = await store.loadShotSamples(shotId: shotId)
                 guard !Task.isCancelled else { return }
                 loadedSamplesByShotId[shotId] = fetched
             }
-            .task(id: renderKey) {
+            .task(id: keyframeExtractionKey) {
+                guard let key = keyframeExtractionKey,
+                      let shotId = selectedShotId,
+                      loadedKeyframesByCacheKey[key] == nil else {
+                    return
+                }
+                isExtractingKeyframes = true
+                defer { isExtractingKeyframes = false }
+
+                let samples: [ShotPoint]
+                if let cached = loadedSamplesByShotId[shotId] {
+                    samples = cached
+                } else {
+                    let fetched = await store.loadShotSamples(shotId: shotId)
+                    guard !Task.isCancelled else { return }
+                    loadedSamplesByShotId[shotId] = fetched
+                    samples = fetched
+                }
+
+                let physicsSummary: ShotPhysicsSummary? = {
+                    guard let shot = selectedShotEntry, !samples.isEmpty else { return nil }
+                    return ShotPhysicsDiagnostics.analyze(
+                        points: samples,
+                        curve: store.physicsCurveReference(for: shot.curveId)
+                    ).summary
+                }()
+
+                let frames = await store.extractPosterShotVideoKeyframes(
+                    shotId: shotId,
+                    reportText: effectiveMarkdownBody,
+                    maxCount: 4,
+                    isChinese: store.language == .chinese,
+                    samples: samples,
+                    physicsSummary: physicsSummary
+                )
+                guard !Task.isCancelled else { return }
+                if loadedKeyframesByCacheKey.count >= 3 {
+                    loadedKeyframesByCacheKey.removeAll()
+                }
+                loadedKeyframesByCacheKey[key] = frames
+            }
+            .task(id: renderRequestKey) {
                 if renderedImage != nil {
                     try? await Task.sleep(for: .milliseconds(180))
                     guard !Task.isCancelled else { return }
@@ -584,9 +667,14 @@ struct AiReportShareWorkbenchView: View {
                         options.includeSignature.toggle()
                     }
                 }
+
+                videoKeyframesOptionRow.hoyiTypeBoundary()
             }
 
-            if options.includeShotCurve || options.includeBeanAndTasting || options.includePhysicsSummary {
+            if options.includeShotCurve
+                || options.includeBeanAndTasting
+                || options.includePhysicsSummary
+                || options.includeShotVideoKeyframes {
                 HoyiHairlineDivider()
                 attachedShotSelectorRow
             }
@@ -671,6 +759,50 @@ struct AiReportShareWorkbenchView: View {
                     didEditShopSignature = true
                 }
         }
+    }
+
+    private var videoKeyframesOptionRow: some View {
+        let isAvailable = selectedShotHasReadyVideo
+        let isOn = isAvailable && options.includeShotVideoKeyframes
+        return Button {
+            guard isAvailable else { return }
+            options.includeShotVideoKeyframes.toggle()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 15, weight: .medium))
+                Text(strings.bi("无底关键帧", "Video Keyframes"))
+                    .hoyiTypography(.caption, weightOverride: isOn ? 700 : 500, singleLine: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
+                if !isAvailable {
+                    Text(strings.bi("暂无本地视频", "No local video"))
+                        .hoyiTypography(.navBottomLabel, singleLine: true)
+                        .foregroundStyle(theme.muted)
+                } else if isExtractingKeyframes {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else if !selectedShotVideoKeyframes.isEmpty {
+                    Text(strings.bi(
+                        "\(selectedShotVideoKeyframes.count) 帧",
+                        selectedShotVideoKeyframes.count == 1 ? "1 frame" : "\(selectedShotVideoKeyframes.count) frames"
+                    ))
+                    .hoyiTypography(.navBottomLabel, weightOverride: 550, singleLine: true)
+                    .foregroundStyle(isOn ? theme.primary : theme.muted)
+                    .monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .hoyiTouchTarget(minWidth: 48, minHeight: 48)
+        }
+        .buttonStyle(isOn
+            ? .hoyiTinted(shape: .rounded(theme.innerCellRadius))
+            : .hoyiSubtle(shape: .rounded(theme.innerCellRadius)))
+        .disabled(!isAvailable)
+        .opacity(isAvailable ? 1.0 : 0.55)
+        .accessibilityIdentifier("ai_report_toggle_video_keyframes")
     }
 
     private func optionChip(
@@ -762,6 +894,7 @@ struct AiReportShareWorkbenchView: View {
                         options.includeShotCurve = false
                         options.includeBeanAndTasting = false
                         options.includePhysicsSummary = false
+                        options.includeShotVideoKeyframes = false
                         showingShotPickerSheet = false
                     } label: {
                         HStack(spacing: 10) {
@@ -787,9 +920,13 @@ struct AiReportShareWorkbenchView: View {
                     } else {
                         ForEach(recentSelectableShots, id: \.id) { shot in
                             let isSelected = selectedShotId == shot.id
+                            let hasVideo = store.hasReadyShotVideo(forShotId: shot.id)
                             Button {
                                 selectedShotId = shot.id
-                                if !options.includeShotCurve && !options.includeBeanAndTasting && !options.includePhysicsSummary {
+                                if !options.includeShotCurve
+                                    && !options.includeBeanAndTasting
+                                    && !options.includePhysicsSummary
+                                    && !hasVideo {
                                     options.includeShotCurve = true
                                 }
                                 showingShotPickerSheet = false
@@ -809,6 +946,12 @@ struct AiReportShareWorkbenchView: View {
                                             .monospacedDigit()
                                     }
                                     Spacer(minLength: 4)
+                                    if hasVideo {
+                                        Image(systemName: "video.fill")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(isSelected ? theme.primary : theme.muted)
+                                            .accessibilityLabel(strings.bi("含无底视频", "Has bottomless video"))
+                                    }
                                 }
                                 .padding(.horizontal, 14)
                                 .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
@@ -863,7 +1006,8 @@ struct AiReportShareWorkbenchView: View {
             shotInput: shotInput,
             physicsSummary: physicsSummary,
             shopSignature: trimmedSig.isEmpty ? nil : trimmedSig,
-            language: store.language
+            language: store.language,
+            shotVideoKeyframes: options.includeShotVideoKeyframes ? selectedShotVideoKeyframes : []
         )
     }
 

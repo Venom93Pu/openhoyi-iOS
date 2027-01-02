@@ -2484,6 +2484,7 @@ final class AppShellStore {
             _ = try await history.delete(id: id)
             try? await history.deleteSamples(id: id)
             await shotCaptureCoordinator?.deleteMedia(forShotId: id)
+            await cleanupPerShotAiSession(forShotId: id)
             await refreshHistory()
             notifyCloudDriveLocalChange(reason: "delete_history")
         } catch {
@@ -2527,6 +2528,9 @@ final class AppShellStore {
         do {
             let deletedIds = try await history.deleteBatch(ids: Set(targetIds))
             guard shotHistoryStore === history else { return deletedIds.count }
+            for deletedId in deletedIds {
+                await cleanupPerShotAiSession(forShotId: deletedId)
+            }
             await refreshHistory()
             return deletedIds.count
         } catch {

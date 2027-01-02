@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import HoyiAI
 import HoyiData
@@ -5,6 +6,12 @@ import HoyiDiagnostics
 import HoyiPresentation
 import HoyiProtocol
 import HoyiSession
+#if canImport(Darwin)
+import Darwin
+#endif
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - AppShellStore M5b HOYI.AI Lifecycle, Routing & Read-Only Bridge
 
@@ -59,58 +66,487 @@ extension AppShellStore {
 
     // MARK: - Single-Point Sheet Routing & Deep-Analysis Entry Points
 
+    /// Fast O(1) lookup backed by `AppAiCoordinator`'s in-memory `perShotAiSessionIds` cache
+    /// (refreshed on bootstrap, after turns, after session clear, after shot delete, and after sync).
+    func hasPerShotAiSession(shotId: String) -> Bool {
+        aiCoordinator?.hasPerShotAiSession(shotId: shotId) ?? false
+    }
+
+    /// Switches HOYI.AI into `shotId`'s independent encrypted session, sets focused shot context,
+    /// opens the AI workbench, and only auto-sends the deep-review prompt when `autoPromptIfEmpty == true`
+    /// AND the shot session has no existing transcript yet; otherwise opens straight into the existing
+    /// conversation so the user can keep chatting cleanly.
+    func openPerShotAiSession(shotId: String, autoPromptIfEmpty: Bool = false) {
+        guard ExtractionSamplesProjection.isValidShotId(shotId) else { return }
+        let sessionExists = hasPerShotAiSession(shotId: shotId)
+        let shouldPrompt = autoPromptIfEmpty && !sessionExists
+        let prompt = shouldPrompt ? buildShotDeepAnalysisPrompt(forShotId: shotId) : nil
+        openAiWorkbench(
+            contextShotId: shotId,
+            completionShotId: nil,
+            initialSection: .chat,
+            initialPrompt: prompt,
+            sessionScopeShotId: shotId,
+            autoSendPromptIfEmpty: shouldPrompt
+        )
+        if !sessionExists {
+            Task { @MainActor [weak self] in
+                _ = await self?.aiCoordinator?.prepareShotVisualAttachments(
+                    forShotId: shotId,
+                    resetDismissed: true
+                )
+            }
+        }
+    }
+
+    /// Loads the shot's local cached 3×3 bottomless keyframe sheet or cross-device synced preview JPEG
+    /// for 1-tap full-screen lightbox viewing from History.
+    func loadLatestShotContactSheetLightboxItem(forShotId shotId: String) -> AiImagePreviewLightboxItem? {
+        guard ExtractionSamplesProjection.isValidShotId(shotId) else { return nil }
+
+        let imageData: Data? = {
+            if let sheetURL = (shotCaptureCoordinator?.mediaStore ?? shotMediaStore)?.keyframeSheetURL(forShotId: shotId),
+               let localSheet = Self.readRegularFileNoSymlink(at: sheetURL, maxBytes: 4 * 1024 * 1024),
+               !localSheet.isEmpty {
+                return localSheet
+            }
+            if let transcript = aiCoordinator?.transcript {
+                for message in transcript.reversed() {
+                    if let ref = message.attachmentPreviews.last(where: { $0.shotId == shotId && $0.kind == .shotContactSheet }),
+                       let data = loadShotAttachmentPreviewImageData(ref: ref),
+                       !data.isEmpty {
+                        return data
+                    }
+                }
+            }
+            let slug = Self.shotAttachmentSlug(forShotId: shotId)
+            return Self.findLatestSyncedContactSheetPreview(
+                forShotSlug: slug,
+                in: sandbox
+            )
+        }()
+
+        guard let imageData, !imageData.isEmpty else { return nil }
+        let entry = historyEntries.first(where: { $0.id == shotId })
+        let curveName = entry.flatMap { resolveCurveDisplayName(for: $0.curveId) }
+        let title = language == .chinese ? "无底萃取 3×3 关键帧" : "Bottomless 3×3 Keyframes"
+        let subtitle: String? = {
+            if let curveName, let weightH = entry?.weightHundredthsGram, weightH > 0 {
+                return "\(curveName) · \(String(format: "%.1fg", Double(weightH) / 100.0))"
+            }
+            return curveName
+        }()
+        return AiImagePreviewLightboxItem(
+            id: "contact_sheet_\(shotId)",
+            title: title,
+            subtitle: subtitle,
+            imageData: imageData,
+            shotId: shotId
+        )
+    }
+
+    /// Deletes all encrypted per-shot AI session slots belonging to a removed shot and refreshes the cache.
+    func cleanupPerShotAiSession(forShotId shotId: String) async {
+        guard ExtractionSamplesProjection.isValidShotId(shotId) else { return }
+        await aiCoordinator?.deletePerShotSessions(forShotId: shotId)
+    }
+
     func openAiWorkbench(
         contextShotId: String? = nil,
         completionShotId: String? = nil,
         initialSection: AiWorkbenchSheetRequest.InitialSection = .chat,
-        initialPrompt: String? = nil
+        initialPrompt: String? = nil,
+        sessionScopeShotId: String? = nil,
+        autoSendPromptIfEmpty: Bool = false
     ) {
         let validContext = contextShotId.flatMap { ExtractionSamplesProjection.isValidShotId($0) ? $0 : nil }
         let validCompletion = completionShotId.flatMap { ExtractionSamplesProjection.isValidShotId($0) ? $0 : nil }
-        let explicitShotScope = validContext ?? validCompletion
+        let validSessionScope = sessionScopeShotId.flatMap { ExtractionSamplesProjection.isValidShotId($0) ? $0 : nil }
+        let explicitShotScope = validSessionScope ?? validContext ?? validCompletion
         if explicitShotScope != nil || aiCoordinator?.isStreaming != true {
             aiCoordinator?.setContextShotScope(explicitShotScope)
         }
         aiCoordinator?.setWorkbenchPresented(true)
         activeAiWorkbenchRequest = AiWorkbenchSheetRequest(
-            contextShotId: validContext,
+            contextShotId: validContext ?? validSessionScope,
             completionShotId: validCompletion,
             initialSection: initialSection,
-            initialPrompt: initialPrompt
+            initialPrompt: initialPrompt,
+            sessionScopeShotId: validSessionScope,
+            autoSendPromptIfEmpty: autoSendPromptIfEmpty
         )
     }
 
-    /// Opens HOYI.AI scoped strictly to one exact historical `shotId` ("AI 深入分析本杯").
-    /// When the shot has a ready extraction video and deep-review auto-attach is enabled, lazily
-    /// prepares and stages the 3×3 bottomless keyframe contact sheet (+ optional spike close-up)
-    /// into the composer draft strip (or surfaces a gentle non-blocking hint on text-only models).
+    /// Opens HOYI.AI routed into `shotId`'s independent encrypted per-shot session ("AI 深入分析本杯").
+    /// When the shot session has no existing transcript yet, prefills the deep-review prompt and lazily
+    /// stages the 3×3 bottomless keyframe contact sheet (+ optional spike close-up) into the composer
+    /// draft strip without polluting the global chat.
     func openAiDeepAnalysis(forShotId shotId: String) {
         guard ExtractionSamplesProjection.isValidShotId(shotId) else { return }
-        let hasReadyVideo = mediaRecord(forShotId: shotId)?.transferState == .ready
-            && shotVideoFileURL(forShotId: shotId) != nil
-        let shouldAutoAttach = shotCaptureCoordinator?.autoAttachShotVideoInDeepReview ?? true
-        let prompt: String
-        if hasReadyVideo && shouldAutoAttach {
-            prompt = language == .chinese
-                ? "请结合这杯萃取的采样曲线、无底关键帧画面、参数与点评，帮我深入分析表现并给出下一杯调整建议。"
-                : "Analyze this shot's recorded samples, bottomless keyframe sheet, recipe parameters, and review in depth, and suggest next-cup adjustments."
-        } else {
-            prompt = language == .chinese
-                ? "请结合这杯萃取的采样曲线、参数与点评，帮我深入分析表现并给出下一杯调整建议。"
-                : "Analyze this shot's recorded samples, recipe parameters, and review in depth, and suggest next-cup adjustments."
-        }
+        let sessionExists = hasPerShotAiSession(shotId: shotId)
+        let prompt: String? = sessionExists ? nil : buildShotDeepAnalysisPrompt(forShotId: shotId)
         openAiWorkbench(
             contextShotId: shotId,
             completionShotId: nil,
             initialSection: .chat,
-            initialPrompt: prompt
+            initialPrompt: prompt,
+            sessionScopeShotId: shotId,
+            autoSendPromptIfEmpty: false
         )
-        Task { @MainActor [weak self] in
-            _ = await self?.aiCoordinator?.prepareShotVisualAttachments(
-                forShotId: shotId,
-                resetDismissed: true
-            )
+        if !sessionExists {
+            Task { @MainActor [weak self] in
+                _ = await self?.aiCoordinator?.prepareShotVisualAttachments(
+                    forShotId: shotId,
+                    resetDismissed: true
+                )
+            }
         }
+    }
+
+    private func buildShotDeepAnalysisPrompt(forShotId shotId: String) -> String {
+        let hasReadyVideo = mediaRecord(forShotId: shotId)?.transferState == .ready
+            && shotVideoFileURL(forShotId: shotId) != nil
+        let shouldAutoAttach = shotCaptureCoordinator?.autoAttachShotVideoInDeepReview ?? true
+        if hasReadyVideo && shouldAutoAttach {
+            return language == .chinese
+                ? "请结合这杯萃取的采样曲线、无底关键帧画面、参数与点评，帮我深入分析表现并给出下一杯调整建议。"
+                : "Analyze this shot's recorded samples, bottomless keyframe sheet, recipe parameters, and review in depth, and suggest next-cup adjustments."
+        }
+        return language == .chinese
+            ? "请结合这杯萃取的采样曲线、参数与点评，帮我深入分析表现并给出下一杯调整建议。"
+            : "Analyze this shot's recorded samples, recipe parameters, and review in depth, and suggest next-cup adjustments."
+    }
+
+    // MARK: - Human-Viewable Attachment Preview Persistence, Loading & Cross-Device Sync Provider
+
+    /// Compresses `jpegData` to an EXIF-stripped JPEG (`<= 1280px` long edge, `<= 200 KB`) and persists it
+    /// atomically under `<sandbox>/ai/synced_previews/<attachmentId>.jpg` (`0o700`, backup-excluded, no symlinks).
+    func persistViewableAttachmentPreview(jpegData: Data, attachmentId: String) -> String? {
+        guard PortableAiSessionSync.isValidAttachmentId(attachmentId),
+              let compressed = Self.compressPreviewJpegData(jpegData),
+              let targetURL = PortableAiSessionSync.syncedPreviewFileURL(forAttachmentId: attachmentId, in: sandbox) else {
+            return nil
+        }
+        let dirURL = targetURL.deletingLastPathComponent()
+        guard Self.ensurePrivateBackupExcludedDirectory(dirURL, inside: sandbox.rootDirectory),
+              !Self.isSymlinkPath(targetURL) else {
+            return nil
+        }
+        guard DurableFileStore.writeAtomicDurable(data: compressed, to: targetURL) else {
+            return nil
+        }
+        #if canImport(Darwin)
+        _ = chmod(targetURL.path, S_IRUSR | S_IWUSR)
+        #endif
+        var mutableURL = targetURL
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? mutableURL.setResourceValues(resourceValues)
+        return "\(PortableAiSessionSync.syncedPreviewsRelativeDirectory)/\(attachmentId).jpg"
+    }
+
+    /// Synchronously resolves local preview bytes for an `AiTranscriptAttachmentRef`, checking:
+    /// 1. `relativeMediaPath` strictly inside `sandbox.rootDirectory`
+    /// 2. `<sandbox>/ai/synced_previews/<id>.jpg`
+    /// 3. `<sandbox>/shot_media/keyframes/` for shot contact sheets & detail frames
+    /// All paths reject symlinks via `lstat`.
+    func loadShotAttachmentPreviewImageData(ref: AiTranscriptAttachmentRef) -> Data? {
+        Self.loadLocalPreviewImageDataSync(
+            ref: ref,
+            sandbox: sandbox,
+            mediaStore: shotCaptureCoordinator?.mediaStore ?? shotMediaStore
+        )
+    }
+
+    /// Async preview loader extending `loadShotAttachmentPreviewImageData(ref:)` with encrypted
+    /// `AiPrivateImageVault` fallback when `ref.vaultKey` is present.
+    func loadShotAttachmentPreviewImageDataAsync(ref: AiTranscriptAttachmentRef) async -> Data? {
+        if let local = loadShotAttachmentPreviewImageData(ref: ref) {
+            return local
+        }
+        guard let vaultKey = ref.vaultKey,
+              !vaultKey.isEmpty,
+              let ai = aiCoordinator else {
+            return nil
+        }
+        if let data = try? await ai.imageVault.load(id: vaultKey, profileId: ai.activeProfileId),
+           !data.isEmpty {
+            return data
+        }
+        for profile in ai.profiles where profile.id != ai.activeProfileId {
+            if let data = try? await ai.imageVault.load(id: vaultKey, profileId: profile.id),
+               !data.isEmpty {
+                return data
+            }
+        }
+        return nil
+    }
+
+    /// Builds the `PortableAiSessionSync` preview-image provider exporting EXIF-stripped compressed
+    /// JPEGs (`<= 1280px` long edge, `<= 200 KB`) from `synced_previews/`, `AiPrivateImageVault`,
+    /// or `shot_media/keyframes/`.
+    func makePortableAiSyncPreviewImageDataProvider(
+        for targetSandbox: StorageSandbox
+    ) -> (@Sendable (AiTranscriptAttachmentRef) async -> Data?) {
+        let imageVault = aiCoordinator?.imageVault
+        let profileIds = aiCoordinator?.profiles.map(\.id) ?? []
+        let activeProfileId = aiCoordinator?.activeProfileId
+        let mediaStore = (targetSandbox == sandbox) ? (shotCaptureCoordinator?.mediaStore ?? shotMediaStore) : ShotMediaStore(sandbox: targetSandbox)
+
+        return { ref in
+            if let local = Self.loadLocalPreviewImageDataSync(
+                ref: ref,
+                sandbox: targetSandbox,
+                mediaStore: mediaStore
+            ), let compressed = Self.compressPreviewJpegData(local) {
+                return compressed
+            }
+
+            if let vaultKey = ref.vaultKey, !vaultKey.isEmpty, let imageVault {
+                var orderedProfiles: [String] = []
+                if let activeProfileId {
+                    orderedProfiles.append(activeProfileId)
+                }
+                for pid in profileIds where pid != activeProfileId {
+                    orderedProfiles.append(pid)
+                }
+                for pid in orderedProfiles {
+                    if let raw = try? await imageVault.load(id: vaultKey, profileId: pid),
+                       !raw.isEmpty,
+                       let compressed = Self.compressPreviewJpegData(raw) {
+                        return compressed
+                    }
+                }
+            }
+            return nil
+        }
+    }
+
+    nonisolated static func shotAttachmentSlug(forShotId shotId: String) -> String {
+        let digest = SHA256.hash(data: Data(shotId.utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private nonisolated static func loadLocalPreviewImageDataSync(
+        ref: AiTranscriptAttachmentRef,
+        sandbox: StorageSandbox,
+        mediaStore: ShotMediaStore?
+    ) -> Data? {
+        if let rel = ref.relativeMediaPath,
+           let candidateURL = safeSandboxFileURL(relativePath: rel, in: sandbox),
+           let data = readRegularFileNoSymlink(at: candidateURL, maxBytes: 4 * 1024 * 1024),
+           !data.isEmpty {
+            return data
+        }
+        if let syncedURL = PortableAiSessionSync.syncedPreviewFileURL(forAttachmentId: ref.id, in: sandbox),
+           let data = readRegularFileNoSymlink(at: syncedURL, maxBytes: 4 * 1024 * 1024),
+           !data.isEmpty {
+            return data
+        }
+        if let shotId = ref.shotId, ExtractionSamplesProjection.isValidShotId(shotId) {
+            let resolvedMediaStore = mediaStore ?? ShotMediaStore(sandbox: sandbox)
+            switch ref.kind {
+            case .shotContactSheet:
+                if let sheetURL = resolvedMediaStore.keyframeSheetURL(forShotId: shotId),
+                   let data = readRegularFileNoSymlink(at: sheetURL, maxBytes: 4 * 1024 * 1024),
+                   !data.isEmpty {
+                    return data
+                }
+            case .shotDetailFrame:
+                if let detailURL = resolvedMediaStore.keyframeDetailURL(forShotId: shotId, index: 0),
+                   let data = readRegularFileNoSymlink(at: detailURL, maxBytes: 4 * 1024 * 1024),
+                   !data.isEmpty {
+                    return data
+                }
+            case .userPhoto:
+                break
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func findLatestSyncedContactSheetPreview(
+        forShotSlug shotSlug: String,
+        in sandbox: StorageSandbox
+    ) -> Data? {
+        let dirURL = sandbox.aiDirectory
+            .appendingPathComponent("synced_previews", isDirectory: true)
+            .standardizedFileURL
+        guard !isSymlinkPath(sandbox.rootDirectory),
+              !isSymlinkPath(sandbox.aiDirectory),
+              !isSymlinkPath(dirURL) else {
+            return nil
+        }
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: dirURL,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        let prefix = "att_sheet_\(shotSlug)_"
+        var candidates: [(url: URL, modDate: Date)] = []
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name.hasPrefix(prefix), name.hasSuffix(".jpg"), !isSymlinkPath(entry) else {
+                continue
+            }
+            let modDate = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            candidates.append((entry, modDate))
+        }
+        candidates.sort { $0.modDate > $1.modDate }
+        for item in candidates {
+            if let data = readRegularFileNoSymlink(at: item.url, maxBytes: 4 * 1024 * 1024),
+               PortableAiSessionSync.isValidJpegBytes(data) {
+                return data
+            }
+        }
+        return nil
+    }
+
+    /// Downscales `rawData` to `<= 1280px` long edge and encodes an EXIF-stripped JPEG `<= 200 KB`.
+    private nonisolated static func compressPreviewJpegData(
+        _ rawData: Data,
+        maxLongEdgePx: Double = 1280,
+        maxBytes: Int = 200 * 1024
+    ) -> Data? {
+        guard !rawData.isEmpty else { return nil }
+        #if canImport(UIKit)
+        guard let image = UIImage(data: rawData) else {
+            if PortableAiSessionSync.isValidJpegBytes(rawData) {
+                let stripped = PortableAiSessionSync.stripJpegMetadata(rawData) ?? rawData
+                return stripped.count <= maxBytes ? stripped : nil
+            }
+            return nil
+        }
+        let pixelWidth = image.size.width * image.scale
+        let pixelHeight = image.size.height * image.scale
+        guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+
+        let edgeLadder: [CGFloat] = [CGFloat(maxLongEdgePx), 960, 720, 512]
+        let qualityLadder: [CGFloat] = [0.80, 0.68, 0.56, 0.44, 0.34, 0.24]
+
+        for maxEdge in edgeLadder {
+            let longest = max(pixelWidth, pixelHeight)
+            let scaleRatio = longest > maxEdge ? (maxEdge / longest) : 1.0
+            let targetSize = CGSize(
+                width: max(1, (pixelWidth * scaleRatio).rounded()),
+                height: max(1, (pixelHeight * scaleRatio).rounded())
+            )
+            let format = UIGraphicsImageRendererFormat.default()
+            format.scale = 1.0
+            format.opaque = true
+            let rendered = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+            for quality in qualityLadder {
+                guard let encoded = rendered.jpegData(compressionQuality: quality) else { continue }
+                let stripped = PortableAiSessionSync.stripJpegMetadata(encoded) ?? encoded
+                if PortableAiSessionSync.isValidJpegBytes(stripped), stripped.count <= maxBytes {
+                    return stripped
+                }
+            }
+        }
+        return nil
+        #else
+        guard PortableAiSessionSync.isValidJpegBytes(rawData) else { return nil }
+        let stripped = PortableAiSessionSync.stripJpegMetadata(rawData) ?? rawData
+        return stripped.count <= maxBytes ? stripped : nil
+        #endif
+    }
+
+    private nonisolated static func safeSandboxFileURL(
+        relativePath: String,
+        in sandbox: StorageSandbox
+    ) -> URL? {
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("/"),
+              !trimmed.hasPrefix("\\"),
+              !trimmed.contains(".."),
+              !trimmed.contains("\n"),
+              !trimmed.contains("\r") else {
+            return nil
+        }
+        let rootURL = sandbox.rootDirectory.standardizedFileURL
+        guard !isSymlinkPath(rootURL) else { return nil }
+        let candidate = rootURL.appendingPathComponent(trimmed).standardizedFileURL
+        guard candidate.path.hasPrefix(rootURL.path + "/") else { return nil }
+        // Verify no path component inside sandbox is a symlink.
+        var cursor = candidate.deletingLastPathComponent()
+        while cursor.path.count > rootURL.path.count {
+            if isSymlinkPath(cursor) { return nil }
+            cursor.deleteLastPathComponent()
+        }
+        return isSymlinkPath(candidate) ? nil : candidate
+    }
+
+    private nonisolated static func isSymlinkPath(_ url: URL) -> Bool {
+        #if canImport(Darwin)
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFLNK
+        #else
+        return false
+        #endif
+    }
+
+    private nonisolated static func readRegularFileNoSymlink(at url: URL, maxBytes: Int) -> Data? {
+        guard !isSymlinkPath(url), !isSymlinkPath(url.deletingLastPathComponent()) else {
+            return nil
+        }
+        #if canImport(Darwin)
+        var st = stat()
+        guard lstat(url.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              Int64(st.st_size) > 0,
+              Int64(st.st_size) <= Int64(maxBytes) else {
+            return nil
+        }
+        #endif
+        guard let data = try? Data(contentsOf: url), data.count <= maxBytes else {
+            return nil
+        }
+        return data
+    }
+
+    private nonisolated static func ensurePrivateBackupExcludedDirectory(
+        _ dirURL: URL,
+        inside rootURL: URL
+    ) -> Bool {
+        let stdRoot = rootURL.standardizedFileURL
+        let stdDir = dirURL.standardizedFileURL
+        guard stdDir.path.hasPrefix(stdRoot.path + "/"),
+              !isSymlinkPath(stdRoot),
+              !isSymlinkPath(stdDir.deletingLastPathComponent()),
+              !isSymlinkPath(stdDir) else {
+            return false
+        }
+        #if canImport(Darwin)
+        var st = stat()
+        if lstat(stdDir.path, &st) == 0 {
+            guard (st.st_mode & S_IFMT) == S_IFDIR else { return false }
+            _ = chmod(stdDir.path, S_IRWXU)
+        } else {
+            do {
+                try FileManager.default.createDirectory(
+                    at: stdDir,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+                _ = chmod(stdDir.path, S_IRWXU)
+            } catch {
+                return false
+            }
+        }
+        #else
+        try? FileManager.default.createDirectory(at: stdDir, withIntermediateDirectories: true)
+        #endif
+        var mutableDir = stdDir
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutableDir.setResourceValues(values)
+        return true
     }
 
     /// Atomically consumes the one-shot `CompletionShotReview` ticket for `shotId` and opens
@@ -716,6 +1152,9 @@ extension AppShellStore {
                 guard let self else { return nil }
                 return await self.buildShotVisualReviewContext(forShotId: shotId, awaitTimeoutSeconds: timeoutSeconds)
             },
+            persistAttachmentPreview: { [weak self] jpegData, attachmentId in
+                self?.persistViewableAttachmentPreview(jpegData: jpegData, attachmentId: attachmentId)
+            },
             localeIsZh: { [weak self] in
                 (self?.language ?? .chinese) == .chinese
             }
@@ -1258,6 +1697,83 @@ private struct AppReadOnlyAiDataSource: AiReadOnlyDataSource {
             let trimmed = store.pinnedGhostShotId?.trimmingCharacters(in: .whitespacesAndNewlines)
             return (trimmed?.isEmpty == false) ? trimmed : nil
         }
+    }
+
+    func loadStageMarkers(shotId: String) async -> [ShotStageMarker] {
+        let history = await MainActor.run {
+            guard let store = box.store, store.sandbox == expectedSandbox else { return nil as ShotHistoryStore? }
+            return store.shotHistoryStore
+        }
+        guard let history else { return [] }
+        return await history.loadStageMarkers(id: shotId)
+    }
+
+    func shotVideoReviewMetadata(shotId: String) async -> AiShotVideoReviewMetadata? {
+        let snapshot = await MainActor.run {
+            guard let store = box.store,
+                  store.sandbox == expectedSandbox,
+                  let record = store.mediaRecord(forShotId: shotId),
+                  record.transferState == .ready,
+                  let videoURL = store.shotVideoFileURL(forShotId: shotId),
+                  FileManager.default.fileExists(atPath: videoURL.path) else {
+                return nil as (
+                    record: ShotMediaRecord,
+                    entry: ShotHistoryEntry?,
+                    history: ShotHistoryStore?,
+                    curveRef: ShotPhysicsCurveReference?
+                )?
+            }
+            let entry = store.historyEntries.first(where: { $0.id == shotId })
+            let curveRef = entry.flatMap { store.physicsCurveReference(for: $0.curveId) }
+            return (record: record, entry: entry, history: store.shotHistoryStore, curveRef: curveRef)
+        }
+        guard let snapshot else {
+            return AiShotVideoReviewMetadata(hasVideo: false, timelineCalibrated: false)
+        }
+
+        let points = (try? await snapshot.history?.loadSamples(id: shotId)) ?? []
+        let stageMarkers = await snapshot.history?.loadStageMarkers(id: shotId) ?? []
+        let analysis = points.isEmpty
+            ? nil
+            : ShotPhysicsDiagnostics.analyze(points: points, curve: snapshot.curveRef)
+        let shotDurationMs = snapshot.entry?.elapsedMs
+            ?? points.map(\.elapsedMs).max()
+            ?? snapshot.record.durationMs
+        let calibration: ShotVideoTimelineCalibration =
+            snapshot.record.calibrationState == .calibrated ? .calibrated : .uncalibrated
+
+        let plan = ShotVideoKeyframePlanner.plan(
+            shotDurationMs: shotDurationMs,
+            clipDurationMs: snapshot.record.durationMs,
+            effectiveVideoStartOffsetMs: snapshot.record.effectiveVideoStartOffsetMs,
+            calibrationState: calibration,
+            points: points,
+            analysis: analysis,
+            stageMarkers: stageMarkers,
+            maxDetailFrames: 0
+        )
+
+        let isCalibrated = plan.timelineCalibrated
+        let clipDurationSeconds: Double? = snapshot.record.durationMs > 0
+            ? Double(snapshot.record.durationMs) / 1_000.0
+            : nil
+        let effectiveOffsetSeconds: Double? = isCalibrated
+            ? Double(snapshot.record.effectiveVideoStartOffsetMs) / 1_000.0
+            : nil
+        let keyframeTimestampsSeconds: [Double] = isCalibrated
+            ? plan.sheetFrames.compactMap { frame in
+                guard let elapsedMs = frame.shotElapsedMs, elapsedMs >= 0 else { return nil }
+                return Double(elapsedMs) / 1_000.0
+            }
+            : []
+
+        return AiShotVideoReviewMetadata(
+            hasVideo: true,
+            timelineCalibrated: isCalibrated,
+            clipDurationSeconds: clipDurationSeconds,
+            effectiveOffsetSeconds: effectiveOffsetSeconds,
+            keyframeTimestampsSeconds: keyframeTimestampsSeconds
+        )
     }
 
     // MARK: - Zero-Write Draft Proposal Validation & One-Shot Token Staging

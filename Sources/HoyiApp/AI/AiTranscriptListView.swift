@@ -87,7 +87,8 @@ struct AiTranscriptListView: View {
                         )
                     }
 
-                    if let shotId = viewModel.contextShotId,
+                    if viewModel.activeSessionScopeShotId == nil,
+                       let shotId = viewModel.contextShotId,
                        let shotLabel = viewModel.contextShotLabel(zh: language == .chinese) {
                         AiScopedShotContextCardView(
                             shotId: shotId,
@@ -188,6 +189,7 @@ struct AiTranscriptListView: View {
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("ai_transcript_list")
             .onChange(of: scrollTriggerKey) { _, _ in
+                guard !isConversationEmpty else { return }
                 withAnimation(HoyiMotion.quickFade) {
                     proxy.scrollTo("ai_transcript_bottom_anchor", anchor: .bottom)
                 }
